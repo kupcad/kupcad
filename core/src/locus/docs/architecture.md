@@ -732,6 +732,16 @@ periodic faces and never needs seam logic. The cost is a few more faces and a ru
 `simplify`: never merge two faces across an edge when the merge would make the face
 periodic. STEP readers accept either form.
 
+An end of an arc within the zone of its period's start is at the seam, and no vertex is made
+there: an edge that short is none. One owner says so, `Tolerance.atSeam`, a length whatever the
+radius; the sketches (`arcSpecs`), a turned profile's split (`insideArc`) and an extrusion of a
+sheet read from outside (`splitAtSeams`) ask it. The range is kept as it is, and passes the
+period by as much: an edge ends where its vertex is, never at the seam in its place. Cut
+there, a D of radius 0.1 at 100 from the axis, its arc 0.9 zones past the seam, turned to 0.945
+of its volume, valid to every rule (find sa, 2026-12-27). The checker's UV box rule allows
+twice the zone past a domain's end, so that no end at the seam is refused by rounding: one
+limit for both, 1e-5 rad, made or refused a profile's corner by its frame (find nk).
+
 ---
 
 ## 6. Tolerance and robustness
@@ -1552,7 +1562,9 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   and an arc's largest radius grew 14% turned 45°, closing a turn in place that it left
   open turned (the audit of curved edges, 2026-12-11). A profile past the axis by more than
   the zone crosses it and is refused; by the zone to rounding it is refused `at_tolerance`,
-  as is an axis the zone off the profile's plane; and every distance from the axis is read
+  as is an axis the zone off the profile's plane, anywhere along the profile; one nearer is
+  taken into the plane, or every arc about it ended off its vertex by as much (find sa's class,
+  2026-12-27); and every distance from the axis is read
   at one size, the sheet's and the axis's (`ProfileFrame.scale`). By a plain comparison
   first and each vertex's own size after, a disc whose nearest point was the zone past the
   axis was refused by three codes and in 5 frames of 96 made (find nr, 2026-12-27). A generator's copy of a circle
@@ -1574,6 +1586,8 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   the second's edges run it the other way. Its two halves are the seams of the sphere's two faces and one
   run through each pole, from rim to rim, by which a dome thinner than the intersection
   tolerance is seen to lie on the disc under it (find nc).
+  Where the solid's vertex is not the profile's (put on the axis, or taken for another within
+  the zone), the copy's range ends at the solid's (`atVertices`).
   An arc about a centre off the axis is split before the sweep at the point of its circle
   farthest from the axis, its torus's seam (D7), and at the nearest where that is on the axis
   and no end of the arc on the axis is within two shortest edges of it (`splitArcs`). So a
@@ -2105,8 +2119,7 @@ one circle record and nothing else, one ending where the other starts on the cir
 seam `arcSpecs` splits an arc at, D7, the point a whole circle's halves meet at, a vertex
 the overlay kept on a run back where it started) is no feature: the length rule measures
 an arc as the run of edges across such vertices between two real ones, over the sweep
-between those vertices' own places on the circle, not the parameters the build took from
-the seam for an end within the zone of it; a run that closes on itself, a whole circle no
+between those vertices' own places on the circle; a run that closes on itself, a whole circle no
 real vertex lies on, is an answer of its own (`Smooth.Run`), measured by half its turn, what
 each of its halves is long, whatever pieces it is in (each measured alone, a disc turned
 1.1e-5 rad in its plane, its seam that far from its torus's, was refused `edge_too_short`
@@ -4046,7 +4059,14 @@ axis itself, as OCCT's `gp_Ax2` does, its part along the axis removed, so every 
 frame keeps the rule: a hull's thin triangle's edge against the normal crossed from it was
 375 ulps off); an edge flagged a seam, smooth across, exactly where its two faces lie on one
 curved surface record, one way out (`seam_flag`, `smooth.isSeam`: the rules below leave a
-seam out); vertex points on their edges' curves within `xsect`; edge curves on both
+seam out); vertex points on their edges' curves within `xsect`, and an edge's range ending
+at its vertices' feet along the curve, but for the gaps recorded and the rounding
+(`endsAtVertices`; find sa, 2026-12-27: within `xsect` along it too, an arc cut the zone
+short of its vertex passed and the faces swept from the two were open there; asked last, so
+a body with a fault of its own is named for that; the rounding the largest of any place the
+tolerance takes, `canonical.largestBand`, for an end carries what it was rounded at where it was made
+and wherever the body was since, and by the body's size a solid turned about an axis named
+1000 along it, or moved out and back, was refused); edge curves on both
 adjacent surfaces within `xsect`; pcurves lift onto their edges within `approx`, tested at
 a fixed number of samples along the edge (OCCT uses 23); `t0 < t1` inside the curve's
 domain; edge length > `δ`; a planar face's area more than `zone` times half its
@@ -4064,7 +4084,8 @@ them from its end down, so an edge's two coedges walk one polygon and a slit, a 
 an edge there and back where two solids touch along a line, bounds no area but its sum's
 rounding: each coedge stepping from its own start, a slit 3.7e5 out read as a hole of 7e-15
 wound backwards, find fr, 2026-11-29); no two vertices within `zone` of each
-other; UV boxes inside the surface domain without wrap; every pcurve inside its face's UV
+other; UV boxes inside the surface domain without wrap, past its ends by no more than twice
+the zone along the surface (`outsideDomain`, §5.4); every pcurve inside its face's UV
 box and joining the one before it (OpenGeometry's rules, below; of level 2 until find nd,
 2026-12-26: a leaning disc whose side's pcurves ran a turn past their box was made and
 measured 4.18879 for 3.14159, and level 1 is what a made solid is held to; asked last, of a

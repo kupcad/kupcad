@@ -2064,3 +2064,30 @@ test "planar: a small circle whose map no plane holds is refused in words that n
         try testing.expect(std.mem.indexOf(u8, told.label, advice) != null);
     }
 }
+
+test "sketch: a disc a triangle's tip touches beside its circle's seam, a whole circle from that tip back to it, starts and ends at the tip (find sa: its halves were cut at the seam)" {
+    // Up to a zone either side of the seam, each way round; past it the seam is a vertex
+    for ([_]f64{ -1.5, -0.9, -0.3, 0, 0.3, 0.9, 1.5 }) |zones| for ([_]f64{ 0.1, 1, 50 }) |r| for ([_]bool{ false, true }) |mirrored| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("{d} zones, radius {d}, mirrored {}: {f}\n", .{ zones, r, mirrored, diag });
+        const flip: f64 = if (mirrored) -1 else 1;
+        const angle = zones * tol.zone / r;
+        const out: Vec2 = .{ @cos(angle), flip * @sin(angle) };
+        const across = vec.perp2(out);
+        const tip = vec.scale2(out, r);
+        const far = vec.scale2(out, 3 * r);
+        const p = vec.addScaled2(far, across, r);
+        const q = vec.addScaled2(far, across, -r);
+        const arc: overlay.Arc = .{ .c = .{ 0, 0 }, .r = r, .ccw = true };
+        const back = vec.scale2(out, -r);
+        var sheet = try primitives.outlines(testing.allocator, tol, &.{
+            &.{ .{ .a = tip, .b = back, .arc = arc }, .{ .a = back, .b = tip, .arc = arc } },
+            &.{ .{ .a = tip, .b = q }, .{ .a = q, .b = p }, .{ .a = p, .b = tip } },
+        }, &diag);
+        defer sheet.deinit();
+        try test_helpers.expectValid(&sheet);
+        const measured = try @import("../measure/mass.zig").mass(&sheet, .{}, &diag);
+        try testing.expectApproxEqRel((std.math.pi + 2) * r * r, measured.area, 1e-9);
+    };
+}

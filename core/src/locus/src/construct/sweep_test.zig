@@ -152,6 +152,27 @@ const SEAM_ARC_OUT: f64 = 3;
 const SEAM_ARC_FRAME: f64 = 2;
 /// How each is swept: up, leaning, turned part of the way, back past a half turn, fully.
 const SeamSweep = enum { up, leaning, turned, back, full };
+/// The test of a D off its circle's seam far from the axis (find sa): each radius, how far
+/// out its centre stands, how far off the seam its arc starts or ends (zones), and by how much
+/// its volume may be off the exact one as a share of it (the sheet's area far out is a
+/// difference of coordinates).
+const FAR_SEAM_RADII = [_]f64{ 0.1, 1, 50 };
+const FAR_SEAM_OUT = [_]f64{ 0, 100, 1000 };
+const FAR_SEAM_ZONES = [_]f64{ -0.99, -0.5, -0.1, 0.1, 0.5, 0.99, 1.2, 1.9 };
+const FAR_SEAM_SPAN: f64 = 2;
+const FAR_SEAM_CLOSE: f64 = 1e-7;
+/// The test of an arc's end at the limit of being at its seam (find nk): the zone, and shares
+/// of it either side.
+const SEAM_LIMIT_SHARES = [_]f64{ 1 - 1e-6, 1 - 1e-12, 1, 1 + 1e-12, 1 + 1e-6 };
+/// The test of ends rounded far out (find sa's rule): the bodies' sizes, how far along their
+/// axis it is named, and how far out they are moved and back.
+const CARRIED_SIZES = [_]f64{ 0.01, 1, 50 };
+const CARRIED_FAR = [_]f64{ 0, 1e3, 1e5, 4e6 };
+/// How near its closed form a volume comes, relatively: the smallest 4e6 out, where an ulp
+/// of a coordinate is 5e-10, a 2e7th of its size.
+const CARRIED_CLOSE: f64 = 1e-6;
+/// Where along its curve the test of a sheet's range across a seam starts it (find nj).
+const ACROSS_STARTS = [_]f64{ 1, 3, 6, -1 };
 /// The balls of the test of an arc past its sphere's pole: radii, and how far their arc's
 /// centre is from the axis, in zones, within it: at a half of it a full turn's two generators
 /// are the zone apart.
@@ -1624,6 +1645,35 @@ test "revolve: an axis the zone off the profile's plane to rounding is refused a
     };
 }
 
+test "revolve: an axis off the profile's plane by part of the zone, or leaning from it by as much along the profile, turns the profile as one in the plane does, valid to every rule; one farther at the profile's far end is no axis of it (find sa's class: every arc about the axis ended off its vertex)" {
+    const Edge = primitives.OutlineEdge;
+    const side = [_]Edge{ .{ .a = .{ 1, 0 }, .b = .{ 2, 0 } }, .{ .a = .{ 2, 0 }, .b = .{ 1, 1 } }, .{ .a = .{ 1, 1 }, .b = .{ 1, 0 } } };
+    const round = [_]Edge{ .{ .a = .{ 0, -1 }, .b = .{ 0, 1 }, .arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true } }, .{ .a = .{ 0, 1 }, .b = .{ 0, -1 } } };
+    // Areas times their centroids' distances from the axis
+    const moments = [2]f64{ 2.0 / 3.0, 2.0 / 3.0 };
+    for ([_][]const Edge{ &side, &round }, moments) |loop, moment| for ([_][2]f64{ .{ 0.9, 0 }, .{ -0.5, 0 }, .{ 0, 0.9 }, .{ 0.4, -0.5 }, .{ 0, 1e-3 }, .{ 0, 1.1 }, .{ 0.8, 0.5 } }) |at| for ([_]f64{ 1, -4, 2 * std.math.pi }) |angle| for (0..OFF_AXIS_FRAMES) |k| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{d} zones off, {d} a unit along, turned {d}, frame {d}: {f}\n", .{ at[0], at[1], angle, k, diag });
+        var profile = try primitives.outlines(talloc.allocator(), tol, &.{loop}, &diag);
+        defer profile.deinit();
+        const frame = offAxisFrame(k);
+        var moved = try @import("transform.zig").transform(talloc.allocator(), &profile, &frame.map, .{}, &diag);
+        defer moved.deinit();
+        const along = frame.map.vector(.{ 0, 1, at[1] * tol.zone });
+        const turned = sweep.revolve(talloc.allocator(), &moved, frame.map.point(.{ 0, 0, at[0] * tol.zone }), if (frame.mirrored) vec.neg(along) else along, angle, .{}, &diag);
+        if (@max(@abs(at[0]), @abs(at[0] + at[1])) > 1) {
+            try testing.expectError(error.InvalidInput, turned);
+            continue;
+        }
+        var solid = try turned;
+        defer solid.deinit();
+        try test_helpers.expectValidAt(&solid, .global);
+        // A lean of a part of the zone a unit moves the volume by its square
+        try testing.expectApproxEqRel(@abs(angle) * moment, (try mass.mass(&solid, .{}, &diag)).volume, 1e-9);
+    };
+}
+
 test "revolve: a turn short of the full one by an opening within the zone at an arc's farthest point from the axis is the full turn in every frame, past it refused alike (the audit of curved edges: by the arc's box, open turned 45°)" {
     // `profileReach` took an arc's largest radius off its box's corners: a disc of radius 1
     // about 2 from the axis reached 3 in place and 3.41 turned 45° about the profile's
@@ -2475,9 +2525,8 @@ test "sweep: a D whose arc starts or ends at its circle's seam, to rounding or p
         const whole = 4 * half * half;
         const area = if (hole) whole - cut else cut;
         const moment = if (hole) whole * x - cut_moment else cut_moment;
-        // An arc's end the sheet took for on the seam is as far from its vertex: a crack that
-        // wide round the solid, as far out as the solid reaches
-        const slack = @abs(off) * r * (x + r) + 1e-6 * area;
+        // The area's and the moment's rounding: no crack where an arc ends off the seam
+        const slack = 1e-6 * area;
         for (0..OFF_AXIS_FRAMES) |k| for ([_]SeamSweep{ .up, .leaning, .turned, .back, .full }) |how| {
             errdefer std.debug.print("radius {d}, off {d}, ends {}, hole {}, frame {d}, {s}: {f}\n", .{ r, off, ends, hole, k, @tagName(how), diag });
             diag.clear();
@@ -2499,6 +2548,109 @@ test "sweep: a D whose arc starts or ends at its circle's seam, to rounding or p
             const reach = if (angle != 0) @abs(angle) * (x + r) else r;
             try testing.expectApproxEqAbs(want, (try mass.mass(&solid, .{}, &diag)).volume, reach * slack);
         };
+    };
+}
+
+test "sweep: a D near an axis or far from it, its arc starting or ending up to two zones off its circle's seam, has the volume its area and its centroid give, extruded and turned, in place and mirrored (find sa: open there by up to the zone, 0.945 of its volume at 100 and valid to every rule)" {
+    talloc.begin();
+    defer talloc.end();
+    const Edge = primitives.OutlineEdge;
+    for (FAR_SEAM_RADII) |r| for (FAR_SEAM_OUT) |out| for (FAR_SEAM_ZONES) |zones| for ([_]bool{ false, true }) |ends| for ([_]bool{ false, true }) |mirrored| {
+        const off = zones * tol.zone / r;
+        const from = if (ends) off - FAR_SEAM_SPAN else off;
+        const x = out + 3 * r;
+        // Mirrored in x's axis, the arc runs the other way and ends where it started
+        const flip: f64 = if (mirrored) -1 else 1;
+        const a: vec.Vec2 = .{ x + r * @cos(from), flip * r * @sin(from) };
+        const b: vec.Vec2 = .{ x + r * @cos(from + FAR_SEAM_SPAN), flip * r * @sin(from + FAR_SEAM_SPAN) };
+        const dee = [_]Edge{ .{ .a = a, .b = b, .arc = .{ .c = .{ x, 0 }, .r = r, .ccw = !mirrored } }, .{ .a = b, .b = a } };
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("radius {d}, {d} out, {d} zones, ends {}, mirrored {}: {f}\n", .{ r, out, zones, ends, mirrored, diag });
+        var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&dee}, &diag);
+        defer sheet.deinit();
+        try expectValid(&sheet);
+        const area = r * r * (FAR_SEAM_SPAN - @sin(FAR_SEAM_SPAN)) / 2;
+        const moment = area * x + 2 * std.math.pow(f64, r * @sin(FAR_SEAM_SPAN / 2), 3) / 3 * @cos(from + FAR_SEAM_SPAN / 2);
+        for ([_]f64{ 0, 1, 2 * std.math.pi }) |angle| {
+            errdefer std.debug.print("turned {d}\n", .{angle});
+            var solid = if (angle == 0) try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, r }, .{}, &diag) else try sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, angle, .{}, &diag);
+            defer solid.deinit();
+            try expectValid(&solid);
+            try testing.expectApproxEqRel(if (angle == 0) area * r else moment * angle, (try mass.mass(&solid, .{}, &diag)).volume, FAR_SEAM_CLOSE);
+        }
+    };
+}
+
+test "sweep: a D whose arc ends the zone off its circle's seam to rounding, or a part in a million either side, is extruded and turned in every frame (find nk: the limit an end is at the seam by was the checker's of a UV box, uv_box_outside_domain by rounding)" {
+    talloc.begin();
+    defer talloc.end();
+    const transform = @import("transform.zig");
+    const Edge = primitives.OutlineEdge;
+    for (FAR_SEAM_RADII) |r| for (SEAM_LIMIT_SHARES) |share| for ([_]f64{ -1, 1 }) |side| for ([_]bool{ false, true }) |ends| {
+        const off = side * share * tol.zone / r;
+        const from = if (ends) off - 1 else off;
+        const x = 3 * r;
+        const a: vec.Vec2 = .{ x + r * @cos(from), r * @sin(from) };
+        const b: vec.Vec2 = .{ x + r * @cos(from + 1), r * @sin(from + 1) };
+        const dee = [_]Edge{ .{ .a = a, .b = b, .arc = .{ .c = .{ x, 0 }, .r = r, .ccw = true } }, .{ .a = b, .b = a } };
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&dee}, &diag);
+        defer sheet.deinit();
+        const area = r * r * (1 - @sin(1.0)) / 2;
+        const moment = area * x + 2 * std.math.pow(f64, r * @sin(0.5), 3) / 3 * @cos(from + 0.5);
+        for (0..OFF_AXIS_FRAMES) |k| for ([_]f64{ 0, 1, 2 * std.math.pi }) |angle| {
+            errdefer std.debug.print("radius {d}, {d} of the zone, ends {}, frame {d}, turned {d}: {f}\n", .{ r, side * share, ends, k, angle, diag });
+            diag.clear();
+            const map = offAxisFrame(k).map;
+            var solid = if (angle != 0) try revolvedInFrame(&sheet, k, angle, &diag) else up: {
+                var moved = try transform.transform(talloc.allocator(), &sheet, &map, .{}, &diag);
+                defer moved.deinit();
+                break :up try sweep.extrude(talloc.allocator(), &moved, map.vector(.{ 0, 0, r }), .{}, &diag);
+            };
+            defer solid.deinit();
+            try expectValid(&solid);
+            try testing.expectApproxEqRel(if (angle == 0) area * r else moment * angle, (try mass.mass(&solid, .{}, &diag)).volume, 1e-5);
+        };
+    };
+}
+
+test "sweep: a sheet whose circle's or ellipse's range crosses the curve's seam, as one read from outside may have it, is extruded up and leaning and revolved, split at the seam (find nj: uv_box_outside_domain)" {
+    const test_bodies = @import("test_bodies.zig");
+    for (ACROSS_STARTS) |start| for ([_]f64{ 2, 1 }) |minor| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("from {d}, 2 by {d}: {f}\n", .{ start, minor, diag });
+        var sheet = if (minor == 1) try test_bodies.ellipseDisc(talloc.allocator(), tol, vec.X3, vec.Y3, 2, 1, start, std.math.pi, &diag) else try primitives.circle(talloc.allocator(), tol, 2, &diag);
+        defer sheet.deinit();
+        if (minor == 2) {
+            // The circle's record started `start` on, its ranges as much less
+            for (sheet.geometry.circles.items) |*c| {
+                const x = c.x;
+                const y = c.y;
+                c.x = vec.add(vec.scale(x, @cos(start)), vec.scale(y, @sin(start)));
+                c.y = vec.add(vec.scale(x, -@sin(start)), vec.scale(y, @cos(start)));
+            }
+            for (sheet.edges.items) |*e| {
+                e.t0 -= start;
+                e.t1 -= start;
+            }
+        }
+        try expectValid(&sheet);
+        const area = 2 * minor * std.math.pi;
+        for ([_]Vec3{ .{ 0, 0, 3 }, .{ 0.5, 0, 3 }, .{ 0, 1, -3 } }) |direction| {
+            var solid = try sweep.extrude(talloc.allocator(), &sheet, direction, .{}, &diag);
+            defer solid.deinit();
+            try expectValid(&solid);
+            try testing.expectApproxEqRel(3 * area, (try mass.mass(&solid, .{}, &diag)).volume, 1e-9);
+        }
+        for ([_]f64{ 1, 2 * std.math.pi }) |angle| {
+            var ring = try sweep.revolve(talloc.allocator(), &sheet, .{ 0, -5, 0 }, vec.neg(vec.X3), angle, .{}, &diag);
+            defer ring.deinit();
+            try expectValid(&ring);
+            try testing.expectApproxEqRel(angle * 5 * area, (try mass.mass(&ring, .{}, &diag)).volume, 1e-9);
+        }
     };
 }
 
@@ -3604,4 +3756,35 @@ fn capsOnePlane(solid: *const Body, axis: Vec3) bool {
         for (solid.faces.items[i + 1 ..]) |other| if (other.surface.eql(f.surface)) return true;
     }
     return false;
+}
+
+test "sweep: a solid turned about an axis named far along it, extruded, or either moved far out, turned there and brought back, is valid at every place and keeps its volume (find sa's rule read an edge's ends by the rounding at the body's size, where they carry that of every place they were at)" {
+    const transform = @import("transform.zig");
+    const test_bodies = @import("test_bodies.zig");
+    const mat = @import("../math/mat.zig");
+    for (CARRIED_SIZES) |size| for (CARRIED_FAR) |far| for ([_]bool{ false, true }) |oval| for ([_]f64{ 0, 1, 2 * std.math.pi }) |angle| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("size {d}, {d} far, an ellipse {}, turned {d}: {f}\n", .{ size, far, oval, angle, diag });
+        var profile = if (oval) try test_bodies.ellipseDisc(talloc.allocator(), tol, vec.X3, vec.Y3, size, 0.5 * size, 0.7, std.math.pi, &diag) else try primitives.circle(talloc.allocator(), tol, size, &diag);
+        defer profile.deinit();
+        const lean = vec.normalized(.{ 0.6, 0.8, 0 }).?;
+        const beside: Vec3 = .{ -2 * size * lean[1], 2 * size * lean[0], 0 };
+        var solid = if (angle == 0) try sweep.extrude(talloc.allocator(), &profile, .{ 0.2 * size, 0, size }, .{}, &diag) else try sweep.revolve(talloc.allocator(), &profile, vec.addScaled(beside, lean, far), lean, angle, .{}, &diag);
+        defer solid.deinit();
+        try expectValid(&solid);
+        const area = std.math.pi * size * size * @as(f64, if (oval) 0.5 else 1);
+        const want = area * (if (angle == 0) size else 2 * size * angle);
+        try testing.expectApproxEqRel(want, (try mass.mass(&solid, .{}, &diag)).volume, CARRIED_CLOSE);
+        const away: Vec3 = .{ far, -0.7 * far, 0.3 * far };
+        const moves = [_]mat.Affine{ mat.Affine.translate(away), mat.Affine.rotateAbout(away, vec.normalized(.{ 1, 2, -1 }).?, 1.1), mat.Affine.translate(vec.neg(away)), mat.Affine.mirror(vec.X3) };
+        for (moves, 0..) |move, k| {
+            errdefer std.debug.print("move {d}\n", .{k});
+            const moved = try transform.transform(talloc.allocator(), &solid, &move, .{}, &diag);
+            solid.deinit();
+            solid = moved;
+            try expectValid(&solid);
+        }
+        try testing.expectApproxEqRel(want, (try mass.mass(&solid, .{}, &diag)).volume, CARRIED_CLOSE);
+    };
 }

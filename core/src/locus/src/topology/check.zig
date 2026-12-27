@@ -881,7 +881,9 @@ const Checker = struct {
             if (v.tombstone) continue;
             if (!(v.gap <= tol.zone)) try self.add(.gap_too_large, .of(.vertex, i), v.gap, tol.zone);
         }
-        // UV boxes inside the surface's domain, without wrap
+        // UV boxes inside the surface's domain, without wrap; past an end of it by no more than
+        // twice what the zone is worth there, for an end at a seam lies up to the zone from it
+        // (`Tolerance.atSeam`, the makers' one limit), which no rounding brings to twice
         for (b.faces.items, 0..) |f, i| {
             if (f.flags.tombstone) continue;
             const surface = b.geometry.surface(f.surface);
@@ -889,16 +891,50 @@ const Checker = struct {
             const dv = surface.domainV();
             const box = f.uv_box;
             if (box.isEmpty()) continue;
-            if (box.min[0] < du.t0 - tol.param or box.max[0] > du.t1 + tol.param or box.min[1] < dv.t0 - tol.param or box.max[1] > dv.t1 + tol.param) {
+            if (outsideDomain(surface, du, dv, box, tol)) {
                 try self.add(.uv_box_outside_domain, .of(.face, i), box.max[0] - box.min[0], du.t1 - du.t0);
             }
-            if ((du.periodic and box.max[0] - box.min[0] > du.span() + tol.param) or (dv.periodic and box.max[1] - box.min[1] > dv.span() + tol.param)) {
+            const slack = uvSlack(surface, .{ (box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2 }, tol.zone);
+            if ((du.periodic and box.max[0] - box.min[0] > du.span() + slack[0]) or (dv.periodic and box.max[1] - box.min[1] > dv.span() + slack[1])) {
                 try self.add(.uv_box_wraps, .of(.face, i), 0, 0);
             }
         }
         try self.windings(extent);
         try self.verticesApart(&smooth);
         try self.slivers(extent);
+        try self.endsAtVertices();
+    }
+
+    /// Every edge's range ends at its vertices' feet on its curve (`vertex_off_curve`), but for
+    /// the gaps recorded and the rounding (`canonical.largestBand`): a vertex may stand
+    /// beside its curve, within the tolerance, but not on along it from where the edge stops.
+    /// Within the tolerance alone, an arc cut the zone short of its vertex passed, and the
+    /// faces swept from the arc and from the vertex were open there: a solid valid to every
+    /// rule, its volume wrong by the opening times how far out it lay (find sa). Asked last,
+    /// so a body with a fault of its own is named for that.
+    ///
+    /// The rounding is the largest wherever the tolerance lets a model lie, a 70th of the zone,
+    /// not the one at the body's size, for a body does not say what its ends were rounded at.
+    /// A curve's point is out by a few ulps of its own numbers, a line's origin and its way
+    /// from it, which a body cut to a corner has left far behind (a hull 0.03 across on a line
+    /// from 2.8 off, 5.9e-16 against 4.2e-16 at its size, the locus_solids smoke on 511d5000).
+    /// And vertex and curve are each rounded where they are made and at every place they are
+    /// moved to: about an axis named 1e6 along, or moved that far and back, a body of 0.01
+    /// keeps an ulp of 1e6, 1e-10. Over bodies of every curve so built, moved and cut, the
+    /// most was 5.1e-10, 1.4e6 out, against 1.4e-7 here at a zone of 1e-5.
+    fn endsAtVertices(self: *Checker) Error!void {
+        const b = self.body;
+        const rounding = canonical.largestBand(b.tol);
+        for (b.edges.items, 0..) |e, i| {
+            if (e.flags.tombstone or e.flags.degenerate) continue;
+            const curve = b.geometry.curve(e.curve);
+            for ([2]VertexIndex{ e.start, e.end }, [2]f64{ e.t0, e.t1 }) |v, t| {
+                const tangent = vec.normalized(curve.d1(t)) orelse continue;
+                const along = @abs(vec.dot(vec.sub(b.point(v), curve.eval(t)), tangent));
+                const recorded = e.gap + b.vertex(v).gap + rounding;
+                if (!(along <= recorded)) try self.add(.vertex_off_curve, .of(.edge, i), along, recorded);
+            }
+        }
     }
 
     /// No planar face a sliver (architecture §9.1's "face area > zone²", measured as SMLib
@@ -1497,6 +1533,22 @@ fn uvSlack(surface: anytype, uv: Vec2, distance: f64) Vec2 {
     const du = vec.length(s.du);
     const dv = vec.length(s.dv);
     return .{ if (du > 0) distance / du else std.math.inf(f64), if (dv > 0) distance / dv else std.math.inf(f64) };
+}
+
+/// Whether `box` passes `surface`'s domain, `du` by `dv`, at an end of either by more than
+/// twice what an end at a seam lies from it (`Tolerance.atSeam`), the surface's metric read
+/// at that end and half way across the box.
+fn outsideDomain(surface: anytype, du: geometry.Domain, dv: geometry.Domain, box: geometry.Box2, tol: Tolerance) bool {
+    for ([2]geometry.Domain{ du, dv }, 0..) |domain, k| {
+        for ([2]f64{ box.min[k], box.max[k] }, [2]f64{ domain.t0, domain.t1 }, [2]f64{ -1, 1 }) |at, end, way| {
+            const past = way * (at - end);
+            if (!(past > 0)) continue;
+            var place: Vec2 = .{ (box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2 };
+            place[k] = end;
+            if (past > 2 * uvSlack(surface, place, tol.zone)[k]) return true;
+        }
+    }
+    return false;
 }
 
 /// Parameter `k` of the `PCURVE_SAMPLES` from `from` to `to`.

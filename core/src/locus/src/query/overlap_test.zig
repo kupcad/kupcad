@@ -161,13 +161,15 @@ const TIED_APEX_RISE: f64 = 1.2e-5;
 const TIED_APEX_OUT: f64 = 1e-8;
 /// The bodies of the test of a vertex past a straight edge's end (find kz's review): a
 /// box whose edge along x at y = z = 0 has its line's range run `KZ_OVERRUN` past its end
-/// vertex (1, 0, 0), within the intersection tolerance as the checker allows a curve's
-/// end off its vertex, and a second box whose corner (1.000026, -2.5e-5, -2.5e-5) lies
-/// 3.70e-5 from the line's end but 4.39e-5 from the vertex, past the edge's segment and
-/// its line between its vertices' feet by 3.9e-6 against a limit of 4e-5 (zone 1e-5), and
-/// as far from every other feature of the first box.
+/// vertex (1, 0, 0), within the edge's gap and its vertices' together, `KZ_GAP` each, as the
+/// checker allows a curve's end off its vertex along it (find sa), and a second box whose
+/// corner (1.000041, -1.9e-5, -1.9e-5) lies 3.74e-5 from the line's end, within a limit of
+/// 4e-5 (zone 1e-5), but 4.90e-5 from the vertex, past the edge's segment (4.8e-5, the
+/// vertex's gap in it) and its line between its vertices' feet (4e-5), and as far from every
+/// other feature of the first box.
 const KZ_OVERRUN: f64 = 1.5e-5;
-const KZ_BOXES = [_]BoxSpec{ .{ .lo = .{ 0, 0, 0 }, .hi = .{ 1, 1, 1 } }, .{ .lo = .{ 1.000026, -1, -1 }, .hi = .{ 2, -2.5e-5, -2.5e-5 } } };
+const KZ_GAP: f64 = 8e-6;
+const KZ_BOXES = [_]BoxSpec{ .{ .lo = .{ 0, 0, 0 }, .hi = .{ 1, 1, 1 } }, .{ .lo = .{ 1.000041, -1, -1 }, .hi = .{ 2, -1.9e-5, -1.9e-5 } } };
 /// The profile of the test of a gapped edge of an indexed face (find kz's review): a
 /// regular polygon of `KZ_SIDES` sides (at least `face_edges.INDEXED_AT_LEAST`, so its
 /// cap's edges are in trees) about `KZ_CENTRE`, its side nearest +x parallel to the axis
@@ -970,7 +972,7 @@ test "overlap: a vertex near a straight edge's line past its end vertex, and pas
     // vertices' points or its line between their feet, `incidence.edgeLimits`); the
     // vertex–face pair with the vertex's foot outside the face read the face's boundary by
     // its edges' curves over their ranges, a second reading of the same question: the
-    // corner, 3.7e-5 from the edge's curve where its range runs past its vertex, was a pair
+    // corner, 3.74e-5 from the edge's curve where its range runs past its vertex, was a pair
     // of the faces the edge bounds, and the body below its minimum feature size, by the
     // reading the vertex–edge pair had dropped. No pair, in place, mirrored and moved far
     var body = try boxes(testing.allocator, &KZ_BOXES);
@@ -984,6 +986,8 @@ test "overlap: a vertex near a straight edge's line past its end vertex, and pas
         const line = body.geometry.curve(e.curve).line;
         const past = vec.addScaled(end, vec.X3, KZ_OVERRUN);
         if (std.meta.eql(a, vec.ZERO3) and std.meta.eql(b, end)) e.t1 = line.project(past) else if (std.meta.eql(b, vec.ZERO3) and std.meta.eql(a, end)) e.t0 = line.project(past) else continue;
+        e.gap = KZ_GAP;
+        for ([2]types.VertexIndex{ e.start, e.end }) |v| body.vertex(v).gap = KZ_GAP;
         overrun += 1;
     }
     try testing.expectEqual(1, overrun);

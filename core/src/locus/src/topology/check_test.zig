@@ -794,6 +794,68 @@ test "checker: UV boxes outside a cylinder's domain, and one that wraps" {
     try testing.expect(found);
 }
 
+test "checker: a UV box past its surface's seam by up to twice the zone along the surface is an end at the seam, farther is outside the domain, on any radius (find nk: by 1e-5 rad, a tenth of the zone on a radius of 0.1 and ten on one of 100)" {
+    const primitives = @import("../construct/primitives.zig");
+    const PI = std.math.pi;
+    for ([_]f64{ 0.1, 1, 100 }) |r| for ([_]struct { zones: f64, ok: bool }{ .{ .zones = 1, .ok = true }, .{ .zones = 1.9, .ok = true }, .{ .zones = 2.1, .ok = false }, .{ .zones = 20, .ok = false } }) |case| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        for ([_]bool{ false, true }) |tube| {
+            errdefer std.debug.print("radius {d}, {d} zones, a tube's {}\n", .{ r, case.zones, tube });
+            var b = if (tube) try primitives.torus(testing.allocator, tol, 3 * r, r, &diag) else try primitives.cylinder(testing.allocator, tol, r, r, false, &diag);
+            defer b.deinit();
+            const k: usize = @intFromBool(tube);
+            for ([_]bool{ false, true }) |far| {
+                const face = for (b.faces.items) |*f| {
+                    if (f.surface.kind != .plane and (if (far) f.uv_box.max[k] == 2 * PI else f.uv_box.min[k] == 0)) break f;
+                } else return error.TestUnexpectedResult;
+                const kept = face.uv_box;
+                defer face.uv_box = kept;
+                if (far) face.uv_box.max[k] += case.zones * tol.zone / r else face.uv_box.min[k] -= case.zones * tol.zone / r;
+                var report = try check.run(testing.allocator, &b, .geometric);
+                defer report.deinit(testing.allocator);
+                const outside = for (report.findings.items) |f| {
+                    if (f.code == .uv_box_outside_domain) break true;
+                } else false;
+                try testing.expectEqual(!case.ok, outside);
+            }
+        }
+    };
+}
+
+test "checker: an edge that stops along its curve short of its vertex, or runs past it, is named, but for a gap recorded and the rounding (find sa: a tenth of the zone and more passed, the solid open there)" {
+    const primitives = @import("../construct/primitives.zig");
+    const test_helpers = @import("../test_helpers.zig");
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for ([_]f64{ 1, 100 }) |r| {
+        var b = try primitives.cylinder(testing.allocator, tol, r, r, false, &diag);
+        defer b.deinit();
+        for (b.edges.items, 0..) |*e, i| for ([_]f64{ 0.1, -0.1, 0.9, -0.9, 0.015, -0.015 }) |zones| for ([_]bool{ false, true }) |end| {
+            errdefer std.debug.print("radius {d}, edge {d}, {d} zones, end {}\n", .{ r, i, zones, end });
+            const kept = e.*;
+            defer e.* = kept;
+            const by = zones * tol.zone / @as(f64, if (e.curve.kind == .line) 1 else r);
+            if (end) e.t1 += by else e.t0 += by;
+            try expectRule(&b, .geometric, .vertex_off_curve);
+            // Recorded, it is the gap's
+            const v = b.vertex(if (end) e.end else e.start);
+            v.gap = @abs(zones) * tol.zone;
+            defer v.gap = 0;
+            try test_helpers.expectValid(&b);
+        };
+        for (b.edges.items) |*e| {
+            const kept = e.*;
+            defer e.* = kept;
+            // A rounding here, and the most of any place the tolerance takes, 0.0142 zones
+            e.t1 += 4 * std.math.floatEps(f64) * e.t1;
+            try test_helpers.expectValid(&b);
+            e.t1 += 0.0135 * tol.zone / @as(f64, if (e.curve.kind == .line) 1 else r);
+            try test_helpers.expectValid(&b);
+        }
+    }
+}
+
 test "malformed corpus: each file is its case's body and verdict, as the table makes them" {
     const update = @import("test_paths").update_snapshots;
     if (update and builtin.cpu.arch == .wasm32) return error.SkipZigTest;
