@@ -2157,7 +2157,11 @@ rules asked that vertex onto a box's face across the rim and refused it `at_tole
 and claimed a chord along the line for both halves, where the profile turned 0.3 met the
 face alike everywhere (the revolve review of find kk; Leo 2026-12-16, A2, a freeze
 exception of kk's class). A partial turn past a half turn is split at its middle for its
-curved faces alone (each within a full turn's halves, D7): its planes are one face across
+curved faces alone (each within a full turn's halves, D7), a quarter turn or more from
+either cap: split a half turn from its start, a turn a little past the half had the split
+within the zone of its far cap at the corners near the axis, their copies one vertex, and
+was refused `edge_coedge_count` or made with a hole's wall between them left out (find oe,
+2026-12-27). Its planes are one face across
 the split by the same owner, a loop of the two lines at the turn's ends and each circle's
 two arcs joined at the middle's smooth vertices (as OCCT's revolution makes one face per
 swept edge whatever the angle). Split there, the rim vertex at the middle was a corner of

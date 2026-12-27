@@ -585,7 +585,12 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
 /// to the angle, or the other way from 2π + angle to 2π (the same places, inside the
 /// periodic domain), split at its middle past a half turn, so no curved face spans more
 /// than a full turn's halves do (D7). The split angles are where the generators are
-/// copied; a plane, which has no period, is one face across them (`planeWhole`).
+/// copied; a plane, which has no period, is one face across them (`planeWhole`). The
+/// middle, a quarter turn or more from either cap: a half turn from the start, a turn a
+/// little past the half had its split beside its far cap, which decided what was made
+/// (find oe): within the zone at a corner, that corner's two copies were one vertex, its
+/// edge between them of no length and of one face alone (`edge_coedge_count`), or, at the
+/// inner corners of a hole alone, the hole's wall between them left out and the body made.
 const Turn = struct {
     start: f64,
     end: f64,
@@ -627,7 +632,7 @@ const Turn = struct {
         const start: f64 = if (angle > 0) 0 else geometry.TWO_PI + angle;
         const end: f64 = if (angle > 0) angle else geometry.TWO_PI;
         const halved = end - start > std.math.pi + tol.param;
-        return .{ .start = start, .end = end, .full = false, .splits = if (halved) 3 else 2, .middle = if (halved) start + std.math.pi else null };
+        return .{ .start = start, .end = end, .full = false, .splits = if (halved) 3 else 2, .middle = if (halved) (start + end) / 2 else null };
     }
 
     fn spans(self: Turn) usize {

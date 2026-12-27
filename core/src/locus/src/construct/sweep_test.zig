@@ -287,6 +287,19 @@ const SEAM_POINT_CASES = [_]struct { place: MgPlace, r: f64, delta: f64 }{
     .{ .place = .built_nearest, .r = 0.9, .delta = 1e-5 + 1e-14 },
 };
 
+/// The test of a turn close to a half (find oe): a rectangle from `inner` zones off the axis,
+/// each of `HALF_RIMS` zones across and `height` times that high (against the axis, a drum's
+/// wall about a narrow hole and about a wider one), turned by a half turn less or more by
+/// what is each of `HALF_ZONES` at its rim. And how near the exact volume a turned solid's is.
+const HALF_PROFILES = [_]struct { inner: f64, height: f64 }{ .{ .inner = 0, .height = 2 }, .{ .inner = 5, .height = 1 }, .{ .inner = 40, .height = 1 } };
+const HALF_RIMS = [_]f64{ 10, 100 };
+const HALF_ZONES = [_]f64{ 0.1, 0.9, 1.5, 10 };
+const TURNED_RELATIVE: f64 = 1e-9;
+/// The frames of `offAxisFrame` those tests take: in place, turned and mirrored, turned out
+/// of the xy plane, and that mirrored; never far out, where such a body's volume is the
+/// coordinates' rounding away.
+const HALF_FRAMES = [_]usize{ 0, 13, 18, 19 };
+
 /// How far into a face from its first edge the probe point sits, and how far off the face
 /// the two probes are placed (the first small against any curvature).
 const INTO_FACE = 5e-3;
@@ -3459,4 +3472,54 @@ test "revolve: a ball or a lemon turned about a half turn is made, its caps eith
             try testing.expectEqual(null, near);
         } else try testing.expectApproxEqRel(reach * @abs(@sin(angle)), near.?.distance, 1e-6);
     };
+}
+
+test "revolve: a profile whose corners stand near the axis is made at every turn close to a half turn, either way, as anywhere: a long turn is split at its middle, never beside its far cap (find oe: refused edge_coedge_count, or made with the split's corner welded to the cap's)" {
+    // Split a half turn from its start, a turn 0.1 to 10 zones past the half at its rim had
+    // its split's corners that near its end's: within the zone one vertex, the rest of the
+    // turn an edge of no length used by nothing else, and an inner corner so short of it welded
+    // alone, the hole's wall between left out (0.5 % of the volume, valid at `.global`)
+    for (HALF_PROFILES) |shape| for (HALF_RIMS) |zones| for (HALF_ZONES) |off| for ([_]f64{ -1, 1 }) |side| for (HALF_FRAMES, [_]f64{ 1, 1, -1, -1 }) |k, way| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const inner = shape.inner * tol.zone;
+        const outer = inner + zones * tol.zone;
+        const height = shape.height * (outer - inner);
+        const angle = std.math.pi + side * off * tol.zone / outer;
+        errdefer std.debug.print("from {d} zones, {d} across, {d} zones off a half turn {d}, frame {d}: {f}\n", .{ shape.inner, zones, side * off, way, k, diag });
+        const corners = [_]vec.Vec2{ .{ inner, 0 }, .{ outer, 0 }, .{ outer, height }, .{ inner, height } };
+        var outline: [4]primitives.OutlineEdge = undefined;
+        // Started at another corner in each frame
+        for (&outline, 0..) |*e, i| e.* = .{ .a = corners[(i + k) % 4], .b = corners[(i + k + 1) % 4] };
+        var profile = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
+        defer profile.deinit();
+        var solid = try revolvedInFrame(&profile, k, way * angle, &diag);
+        defer solid.deinit();
+        try test_helpers.expectValidAt(&solid, .global);
+        // Two caps, a floor and a roof, and a side a span: one within a half turn, two past it
+        const walls: usize = if (inner > 0) 2 else 1;
+        try testing.expectEqual(4 + walls * @as(usize, if (side > 0) 2 else 1), solid.counts().faces);
+        const cap = (outer - inner) * height;
+        try expectTurnedVolume(&solid, cap, cap * (outer + inner) / 2, angle, k, &diag);
+    };
+}
+
+/// `solid`, a profile of area `cap` and moment `moment` about the axis turned by `angle` in
+/// frame `k`, encloses its exact volume (Pappus). Where the two caps are one plane, within the
+/// zone of both of them (`Builder.decidePlanes`), it stands up to half the zone off each, and
+/// the volume off by no more than the caps' area times that.
+fn expectTurnedVolume(solid: *const Body, cap: f64, moment: f64, angle: f64, k: usize, diag: *Diagnostics) !void {
+    const want = moment * angle;
+    const welded = capsOnePlane(solid, offAxisFrame(k).map.vector(vec.Y3));
+    const allowed = TURNED_RELATIVE * want + if (welded) cap * tol.zone else 0;
+    try testing.expectApproxEqAbs(want, (try mass.mass(solid, .{}, diag)).volume, allowed);
+}
+
+/// Whether two of `solid`'s planar faces along `axis`, a partial turn's caps, are on one record.
+fn capsOnePlane(solid: *const Body, axis: Vec3) bool {
+    for (solid.faces.items, 0..) |f, i| {
+        if (f.surface.kind != .plane or @abs(vec.dot(solid.geometry.planes.items[f.surface.index].frame.z, axis)) > 0.5) continue;
+        for (solid.faces.items[i + 1 ..]) |other| if (other.surface.eql(f.surface)) return true;
+    }
+    return false;
 }
