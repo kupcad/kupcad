@@ -147,6 +147,8 @@ pub fn extrude(allocator: std.mem.Allocator, sheet: *const Body, direction: Vec3
     defer allocator.free(side_loops);
     const specs = try allocator.alloc(sew.FaceSpec, counts.coedges + 2 * counts.faces);
     defer allocator.free(specs);
+    var circles = try CopiedCircles.init(allocator, sheet, 2, null);
+    defer circles.deinit(allocator);
 
     var ci: usize = 0;
     var li: usize = 0;
@@ -187,8 +189,8 @@ pub fn extrude(allocator: std.mem.Allocator, sheet: *const Body, direction: Vec3
                     const pa = sheet.geometry.point(sheet.vertex(va).point);
                     const pb = sheet.geometry.point(sheet.vertex(vb).point);
                     const curve = sheet.geometry.curve(edge.curve);
-                    const low = try copyCurve(&b, curve, .{ edge.t0, edge.t1 }, &Affine.identity, pa, pb, coedge.same_sense);
-                    const high = try copyCurve(&b, curve, .{ edge.t0, edge.t1 }, &Affine.translate(direction), vec.add(pa, direction), vec.add(pb, direction), coedge.same_sense);
+                    const low = try copyCurve(&b, circles.at(0, edge.curve), curve, .{ edge.t0, edge.t1 }, &Affine.identity, pa, pb, coedge.same_sense);
+                    const high = try copyCurve(&b, circles.at(1, edge.curve), curve, .{ edge.t0, edge.t1 }, &Affine.translate(direction), vec.add(pa, direction), vec.add(pb, direction), coedge.same_sense);
                     const ends = Ends{ .bottom_a = bottom[@backingInt(va)], .bottom_b = bottom[@backingInt(vb)], .top_a = top[@backingInt(va)], .top_b = top[@backingInt(vb)], .passage_a = passageAt(c), .passage_b = passageAt(coedge.next) };
                     cap_edges[ci] = .{ .start = ends.bottom_a, .end = ends.bottom_b, .curve = low.curve, .t0 = low.t0, .t1 = low.t1, .forward = low.forward };
                     cap_edges[counts.coedges + ci] = .{ .start = ends.top_a, .end = ends.top_b, .curve = high.curve, .t0 = high.t0, .t1 = high.t1, .forward = high.forward };
@@ -405,7 +407,7 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
             verts[i] = try b.vertex(frame.onAxis(places[i].axial));
             for (1..turn.splits) |k| verts[k * n_vertices + i] = verts[i];
         } else {
-            if (smooth.decidesNothing(.of(i))) places[i].latitude = b.interner.seamCircle(allocator, g, latitudeOf(frame, places[i])) catch |e| return b.fail(e);
+            if (smooth.decidesNothing(.of(i))) places[i].latitude = b.interner.ownCircle(allocator, g, latitudeOf(frame, places[i])) catch |e| return b.fail(e);
             for (0..turn.splits) |k| verts[k * n_vertices + i] = try sweptVertex(&b, &smooth, .of(i), Affine.rotateAbout(origin, z, turn.placeOf(k)).point(p));
         }
     }
@@ -468,6 +470,8 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
     defer allocator.free(cap_loops);
     const specs = try allocator.alloc(sew.FaceSpec, sides + 2 * counts.faces);
     defer allocator.free(specs);
+    var circles = try CopiedCircles.init(allocator, sheet, turn.splits, if (turn.full) frame.scale else null);
+    defer circles.deinit(allocator);
 
     var ci: usize = 0;
     var li: usize = 0;
@@ -505,7 +509,7 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, origin: Vec3, a
                     for (0..turn.splits) |k| {
                         const qa = b.body.point(verts[k * n_vertices + ia]);
                         const qb = b.body.point(verts[k * n_vertices + ib]);
-                        gens[k * counts.coedges + ci] = if (on_axis) try copyLine(&b, qa, qb) else try copyCurve(&b, curve, .{ edge.t0, edge.t1 }, &Affine.rotateAbout(origin, z, turn.placeOf(k)), qa, qb, coedge.same_sense);
+                        gens[k * counts.coedges + ci] = if (on_axis) try copyLine(&b, qa, qb) else try copyCurve(&b, circles.at(k, edge.curve), curve, .{ edge.t0, edge.t1 }, &Affine.rotateAbout(origin, z, turn.placeOf(k)), qa, qb, coedge.same_sense);
                     }
                     if (caps) |*cap| {
                         const last = turn.splits - 1;
@@ -1608,6 +1612,45 @@ fn passageAt(c: types.CoedgeIndex) u32 {
 /// own range (`copyCurve`).
 const Copied = struct { curve: geometry.CurveRef, t0: f64, t1: f64, forward: bool };
 
+/// The records of a sheet's circles in the swept body, by copy (an extrusion's bottom and
+/// top, a turn's splits) and by the sheet's own record: one copy of one circle is one record,
+/// made where its first arc asks for it and nowhere looked up, and two copies are two,
+/// however near (`copyCurve`). But a full turn's two copies are half a turn apart, where a
+/// circle about a centre on the axis is itself again the other way round: one record
+/// (`itselfAgain`), the sphere's one circle through its poles, whose two halves are the seams
+/// of its two faces and one run through each pole. On two, a dome 1.05 zones high was not
+/// seen to lie on the disc under it by its arc from rim to rim (`overlap.generatorAxis`).
+const CopiedCircles = struct {
+    /// How many circles the sheet has.
+    count: usize,
+    refs: []?geometry.CurveRef,
+    /// For a full turn's two copies the size they are computed at, the sheet's and the axis's
+    /// (`ProfileFrame.scale`); null for any others.
+    full: ?f64,
+
+    /// Where one copy's record of one circle is kept, null until its first arc asks, and the
+    /// record that may be the same circle: a full turn's first copy's, for its second's.
+    const Slot = struct { own: *?geometry.CurveRef, other: ?geometry.CurveRef, scale: f64 };
+
+    fn init(allocator: std.mem.Allocator, sheet: *const Body, copies: usize, full: ?f64) Error!CopiedCircles {
+        const count = sheet.geometry.circles.items.len;
+        const refs = try allocator.alloc(?geometry.CurveRef, copies * count);
+        @memset(refs, null);
+        return .{ .count = count, .refs = refs, .full = full };
+    }
+
+    fn deinit(self: *CopiedCircles, allocator: std.mem.Allocator) void {
+        allocator.free(self.refs);
+    }
+
+    /// The slot of copy `k` of the sheet's `curve`, the copies before it asked first; none for
+    /// a curve that is no circle.
+    fn at(self: CopiedCircles, k: usize, curve: geometry.CurveRef) ?Slot {
+        if (curve.kind != .circle) return null;
+        return .{ .own = &self.refs[k * self.count + curve.index], .other = if (self.full != null and k > 0) self.refs[curve.index] else null, .scale = self.full orelse 0 };
+    }
+};
+
 /// A straight generator from `pa` to `pb` (`Copied`): the line through them.
 fn copyLine(b: *Builder, pa: Vec3, pb: Vec3) Error!Copied {
     const ref = try b.line(pa, pb);
@@ -1629,15 +1672,31 @@ fn copyLine(b: *Builder, pa: Vec3, pb: Vec3) Error!Copied {
 /// runs, asked of the ends' angles, read an arc piece 2.5e-5 long on a radius of 2.5, a legal
 /// edge, as the rest of its circle, an end within the parametric tolerance past the start
 /// taken for the start (the audit of 2026-11-22).
-fn copyCurve(b: *Builder, curve: curves.Curve, range: [2]f64, map: *const Affine, pa: Vec3, pb: Vec3, same_sense: bool) Error!Copied {
+///
+/// A circle's copy is a record of its own (`copied`, `CopiedCircles`), as OCCT's sweep moves
+/// the curve itself, and no other copy's within the zone of it; only a full turn's two may be
+/// one. An arc centred on the axis sweeps a sphere, on which every copy lies on one circle
+/// about its centre, turned: looked up by the zone, the copies at a cap and at a place near a
+/// half turn from it were one record, though their arcs are its two halves and meet only on
+/// the axis. The far cap's arc
+/// then lay up to the zone off its own angle, where its sphere's faces end: a ball of 10
+/// zones turned 185 degrees enclosed 1.027 of its volume, open by a strip of the sphere, and
+/// passed the checker, whose rules hold each part to the zone (find og). What arcs of one
+/// circle are was the sheet's decision, asked nowhere again.
+fn copyCurve(b: *Builder, copied: ?CopiedCircles.Slot, curve: curves.Curve, range: [2]f64, map: *const Affine, pa: Vec3, pb: Vec3, same_sense: bool) Error!Copied {
     const g = &b.body.geometry;
     switch (curve) {
         .line => return copyLine(b, pa, pb),
         .circle => |c| {
+            const slot = copied.?;
             const asked: curves.Circle = .{ .c = map.point(c.c), .x = map.vector(c.x), .y = map.vector(c.y), .r = c.r };
-            const ref = b.interner.circle(b.allocator, g, asked) catch |e| return b.fail(e);
-            const kept = keptRange(asked, g.curve(ref).circle, range);
-            return .{ .curve = ref, .t0 = kept.range[0], .t1 = kept.range[1], .forward = same_sense != kept.reversed };
+            if (slot.other) |other| if (itselfAgain(g.curve(other).circle, asked, slot.scale)) {
+                const turn = otherWay(asked, g.curve(other).circle, range);
+                return .{ .curve = other, .t0 = turn[0], .t1 = turn[1], .forward = !same_sense };
+            };
+            if (slot.own.* == null) slot.own.* = b.interner.ownCircle(b.allocator, g, asked) catch |e| return b.fail(e);
+            const turn = geometry.inTurn(range[0], range[1]);
+            return .{ .curve = slot.own.*.?, .t0 = turn[0], .t1 = turn[1], .forward = same_sense };
         },
         .ellipse => |e| {
             const ref = g.addEllipse(b.allocator, .{ .c = map.point(e.c), .x = map.vector(e.x), .y = map.vector(e.y), .a = e.a, .b = e.b }) catch |err| return b.fail(err);
@@ -1655,18 +1714,20 @@ fn copyCurve(b: *Builder, curve: curves.Curve, range: [2]f64, map: *const Affine
     }
 }
 
-/// `range` of circle `asked` as `kept`, the record the interner gave for it, runs it, and
-/// whether the other way round. The two are one circle (`canonical.sameCircle`), but a kept
-/// one may start elsewhere, or turn against `asked` (a circle is the same either way round: a
-/// profile's arc centred on the axis, turned by π, lies on the profile's own circle the other
-/// way round; taken the copy's way there, no half or full ball was made, the audit of curved
-/// edges, 2026-12-11): the angle of `asked`'s start on it carries the range over, in the turn
-/// that holds it (`geometry.inTurn`).
-fn keptRange(asked: curves.Circle, kept: curves.Circle, range: [2]f64) struct { range: [2]f64, reversed: bool } {
-    const reversed = vec.dot(asked.normal(), kept.normal()) < 0;
+/// Whether `asked`, circle `kept` turned half a turn about an axis in its plane, is the same
+/// circle the other way round, to rounding at `scale`: its centre is on the axis. By the zone,
+/// a circle whose centre stood 0.4 zones off it was one with its copy 0.8 zones away, and the
+/// copy's arc ended that far off its vertices.
+fn itselfAgain(kept: curves.Circle, asked: curves.Circle, scale: f64) bool {
+    return vec.distance(kept.c, asked.c) <= canonical.roundingAt(scale);
+}
+
+/// `range` of circle `asked` as `kept`, the same circle the other way round, runs it: the
+/// angle of `asked`'s start on it carries the range over, in the turn that holds it. Taken
+/// `asked`'s way there, no full ball was made (the audit of curved edges, 2026-12-11).
+fn otherWay(asked: curves.Circle, kept: curves.Circle, range: [2]f64) [2]f64 {
     const start = trig.atan2(vec.dot(asked.x, kept.y), vec.dot(asked.x, kept.x));
-    const from = if (reversed) start - range[1] else start + range[0];
-    return .{ .range = geometry.inTurn(from, from + (range[1] - range[0])), .reversed = reversed };
+    return geometry.inTurn(start - range[1], start - range[0]);
 }
 
 /// The face swept by one edge: a plane for a line, a cylinder for an arc swept along its

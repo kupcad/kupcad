@@ -601,8 +601,9 @@ holding the near edge's ends) and two mirrored in x (the near edge's tilted line
 zones off the far edge's ends), and lifted the zone, refused in place and made mirrored;
 extruded, 19 lines and 8 planes in place and 21 and 9 mirrored (2026-12-09). One at a time,
 the first kept, stay: points (welded within the zone; a construction's points are its
-input's, apart past the zone, or a primitive's own), circles and the curved surfaces (the
-same as a whole, no extent to hold), planes of exact geometry asking for no extent (a
+input's, apart past the zone, or a primitive's own), circles (but a sweep's copies of its
+sheet's, records of their own, `ownCircle`) and the curved surfaces (the same as a whole, no
+extent to hold), planes of exact geometry asking for no extent (a
 sketch's plane, an extrusion's and a revolution's caps, the planes a revolution's edges
 across its axis sweep), the primitives' lines (none near another), and the hull's edges, a
 follow-up: its loops are made face by face, after `straightThrough` has decided which
@@ -1554,11 +1555,25 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   as is an axis the zone off the profile's plane; and every distance from the axis is read
   at one size, the sheet's and the axis's (`ProfileFrame.scale`). By a plain comparison
   first and each vertex's own size after, a disc whose nearest point was the zone past the
-  axis was refused by three codes and in 5 frames of 96 made (find nr, 2026-12-27). A generator's copy is read on the
-  circle the interner keeps, which may turn the other way (a circle is the same either way
-  round): the edge then runs it the other way (`copyCurve`, `keptRange`). Read its own way, an
-  arc centred on the axis turned by π, on the profile's own circle reversed, ran from the
-  wrong end, and no full or half sphere was made (`gap_too_large`, 2 off; the same audit).
+  axis was refused by three codes and in 5 frames of 96 made (find nr, 2026-12-27). A generator's copy of a circle
+  is a record of its own at each split angle, one for each record of the sheet's
+  (`CopiedCircles`), as OCCT's sweep moves the curve itself: which arcs are of one circle the
+  sheet decided (`weldCircles`), and no copy is looked up among the others. An arc centred on
+  the axis sweeps a sphere, and every copy of it lies on one circle about its centre, turned:
+  looked up by the zone, the far cap's and the near one's were one record wherever the turn was
+  within a zone at the rim of a half, though their arcs are the circle's two halves and meet on
+  the axis alone. The far cap's arc then ended up to a zone from its vertex and from where the
+  sphere's faces end, each within what the checker allows and the shell open by that strip:
+  a ball of 10 zones turned 185 degrees measured 1.027 of its volume and one turned 175
+  0.972, where a cap put at the half turn itself would have changed it the other way (find og,
+  2026-12-27). Two caps that are one plane (within the zone of each other over the profile and
+  the angular tolerance, `decidePlanes`) still are: it stands up to half the zone off each,
+  and the volume is that body's, off by at most the profile's area times the zone.
+  A full turn's two copies are half a turn apart, where such a circle, its centre on the axis
+  to rounding, is itself again the other way round: they are one record (`itselfAgain`), and
+  the second's edges run it the other way. Its two halves are the seams of the sphere's two faces and one
+  run through each pole, from rim to rim, by which a dome thinner than the intersection
+  tolerance is seen to lie on the disc under it (find nc).
   An arc about a centre off the axis is split before the sweep at the point of its circle
   farthest from the axis, its torus's seam (D7), and at the nearest where that is on the axis
   and no end of the arc on the axis is within two shortest edges of it (`splitArcs`). So a
