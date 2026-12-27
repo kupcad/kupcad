@@ -180,32 +180,38 @@ pub const VertexOf = struct {
 pub const At = struct { p: Vec3, gap: f64, vertex: Vertices = .{}, ends: [2]Vertices = .{ .{}, .{} } };
 
 /// How a reading of two faces (`meet` and the overlap rules' pieces, `query/overlap.zig`)
-/// takes a point at a face's boundary to rounding (D27): in one world on the boundary, in
-/// the other on the side the face's loops put it (`in_face.byLoops`), every such point
-/// alike. The reader reads the pair in the first world and, where it met such a point
-/// (`met`), in the second, and refuses (`at_tolerance`, naming the point's face) only where
-/// the two findings differ; where they agree the point decides nothing. Refused at its
+/// takes what is at a limit to rounding (D27), each question in one of two worlds: a point at a
+/// face's boundary on the boundary, or on the side the face's loops put it (`in_face.byLoops`),
+/// every such point alike; two faces at the angular tolerance parallel, or not. The reader
+/// reads the pair in the first worlds and, where it met such a point (`met_point`) or angle
+/// (`met_angle`), in the others, each question's apart from the other's, and refuses
+/// (`at_tolerance`, naming the face) only where two findings differ (`query/overlap.zig`'s
+/// `pairFinding`); where they agree they decide nothing. Refused at its
 /// first reading, a box's edge crossing a union's face the tolerance to rounding from the
 /// face's bottom edge, outside it by its loops and on the edge's own face's boundary, was
 /// refused though on both boundaries it is where the faces touch (as an edge they share
 /// is) and outside the face it is no piece: the result was refused one way round and made
 /// the other, where a join had kept the face's bottom edge on the other operand's line
 /// 1.4e-5 away (`boolean/simplify.zig`'s `hold`; the locus_solids session on 59ce02d1,
-/// ge). A reading that met no such point read the same in either world. The second world
-/// has no piece end the first lacks (a point the loops put inside the face is in it either
-/// way), so a refusal the pieces' order raises in it (`Along.places`) is raised in the
-/// first.
+/// ge). A reading that met no such point or angle read the same in either world. A reading may
+/// be refused where the first was not: faces taken as parallel have one place along their line,
+/// every pair of points in it asked (`meet`), and faces taken as not have the places
+/// `Along.places` cuts, which refuses two points whose place hangs on the angle to rounding;
+/// the reader counts that a finding that differs.
 pub const Band = struct {
-    world: World,
-    /// The first point read at a face's boundary to rounding, or the two faces' angle at the
+    points: Points = .boundary,
+    angle: Angle = .parallel,
+    /// The first point read at a face's boundary to rounding, and the two faces' angle at the
     /// angular tolerance to rounding (`parallel`): the face, what was compared and how.
-    met: ?Met = null,
+    met_point: ?Met = null,
+    met_angle: ?Met = null,
 
-    pub const World = enum { boundary, loops };
+    pub const Points = enum { boundary, loops };
+    pub const Angle = enum { parallel, apart };
     pub const Met = struct { face: types.FaceIndex, label: []const u8 = "a point on a face's boundary or not", comparison: canonical.Comparison };
 
     /// Whether planes of unit normals `n_a` and `n_b`, the second face `f`'s, are parallel
-    /// within the angular tolerance: at it to rounding, in the first world alone. Taken by
+    /// within the angular tolerance: at it to rounding, in the world of that name alone. Taken by
     /// the plain comparison, a bottom at that angle under a top it met off one line lay on
     /// it in one frame and not in another (nt).
     fn parallel(self: *Band, n_a: Vec3, n_b: Vec3, f: types.FaceIndex, tol: Tolerance) bool {
@@ -213,8 +219,8 @@ pub const Band = struct {
             .same => true,
             .apart => false,
             .at_tolerance => |c| {
-                if (self.met == null) self.met = .{ .face = f, .label = "two faces parallel within the angular tolerance or not", .comparison = c };
-                return self.world == .boundary;
+                if (self.met_angle == null) self.met_angle = .{ .face = f, .label = "two faces parallel within the angular tolerance or not", .comparison = c };
+                return self.angle == .parallel;
             },
         };
     }
@@ -227,8 +233,8 @@ pub const Band = struct {
             .outside => .outside,
             .boundary => .boundary,
             .at_tolerance => |c| {
-                if (self.met == null) self.met = .{ .face = f, .comparison = c };
-                return switch (self.world) {
+                if (self.met_point == null) self.met_point = .{ .face = f, .comparison = c };
+                return switch (self.points) {
                     .boundary => .boundary,
                     .loops => try in_face.byLoops(body, f, p, null, diag),
                 };
@@ -636,7 +642,8 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
         break :places switch (order.places(Mark, points, {}, markPoint, markInBoth, tol.angleSine(), starts.items)) {
             .groups => |n| n,
             .refused => |refusal| return switch (refusal) {
-                .at => |tie| diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(fb)), .label = "two points of two faces facing opposite ways, at one place along the faces' line to rounding", .measured = vec.distance(tie[0].p, tie[1].p), .threshold = tol.xsect }),
+                // Of faces with no across alone (`opposite`), which these were not taken for
+                .at => unreachable,
                 .steep => |at| diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(fb)), .label = "two points of two faces whose place along the faces' line hangs on the angular tolerance to rounding", .measured = at.comparison.measured, .threshold = at.comparison.limit }),
             },
         };

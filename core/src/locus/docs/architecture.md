@@ -902,8 +902,9 @@ the rules read within reach of two features to rounding lies between them; gated
 plain comparison, a union's bottom face with two corners across a mouth 5e-10 past the
 minimum, its middle the tolerance from both to rounding moved to 3e5, was made where
 the rules on it refused it `at_tolerance`, and in place with the mouth a rounding past;
-find hb, 2026-12-04), or where a face is folded back over one it shares corners with,
-which no pair of its features shows (`overlap.foldsBack`, §7.1; finds nt and nx). A short edge `simplify` collapsed was such a pair too, its two ends,
+find hb, 2026-12-04). Where a face is folded back over one it shares corners with, which no
+pair of its features shows (`overlap.foldsBack`, §7.1; finds nt and nx), the faces' rule runs
+on that pair alone. A short edge `simplify` collapsed was such a pair too, its two ends,
 gone with it: the collapse moves the edges at them by up to its length, which may lay an edge
 within the tolerance of a face it was apart from, and the result's nearest pair no longer
 shows it, so the rules run on a result simplify collapsed an edge in as well
@@ -1664,14 +1665,25 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   such a body by a union with a box anywhere, no face of it in a coplanar group, and the
   hull gives a top and the chamfer beside it one face the same way. A first rule in the boolean's
   provenance, asked of the coplanar groups' planes, saw neither, and refused sound bodies
-  too. The sign only runs the rules, which decide, so it counts all that is at a limit and
-  a corner from half the tolerance off the line of the two farthest apart: with every one
-  within that, each chord between two of them is within the tolerance of the chain, on the
-  boundary by the rules (a chain within the tolerance of its line, but on either side
-  of it, is not). What the rules find is refused `below_feature_size`; faces at the angular
-  tolerance to rounding are read both ways (`planar_faces.Band`), `at_tolerance` where
-  the two differ. OCCT leaves such a face an interference of its result with itself
-  (`BOPAlgo_AlertAcquiredSelfIntersection`, `BOPAlgo_CheckerSI`). A source test holds
+  too. The sign hands out its pairs of faces, and the faces' own rule, asked of those pairs
+  alone (`refuseFolded`), decides, every pair asked and the refusals gathered, so no order
+  does. It says something of its two faces and of no other: every rule run on every pair, as a
+  near pair of features has it, found nothing more on any chain of the review's probes, cost a small
+  sound wedge joined to a plate of 400 holes clear of it 28 s for 0.3, and passed on what the
+  other rules refuse of the plate by itself (the review of nt and nx, 2026-12-27). As the
+  rule decides, the sign counts all that is at a limit and a corner from half the tolerance
+  off the line of the two farthest apart: with every one within that, each chord between two
+  of them is within the tolerance of the chain, on the boundary by the rules (a chain within
+  the tolerance of its line, but on either side of it, is not). What the rule finds is
+  refused `below_feature_size`, with how far off that line the corners lie; faces at the
+  angular tolerance to rounding, and a point at a face's boundary to rounding, are each read
+  both ways with the other either way (`planar_faces.Band`, `pairFinding`), `at_tolerance`
+  where two of the four differ or one is refused where the first is not. Read together, both
+  one way and then both the other, a wedge with its angle and a chord of its hinge both at
+  their limits was made where one a hair less apart was refused. OCCT leaves a folded face an
+  interference of its result with itself (`BOPAlgo_AlertAcquiredSelfIntersection`,
+  `BOPAlgo_CheckerSI`). Faces passing through each other away from any near feature are not
+  the sign's (below: a polyhedron's triangles crossing). A source test holds
   it (source_test.zig, "Producers"): every public function that hands out a body is on a
   closed list with the closing steps its calls must reach (the checker; for a made solid
   also the made solid's rules and its gaps covered), or with the reason it needs none (a

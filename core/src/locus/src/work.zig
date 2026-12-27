@@ -67,6 +67,9 @@ pub const Counter = enum {
     /// The made solid's rules (query/overlap.zig's `foldsBack`): faces handed out about a
     /// corner of a face for a fold with it.
     fold_pairs,
+    /// The overlap rules (query/overlap.zig's `PairRule`): pairs of planar faces asked whether
+    /// they meet away from their boundaries.
+    pair_rules,
 };
 
 const COUNTERS = std.enums.values(Counter).len;

@@ -3342,6 +3342,16 @@ const NT_JOINED_CASES = [_]struct { offs: [3]f64, refused: [oracle.OPS.len]?diag
     .{ .offs = .{ 0.95, -0.95, 0.95 }, .refused = NT_FOLDED },
     .{ .offs = .{ 0.4, -0.4, 0.4 }, .refused = NT_MADE },
 };
+/// The review's plate, `NT_PLATE_SIDE` by it holes of `NT_PLATE_HOLE_SIDES` sides, and its
+/// wedge, sound and clear of the plate, a hinge corner 0.8 tolerances off the line of the others.
+const NT_PLATE_SIDE = 16;
+const NT_PLATE_HOLE_SIDES = 12;
+const NT_PLATE_HOLE_R: f64 = 0.3;
+const NT_PLATE_THICK: f64 = 5;
+const NT_PLATE_WEDGE_AT = [_]f64{0.35};
+const NT_PLATE_WEDGE_OFF = [_]f64{0.8};
+const NT_PLATE_WEDGE: vec.Vec3 = .{ 0, 0, -9 };
+const NT_PLATE_WEDGE_FACES = 5;
 /// The review's block, its top four triangles on one plane record, and the hull on it, its
 /// bottom at `NT_SLOPE` hinged on a chain whose middle corner is `off` tolerances out.
 const NT_SPLIT_CORNERS = [_]vec.Vec3{ .{ 0, -1, 0 }, .{ 1.5, -1, 0 }, .{ 3, -1, 0 }, .{ 0, 2, 0 }, .{ 1.5, 2, 0 }, .{ 3, 2, 0 }, .{ 0, -1, -1 }, .{ 3, -1, -1 }, .{ 0, 2, -1 }, .{ 3, 2, -1 } };
@@ -12547,7 +12557,7 @@ fn kkShared(a: *const Body, fa: u32, b: *const Body, fb: u32, diag: *Diagnostics
     defer smooth_b.deinit(talloc.allocator());
     var pieces: std.ArrayList(planar_faces.Piece) = .empty;
     defer pieces.deinit(talloc.allocator());
-    var band: planar_faces.Band = .{ .world = .boundary };
+    var band: planar_faces.Band = .{};
     const relation = try planar_faces.meet(talloc.allocator(), a, &smooth_a, types.FaceIndex.of(fa), b, &smooth_b, types.FaceIndex.of(fb), tol, &band, &pieces, diag);
     if (relation != .crossing) return 0;
     var length: f64 = 0;
@@ -13428,7 +13438,7 @@ test "Fuzz solids: two faces 2e-5 apart at 1.2e-5 rad, folded on their shared ed
             defer pieces.deinit(talloc.allocator());
             for ([2][2]u32{ .{ 0, 1 }, .{ 1, 0 } }) |order| {
                 pieces.clearRetainingCapacity();
-                var band: planar_faces.Band = .{ .world = .boundary };
+                var band: planar_faces.Band = .{};
                 const f = types.FaceIndex.of(order[0]);
                 const g = types.FaceIndex.of(order[1]);
                 try testing.expect(try planar_faces.meet(talloc.allocator(), &folded.body, &smooth, f, &folded.body, &smooth, g, tol, &band, &pieces, &diag) == .crossing);
@@ -13458,7 +13468,7 @@ fn kpPieces(x: f64, z: f64, between: ?vec.Vec3, move: *const Affine, order: [2]u
     var smooth = try Smooth.init(talloc.allocator(), &folded.body);
     defer smooth.deinit(talloc.allocator());
     pieces.clearRetainingCapacity();
-    var band: planar_faces.Band = .{ .world = .boundary };
+    var band: planar_faces.Band = .{};
     try testing.expect(try planar_faces.meet(talloc.allocator(), &folded.body, &smooth, types.FaceIndex.of(order[0]), &folded.body, &smooth, types.FaceIndex.of(order[1]), tol, &band, pieces, diag) == .crossing);
     return folded.ends;
 }
@@ -14578,6 +14588,41 @@ test "Fuzz solids: a wedge whose top is faces on one plane record, hinged with i
         defer solid.deinit();
         for ([_][2]vec.Vec3{ NT_POST, NT_CLEAR }) |box| try expectNtStep(&solid, box, case.refused, &diag);
     }
+}
+
+test "Fuzz solids: a plate of 256 holes and a sound wedge clear of it, its hinge's middle corner within the tolerance of the others' line, are joined (find oc and the review of nt's)" {
+    // The wedge's two faces are asked for a fold and are sound. The sign ran every rule on
+    // every face, among them how many shells hold the plate's, read at a triangle of its top:
+    // the triangulator called that face not simple, and the union was refused (find oc)
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    const w: f64 = NT_PLATE_SIDE;
+    var holes: [NT_PLATE_SIDE * NT_PLATE_SIDE][NT_PLATE_HOLE_SIDES]vec.Vec2 = undefined;
+    var contours: [holes.len + 1][]const vec.Vec2 = undefined;
+    contours[0] = &.{ .{ -1, -1 }, .{ w, -1 }, .{ w, w }, .{ -1, w } };
+    for (&holes, contours[1..], 0..) |*hole, *contour, h| {
+        for (hole, 0..) |*p, k| {
+            const t = 2 * std.math.pi * @as(f64, @floatFromInt(k)) / NT_PLATE_HOLE_SIDES;
+            p.* = .{ @as(f64, @floatFromInt(h / NT_PLATE_SIDE)) + NT_PLATE_HOLE_R * @cos(t), @as(f64, @floatFromInt(h % NT_PLATE_SIDE)) + NT_PLATE_HOLE_R * @sin(t) };
+        }
+        contour.* = hole;
+    }
+    var sheet = try primitives.polygonsEvenOdd(allocator, tol, &contours, &diag);
+    defer sheet.deinit();
+    var plate = try sweep.extrude(allocator, &sheet, .{ 0, 0, NT_PLATE_THICK }, .{}, &diag);
+    defer plate.deinit();
+    var at_origin = try overlap_test.stripWedge(allocator, tol, &NT_PLATE_WEDGE_AT, &NT_PLATE_WEDGE_OFF, NT_SLOPE, &diag);
+    defer at_origin.deinit();
+    var wedge = try transform.transform(allocator, &at_origin, &Affine.translate(NT_PLATE_WEDGE), .{}, &diag);
+    defer wedge.deinit();
+    errdefer std.debug.print("{f}\n", .{&diag});
+    var joined = try solid_boolean.pipeline.boolean(allocator, &plate, &wedge, .@"union", .{}, &diag, null);
+    defer joined.deinit();
+    // The wedge's strips along its hinge are joined: a top, a bottom, a back and two ends
+    try testing.expectEqual(plate.counts().faces + NT_PLATE_WEDGE_FACES, joined.counts().faces);
 }
 
 test "Fuzz solids: a hull hinged at 0.0085 rad on a block's top of four faces on one plane record, along corners off one line, is not joined to it with the two lying on each other (find nt's review)" {

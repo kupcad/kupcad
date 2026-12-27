@@ -31,6 +31,7 @@ const tessellate = @import("mesh/tessellate.zig");
 const bvh = @import("spatial/bvh.zig");
 const index_mod = @import("query/index.zig");
 const point_in_body = @import("query/point_in_body.zig");
+const overlap_test = @import("query/overlap_test.zig");
 const geometry = @import("geometry/types.zig");
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
@@ -64,6 +65,14 @@ const TREE_BOXES = 1000;
 /// Latitude bands of the sets' sphere (its faces four times the square, its staircase's
 /// steps as many).
 const SET_BANDS = 8;
+
+/// A sound wedge clear of a plate whose top and bottom share a corner off the line of the
+/// others (`overlap_test.stripWedge`; a pair `overlap.foldsBack` hands out): its place along the
+/// hinge, how many intersection tolerances off, the bottom's slope, and the wedge's place.
+const FOLD_AT = [_]f64{0.35};
+const FOLD_OFF = [_]f64{0.8};
+const FOLD_SLOPE: f64 = 0.0085;
+const FOLD_CLEAR: Vec3 = .{ 0, 0, -9 };
 
 const COUNTERS = std.enums.values(Counter).len;
 
@@ -239,6 +248,22 @@ fn platePegs(side: usize) !void {
     defer pegs.deinit();
     work.reset();
     var u = try pipeline.boolean(allocator, &base, &pegs, .@"union", .{}, &diag, null);
+    u.deinit();
+}
+
+/// A plate of many holes and a folded wedge clear of it, joined.
+fn plateAndFold(side: usize) !void {
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var base = try plate(side, true);
+    defer base.deinit();
+    var at_origin = try overlap_test.stripWedge(allocator, tol, &FOLD_AT, &FOLD_OFF, FOLD_SLOPE, &diag);
+    defer at_origin.deinit();
+    var wedge = try transform.transform(allocator, &at_origin, &mat.Affine.translate(FOLD_CLEAR), .{}, &diag);
+    defer wedge.deinit();
+    work.reset();
+    var u = try pipeline.boolean(allocator, &base, &wedge, .@"union", .{}, &diag, null);
     u.deinit();
 }
 
@@ -548,6 +573,15 @@ test "Complexity: a cone's facets are not each asked for a fold with every other
     talloc.begin();
     defer talloc.end();
     try expectGrowth(coneMade, PRISM_SIDES, 4 * PRISM_SIDES, &.{.fold_pairs}, &.{});
+}
+
+test "Complexity: a pair of faces folded back has the overlap rules read it alone, whatever else the body holds" {
+    // The sign ran every rule on every pair: a small wedge joined to a plate of 400 holes
+    // clear of it took 28 s for 0.3 (the review of finds nt and nx, 2026-12-27)
+    talloc.begin();
+    defer talloc.end();
+    const pairs = @backingInt(Counter.pair_rules);
+    for ([_]usize{ GRID_SIDE, 2 * GRID_SIDE }) |side| try testing.expectEqual(1, (try countsOf(plateAndFold, side))[pairs]);
 }
 
 test "Complexity: the interner's sets of a sphere's facets and a staircase's sides grow near linearly in them" {
