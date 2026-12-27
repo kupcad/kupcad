@@ -15,8 +15,37 @@ const body_mod = @import("body.zig");
 const traverse = @import("traverse.zig");
 const check = @import("check.zig");
 const Body = body_mod.Body;
+const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
+
+/// `range` of `curve`, an edge's, its ends moved to its vertices' feet along it, `at` the
+/// vertices' points at its start and its end: the one rule for whatever puts a vertex elsewhere
+/// than where its edge's range was read, or stretches the two apart. A sweep puts a vertex
+/// within the zone of the axis on it, and takes one within the zone of another for that one,
+/// and an edge left at the sheet's end stopped short of its vertex or ran past it, the swept
+/// face open round it (find sa's class); a map that is no similarity multiplies the miss the
+/// ends carried from where the body was made. An end at its vertex to rounding stays as it is.
+/// From the end itself, by Newton's steps along the tangent, so a curve that comes near its
+/// vertex twice keeps its own end; within a free-form curve's domain, past which it has no
+/// point. No edge is turned round.
+pub fn endsAtVertices(curve: curves.Curve, range: [2]f64, at: [2]Vec3) [2]f64 {
+    const rounding = canonical.roundingAt(@max(vec.length(at[0]), vec.length(at[1])));
+    const domain = curve.domain();
+    var ends = range;
+    for (&ends, at) |*t, p| {
+        for (0..geometry.PROJECT_STEPS) |_| {
+            const here = curve.sample(t.*);
+            const speed = vec.length(here.d1);
+            if (!(speed > 0)) break;
+            const along = vec.dot(vec.sub(p, here.p), here.d1) / speed;
+            if (@abs(along) <= rounding) break;
+            const next = t.* + along / speed;
+            t.* = if (curve == .nurbs) std.math.clamp(next, domain.t0, domain.t1) else next;
+        }
+    }
+    return if (ends[0] < ends[1]) ends else range;
+}
 
 /// Vertex `v`'s gap grown to cover its distance from `line` beyond the intersection
 /// tolerance, as the checker holds an edge's ends to its curve (`vertex_off_curve`) and OCCT

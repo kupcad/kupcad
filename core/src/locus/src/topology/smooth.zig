@@ -1,5 +1,5 @@
 //! The vertices that decide nothing (Leo, 2026-12-10: seams decide nothing): the overlay's
-//! `Joint.smooth` read from a body. A vertex joining two edges of one circle record, one
+//! `Joint.smooth` read from a body. A vertex joining two edges of one circle's or ellipse's record, one
 //! arriving at it and the other leaving it the way the circle runs, and nothing else but
 //! D7 seam edges (`flags.seam`): a seam the sheet build splits a circle at
 //! (`sketch/boolean.arcSpecs`), the point opposite it where a whole circle's halves meet, a
@@ -146,7 +146,7 @@ pub const Smooth = struct {
         return self.at(v) or (self.on_seams.len != 0 and self.on_seams[@backingInt(v)]);
     }
 
-    /// Whether vertex `v` is smooth, inside a run of arcs of one circle.
+    /// Whether vertex `v` is smooth, inside a run of arcs of one circle or ellipse.
     pub fn at(self: *const Smooth, v: types.VertexIndex) bool {
         return self.arrivingAt(v) != NONE;
     }
@@ -162,9 +162,9 @@ pub const Smooth = struct {
     }
 
     /// Whether edge `e` is an arc between two vertices that may join another at a smooth
-    /// vertex: a live circle edge, not a seam, a point or a whole circle.
+    /// vertex: a live edge on a circle or an ellipse, not a seam, a point or a whole one.
     fn isArc(e: types.Edge, seam: bool) bool {
-        return !e.flags.tombstone and !seam and !e.flags.degenerate and e.curve.kind == .circle and e.start != e.end;
+        return !e.flags.tombstone and !seam and !e.flags.degenerate and (e.curve.kind == .circle or e.curve.kind == .ellipse) and e.start != e.end;
     }
 
     /// Whether edge `i` is taken for none: by `seams`, or by its flag.
@@ -186,19 +186,21 @@ pub const Smooth = struct {
         return first;
     }
 
-    /// The run of edges across smooth vertices circle edge `i` is a piece of: its span
+    /// The run of edges across smooth vertices edge `i`, a circle's or an ellipse's, is a piece of: its span
     /// between the real vertex before it and the real one after, over their own places on
     /// the circle (not the parameters the build takes from the seam for an end within the
     /// zone of it, `arcSpecs`, a measure of where the seam lies: an arc 2.05e-5 long, its
     /// ends 0.9 zones before the seam and 1.15 after, measured 1.15e-5 there and 2.05e-5
     /// turned 0.5), or the whole circle where the run closes on itself. Null for an edge on
-    /// no circle.
+    /// neither. An ellipse's was none, and one a sweep splits at its seam 1 to 2 zones from an
+    /// end was refused `edge_too_short` for the piece (find nj's class).
     pub fn run(self: *const Smooth, b: *const Body, i: u32) ?Run {
         const edges = b.edges.items;
-        const circle = switch (b.geometry.curve(edges[i].curve)) {
-            .circle => |c| c,
-            .line, .ellipse, .nurbs => return null,
-        };
+        const curve = b.geometry.curve(edges[i].curve);
+        switch (curve) {
+            .circle, .ellipse => {},
+            .line, .nurbs => return null,
+        }
         const start = self.firstOf(b, i);
         const first = edges[start];
         var gap = b.vertex(first.start).gap;
@@ -210,8 +212,8 @@ pub const Smooth = struct {
             gap = @max(gap, b.vertex(edges[last].start).gap);
             sweep += edges[last].t1 - edges[last].t0;
         }
-        const from = circle.project(b.point(first.start));
-        const to = circle.project(b.point(edges[last].end));
+        const from = curve.project(b.point(first.start), b.tol.approx, geometry.PROJECT_STEPS);
+        const to = curve.project(b.point(edges[last].end), b.tol.approx, geometry.PROJECT_STEPS);
         const turns = @round((sweep - (to - from)) / geometry.TWO_PI);
         return .{ .open = .{ .from = from, .to = to + turns * geometry.TWO_PI, .start = first.start, .end = edges[last].end } };
     }

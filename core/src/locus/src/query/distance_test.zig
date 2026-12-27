@@ -485,7 +485,9 @@ test "distance: two equal circles about one axis, all but level with each other,
     };
 }
 
-test "distance: two circles of nearly one that cross are no distance apart, on any radius, and as far apart as their planes in parallel ones (find rb)" {
+test "distance: two circles of nearly one that cross are no distance apart, on any radius, and as far apart as their planes in parallel ones" {
+    // By the squares of the radii too: a crossing's place along the circles moves the distance by
+    // its square, so this holds what `arcArc` answers, not where it takes the crossing (`meeting_test`)
     for ([_]f64{ 1, 1e4, 1e5 }) |r| for ([_]f64{ 1.5, 7, 300 }) |zones| for ([_]f64{ 0, 0.5, -0.9 }) |share| for ([_]f64{ 0, 3e-5 }) |height| for ([_]f64{ 0, 0.7, 2.5 }) |turn| {
         errdefer std.debug.print("radius {e}, {d} zones apart, the radii {d} of it, {e} up, turned {d}\n", .{ r, zones, share, height, turn });
         const apart = zones * tol.zone;

@@ -1566,14 +1566,17 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   and an arc's largest radius grew 14% turned 45°, closing a turn in place that it left
   open turned (the audit of curved edges, 2026-12-11). A profile past the axis by more than
   the zone crosses it and is refused; by the zone to rounding it is refused `at_tolerance`,
-  as is an axis the zone off the profile's plane, anywhere along the profile; one nearer is
-  taken into the plane, or every arc about it ended off its vertex by as much (find sa's class,
-  2026-12-27); and every distance from the axis is read
+  as is an axis the intersection tolerance off the profile's plane, by its greatest height over
+  it beside the profile, from the profile's least place along the axis to its greatest
+  (`ontoAxis`: neither the point that names the axis nor a circle's seam decides). Nearer, it is
+  the profile that is moved into the axis's plane, by no more than that height, or every arc
+  about it ended off its vertex by as much (find sa's class); never the axis into the profile's,
+  which took a point 300 out 240 zones off its place; and every distance from the axis is read
   at one size, the sheet's and the axis's (`ProfileFrame.scale`). By a plain comparison
   first and each vertex's own size after, a disc whose nearest point was the zone past the
   axis was refused by three codes and in 5 frames of 96 made (find nr, 2026-12-27). A generator's copy of a circle
   is a record of its own at each split angle, one for each record of the sheet's
-  (`CopiedCircles`), as OCCT's sweep moves the curve itself: which arcs are of one circle the
+  (`CopiedConics`), as OCCT's sweep moves the curve itself: which arcs are of one circle the
   sheet decided (`weldCircles`), and no copy is looked up among the others. An arc centred on
   the axis sweeps a sphere, and every copy of it lies on one circle about its centre, turned:
   looked up by the zone, the far cap's and the near one's were one record wherever the turn was
@@ -1591,7 +1594,11 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   run through each pole, from rim to rim, by which a dome thinner than the intersection
   tolerance is seen to lie on the disc under it (find nc).
   Where the solid's vertex is not the profile's (put on the axis, or taken for another within
-  the zone), the copy's range ends at the solid's (`atVertices`).
+  the zone), the copy's range ends at the solid's (`cover.endsAtVertices`, which a stretch under
+  a general map asks too, for it multiplies what the ends miss their vertices by), and a
+  free-form curve that ends there has its end's control point put on it (`endPointsAt`). An
+  ellipse's edges share their copy's record as a circle's do, so the vertex one is split at, at
+  its seam, is smooth and the short piece beside it no edge too short (`topology/smooth.zig`).
   An arc about a centre off the axis is split before the sweep at the point of its circle
   farthest from the axis, its torus's seam (D7), and at the nearest where that is on the axis
   and no end of the arc on the axis is within two shortest edges of it (`splitArcs`). So a

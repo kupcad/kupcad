@@ -11,6 +11,11 @@ const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const Body = @import("../topology/body.zig").Body;
 const check = @import("../topology/check.zig");
 const mass = @import("../measure/mass.zig");
+const geometry = @import("../geometry/types.zig");
+const curves = @import("../geometry/curves.zig");
+const nurbs = @import("../geometry/nurbs.zig");
+const types = @import("../topology/types.zig");
+const sew = @import("sew.zig");
 const primitives = @import("primitives.zig");
 const sweep = @import("sweep.zig");
 const bbox = @import("../topology/bbox.zig");
@@ -174,6 +179,13 @@ const CARRIED_CLOSE: f64 = 1e-6;
 /// The test of a ball's arc that ends beside the axis: how far, in zones, and the ball's radii.
 const POLE_SHORT = [_]f64{ 0.1, 0.5, 0.9 };
 const POLE_SHORT_RADII = [_]f64{ 0.01, 1, 100 };
+/// The test of an axis leaning from its profile's plane: how far beside the profile, in zones,
+/// where along it it is named and how far out the profile lies.
+const LEAN_ZONES = [_]f64{ 0.5, 0.99, 1.01, 1.4, 1.9, 2.1, 5 };
+const LEAN_NAMED = [_]f64{ 0, 7, -1000 };
+const LEAN_OUT = [_]f64{ 3, 300 };
+/// The test of an ellipse split at its seam beside an arc's end: how far past the end, in zones.
+const OVAL_PAST = [_]f64{ -5, -2.1, -1.9, -1.2, -1, -0.3, 0, 0.3, 1, 1.2, 1.9, 2.1, 5 };
 /// Where along its curve the test of a sheet's range across a seam starts it (find nj).
 const ACROSS_STARTS = [_]f64{ 1, 3, 6, -1 };
 /// The balls of the test of an arc past its sphere's pole: radii, and how far their arc's
@@ -1624,37 +1636,37 @@ test "revolve: a profile crossing the axis at one corner and the zone past it to
     };
 }
 
-test "revolve: an axis the zone off the profile's plane to rounding is refused at the tolerance in every frame, a millionth either side made or no axis of it (find nr's sibling: made in 55 frames of 96)" {
+test "revolve: an axis the intersection tolerance off the profile's plane to rounding is refused at the tolerance in every frame, a millionth either side made or no axis of it (find nr's sibling: made in 55 frames of 96)" {
     const loop = [_]primitives.OutlineEdge{ .{ .a = .{ 1, 0 }, .b = .{ 2, 0 } }, .{ .a = .{ 2, 0 }, .b = .{ 2, 1 } }, .{ .a = .{ 2, 1 }, .b = .{ 1, 0 } } };
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     var profile = try primitives.outlines(talloc.allocator(), tol, &.{&loop}, &diag);
     defer profile.deinit();
-    for ([_]f64{ 1 - 1e-6, 1, 1 + 1e-6 }) |zones| for (0..24) |k| {
-        errdefer std.debug.print("{d} zones off, turn {d}: {f}\n", .{ zones, k, diag });
+    for ([_]f64{ 1 - 1e-6, 1, 1 + 1e-6 }) |share| for (0..24) |k| {
+        errdefer std.debug.print("{d} tolerances off, turn {d}: {f}\n", .{ share, k, diag });
         diag.clear();
         const map = @import("../math/mat.zig").Affine.rotate(vec.normalized(.{ 0.2, 0.9, -0.4 }).?, 0.2618 * @as(f64, @floatFromInt(k)));
         var moved = try @import("transform.zig").transform(talloc.allocator(), &profile, &map, .{}, &diag);
         defer moved.deinit();
-        const off = zones * tol.zone * @as(f64, if (k % 2 == 0) 1 else -1);
+        const off = share * tol.xsect * @as(f64, if (k % 2 == 0) 1 else -1);
         const turned = sweep.revolve(talloc.allocator(), &moved, map.point(.{ 0, 0, off }), map.vector(vec.Y3), 2 * std.math.pi, .{}, &diag);
-        if (zones < 1) {
+        if (share < 1) {
             var solid = try turned;
             solid.deinit();
         } else {
-            try testing.expectError(if (zones > 1) error.InvalidInput else error.Degenerate, turned);
-            if (zones == 1) try testing.expectEqual(.at_tolerance, diag.first().?.code);
+            try testing.expectError(if (share > 1) error.InvalidInput else error.Degenerate, turned);
+            if (share == 1) try testing.expectEqual(.at_tolerance, diag.first().?.code);
         }
     };
 }
 
-test "revolve: an axis off the profile's plane by part of the zone, or leaning from it by as much along the profile, turns the profile as one in the plane does, valid to every rule; one farther at the profile's far end is no axis of it (find sa's class: every arc about the axis ended off its vertex)" {
+test "revolve: an axis off the profile's plane by less than the intersection tolerance, or leaning from it by as much along the profile, turns the profile as one in the plane does, valid to every rule; one farther at the profile's far end is no axis of it (find sa's class: every arc about the axis ended off its vertex)" {
     const Edge = primitives.OutlineEdge;
     const side = [_]Edge{ .{ .a = .{ 1, 0 }, .b = .{ 2, 0 } }, .{ .a = .{ 2, 0 }, .b = .{ 1, 1 } }, .{ .a = .{ 1, 1 }, .b = .{ 1, 0 } } };
     const round = [_]Edge{ .{ .a = .{ 0, -1 }, .b = .{ 0, 1 }, .arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true } }, .{ .a = .{ 0, 1 }, .b = .{ 0, -1 } } };
     // Areas times their centroids' distances from the axis
     const moments = [2]f64{ 2.0 / 3.0, 2.0 / 3.0 };
-    for ([_][]const Edge{ &side, &round }, moments) |loop, moment| for ([_][2]f64{ .{ 0.9, 0 }, .{ -0.5, 0 }, .{ 0, 0.9 }, .{ 0.4, -0.5 }, .{ 0, 1e-3 }, .{ 0, 1.1 }, .{ 0.8, 0.5 } }) |at| for ([_]f64{ 1, -4, 2 * std.math.pi }) |angle| for (0..OFF_AXIS_FRAMES) |k| {
+    for ([_][]const Edge{ &side, &round }, moments) |loop, moment| for ([_][2]f64{ .{ 0.9, 0 }, .{ -0.5, 0 }, .{ 0, 0.9 }, .{ 0.4, -0.5 }, .{ 0, 1e-3 }, .{ 0, 1.1 }, .{ 0.8, 0.5 }, .{ 1.9, 0 }, .{ 0, 2.1 }, .{ 1.6, 0.5 } }) |at| for ([_]f64{ 1, -4, 2 * std.math.pi }) |angle| for (0..OFF_AXIS_FRAMES) |k| {
         var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
         errdefer std.debug.print("{d} zones off, {d} a unit along, turned {d}, frame {d}: {f}\n", .{ at[0], at[1], angle, k, diag });
@@ -1665,7 +1677,7 @@ test "revolve: an axis off the profile's plane by part of the zone, or leaning f
         defer moved.deinit();
         const along = frame.map.vector(.{ 0, 1, at[1] * tol.zone });
         const turned = sweep.revolve(talloc.allocator(), &moved, frame.map.point(.{ 0, 0, at[0] * tol.zone }), if (frame.mirrored) vec.neg(along) else along, angle, .{}, &diag);
-        if (@max(@abs(at[0]), @abs(at[0] + at[1])) > 1) {
+        if (@max(@abs(at[0]), @abs(at[0] + at[1])) > tol.xsect / tol.zone) {
             try testing.expectError(error.InvalidInput, turned);
             continue;
         }
@@ -1772,7 +1784,7 @@ test "revolve: a half or a quarter disc whose arc is centred on the axis is a sp
     // copy read that record its own way, the quarter below the axis's foot on the far side
     // ran as the near side's, a seam edge 2 off its sphere (`gap_too_large`), and no full or
     // half turn of such a profile was made. Each copy has a circle of its own since find og,
-    // but a full turn's two, one circle the other way round (`CopiedCircles`)
+    // but a full turn's two, one circle the other way round (`CopiedConics`)
     for (ROUND_CENTRES) |zones| for ([_]bool{ false, true }) |quarter| for (ROUND_ANGLES) |angle| {
         var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
@@ -1819,8 +1831,6 @@ test "revolve: a half or a quarter disc whose arc is centred on the axis is a sp
 /// next one's start), its edges as drawn: `primitives.outlines` splits an arc at its circle's
 /// seams, where a sketch boolean may leave one whole.
 fn drawnSheet(t: Tolerance, loops: []const []const primitives.OutlineEdge, diag: *Diagnostics) !Body {
-    const sew = @import("sew.zig");
-    const geometry = @import("../geometry/types.zig");
     const allocator = talloc.allocator();
     var b = try primitives.Builder.init(allocator, t, .sheet, diag);
     defer b.deinit();
@@ -2962,8 +2972,6 @@ fn seamCount(body: *const Body) usize {
 }
 
 test "sew: two uses of an edge that say different things of it are refused, a builder's fault (find mz: the first kept, the other dropped)" {
-    const sew = @import("sew.zig");
-    const geometry = @import("../geometry/types.zig");
     for ([_]enum { agree, flags, regularity }{ .agree, .flags, .regularity }) |differ| {
         errdefer std.debug.print("{t}\n", .{differ});
         var diag = Diagnostics.init(testing.allocator);
@@ -3792,7 +3800,7 @@ test "sweep: a solid turned about an axis named far along it, extruded, or eithe
     };
 }
 
-test "revolve: a ball's arc ending part of the zone beside the axis, its vertex put on the axis, ends at that vertex, on a cap's record and on a full turn's shared one (find sa's class: `atVertices`)" {
+test "revolve: a ball's arc ending part of the zone beside the axis, its vertex put on the axis, ends at that vertex, on a cap's record and on a full turn's shared one (find sa's class: `cover.endsAtVertices`)" {
     const Edge = primitives.OutlineEdge;
     for (POLE_SHORT_RADII) |r| for (POLE_SHORT) |zones| for ([_]f64{ 1, 4, 2 * std.math.pi }) |angle| {
         var diag = Diagnostics.init(talloc.allocator());
@@ -3812,5 +3820,141 @@ test "revolve: a ball's arc ending part of the zone beside the axis, its vertex 
         const want = 2 * r * r * r / 3 * angle / 2;
         // The drawn arc stops short of the pole by a sliver of the zone's width squared
         try testing.expectApproxEqAbs(want, (try mass.mass(&solid, .{}, &diag)).volume, want * 1e-9 + r * tol.zone * tol.zone);
+    };
+}
+
+test "revolve: an axis leaning from the profile's plane is in it by its height beside the profile, whichever point names it and wherever a circle's seam lies, and the profile is turned about that axis, no point farther off than the height (a disc with its seam's ends level was made and refused with them upright)" {
+    const transform = @import("transform.zig").transform;
+    const Affine = @import("../math/mat.zig").Affine;
+    // Discs with their seam's ends level and upright, and a square, each 2 along the axis
+    for ([_]f64{ 0, 0.5, -1 }) |shape| for (LEAN_OUT) |out| for (LEAN_ZONES) |zones| for (LEAN_NAMED) |named| for ([_]f64{ 1, 4, 2 * std.math.pi }) |angle| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("shape {d}, {d} out, leaning {d} zones, named at {d}, turned {d}: {f}\n", .{ shape, out, zones, named, angle, diag });
+        var drawn = if (shape < 0) try primitives.polygon(talloc.allocator(), tol, &.{ .{ -1, -1 }, .{ 1, -1 }, .{ 1, 1 }, .{ -1, 1 } }, &diag) else try primitives.circle(talloc.allocator(), tol, 1, &diag);
+        defer drawn.deinit();
+        const place = Affine.translate(.{ out, 0, 0 }).compose(&Affine.rotate(vec.Z3, std.math.pi * @max(shape, 0)));
+        var profile = try transform(talloc.allocator(), &drawn, &place, .{}, &diag);
+        defer profile.deinit();
+        const axis = vec.normalized(.{ 0, 1, zones * tol.zone }).?;
+        const origin: Vec3 = .{ 0, named, named * zones * tol.zone };
+        const turned = sweep.revolve(talloc.allocator(), &profile, origin, axis, angle, .{}, &diag);
+        if (zones * tol.zone > tol.xsect) {
+            try testing.expectError(error.InvalidInput, turned);
+            continue;
+        }
+        var solid = try turned;
+        defer solid.deinit();
+        try expectValid(&solid);
+        const area: f64 = if (shape < 0) 4 else std.math.pi;
+        try testing.expectApproxEqRel(area * out * angle, (try mass.mass(&solid, .{}, &diag)).volume, 1e-9);
+        // Every corner by one of the profile's, or by the seam of a disc's torus, turned to a cap
+        // or to a split between them
+        const seam: Vec3 = .{ out + 1, 0, 0 };
+        for (solid.vertices.items) |v| {
+            if (v.tombstone) continue;
+            var nearest = std.math.inf(f64);
+            for (0..profile.vertices.items.len + 1) |w| for ([_]f64{ 0, angle, angle / 2, std.math.pi }) |turn| {
+                nearest = @min(nearest, vec.distance(solid.geometry.point(v.point), Affine.rotateAbout(origin, axis, turn).point(if (w == profile.vertices.items.len) seam else profile.point(.of(w)))));
+            };
+            try testing.expect(nearest <= 1.001 * zones * tol.zone);
+        }
+    };
+}
+
+/// The sheet between the arc of `curve` from `t0` to `t1`, counter-clockwise, and the straight
+/// way back to its start, by `corner` where there is one, as a sheet read from outside may be.
+fn arcSheet(curve: curves.Curve, t0: f64, t1: f64, corner: ?Vec3, diag: *Diagnostics) !Body {
+    const a = talloc.allocator();
+    var b = try primitives.Builder.init(a, tol, .sheet, diag);
+    defer b.deinit();
+    errdefer b.body.deinit();
+    const ref = switch (curve) {
+        .ellipse => |e| try b.body.geometry.addEllipse(a, e),
+        .nurbs => |n| try b.body.geometry.addNurbsCurve(a, .{ .degree = n.degree, .knots = n.knots, .points = n.points }),
+        .line, .circle => unreachable,
+    };
+    const points = [3]Vec3{ curve.eval(t0), curve.eval(t1), corner orelse vec.ZERO3 };
+    var at: [3]types.VertexIndex = undefined;
+    const count: usize = if (corner == null) 2 else 3;
+    for (points[0..count], at[0..count]) |p, *v| v.* = try b.vertex(p);
+    var edges: [3]sew.EdgeSpec = undefined;
+    edges[0] = .{ .start = at[0], .end = at[1], .curve = ref, .t0 = t0, .t1 = t1, .forward = true };
+    for (1..count) |i| {
+        const j = (i + 1) % count;
+        const line = try b.line(points[i], points[j]);
+        const from = b.body.geometry.curve(line).line.project(points[i]);
+        const to = b.body.geometry.curve(line).line.project(points[j]);
+        edges[i] = .{ .start = at[i], .end = at[j], .curve = line, .t0 = @min(from, to), .t1 = @max(from, to), .forward = from < to };
+    }
+    const plane = try b.plane(geometry.Frame.world, &.{});
+    var box = geometry.Box2.empty;
+    for (0..65) |k| {
+        const p = curve.eval(t0 + (t1 - t0) * @as(f64, @floatFromInt(k)) / 64);
+        box.grow(.{ p[0], p[1] });
+    }
+    for (points[0..count]) |p| box.grow(.{ p[0], p[1] });
+    return b.finish(&.{.{ .surface = plane, .loops = &.{.{ .edges = edges[0..count] }}, .uv_box = box }}, .sheet);
+}
+
+test "sweep: an ellipse's arc across its seam a zone or two from an end is extruded and turned, its two pieces one run (edge_too_short, smooth vertices known on circles alone)" {
+    const transform = @import("transform.zig").transform;
+    for ([_][2]f64{ .{ 1, 0.6 }, .{ 0.05, 0.075 } }) |axes| for (OVAL_PAST) |zones| for ([_]bool{ false, true }) |ending| for (0..OFF_AXIS_FRAMES) |k| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("axes {any}, {d} zones past, the end {}, frame {d}: {f}\n", .{ axes, zones, ending, k, diag });
+        const span: f64 = 2;
+        const past = zones * tol.zone / axes[1];
+        const from = 2 * std.math.pi + if (ending) past - span else past;
+        const out: f64 = 3;
+        const oval: curves.Curve = .{ .ellipse = .{ .c = .{ out, 0, 0 }, .x = vec.X3, .y = vec.Y3, .a = axes[0], .b = axes[1] } };
+        var sheet = try arcSheet(oval, from, from + span, null, &diag);
+        defer sheet.deinit();
+        const frame = offAxisFrame(k);
+        var moved = try transform(talloc.allocator(), &sheet, &frame.map, .{}, &diag);
+        defer moved.deinit();
+        // The unit circle's segment and its centroid's distance, stretched
+        const area = axes[0] * axes[1] * (span - @sin(span)) / 2;
+        const centroid = out + axes[0] * 4 * std.math.pow(f64, @sin(span / 2), 3) / (3 * (span - @sin(span))) * @cos(from + span / 2);
+        for ([_]f64{ 0, 1, 2 * std.math.pi }) |angle| {
+            const along = frame.map.vector(vec.Y3);
+            var solid = if (angle == 0) try sweep.extrude(talloc.allocator(), &moved, frame.map.vector(vec.Z3), .{}, &diag) else try sweep.revolve(talloc.allocator(), &moved, frame.map.point(vec.ZERO3), if (frame.mirrored) vec.neg(along) else along, angle, .{}, &diag);
+            defer solid.deinit();
+            try expectValid(&solid);
+            const want = if (angle == 0) area else area * centroid * angle;
+            try testing.expectApproxEqRel(want, (try mass.mass(&solid, .{}, &diag)).volume, 1e-7);
+        }
+    };
+}
+
+test "revolve: an ellipse's or a spline's arc ending part of the zone beside the axis ends at its vertex put on it (splines refused vertex_off_curve since the checker holds an edge's ends to its vertices)" {
+    // A spline at its own end, and one that runs on to the axis, its edge ending inside it
+    const Kind = enum { ellipse, spline, longer_spline };
+    for (std.enums.values(Kind)) |kind| for (POLE_SHORT) |zones| for ([_]f64{ 1, 4, 2 * std.math.pi }) |angle| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{t}, {d} zones, turned {d}: {f}\n", .{ kind, zones, angle, diag });
+        // A quarter, its far end that short of the pole on the axis
+        const spline = kind != .ellipse;
+        const reach: f64 = if (spline) 1 else 1.5;
+        const to = std.math.pi / 2.0 - zones * tol.zone / reach;
+        const circle = try nurbs.circleArc(talloc.allocator(), vec.ZERO3, vec.X3, vec.Y3, 1, 0, if (kind == .longer_spline) std.math.pi / 2.0 else to);
+        defer talloc.allocator().free(circle.knots);
+        defer talloc.allocator().free(circle.points);
+        const curve: curves.Curve = if (spline) .{ .nurbs = .{ .degree = circle.degree, .knots = circle.knots, .points = circle.points } } else .{ .ellipse = .{ .c = vec.ZERO3, .x = vec.X3, .y = vec.Y3, .a = reach, .b = 0.8 } };
+        const range: [2]f64 = switch (kind) {
+            .ellipse => .{ 0, to },
+            .spline => .{ curve.domain().t0, curve.domain().t1 },
+            .longer_spline => .{ curve.domain().t0, curve.project(.{ @cos(to), @sin(to), 0 }, tol.approx, geometry.PROJECT_STEPS) },
+        };
+        var profile = try arcSheet(curve, range[0], range[1], vec.ZERO3, &diag);
+        defer profile.deinit();
+        var solid = try sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Y3, angle, .{}, &diag);
+        defer solid.deinit();
+        try expectValid(&solid);
+        const want = angle * reach * reach * @as(f64, if (spline) 1 else 0.8) / 3;
+        // A spline's last control point, its end, goes with the vertex, and the curve near it
+        const near: f64 = if (kind == .spline) zones * tol.zone else 1e-9;
+        try testing.expectApproxEqRel(want, (try mass.mass(&solid, .{}, &diag)).volume, near);
     };
 }

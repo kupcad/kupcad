@@ -696,3 +696,26 @@ test "transform: the swept surfaces of a line, scaled, mirrored and moved far ou
         }
     }
 }
+
+test "transform: a hull moved far out, turned there and brought back is stretched along an axis, its edges ending at their vertices (vertex_off_curve: a stretch multiplies what the ends carry)" {
+    const corners = [_]Vec3{ .{ 0.1, 0.2, 0.3 }, .{ 9.7, 1.3, 0.7 }, .{ 2.1, 8.9, 1.1 }, .{ 3.3, 2.9, 7.7 } };
+    for ([_]f64{ 1e5, 1e6, 4e6 }) |far| for ([_]f64{ 10, 1000 }) |factor| for (0..3) |axis| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("{e} out, {d} times along {d}: {f}\n", .{ far, factor, axis, diag });
+        const away: Vec3 = .{ far, -0.7 * far, 0.3 * far };
+        var solid = try @import("hull.zig").hull(testing.allocator, tol, &corners, &diag);
+        defer solid.deinit();
+        const volume = (try mass.mass(&solid, .{}, &diag)).volume;
+        for ([_]Affine{ .translate(away), .rotateAbout(away, vec.normalized(.{ 0.6, 0, 0.8 }).?, 1.1), .translate(vec.neg(away)) }) |move| {
+            const moved = try transform.transform(testing.allocator, &solid, &move, .{}, &diag);
+            solid.deinit();
+            solid = moved;
+        }
+        var by: Vec3 = @splat(1);
+        by[axis] = factor;
+        var out = try transform.transform(testing.allocator, &solid, &Affine.scaleBy(by), .{}, &diag);
+        defer out.deinit();
+        try testing.expectApproxEqRel(factor * volume, (try mass.mass(&out, .{}, &diag)).volume, 1e-7);
+    };
+}

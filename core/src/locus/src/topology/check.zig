@@ -832,7 +832,11 @@ const Checker = struct {
                     // each half of it, the farthest along it two of its points lie, whatever
                     // pieces it is in. By its whole turn, a hole 1.2 zones across was long
                     // enough, which no other rule names
-                    .whole => |whole| chordLength(curve, whole.from, (whole.from + whole.to) / 2),
+                    .whole => |whole| switch (curve) {
+                        // An ellipse's along its longer axis, wherever its pieces start
+                        .ellipse => |oval| 2 * @max(oval.a, oval.b),
+                        .line, .circle, .nurbs => chordLength(curve, whole.from, (whole.from + whole.to) / 2),
+                    },
                 } else chordLength(curve, e.t0, e.t1);
                 switch (lengthVerdict(len, extent, tol)) {
                     .same => try self.add(.edge_too_short, .of(.edge, i), len, shortest(tol)),
@@ -921,7 +925,10 @@ const Checker = struct {
     /// And vertex and curve are each rounded where they are made and at every place they are
     /// moved to: about an axis named 1e6 along, or moved that far and back, a body of 0.01
     /// keeps an ulp of 1e6, 1e-10. Over bodies of every curve so built, moved and cut, the
-    /// most was 5.1e-10, 1.4e6 out, against 1.4e-7 here at a zone of 1e-5.
+    /// most was 5.1e-10, 1.4e6 out, against 1.4e-7 here at a zone of 1e-5. A miss is only
+    /// carried, never multiplied: a map that stretches puts the ends at their vertices again
+    /// (`transform`). The length rule above and the other bands here are read at the body's size,
+    /// for what they compare was computed there; nothing tells where these ends were.
     fn endsAtVertices(self: *Checker) Error!void {
         const b = self.body;
         const rounding = canonical.largestBand(b.tol);

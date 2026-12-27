@@ -1793,7 +1793,9 @@ test "overlap: a face passing through two folded back soundly, away from any nea
     }
 }
 
-test "overlap: a circle nearly a round face's own is cut where the two cross, a middle inside the face and one outside, on any radius (find rb: cut beside the crossings, or nowhere, at 1e4 and more)" {
+test "overlap: a circle nearly a round face's own is cut where the two cross, a middle inside the face and one outside, on any radius" {
+    // Two crossings taken too far along both ways alike leave the middles between them where they
+    // are, so this holds the middles, not the crossings (`meeting_test`)
     const a = testing.allocator;
     for ([_]f64{ 1, 1e4, 1e5 }) |r| for ([_]f64{ 5, 60, 1000 }) |zones| for ([_]f64{ 0, 0.5, -0.8 }) |share| for ([_]f64{ 0.3, 2, 4.4 }) |turn| {
         errdefer std.debug.print("radius {e}, {d} zones apart, the radii {d} of it, turned {d}\n", .{ r, zones, share, turn });
