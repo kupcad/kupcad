@@ -171,6 +171,9 @@ const CARRIED_FAR = [_]f64{ 0, 1e3, 1e5, 4e6 };
 /// How near its closed form a volume comes, relatively: the smallest 4e6 out, where an ulp
 /// of a coordinate is 5e-10, a 2e7th of its size.
 const CARRIED_CLOSE: f64 = 1e-6;
+/// The test of a ball's arc that ends beside the axis: how far, in zones, and the ball's radii.
+const POLE_SHORT = [_]f64{ 0.1, 0.5, 0.9 };
+const POLE_SHORT_RADII = [_]f64{ 0.01, 1, 100 };
 /// Where along its curve the test of a sheet's range across a seam starts it (find nj).
 const ACROSS_STARTS = [_]f64{ 1, 3, 6, -1 };
 /// The balls of the test of an arc past its sphere's pole: radii, and how far their arc's
@@ -3786,5 +3789,28 @@ test "sweep: a solid turned about an axis named far along it, extruded, or eithe
             try expectValid(&solid);
         }
         try testing.expectApproxEqRel(want, (try mass.mass(&solid, .{}, &diag)).volume, CARRIED_CLOSE);
+    };
+}
+
+test "revolve: a ball's arc ending part of the zone beside the axis, its vertex put on the axis, ends at that vertex, on a cap's record and on a full turn's shared one (find sa's class: `atVertices`)" {
+    const Edge = primitives.OutlineEdge;
+    for (POLE_SHORT_RADII) |r| for (POLE_SHORT) |zones| for ([_]f64{ 1, 4, 2 * std.math.pi }) |angle| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("radius {d}, {d} zones, turned {d}: {f}\n", .{ r, zones, angle, diag });
+        const beside = zones * tol.zone;
+        const pole: vec.Vec2 = .{ beside, @sqrt((r - beside) * (r + beside)) };
+        var profile = try primitives.outlines(talloc.allocator(), tol, &.{&[_]Edge{
+            .{ .a = .{ 0, 0 }, .b = .{ r, 0 } },
+            .{ .a = .{ r, 0 }, .b = pole, .arc = .{ .c = .{ 0, 0 }, .r = r, .ccw = true } },
+            .{ .a = pole, .b = .{ 0, 0 } },
+        }}, &diag);
+        defer profile.deinit();
+        var solid = try sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Y3, angle, .{}, &diag);
+        defer solid.deinit();
+        try expectValid(&solid);
+        const want = 2 * r * r * r / 3 * angle / 2;
+        // The drawn arc stops short of the pole by a sliver of the zone's width squared
+        try testing.expectApproxEqAbs(want, (try mass.mass(&solid, .{}, &diag)).volume, want * 1e-9 + r * tol.zone * tol.zone);
     };
 }
