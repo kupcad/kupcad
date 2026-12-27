@@ -12,6 +12,7 @@
     "test:core:safe": "cd core && zig build test -Doptimize=safe --summary all",
     "test:locus": "cd core/src/locus && zig build test -Doptimize=debug --summary all",
     "test:locus:safe": "cd core/src/locus && zig build test -Doptimize=safe --summary all",
+    "test:locus:all": "python3 core/scripts/test-locus-pool.py",
     "check:gltf": "cd core && zig build && node scripts/validate-gltf.mjs",
     "check:3mf": "cd core && zig build && python3 scripts/validate-3mf.py",
     "check:step": "cd core && zig build && python3 scripts/validate-step.py",

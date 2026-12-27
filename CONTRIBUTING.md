@@ -118,6 +118,7 @@ Run what covers your change before you open a pull request. CI
 | The VM, the compiler or a built-in on a hot path | `cd core && zig build bench-language -Doptimize=ReleaseSafe` (the scripts in `core/bench/language` timed against their budgets). CI times them at the commit before and at yours and fails a script more than 20% slower. |
 | An exporter | The check for its format: `pnpm check:gltf`, `check:3mf`, `check:step` or `check:drawings`. They read the files with other tools (the Khronos validator, lib3mf, OpenCascade, ezdxf), installed from `core/scripts/requirements.txt`. |
 | A boolean in Locus | `pnpm check:locus-step` (its results read by OpenCascade) |
+| Locus, before a pull request | `pnpm test:locus:all`: its suite, the edge matrix's full tier, the suite on wasm32 and the OpenCascade check, all in parallel. It finds the machine's cores and leaves two free; `pnpm test:locus:all --jobs 6` (or `KUPCAD_TEST_JOBS=6`) sets the workers. Needs wasmtime and `core/scripts/requirements.txt`. |
 | Anything in `packages/` or `scripts/` | `pnpm check` (lint, format, types), `pnpm test:packages`, `pnpm test:scripts`; `pnpm test:browser` for the viewer and the playground |
 | `capi.zig` or a binding | `cd core && zig build lib -Doptimize=safe`, then the binding's own tests, as its README says |
 
