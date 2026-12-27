@@ -1509,6 +1509,96 @@ test "revolve: a profile about an axis turned off the world's axes is made as in
     };
 }
 
+/// The profiles of the tests of a point the zone past the axis, its least radius `x`, `q` its
+/// size: a corner between two lines there; an arc dipping there between its ends, both clear of
+/// it; a disc whose vertex it is; and a rectangle's side along the axis.
+const PastAxis = enum { corner, dip, disc, side };
+
+fn pastAxis(kind: PastAxis, x: f64, q: f64, out: *[4]primitives.OutlineEdge) []primitives.OutlineEdge {
+    const loop: []const primitives.OutlineEdge = switch (kind) {
+        .corner => &.{ .{ .a = .{ x, 0.31 * q }, .b = .{ 2 * q, 0 } }, .{ .a = .{ 2 * q, 0 }, .b = .{ 2 * q, q } }, .{ .a = .{ 2 * q, q }, .b = .{ x, 0.31 * q } } },
+        // An arc of radius 1.25 between heights -1 and 1 about its centre: its ends are 0.5
+        // farther from the axis than its middle
+        .dip => &.{
+            .{ .a = .{ x + 0.5 * q, -q }, .b = .{ 3 * q, -q } },
+            .{ .a = .{ 3 * q, -q }, .b = .{ 3 * q, q } },
+            .{ .a = .{ 3 * q, q }, .b = .{ x + 0.5 * q, q } },
+            .{ .a = .{ x + 0.5 * q, q }, .b = .{ x + 0.5 * q, -q }, .arc = .{ .c = .{ x + 1.25 * q, 0 }, .r = 1.25 * q, .ccw = true } },
+        },
+        .disc => &.{
+            .{ .a = .{ x, 0 }, .b = .{ x + 2 * q, 0 }, .arc = .{ .c = .{ x + q, 0 }, .r = q, .ccw = true } },
+            .{ .a = .{ x + 2 * q, 0 }, .b = .{ x, 0 }, .arc = .{ .c = .{ x + q, 0 }, .r = q, .ccw = true } },
+        },
+        .side => &.{ .{ .a = .{ x, 0 }, .b = .{ 2 * q, 0 } }, .{ .a = .{ 2 * q, 0 }, .b = .{ 2 * q, q } }, .{ .a = .{ 2 * q, q }, .b = .{ x, q } }, .{ .a = .{ x, q }, .b = .{ x, 0 } } },
+    };
+    @memcpy(out[0..loop.len], loop);
+    return out[0..loop.len];
+}
+
+test "revolve: a profile whose nearest point is the zone past the axis, or the zone short of it, to rounding is refused at the tolerance in every frame, begun at any edge; past it crossing the axis (find nr: by two codes, and a disc made)" {
+    // By the plain comparison the zone past the axis was a crossing in 49 to 91 of 96 frames
+    // and turns, at the tolerance in most others, and a disc there made in 5
+    const E = @import("../diagnostics.zig").Code;
+    for (std.enums.values(PastAxis)) |kind| for ([_]f64{ 1, 100 }) |scale| for ([_]f64{ -1.01, -1, 1 }) |zones| for (0..OFF_AXIS_FRAMES) |k| for ([_]f64{ 2 * std.math.pi, 1.1 }) |angle| {
+        errdefer std.debug.print("{t}, scale {d}, {d} zones, frame {d}, turned {d}\n", .{ kind, scale, zones, k, angle });
+        const t = tol.scaled(scale);
+        var room: [4]primitives.OutlineEdge = undefined;
+        const loop = pastAxis(kind, zones * t.zone, scale, &room);
+        std.mem.rotate(primitives.OutlineEdge, loop, k % loop.len);
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var profile = try primitives.outlines(talloc.allocator(), t, &.{loop}, &diag);
+        defer profile.deinit();
+        try testing.expectError(if (zones < -1) error.NotRepresentable else error.Degenerate, revolvedInFrame(&profile, k, angle, &diag));
+        try testing.expectEqual(@as(E, if (zones < -1) .not_implemented else .at_tolerance), diag.first().?.code);
+    };
+}
+
+test "revolve: a profile crossing the axis at one corner and the zone past it to rounding at another is refused as crossing it, whichever comes first (find nr)" {
+    const z = tol.zone;
+    const corners = [_]vec.Vec2{ .{ -z, 0 }, .{ 2, 0 }, .{ 2, 1 }, .{ -3 * z, 1 } };
+    for (0..corners.len) |start| for ([_]bool{ false, true }) |over| {
+        errdefer std.debug.print("begun at {d}, turned over {}\n", .{ start, over });
+        var loop: [corners.len]primitives.OutlineEdge = undefined;
+        for (&loop, 0..) |*e, i| {
+            const a = corners[(start + i) % corners.len];
+            const b = corners[(start + i + 1) % corners.len];
+            // Turned over, the corners change places along the axis
+            e.* = if (over) .{ .a = .{ b[0], -b[1] }, .b = .{ a[0], -a[1] } } else .{ .a = a, .b = b };
+        }
+        if (over) std.mem.reverse(primitives.OutlineEdge, &loop);
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var profile = try primitives.outlines(talloc.allocator(), tol, &.{&loop}, &diag);
+        defer profile.deinit();
+        try testing.expectError(error.NotRepresentable, sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Y3, 2 * std.math.pi, .{}, &diag));
+    };
+}
+
+test "revolve: an axis the zone off the profile's plane to rounding is refused at the tolerance in every frame, a millionth either side made or no axis of it (find nr's sibling: made in 55 frames of 96)" {
+    const loop = [_]primitives.OutlineEdge{ .{ .a = .{ 1, 0 }, .b = .{ 2, 0 } }, .{ .a = .{ 2, 0 }, .b = .{ 2, 1 } }, .{ .a = .{ 2, 1 }, .b = .{ 1, 0 } } };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var profile = try primitives.outlines(talloc.allocator(), tol, &.{&loop}, &diag);
+    defer profile.deinit();
+    for ([_]f64{ 1 - 1e-6, 1, 1 + 1e-6 }) |zones| for (0..24) |k| {
+        errdefer std.debug.print("{d} zones off, turn {d}: {f}\n", .{ zones, k, diag });
+        diag.clear();
+        const map = @import("../math/mat.zig").Affine.rotate(vec.normalized(.{ 0.2, 0.9, -0.4 }).?, 0.2618 * @as(f64, @floatFromInt(k)));
+        var moved = try @import("transform.zig").transform(talloc.allocator(), &profile, &map, .{}, &diag);
+        defer moved.deinit();
+        const off = zones * tol.zone * @as(f64, if (k % 2 == 0) 1 else -1);
+        const turned = sweep.revolve(talloc.allocator(), &moved, map.point(.{ 0, 0, off }), map.vector(vec.Y3), 2 * std.math.pi, .{}, &diag);
+        if (zones < 1) {
+            var solid = try turned;
+            solid.deinit();
+        } else {
+            try testing.expectError(if (zones > 1) error.InvalidInput else error.Degenerate, turned);
+            if (zones == 1) try testing.expectEqual(.at_tolerance, diag.first().?.code);
+        }
+    };
+}
+
 test "revolve: a turn short of the full one by an opening within the zone at an arc's farthest point from the axis is the full turn in every frame, past it refused alike (the audit of curved edges: by the arc's box, open turned 45°)" {
     // `profileReach` took an arc's largest radius off its box's corners: a disc of radius 1
     // about 2 from the axis reached 3 in place and 3.41 turned 45° about the profile's

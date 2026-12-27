@@ -94,7 +94,8 @@ pub const Report = struct {
     }
 
     /// Whether every failure is of a size (two vertices within the zone, an edge no longer
-    /// than twice it or that long to rounding, a face narrower than it): what an
+    /// than twice it or that long to rounding, a face narrower than it or that wide to
+    /// rounding): what an
     /// operation's input brings about when its features are too small for the tolerance,
     /// refused as such
     /// (`Degenerate`) by the builders and `transform`, where any other failure is the body's
@@ -106,8 +107,9 @@ pub const Report = struct {
             if (f.severity != .failure) continue;
             switch (f.code) {
                 .vertices_too_close, .edge_too_short, .sliver_face => {},
-                // The edge-length rule's band (D27), the one verdict the checker gives
-                .at_tolerance => if (f.entity.kind != .edge) return false,
+                // The edge-length rule's band (D27) and the sliver rule's, the verdicts the
+                // checker gives
+                .at_tolerance => if (f.entity.kind != .edge and f.entity.kind != .face) return false,
                 else => return false,
             }
         }
@@ -230,7 +232,23 @@ const LoopMeasure = struct {
     fn sliverLimit(self: LoopMeasure, zone: f64) f64 {
         return zone * self.perimeter / 2;
     }
+
+    /// How wide a strip of this area and perimeter is, negative run the other way round:
+    /// the area over half the perimeter (none for a loop of no length).
+    fn width(self: LoopMeasure) f64 {
+        return if (self.perimeter > 0) self.area / (self.perimeter / 2) else 0;
+    }
 };
+
+/// The sliver rule's one decision, every reading of it: whether a strip `width` wide
+/// (`LoopMeasure.width`) is no wider than the zone, at it to rounding `at_tolerance` (D27) at
+/// the body's size `extent` (`extentOf`), as the edge-length rule reads a length
+/// (`lengthVerdict`). By the plain comparison of the area with its limit a triangle the zone
+/// wide was made or refused by how a turn rounded it, 120 of 240 each way, and a disc of a
+/// radius of one zone and an ulp by where its seam lay (finds nr, no).
+fn sliverVerdict(width: f64, extent: f64, tol: Tolerance) canonical.Verdict {
+    return canonical.verdict(&.{canonical.Comparison.distance(width, tol.zone, extent)});
+}
 
 /// The polygon of a loop's points taken one by one, its area from its first point and its
 /// length, a step from a point that starts an arc counted by the arc's own length (added
@@ -878,9 +896,9 @@ const Checker = struct {
                 try self.add(.uv_box_wraps, .of(.face, i), 0, 0);
             }
         }
-        try self.windings();
+        try self.windings(extent);
         try self.verticesApart(&smooth);
-        try self.slivers();
+        try self.slivers(extent);
     }
 
     /// No planar face a sliver (architecture §9.1's "face area > zone²", measured as SMLib
@@ -895,8 +913,9 @@ const Checker = struct {
     /// quarter turns and mirrors, was made there and refused in the other six (batch E's
     /// probe, cs, 2026-11-22). A face of no area at all is a lamina or a spur mid-
     /// construction, as for the windings; curved faces are M5's (their boundary's polygon
-    /// is not their area).
-    fn slivers(self: *Checker) Error!void {
+    /// is not their area). A verdict (`sliverVerdict`): the zone wide to rounding, its width
+    /// `at_tolerance`; `extent` the body's size.
+    fn slivers(self: *Checker, extent: f64) Error!void {
         const b = self.body;
         for (b.faces.items, 0..) |face, i| {
             if (face.flags.tombstone or face.surface.kind != .plane) continue;
@@ -912,8 +931,11 @@ const Checker = struct {
                 face_measure.size += m.size;
             }
             if (face_measure.none()) continue;
-            const least = face_measure.sliverLimit(b.tol.zone);
-            if (!(face_measure.area > least)) try self.add(.sliver_face, .of(.face, i), face_measure.area, least);
+            switch (sliverVerdict(face_measure.width(), extent, b.tol)) {
+                .same => try self.add(.sliver_face, .of(.face, i), face_measure.area, face_measure.sliverLimit(b.tol.zone)),
+                .at_tolerance => |c| try self.add(.at_tolerance, .of(.face, i), c.measured, c.limit),
+                .apart => {},
+            }
         }
     }
 
@@ -933,7 +955,7 @@ const Checker = struct {
     /// wound outward: the signed volume they enclose (`integrals.shellSense`, the one
     /// measure of it, which `markVoids` takes a shell's kind from) is positive for an
     /// outer shell, negative for a void.
-    fn windings(self: *Checker) Error!void {
+    fn windings(self: *Checker, extent: f64) Error!void {
         const b = self.body;
         var uv = std.ArrayList(Vec2).empty;
         defer uv.deinit(self.allocator);
@@ -979,16 +1001,27 @@ const Checker = struct {
                     // names a sliver hole by its size yet (M5). A hole so passed counts
                     // in its face's area by its curves, off its corners' reading by the
                     // two areas together: a face within that of the sliver limit is named
-                    // or passed by how the lines crossed
+                    // or passed by how the lines crossed. Within a limit by the sliver
+                    // rule's own verdict: an outer loop at it to rounding is `slivers`' to
+                    // name too, and a hole passed or wound backwards by a limit it is at to
+                    // rounding is neither (D27)
                     if (face.surface.kind == .plane) {
                         const n = b.geometry.surface(face.surface).normal(0, 0);
                         const outward = if (face.same_sense) n else vec.neg(n);
                         const m = self.loopMeasure(l, outward);
-                        if (@abs(m.area) <= m.sliverLimit(b.tol.zone)) {
+                        const narrow = sliverVerdict(@abs(m.width()), extent, b.tol);
+                        if (narrow != .apart) {
                             if (outer) continue;
                             if (cornerMeasure(b, l, outward)) |corners| {
                                 const parted = corners.none() or (corners.area > 0) != (m.area > 0);
-                                if (parted and @abs(corners.area) <= corners.sliverLimit(b.tol.zone)) continue;
+                                if (parted) switch (canonical.both(narrow, sliverVerdict(@abs(corners.width()), extent, b.tol))) {
+                                    .same => continue,
+                                    .at_tolerance => |c| {
+                                        if (!m.none() and m.area > 0) try self.add(.at_tolerance, .of(.face, @backingInt(f)), c.measured, c.limit);
+                                        continue;
+                                    },
+                                    .apart => {},
+                                };
                             }
                         }
                         if (!m.none() and (m.area > 0) != outer) try self.add(.loop_winding, .of(.loop, @backingInt(l)), m.area, 0);
@@ -1117,8 +1150,13 @@ const Checker = struct {
     /// The first half of OpenGeometry's pcurve rules (research/opengeometry.md §6): every
     /// coedge's pcurve, at `PCURVE_SAMPLES` parameters from the edge's start to its end, lies
     /// in its face's UV box within the zone over the surface's metric there; and consecutive
-    /// coedges of a loop join in UV within that slack, a period apart counting as joined. A
-    /// coedge without a pcurve (on a plane) takes no part. A level-1 rule, which every solid
+    /// coedges of a loop join in UV within that slack, a period apart counting as joined.
+    /// Where the face is a point (a pole, an apex) that metric is none and the lift says
+    /// nothing of where a pcurve runs, by which the face is measured and meshed all the same:
+    /// there the slack is the zone where the face is widest, and a period apart is no joint
+    /// (`Slack`): a sphere's pole a turn along measured half its volume with no finding, and
+    /// with its degenerate edges left out none (find nq). A coedge without a pcurve (on a
+    /// plane) takes no part. A level-1 rule, which every solid
     /// an operation makes is held to: a face is measured and meshed over its box and its
     /// pcurves, and one whose pcurves ran a turn past its box was made and measured wrong,
     /// every other rule of the level holding (find nd: a leaning disc of 4.18879 for 3.14159).
@@ -1150,26 +1188,28 @@ const Checker = struct {
                         const uv = if (k == 0) start_uv else if (k == PCURVE_SAMPLES - 1) end_uv else pc.eval(pcurveSample(from, to, k));
                         // The metric is asked only of a point outside
                         if (inBox(face.uv_box, uv)) continue;
-                        const out = outsideBox(face.uv_box, uv, uvSlack(surface, uv, tol.zone));
+                        const out = outsideBox(face.uv_box, uv, Slack.at(surface, face.uv_box, uv, tol.zone).by);
                         if (!(out <= 1)) {
                             try self.add(.pcurve_outside_box, .of(.coedge, @backingInt(c)), out * tol.zone, tol.zone);
                             break;
                         }
                     }
-                    if (previous_end) |prev| try self.joined(surface, prev, start_uv, periods, c);
+                    if (previous_end) |prev| try self.joined(surface, face.uv_box, prev, start_uv, periods, c);
                     if (first == null) first = .{ .coedge = c, .uv = start_uv };
                     previous_end = end_uv;
                 }
                 // Round the loop: the last pcurve's end to the first's start
-                if (previous_end) |prev| if (first) |f| try self.joined(surface, prev, f.uv, periods, f.coedge);
+                if (previous_end) |prev| if (first) |f| try self.joined(surface, face.uv_box, prev, f.uv, periods, f.coedge);
             }
         }
     }
 
-    /// Whether coedge `c`'s pcurve starts, at `start`, where the one before it ends, at `end`.
-    fn joined(self: *Checker, surface: anytype, end: Vec2, start: Vec2, periods: [2]?f64, c: CoedgeIndex) Error!void {
+    /// Whether coedge `c`'s pcurve starts, at `start`, where the one before it ends, at `end`,
+    /// on a face over `box`.
+    fn joined(self: *Checker, surface: anytype, box: geometry.Box2, end: Vec2, start: Vec2, periods: [2]?f64, c: CoedgeIndex) Error!void {
         if (end[0] == start[0] and end[1] == start[1]) return;
-        const gap = uvGap(end, start, uvSlack(surface, start, self.body.tol.zone), periods);
+        const slack = Slack.at(surface, box, start, self.body.tol.zone);
+        const gap = uvGap(end, start, slack.by, .{ if (slack.point[0]) null else periods[0], if (slack.point[1]) null else periods[1] });
         if (!(gap <= 1)) try self.add(.pcurves_disjoint, .of(.coedge, @backingInt(c)), gap * self.body.tol.zone, self.body.tol.zone);
     }
 
@@ -1418,6 +1458,36 @@ fn sampleAt(e: *const types.Edge, same_sense: bool, k: usize) f64 {
     if (j == LOOP_SAMPLES) return e.t1;
     return e.t0 + (e.t1 - e.t0) * @as(f64, @floatFromInt(j)) / LOOP_SAMPLES;
 }
+
+/// How far a pcurve may lie from its place in each direction of UV (`pcurvesInBoxes`).
+const Slack = struct {
+    by: Vec2,
+    /// Whether the face is a point in this direction: from side to side of its box within
+    /// the distance (a pole, an apex).
+    point: [2]bool = .{ false, false },
+
+    /// The slack `distance` gives at `uv` on a face of `surface` over `box`: the parameter it
+    /// is worth there (`uvSlack`). Where that is the box's whole width the face is a point
+    /// there, every parameter one place, and its neighbours tell which it is: the parameter
+    /// `distance` is worth where the face is widest, over `PCURVE_SAMPLES` places across the
+    /// box. Not the parametric tolerance, taken as radians: 1e-5 on a radius of 1000 is
+    /// 1000 zones.
+    fn at(surface: anytype, box: geometry.Box2, uv: Vec2, distance: f64) Slack {
+        var slack: Slack = .{ .by = uvSlack(surface, uv, distance) };
+        if (box.isEmpty()) return slack;
+        for (0..2) |k| {
+            if (!(slack.by[k] >= box.max[k] - box.min[k])) continue;
+            slack.point[k] = true;
+            var place: Vec2 = undefined;
+            place[k] = (box.min[k] + box.max[k]) / 2;
+            for (0..PCURVE_SAMPLES) |j| {
+                place[1 - k] = pcurveSample(box.min[1 - k], box.max[1 - k], j);
+                slack.by[k] = @min(slack.by[k], uvSlack(surface, place, distance)[k]);
+            }
+        }
+        return slack;
+    }
+};
 
 /// The parameter a move of `distance` is worth in each direction of `surface` at `uv`:
 /// the distance over the surface's metric there (the derivative's length); unbounded

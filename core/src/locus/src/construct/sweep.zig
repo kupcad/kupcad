@@ -54,6 +54,8 @@ const CAP_HOLDS = 2;
 /// holds, and of 13,258 random discs with a vertex or two beside the touch only some with one
 /// about a zone off the axis differ, made here or refused.
 const TOUCH_CLEAR: f64 = 2;
+/// What a profile's point the zone from the axis to rounding is refused with, either side of it.
+const AXIS_TIE = "a point of the profile the zone from the axis to rounding: on it or not, either could be computed";
 
 /// The sheet swept along `direction` (its length the height): a solid whose bottom cap is
 /// the sheet and whose top cap is the sheet moved by `direction`. The sheet must be flat
@@ -689,6 +691,12 @@ const ProfileFrame = struct {
     z: Vec3,
     r_dir: Vec3,
     normal: Vec3,
+    /// The size every distance of the profile from the axis is read at (D27's band): the
+    /// sheet's (`check.extentOf`, its curves' reach in it) and the axis's place. One for the
+    /// profile: a vertex read at its own, the least of them near the axis, and the arc through
+    /// it at its circle's, one point was the zone from the axis to rounding by the arc and
+    /// clear of it by the vertex, and a disc there made or refused by the turn (find nr).
+    scale: f64,
 
     /// `p`'s distance from the axis along the radial direction and its coordinate along it.
     fn place(self: ProfileFrame, p: Vec3) struct { radius: f64, axial: f64 } {
@@ -703,10 +711,9 @@ const ProfileFrame = struct {
         return .{ .n = self.r_dir, .d = vec.dot(self.r_dir, self.origin) };
     }
 
-    /// Whether a point `radius` from the axis, measured among coordinates of size `scale`,
-    /// lies on it: within the zone (`decided`).
-    fn onAxisVerdict(radius: f64, scale: f64, tol: Tolerance) canonical.Verdict {
-        return canonical.verdict(&.{canonical.Comparison.distance(@abs(radius), tol.zone, scale)});
+    /// Whether a point `radius` from the axis lies on it: within the zone (`decided`).
+    fn onAxisVerdict(self: ProfileFrame, radius: f64, tol: Tolerance) canonical.Verdict {
+        return canonical.verdict(&.{canonical.Comparison.distance(@abs(radius), tol.zone, self.scale)});
     }
 
     /// `p`'s place, on the axis within the zone of it: a vertex there sweeps a degenerate
@@ -716,19 +723,13 @@ const ProfileFrame = struct {
     /// and, moved 3e5 out whole, a hole 2e-5 across, two solids for one model (the audit
     /// of tolerance semantics, 2026-12-10).
     fn decided(self: ProfileFrame, p: Vec3, tol: Tolerance, entity: diagnostics.EntityRef, diag: *Diagnostics) Error!Place {
-        return self.decidedAt(p, canonical.magnitude(&.{ p, self.origin }), tol, entity, diag);
-    }
-
-    /// `decided` for a point computed among coordinates of size `scale` (an arc's nearest
-    /// point, of its centre and radius: `curveScale`).
-    fn decidedAt(self: ProfileFrame, p: Vec3, scale: f64, tol: Tolerance, entity: diagnostics.EntityRef, diag: *Diagnostics) Error!Place {
         const at = self.place(p);
-        const on_axis = switch (onAxisVerdict(at.radius, scale, tol)) {
+        const on_axis = switch (self.onAxisVerdict(at.radius, tol)) {
             .same => true,
             .apart => false,
-            .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = entity, .label = "a point of the profile the zone from the axis to rounding: on it or not, either could be computed", .measured = c.measured, .threshold = c.limit }),
+            .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = entity, .label = AXIS_TIE, .measured = c.measured, .threshold = c.limit }),
         };
-        return .{ .radius = at.radius, .axial = at.axial, .scale = scale, .on_axis = on_axis };
+        return .{ .radius = at.radius, .axial = at.axial, .scale = self.scale, .on_axis = on_axis };
     }
 
     /// How far from the origin the circle `p` sweeps about the axis reaches: the size every
@@ -736,12 +737,6 @@ const ProfileFrame = struct {
     fn sweptReach(self: ProfileFrame, p: Vec3) f64 {
         const at = self.place(p);
         return vec.length(self.onAxis(at.axial)) + @abs(at.radius);
-    }
-
-    /// The size `curve`'s distances from the axis are measured among (D27's band): its
-    /// reach from the origin, and the axis's place.
-    fn curveScale(self: ProfileFrame, curve: curves.Curve) f64 {
-        return @max(check.curveReach(curve, vec.ZERO3), canonical.magnitude(&.{self.origin}));
     }
 
     fn onAxis(self: ProfileFrame, axial: f64) Vec3 {
@@ -791,7 +786,7 @@ fn splitArcs(allocator: std.mem.Allocator, input: *const Body, frame: ProfileFra
             const piece = half orelse continue;
             const range = profile.edge(piece);
             if (insideArc(circle, range.t0, range.t1, nearest, tol) == null) continue;
-            if (!(try frame.decidedAt(nearest, frame.curveScale(.{ .circle = circle }), tol, .of(.edge, i), diag)).on_axis) continue;
+            if (!(try frame.decided(nearest, tol, .of(.edge, i), diag)).on_axis) continue;
             const by_end = for ([2]types.VertexIndex{ range.start, range.end }) |v| {
                 const end = profile.point(v);
                 if (vec.distance(end, nearest) <= TOUCH_CLEAR * check.shortest(tol) and (try frame.decided(end, tol, .of(.vertex, @backingInt(v)), diag)).on_axis) break true;
@@ -822,13 +817,35 @@ fn splitAt(profile: *Body, edge: types.EdgeIndex, circle: curves.Circle, p: Vec3
     return (euler.mevSplitEdge(profile, profile.edge(edge).coedge, t, point) catch return corrupt(diag)).edge;
 }
 
-/// The profile's frame, every face checked on one plane through the axis, and every edge
-/// checked on the radial side of it by its least radius (`curve_surface.heights`: a line's
-/// ends, an arc's ends and turns). Not by its box's corners, which lie off the edge by as
-/// much as its box is wide across the radius wherever the axis is not along one of the
+/// The first point of a profile past the axis, and the first the zone past it to rounding
+/// (`profileFrame`): the first refused, whatever the order they are met in, else the second.
+const Crossing = struct {
+    past: ?diagnostics.Finding = null,
+    tied: ?diagnostics.Finding = null,
+
+    /// `radius`: the least of `entity`'s, below 0 past the axis.
+    fn add(self: *Crossing, frame: ProfileFrame, radius: f64, entity: diagnostics.EntityRef, tol: Tolerance) void {
+        if (radius >= 0) return;
+        switch (frame.onAxisVerdict(radius, tol)) {
+            .same => {},
+            .apart => self.past = self.past orelse .{ .code = .not_implemented, .entity = entity, .label = "a profile crossing the axis", .measured = radius },
+            .at_tolerance => |c| self.tied = self.tied orelse .{ .code = .at_tolerance, .entity = entity, .label = AXIS_TIE, .measured = c.measured, .threshold = c.limit },
+        }
+    }
+};
+
+/// The profile's frame, every face checked on one plane through the axis, and every vertex and
+/// edge checked on the radial side of it: a line by its vertices, which its copies are drawn
+/// between and `decided` reads (its record may be another line's, the zone off them), any other
+/// curve by its least radius (`curve_surface.heights`: an arc's ends and turns). Not by its
+/// box's corners, which lie off the edge by as much as its box is wide across the radius wherever the axis is not along one of the
 /// world's: an edge on an axis turned 30° about z had a corner 0.87 across it, and every
 /// profile about that axis was refused as crossing it (the audit of curved edges,
-/// 2026-12-11).
+/// 2026-12-11). Both by a verdict (D27): the axis the zone off the plane, or the least radius
+/// the zone past the axis, to rounding is refused at the tolerance, a clear crossing
+/// anywhere first (`Crossing`). By the plain comparisons the one was made or refused by the
+/// frame, the other refused as crossing the axis or at the tolerance, and a disc so placed
+/// made too (find nr).
 fn profileFrame(sheet: *const Body, origin: Vec3, z: Vec3, tol: Tolerance, diag: *Diagnostics) Error!ProfileFrame {
     var frame: ?ProfileFrame = null;
     for (sheet.faces.items, 0..) |face, fi| {
@@ -841,16 +858,26 @@ fn profileFrame(sheet: *const Body, origin: Vec3, z: Vec3, tol: Tolerance, diag:
         if (@abs(vec.dot(n, z)) > tol.angle) return diag.fail(error.InvalidInput, .{ .code = .not_positive, .entity = .{ .kind = .argument }, .label = "the axis's lie in the profile's plane", .measured = vec.dot(n, z) });
         const plane = sheet.geometry.planes.items[face.surface.index];
         const off = vec.dot(vec.sub(origin, plane.frame.origin), plane.frame.z);
-        if (@abs(off) > tol.zone) return diag.fail(error.InvalidInput, .{ .code = .not_positive, .entity = .{ .kind = .argument }, .label = "the axis's distance from the profile's plane", .measured = off });
-        frame = .{ .origin = origin, .z = z, .r_dir = vec.normalized(vec.cross(z, n)).?, .normal = n };
+        const scale = @max(check.extentOf(sheet), vec.length(origin));
+        switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(off), tol.zone, scale)})) {
+            .same => {},
+            .apart => return diag.fail(error.InvalidInput, .{ .code = .not_positive, .entity = .{ .kind = .argument }, .label = "the axis's distance from the profile's plane", .measured = off }),
+            .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .{ .kind = .argument }, .label = "the axis, the zone off the profile's plane to rounding: in it or not, either could be computed,", .measured = c.measured, .threshold = c.limit }),
+        }
+        frame = .{ .origin = origin, .z = z, .r_dir = vec.normalized(vec.cross(z, n)).?, .normal = n, .scale = scale };
     }
     const fr = frame orelse return corrupt(diag);
     const radial = fr.radial();
-    for (sheet.edges.items, 0..) |e, i| {
-        if (e.flags.tombstone) continue;
-        const lowest = curve_surface.heights(sheet.geometry.curve(e.curve), e.t0, e.t1, radial).least;
-        if (lowest < -tol.zone) return diag.fail(error.NotRepresentable, .{ .code = .not_implemented, .entity = .of(.edge, i), .label = "a profile crossing the axis", .measured = lowest });
+    var crossing: Crossing = .{};
+    for (sheet.vertices.items, 0..) |v, i| {
+        if (!v.tombstone) crossing.add(fr, fr.place(sheet.geometry.point(v.point)).radius, .of(.vertex, i), tol);
     }
+    for (sheet.edges.items, 0..) |e, i| {
+        if (e.flags.tombstone or e.curve.kind == .line) continue;
+        crossing.add(fr, curve_surface.heights(sheet.geometry.curve(e.curve), e.t0, e.t1, radial).least, .of(.edge, i), tol);
+    }
+    if (crossing.past) |f| return diag.fail(error.NotRepresentable, f);
+    if (crossing.tied) |f| return diag.fail(error.Degenerate, f);
     return fr;
 }
 
@@ -883,7 +910,7 @@ fn profileReach(sheet: *const Body, frame: ProfileFrame, tol: Tolerance) Reach {
         const radius = @abs(frame.place(p).radius);
         reach.radius = @max(reach.radius, radius);
         reach.scale = @max(reach.scale, frame.sweptReach(p));
-        if (ProfileFrame.onAxisVerdict(radius, canonical.magnitude(&.{ p, frame.origin }), tol) == .apart) reach.least = @min(reach.least orelse radius, radius);
+        if (frame.onAxisVerdict(radius, tol) == .apart) reach.least = @min(reach.least orelse radius, radius);
     }
     const radial = frame.radial();
     for (sheet.edges.items) |e| {
@@ -901,7 +928,7 @@ fn profileReach(sheet: *const Body, frame: ProfileFrame, tol: Tolerance) Reach {
         // its nearest point: the gap read there errs toward refusing. Only lines and arcs
         // reach a revolve's profile today
         const nearest = @max(curve_surface.heights(curve, e.t0, e.t1, radial).least, 0);
-        if (ProfileFrame.onAxisVerdict(nearest, frame.curveScale(curve), tol) == .apart) reach.least = @min(reach.least orelse nearest, nearest);
+        if (frame.onAxisVerdict(nearest, tol) == .apart) reach.least = @min(reach.least orelse nearest, nearest);
     }
     return reach;
 }
@@ -1222,7 +1249,7 @@ fn edgesAlongAxis(allocator: std.mem.Allocator, sheet: *const Body, frame: Profi
             continue;
         }
         const curve = sheet.geometry.curve(e.curve);
-        on_axis.* = switch (ProfileFrame.onAxisVerdict(curveReach(curve, e.t0, e.t1, radial), frame.curveScale(curve), tol)) {
+        on_axis.* = switch (frame.onAxisVerdict(curveReach(curve, e.t0, e.t1, radial), tol)) {
             .same => true,
             .apart => false,
             .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, i), .label = "an edge of the profile from the axis to the axis whose farthest point is the zone from it to rounding: along it or not, either could be computed", .measured = c.measured, .threshold = c.limit }),

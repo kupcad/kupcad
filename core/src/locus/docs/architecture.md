@@ -1528,10 +1528,16 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   and a hole 2e-5 across moved 3e5 out whole (the audit of tolerance semantics,
   2026-12-10). The profile's reach along the radius, least (on the axis's side) and
   greatest (the largest radius), is each edge's own (`curve_surface.heights`: a line's
-  ends, an arc's ends and turns), never its box's corners, which turn with the frame: by
+  ends, an arc's ends and turns; the least past the axis a line's vertices', since a line's
+  record may be another's within the zone of them), never its box's corners, which turn with the frame: by
   them every profile about an axis turned off the world's axes was refused as crossing it,
   and an arc's largest radius grew 14% turned 45°, closing a turn in place that it left
-  open turned (the audit of curved edges, 2026-12-11). A generator's copy is read on the
+  open turned (the audit of curved edges, 2026-12-11). A profile past the axis by more than
+  the zone crosses it and is refused; by the zone to rounding it is refused `at_tolerance`,
+  as is an axis the zone off the profile's plane; and every distance from the axis is read
+  at one size, the sheet's and the axis's (`ProfileFrame.scale`). By a plain comparison
+  first and each vertex's own size after, a disc whose nearest point was the zone past the
+  axis was refused by three codes and in 5 frames of 96 made (find nr, 2026-12-27). A generator's copy is read on the
   circle the interner keeps, which may turn the other way (a circle is the same either way
   round): the edge then runs it the other way (`copyCurve`, `keptRange`). Read its own way, an
   arc centred on the axis turned by π, on the profile's own circle reversed, ran from the
@@ -3913,7 +3919,7 @@ seam out); vertex points on their edges' curves within `xsect`; edge curves on b
 adjacent surfaces within `xsect`; pcurves lift onto their edges within `approx`, tested at
 a fixed number of samples along the edge (OCCT uses 23); `t0 < t1` inside the curve's
 domain; edge length > `δ`; a planar face's area more than `zone` times half its
-perimeter (`sliver_face`: on the polygon `integrals.planarFace` measures a face's area on, each curve from its own start to its own end and a straight step across each gap, D28, the same whichever way the loop runs and so for a mirror image, 2026-11-22: walked from each curve's start and never its end, the measure went by the face's handedness; no strip narrower than the zone, nor a face a couple of zones
+perimeter (`sliver_face`, a verdict as the edge length's is, `check.sliverVerdict`: its width, the area over half its perimeter, the zone to rounding at the body's size is `at_tolerance`, D27, and the windings read the same one; by the plain comparison a triangle the zone wide was made in 120 of 240 turns, and a disc of a radius of one zone and an ulp refused by its seam's place, finds nr and no, 2026-12-27; on the polygon `integrals.planarFace` measures a face's area on, each curve from its own start to its own end and a straight step across each gap, D28, the same whichever way the loop runs and so for a mirror image, 2026-11-22: walked from each curve's start and never its end, the measure went by the face's handedness; no strip narrower than the zone, nor a face a couple of zones
 across; 2026-11-14, as SMLib and ACIS measure it; an arc's share of area and perimeter
 exact, its circular segment and length, `check.loopMeasure`: sampled, they went by
 how many edges an arc was cut into, and a lune at 1.015 of the limit was refused or made
@@ -4043,9 +4049,15 @@ vertex not one fan, a solid touching itself at a point) as warnings; and the pcu
 their ends too. OpenGeometry's two pcurve rules
 (research/opengeometry.md §6, 2026-11-11): every coedge's pcurve, at nine parameters from
 the edge's start to its end, lifts onto the edge's curve within `approx` (level 2; level 1
-asks it at seven between the ends) and, at level 1, lies in its face's UV box within the zone over the surface's metric there (`pcurve_outside_box`; no
-slack limit where the metric vanishes, at a pole), and consecutive coedges of a loop join
-in UV within that slack, a period apart counting as joined (`pcurves_disjoint`). The first
+asks it at seven between the ends) and, at level 1, lies in its face's UV box within the zone over the surface's metric there (`pcurve_outside_box`), and consecutive coedges of a loop join
+in UV within that slack, a period apart counting as joined (`pcurves_disjoint`). Where the
+face is a point, from side to side of its box within the zone (a pole, an apex: the metric
+vanishes), the slack is the zone over the metric where the face is widest, and a period
+apart is no joint (`check.Slack`): every parameter is one place in space there, so the lift
+says nothing of a degenerate edge's pcurve, but the face is measured and meshed by it. With
+no limit there a sphere's pole moved a turn along measured half its volume, and a sphere
+without its degenerate edges nothing, both valid (find nq, 2026-12-27). Not the parametric
+tolerance, taken as radians: 1e-5 on a radius of 1000 is 1000 zones. The first
 run of these rules over the primitives and a revolved stadium found `revolve` giving a
 torus face a `v` range below the domain, and its two spans of one arc disagreeing on the
 direction of `v` (the tangent of a turned copy against the profile's frame): the profile's
@@ -4141,7 +4153,7 @@ the table (`-Dupdate-snapshots`) and are the body reader's fuzz seeds too.
   `overlay.magnitude2`), a circle's or an ellipse's `|c| + r`, which its points are computed
   at (`check.curveReach`), and for a decision about a model its farthest vertex's or curve's
   (`check.extentOf`: the checker's edge lengths, the paves, the operands' feature size, the
-  overlap rules' gate), a slice its solid's farthest point's (`Section.farthest`), the
+  overlap rules' gate, a profile's distances from its axis, `ProfileFrame.scale`), a slice its solid's farthest point's (`Section.farthest`), the
   hull's farthest point's, or a revolve's farthest swept circle's
   (`ProfileFrame.sweptReach`, no less than its solid's, so what the turn's rule makes the
   checker does not refuse). Never a box's corners, which a turn moves; a box
