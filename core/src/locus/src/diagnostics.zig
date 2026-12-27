@@ -521,9 +521,15 @@ pub const input = struct {
     /// (`too_large_for_tolerance` on the body), so a built, loaded or moved body is caught
     /// there; this is for sizes and offsets before anything is built.
     pub fn scale(diag: *Diagnostics, magnitude: f64, tol: Tolerance) Error!void {
-        if (!(tol.zone >= magnitude * SCALE_GUARD)) return diag.fail(error.InvalidInput, .{ .code = .too_large_for_tolerance, .entity = .{ .kind = .body }, .label = "the model", .measured = magnitude, .threshold = tol.zone / SCALE_GUARD });
+        if (pastScale(magnitude, tol)) return diag.fail(error.InvalidInput, .{ .code = .too_large_for_tolerance, .entity = .{ .kind = .body }, .label = "the model", .measured = magnitude, .threshold = tol.zone / SCALE_GUARD });
     }
 };
+
+/// Whether coordinates of `magnitude`, or one that is no number, are past the scale guard
+/// (`input.scale` refuses them).
+pub fn pastScale(magnitude: f64, tol: Tolerance) bool {
+    return !(tol.zone >= magnitude * SCALE_GUARD);
+}
 
 /// `error.NotValid` with a finding, for a body whose lists a walk could not follow
 /// (`traverse.Error.Corrupt`: a cycle longer than its list, a link into another one),

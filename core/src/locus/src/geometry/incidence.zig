@@ -271,8 +271,9 @@ pub const SegmentsNear = struct { p: Vec3, q: Vec3, distance: f64, parallel: boo
 /// nearest point there, clamped to an end), the four sides of the parameter square, where
 /// the least lies when not inside it (as OCCT's `Extrema_ExtCC` adds the trimmed curves'
 /// bounds to the extrema of their lines). Every candidate is a point of one segment and its
-/// foot on the other, so none is nearer than the least, and the least is good to a few ulps
-/// of the segments' size however nearly parallel they are.
+/// foot on the other, so none is nearer than the least. The least is good to a few ulps of the
+/// segments' size at any angle over the parallel limit (`parallelLines`, a sine of 64 ε); under
+/// it their crossing is not asked, and an end's distance is up to about 21 ulps over it.
 ///
 /// Every reference moves with the geometry, an end the nearer of two or both ends' middle
 /// (`segmentFoot`). The candidates the least ties exactly (a rounding's coincidence; the
@@ -292,12 +293,12 @@ pub fn segmentsNearest(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) SegmentsNear {
     };
     var n: usize = 4;
     const parallel = parallelLines(vec.sub(a1, a0), vec.sub(b1, b0));
-    if (commonPerpendicular(a0, a1, b0, b1)) |c| {
+    if (if (parallel) null else perpendicularOf(a0, a1, b0, b1)) |c| {
         candidates[n] = c;
         n += 1;
     }
     const near = nearestOf(candidates[0..n]);
-    return .{ .p = near[0], .q = near[1], .distance = leastOf(candidates[0..n]), .parallel = parallel };
+    return .{ .p = near.pair[0], .q = near.pair[1], .distance = near.distance, .parallel = parallel };
 }
 
 /// The common perpendicular of the segments between `a0` and `a1` and between `b0` and
@@ -313,11 +314,15 @@ pub fn segmentsNearest(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) SegmentsNear {
 /// more than they are, 270 at 1e6, one of 1e4 0.76 (find od, the rounding audit's D7; to
 /// foot one of the points on the other line again left 16 at 1e5).
 pub fn commonPerpendicular(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) ?[2]Vec3 {
-    if (parallelLines(vec.sub(a1, a0), vec.sub(b1, b0))) return null;
+    return if (parallelLines(vec.sub(a1, a0), vec.sub(b1, b0))) null else perpendicularOf(a0, a1, b0, b1);
+}
+
+/// `commonPerpendicular` of segments known not to be parallel.
+fn perpendicularOf(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) ?[2]Vec3 {
     const by_b = acrossFrom(b0, b1, a0, a1);
     const x = acrossFrom(a0, a1, b0, b1) orelse return by_b;
     const by_a: [2]Vec3 = .{ x[1], x[0] };
-    return nearestOf(&.{ by_a, by_b orelse return by_a });
+    return nearestOf(&.{ by_a, by_b orelse return by_a }).pair;
 }
 
 /// The point of the segment between `b0` and `b1` nearest the line through `a0` and `a1`,
@@ -368,17 +373,11 @@ fn strictlyAlong(from: Vec3, to: Vec3, q: Vec3) ?f64 {
     return if (s > 0 and s < 1) s else null;
 }
 
-/// The least distance of `pairs`.
-fn leastOf(pairs: []const [2]Vec3) f64 {
+/// The least distance of `pairs` (five at most) and the pair that far apart; of several exactly
+/// as near, the centroid of the distinct ones, each side's.
+fn nearestOf(pairs: []const [2]Vec3) struct { pair: [2]Vec3, distance: f64 } {
     var least = std.math.inf(f64);
     for (pairs) |c| least = @min(least, vec.distance(c[0], c[1]));
-    return least;
-}
-
-/// The nearest of `pairs` (five at most); of several exactly as near, the centroid of the
-/// distinct ones, each side's.
-fn nearestOf(pairs: []const [2]Vec3) [2]Vec3 {
-    const least = leastOf(pairs);
     var tied: [5][2]Vec3 = undefined;
     var m: usize = 0;
     for (pairs) |c| {
@@ -390,7 +389,7 @@ fn nearestOf(pairs: []const [2]Vec3) [2]Vec3 {
         tied[m] = c;
         m += 1;
     }
-    if (m == 1) return tied[0];
+    if (m == 1) return .{ .pair = tied[0], .distance = least };
     var centroid: [2]Vec3 = undefined;
     var values: [5]f64 = undefined;
     var partials: [5]f64 = undefined;
@@ -398,7 +397,7 @@ fn nearestOf(pairs: []const [2]Vec3) [2]Vec3 {
         for (tied[0..m], values[0..m]) |t, *v| v.* = t[side][axis];
         centroid[side][axis] = predicates.roundedSum(values[0..m], &partials) / @as(f64, @floatFromInt(m));
     };
-    return centroid;
+    return .{ .pair = centroid, .distance = least };
 }
 
 /// `a` and `b` the same point (0 and −0 alike).

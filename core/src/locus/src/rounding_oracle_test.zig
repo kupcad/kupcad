@@ -1,11 +1,12 @@
 //! What each owner of a distance, a height, a centroid or a hit is good to, by one table: the
 //! owner, what it may be off in ulps of its points' size, and the shapes it is drawn at, from a
-//! hundredth to a million long and down to a billionth as wide or as lean, turned and mirrored
-//! at random, judged from the stored numbers in `f128` (test_exact.zig) and never by the
-//! kernel. Each was once wrong by many zones on long thin shapes, by a formula that cancels
-//! there (the rounding audit of 2026-12-27, finds D1, od, rc and re): a new owner of such a
-//! number belongs here. `-Doracle-draws=N` draws N of each cell, a tenth of them for an owner
-//! that builds a solid (the nightly 20,000).
+//! hundredth to a million long and down to a billionth as wide or as lean, points and segments
+//! turned and mirrored at random, a face turned in its plane, a ray at a cone or a ring in the
+//! solid's own frame; judged from the stored numbers in `f128` (test_exact.zig) and never by the
+//! kernel. All but a point's distance from a segment were once wrong by many zones on long thin
+//! shapes, by a formula that cancels there (the rounding audit of 2026-12-27, finds D1, od, rc
+//! and re): a new owner of such a number belongs here. `-Doracle-draws=N` draws N of each cell,
+//! a tenth of them for an owner that builds a solid (the nightly 20,000).
 
 const std = @import("std");
 const testing = std.testing;
@@ -144,7 +145,9 @@ fn ringOff(random: std.Random, long: f64, thin: f64) !?Off {
 }
 
 /// How far from the wall a ray from under it to over it, `depth` about each, meets it, clear
-/// of the wall's seams: a hit within the zone of one is the seam's point, and off by that.
+/// of the wall's seams: a hit within the zone of one is the seam's point, and off by that. A
+/// cone's ends at another height: square to the axis the ray is read alike from the cone's apex,
+/// however far off, and the find's error there, 1,056 ulps, does not show (the review of rc).
 fn wallOff(random: std.Random, wall: exact.Wall, depth: f64) !?Off {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
@@ -158,7 +161,8 @@ fn wallOff(random: std.Random, wall: exact.Wall, depth: f64) !?Off {
     const turn = std.math.pi * (0.1 + 0.8 * random.float(f64) + @as(f64, if (random.boolean()) 1 else 0));
     const at = 0.1 + 0.3 * random.float(f64) + @as(f64, if (random.boolean()) 0.5 else 0);
     const from = wall.point(turn, at, -depth * (0.1 + 0.4 * random.float(f64)));
-    const to = wall.point(turn, at, depth * (0.5 + random.float(f64)));
+    const to_at = if (wall == .ring) at else if (at > 0.45) at - 0.4 * random.float(f64) else at + 0.4 * random.float(f64);
+    const to = wall.point(turn, to_at, depth * (0.5 + random.float(f64)));
     const hits = try raycast.cast(testing.allocator, &solid, &index, from, to, .{}, &diag);
     defer testing.allocator.free(hits);
     try testing.expectEqual(1, hits.len);

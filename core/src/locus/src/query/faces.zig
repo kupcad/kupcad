@@ -2,8 +2,11 @@
 //! the planar faces whose outward normal is the direction's within the body's angle
 //! tolerance, the farthest along it first, each with its exact area and area centroid
 //! (`spreadOf`: triangles for its corners, Gauss–Legendre quadrature for what lies between a
-//! curved edge and its chord: to rounding for lines, arcs and ellipses, to the rule for NURBS)
-//! and its tag. A curved face has no one normal and is never matched.
+//! curved edge and its chord) and its tag. Between straight sides both are to rounding, however
+//! long and thin the face; so is what an arc or an ellipse adds, a NURBS's to the rule. But what
+//! two nearly concentric arcs add cancels: of a ring about 1e8 times longer than wide the
+//! centroid is off by up to 2,992 zones, as far as one ulp of its coordinates moves it. A curved
+//! face has no one normal and is never matched.
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
@@ -70,7 +73,7 @@ const Spread = struct { area: f64, centroid: Vec3 };
 /// rounded once (`predicates.planeNormal`), and its centroid is its corners' middle, so a
 /// long thin face's lies on it: by the edges' integrals in the plane's coordinates,
 /// `∮ u²/2 dv`, the squares of the face's length cancelled down to its width, and the
-/// centroid of one 1e5 long and 1e-3 wide was 76 zones off, beside the face (the rounding
+/// centroid of one 1e5 long and 1e-3 wide was up to 6,500 zones off, beside the face (the rounding
 /// audit of 2026-12-27, D8).
 fn spreadOf(body: *const Body, f: types.FaceIndex, plane: surfaces.Plane, diag: *Diagnostics) Error!?Spread {
     const n = plane.normal(0, 0);

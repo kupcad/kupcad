@@ -37,6 +37,9 @@ const POINT_ANGLES = 24;
 /// near the origin is asked, in the edge's bands (`canonical.roundingAt` its farther end).
 const LONG_EDGES = [_]f64{ 1e3, 1e5, 9e5 };
 const BAND_SHARES = [_]f64{ -3, -0.5, 0, 0.5, 3 };
+/// A side bowed on a large circle through the origin: its radii, and half its length.
+const LARGE_RADII = [_]f64{ 1e3, 1e5, 2e6 };
+const LARGE_HALF = 30;
 
 /// A box's top front edge whose corners lie `GAPPED_EDGE_MISS` of the zone under its line,
 /// carrying that gap, and points of its front face under that edge: by how many
@@ -198,6 +201,76 @@ test "in face: a point near the origin at its reach of a long edge is at the tol
             const p: vec.Vec3 = .{ off * across[0], off * across[1], 0 };
             errdefer std.debug.print("an edge {d} long turned {d}: {d} bands past reach, side {d}\n", .{ long, turn, share, side });
             const got = try planar_faces.placed(&sheet, .own, types.FaceIndex.of(0), p, 0, tol, &diag);
+            const want: std.meta.Tag(in_face.Placed) = if (share < -1) .boundary else if (share <= 1) .at_tolerance else if (side > 0) .inside else .outside;
+            try testing.expectEqual(want, std.meta.activeTag(got));
+        };
+    };
+}
+
+test "in face: a point near the origin at its reach of a side of a large circle or ellipse is at the tolerance to the curve's rounding, not to its own or its ends', however the face is turned (the review of find re)" {
+    // The distance from an arc is its centre's less its radius: rounded at those, not at the
+    // point near the origin nor at the arc's ends
+    talloc.begin();
+    defer talloc.end();
+    for (LARGE_RADII) |r| for ([_]bool{ false, true }) |as_ellipse| for (0..8) |k| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const turn = 0.8 * @as(f64, @floatFromInt(k));
+        const along: Vec2 = .{ @cos(turn), @sin(turn) };
+        const across: Vec2 = .{ -along[1], along[0] };
+        // Under the arc through the origin about the point `r` down from it
+        const low = -LARGE_HALF * LARGE_HALF / (r + @sqrt((r - LARGE_HALF) * (r + LARGE_HALF)));
+        var p = [4]Vec2{ .{ LARGE_HALF, low }, .{ -LARGE_HALF, low }, .{ -LARGE_HALF, -LARGE_HALF }, .{ LARGE_HALF, -LARGE_HALF } };
+        for (&p) |*q| q.* = vec.add2(vec.scale2(along, q[0]), vec.scale2(across, q[1]));
+        var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&.{ .{ .a = p[0], .b = p[1], .arc = .{ .c = vec.scale2(across, -r), .r = r, .ccw = true } }, .{ .a = p[1], .b = p[2] }, .{ .a = p[2], .b = p[3] }, .{ .a = p[3], .b = p[0] } }}, &diag);
+        defer sheet.deinit();
+        var size: f64 = 0;
+        for (0..sheet.edges.items.len) |i| {
+            const e = sheet.edge(.of(i));
+            if (sheet.geometry.curve(e.curve) != .circle) continue;
+            const circle = sheet.geometry.curve(e.curve).circle;
+            size = circle.lengthReach();
+            if (as_ellipse) e.curve = try sheet.geometry.addEllipse(sheet.allocator, .{ .c = circle.c, .x = circle.x, .y = circle.y, .a = r, .b = r });
+        }
+        for (BAND_SHARES) |share| for ([_]f64{ -1, 1 }) |side| {
+            const off = side * (tol.xsect + share * canonical.roundingAt(size));
+            errdefer std.debug.print("a radius of {d}, an ellipse's {}, turned {d}: {d} bands past reach, side {d}\n", .{ r, as_ellipse, turn, share, side });
+            const got = try planar_faces.placed(&sheet, .own, types.FaceIndex.of(0), .{ off * across[0], off * across[1], 0 }, 0, tol, &diag);
+            const want: std.meta.Tag(in_face.Placed) = if (share < -1) .boundary else if (share <= 1) .at_tolerance else if (side > 0) .outside else .inside;
+            try testing.expectEqual(want, std.meta.activeTag(got));
+        };
+    };
+}
+
+test "in face: a point at its reach of an edge cut from a long one is at the tolerance to the rounding of the line it keeps (the review of find re)" {
+    // The edge near the origin on a line whose point lies far from it: the distance from the
+    // line is rounded there. Read at the edge's ends, which side of the reach it was hung on
+    // that rounding (1,435 of 20,000 points beside a cube cut from the end of a bar)
+    talloc.begin();
+    defer talloc.end();
+    for (LONG_EDGES) |long| for (0..8) |k| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const turn = 0.8 * @as(f64, @floatFromInt(k));
+        const along: Vec2 = .{ @cos(turn), @sin(turn) };
+        const across: Vec2 = .{ -along[1], along[0] };
+        var corners = [4]Vec2{ .{ -1, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ -1, 1 } };
+        for (&corners) |*q| q.* = vec.add2(vec.scale2(along, q[0]), vec.scale2(across, q[1]));
+        var sheet = try primitives.polygon(talloc.allocator(), tol, &corners, &diag);
+        defer sheet.deinit();
+        // The line of the side through the origin, from a point of it `long` off
+        for (0..sheet.edges.items.len) |i| {
+            const e = sheet.edge(.of(i));
+            const line = sheet.geometry.curve(e.curve).line;
+            if (vec.length(vec.cross(line.o, line.d)) > 0.5) continue;
+            e.curve = try sheet.geometry.addLine(sheet.allocator, .{ .o = vec.addScaled(line.o, line.d, long), .d = line.d });
+            e.t0 -= long;
+            e.t1 -= long;
+        }
+        for (BAND_SHARES) |share| for ([_]f64{ -1, 1 }) |side| {
+            const off = side * (tol.xsect + share * canonical.roundingAt(long));
+            errdefer std.debug.print("a line's point {d} off, turned {d}: {d} bands past reach, side {d}\n", .{ long, turn, share, side });
+            const got = try planar_faces.placed(&sheet, .own, types.FaceIndex.of(0), .{ off * across[0], off * across[1], 0 }, 0, tol, &diag);
             const want: std.meta.Tag(in_face.Placed) = if (share < -1) .boundary else if (share <= 1) .at_tolerance else if (side > 0) .inside else .outside;
             try testing.expectEqual(want, std.meta.activeTag(got));
         };

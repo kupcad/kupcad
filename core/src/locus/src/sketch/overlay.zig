@@ -3523,7 +3523,7 @@ pub const Overlay = struct {
         const size = self.lensSize(first, first);
         const kept = try self.keptCircle(group, root, k) orelse arcOfBulge(pa, pb, mean);
         // The arc, or the line where it is nearer than any circle stored for the arc, or where
-        // the circle reaches past the scale guard and the line holds every member
+        // the scale guard would refuse the circle and the line holds every member
         const drawn: ?Arc = if (kept) |arc| (if (self.asLine(arc, mean, bulges.items, size)) null else arc) else null;
         // Every member asked of the mean, and of the line where that is drawn, the first
         // refusal by `Code.outranks` reported: the bulges in order of size, which a mirror
@@ -3553,15 +3553,22 @@ pub const Overlay = struct {
 
     /// Whether a lens component of `bulges`, their mean `mean`, is drawn as the line through
     /// its vertices rather than as `arc`: where the arc bows by no more than its circle rounds
-    /// (`bowsPastRounding`), or where its circle reaches past the scale guard (`circleReach`,
-    /// which a turn keeps) and no member is clearly past the zone of the line. Two sides 6
-    /// long, bowed half a zone one way and 0.4 of one the other, have a mean circle of radius
-    /// 9e6: the sketches were refused `too_large_for_tolerance` for a circle neither had, and
-    /// made at 0.47, the mean flat to rounding (find rh). A long side that bows by more than
-    /// the zone keeps its arc, and is refused by its size.
+    /// (`bowsPastRounding`), or where the scale guard would refuse its circle (`flatCircle`'s
+    /// `coordinateReach`, the very number the sheet's record of it is asked by) and no member
+    /// is clearly past the zone of the line. Two sides 6 long, bowed half a zone one way and
+    /// 0.4 of one the other, have a mean circle of radius 9e6: the sketches were refused
+    /// `too_large_for_tolerance` for a circle neither had, and made at 0.47, the mean flat to
+    /// rounding (find rh). A long side that bows by more than the zone keeps its arc, and is
+    /// refused by its size.
+    ///
+    /// A member's own circle (`keptCircle`) the guard has let in, and it is kept. Not by the
+    /// circle's reach from the origin (`circleReach`), up to √2 of its largest coordinate: by
+    /// it circles the guard takes were given up for the line, some in some turns only, and of
+    /// 62,445 builds of sketches 6e6 to 1.1e7 out 1,808 had another area for it. By the guard's
+    /// own number the line is only where the arc had no sheet.
     fn asLine(self: *const Overlay, arc: Arc, mean: f64, bulges: []const f64, size: f64) bool {
         if (!bowsPastRounding(mean, arc.r)) return true;
-        return circleReach(arc) > self.tol.zone / diagnostics.SCALE_GUARD and self.withinBulge(bulges, 0, size) != .apart;
+        return diagnostics.pastScale(flatCircle(arc.c, arc.r).coordinateReach(), self.tol) and self.withinBulge(bulges, 0, size) != .apart;
     }
 
     /// The minor arc from `a` to `b` bowing `s` from its chord (positive to its left, as
@@ -5013,7 +5020,7 @@ const Found = struct {
 };
 
 /// The circle about `c` of radius `r` in the sketch's plane.
-fn flatCircle(c: Vec2, r: f64) curves.Circle {
+pub fn flatCircle(c: Vec2, r: f64) curves.Circle {
     return .{ .c = .{ c[0], c[1], 0 }, .x = vec.X3, .y = vec.Y3, .r = r };
 }
 

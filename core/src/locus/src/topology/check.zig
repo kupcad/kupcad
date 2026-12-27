@@ -802,7 +802,7 @@ const Checker = struct {
                 .line, .nurbs => {},
             }
         }
-        if (!(tol.zone >= magnitude * diagnostics.SCALE_GUARD)) try self.add(.too_large_for_tolerance, .{ .kind = .body }, magnitude, tol.zone / diagnostics.SCALE_GUARD);
+        if (diagnostics.pastScale(magnitude, tol)) try self.add(.too_large_for_tolerance, .{ .kind = .body }, magnitude, tol.zone / diagnostics.SCALE_GUARD);
         const extent = @max(extentOf(b), self.source);
         // The smooth vertices decide nothing: a circle's edge ending at one is as long as
         // its run between real vertices (`topology/smooth.zig`)

@@ -151,6 +151,23 @@ const FINE_STARTS = [_]usize{ 0, 333, 1001 };
 /// rounding and well inside it).
 const BOWED_LENGTHS = [_]f64{ 6, 9, 12 };
 const BOWED_SIDES = [_][2]f64{ .{ 0.5, -0.41 }, .{ 0.45, -0.5 }, .{ -0.55, 0.42 }, .{ 0.5, -0.48 }, .{ 0.6, 0.5 } };
+/// Such a side of two sketches or three, in place or at `at`, and what it is drawn as: an arc
+/// bowed so many zones, or the refusal. The mean's circle, no member's own, well inside the
+/// scale guard: its arc, in place and where the circle reaches past 1e7 from the origin and no
+/// coordinate of it does. Three bowed one way: the one nearest their mean, on its own circle,
+/// in the turns (`diagonal`) where the guard takes one that reaches 1.07e7 from the origin
+/// (the review of find rh). The mean's circle past the guard however it is turned and a member
+/// clearly past the zone of the line, or at it to rounding: refused.
+const BowedAs = union(enum) { arc: f64, refused: diagnostics.Code };
+const BOWED_CASES = [_]struct { long: f64, bows: []const f64, at: Vec2 = .{ 0, 0 }, diagonal: bool = false, as: BowedAs }{
+    .{ .long = 6.03, .bows = &.{ 0.6, -0.35 }, .as = .{ .arc = 0.125 } },
+    .{ .long = 2, .bows = &.{ 0.6, -0.35 }, .at = .{ 8e6, 0 }, .as = .{ .arc = 0.125 } },
+    .{ .long = 2, .bows = &.{ 0.6, -0.35 }, .at = .{ 6.8e6, -6.8e6 }, .as = .{ .arc = 0.125 } },
+    .{ .long = 17.9711, .bows = &.{ -0.7531, -0.8905, -0.7292 }, .diagonal = true, .as = .{ .arc = -0.7531 } },
+    .{ .long = 2, .bows = &.{ -0.7531, -0.8905, -0.7292 }, .at = .{ 7e6, 7e6 }, .as = .{ .arc = -0.7531 } },
+    .{ .long = 10.863, .bows = &.{ 1.05, 0.3, -0.6 }, .as = .{ .refused = .too_large_for_tolerance } },
+    .{ .long = 10.863, .bows = &.{ 1, 0.3, -0.55 }, .as = .{ .refused = .at_tolerance } },
+};
 
 /// The tests of an offset's corners whose offsets' ends lie within the zone, no join
 /// (audit W, W6): a 10 × 10 square whose bottom side bends 3 zones down at its middle (a
@@ -1552,5 +1569,43 @@ test "sketch boolean: a side two sketches share, bowed by each a little its own 
         var made = try boolean.boolean(talloc.allocator(), &.{ &over, &under }, op, .{}, &diag);
         defer made.deinit();
         try testing.expectApproxEqAbs(if (op == .difference) long else 2 * long, try areaOf(&made), 2 * tol.zone * long);
+    };
+}
+
+test "sketch boolean: a side two or three sketches share keeps one's own circle, or their mean's arc wherever the scale guard takes its circle, near the origin and 1e7 out, and is refused where neither arc nor line holds them (the review of find rh)" {
+    talloc.begin();
+    defer talloc.end();
+    for (BOWED_CASES, 0..) |case, i| for (0..8) |k| {
+        errdefer std.debug.print("case {d}, turned {d} times\n", .{ i, k });
+        const turn = @as(f64, @floatFromInt(k)) * @as(f64, if (case.diagonal) PI / 2.0 else 0.8) + @as(f64, if (case.diagonal) PI / 4.0 else 0);
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var sheets: [3]Body = undefined;
+        var operands: [3]*const Body = undefined;
+        for (case.bows, 0..) |bow, n| {
+            // The first over the side, the others under it, each deeper than the last
+            const deep: f64 = if (n == 0) 1 else -@as(f64, @floatFromInt(n));
+            var p = [4]Vec2{ .{ 0, 0 }, .{ case.long, 0 }, .{ case.long, deep }, .{ 0, deep } };
+            for (&p) |*q| {
+                const x = q[0] - case.long / 2;
+                q.* = .{ x * @cos(turn) - q[1] * @sin(turn) + case.at[0], x * @sin(turn) + q[1] * @cos(turn) + case.at[1] };
+            }
+            sheets[n] = try primitives.outlines(talloc.allocator(), tol, &.{&.{ bowed(p[0], p[1], bow * tol.zone), .{ .a = p[1], .b = p[2] }, .{ .a = p[2], .b = p[3] }, .{ .a = p[3], .b = p[0] } }}, &diag);
+            operands[n] = &sheets[n];
+        }
+        defer for (sheets[0..case.bows.len]) |*sheet| sheet.deinit();
+        const made = boolean.boolean(talloc.allocator(), operands[0..case.bows.len], .difference, .{}, &diag);
+        switch (case.as) {
+            .arc => |bow| {
+                var body = try made;
+                defer body.deinit();
+                // A shallow arc's area over its chord, to a twentieth of a zone along the side
+                try testing.expectApproxEqAbs(case.long - 2.0 / 3.0 * case.long * bow * tol.zone, try areaOf(&body), 0.05 * tol.zone * case.long);
+            },
+            .refused => |code| {
+                try testing.expect(std.meta.isError(made));
+                try testing.expectEqual(code, diag.first().?.code);
+            },
+        }
     };
 }

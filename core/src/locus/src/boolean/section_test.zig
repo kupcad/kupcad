@@ -48,6 +48,11 @@ const tol = tolerance.Tolerance.fromZone(1e-5);
 const PI = std.math.pi;
 /// Exact areas agree to rounding.
 const EXACT = 1e-9;
+/// The plate with a neck: half its width, the radius of its bowed side, and how far past the
+/// zone the neck is, in the band at that circle's reach.
+const NECK_PLATE = 10;
+const NECK_RADIUS = 1e5;
+const NECK_SHARE = 0.3;
 /// The lines a tab runs between, out of a unit square below the upper one to x = 3 (find
 /// cc's, 2026-11-22: a sheet with a strip 2e-5 wide, extruded): 2e-5 apart, two zones,
 /// to rounding, so the trace across the tab's end face has its middle the zone from both
@@ -4120,5 +4125,46 @@ test "slice: a disc two zones across to the solid's rounding is refused at the t
         }
         try testing.expectError(error.Degenerate, made);
         try testing.expectEqual(if (share < -2) diagnostics.Code.below_feature_size else .at_tolerance, diag.first().?.code);
+    };
+}
+
+test "slice: a neck the zone wide to the rounding of a far side's circle is refused at the tolerance, naming no vertex of the section (the review of find ri)" {
+    // Between two notches' tips, which no edge joins, of a plate made at a finer tolerance. The
+    // overlay reads the tips at the solid's size, apart; the section's check at the bowed
+    // side's circle's reach, at the tolerance there
+    talloc.begin();
+    defer talloc.end();
+    const fine = tolerance.Tolerance.fromZone(1e-6);
+    for ([_]bool{ true, false }) |bowed| for (0..4) |k| {
+        errdefer std.debug.print("bowed {}, turned {d}\n", .{ bowed, k });
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const turn = Affine.rotate(vec.Z3, 0.7 * @as(f64, @floatFromInt(k)));
+        const w = NECK_PLATE;
+        const half = (tol.zone + NECK_SHARE * canonical.roundingAt(2 * NECK_RADIUS)) / 2;
+        const drawn = [_]Vec3{ .{ w, -w, 0 }, .{ w, w, 0 }, .{ 1, w, 0 }, .{ 0, half, 0 }, .{ -1, w, 0 }, .{ -w, w, 0 }, .{ -w, -w, 0 }, .{ -1, -w, 0 }, .{ 0, -half, 0 }, .{ 1, -w, 0 } };
+        var edges: [drawn.len]primitives.OutlineEdge = undefined;
+        for (&edges, 0..) |*e, i| {
+            const a = turn.point(drawn[i]);
+            const b = turn.point(drawn[(i + 1) % drawn.len]);
+            e.* = .{ .a = .{ a[0], a[1] }, .b = .{ b[0], b[1] } };
+        }
+        const centre = turn.point(.{ w - @sqrt(NECK_RADIUS * NECK_RADIUS - w * w), 0, 0 });
+        if (bowed) edges[0].arc = .{ .c = .{ centre[0], centre[1] }, .r = NECK_RADIUS, .ccw = true };
+        var sheet = try primitives.outlines(talloc.allocator(), fine, &.{&edges}, &diag);
+        defer sheet.deinit();
+        var plate = try sweep.extrude(talloc.allocator(), &sheet, vec.Z3, .{}, &diag);
+        defer plate.deinit();
+        const made = section.slice(talloc.allocator(), &plate, 0.5, .{ .tolerance = tol }, &diag);
+        if (!bowed) {
+            var section_sheet = try made;
+            section_sheet.deinit();
+            continue;
+        }
+        try testing.expectError(error.Degenerate, made);
+        for (diag.findings.items) |f| {
+            try testing.expectEqual(diagnostics.Code.at_tolerance, f.code);
+            try testing.expectEqual(diagnostics.EntityKind.none, f.entity.kind);
+        }
     };
 }

@@ -1345,10 +1345,11 @@ Elsewhere, the zone to rounding included, they are the arc of their mean bulge t
 vertices (`arcOfBulge`), which every piece's is within the zone of. Either is a line where
 it bows by no more than a circle of its radius rounds, wherever the sketch lies
 (`bowsPastRounding`): two pieces a zone long that bow by nothing were an arc of radius 1e9, all
-measured against it rounding by nearly the zone (find mb's lenses). So is one whose circle
-would reach past the scale guard where the line holds every piece (`asLine`): two sketches
+measured against it rounding by nearly the zone (find mb's lenses). So is the arc of a mean
+bulge whose circle the scale guard would refuse where the line holds every piece (`asLine`): two sketches
 sharing a side 6 long, bowed half a zone one way and 0.4 of one the other, were refused
-`too_large_for_tolerance` for a circle neither had (find rh). Every band the overlay takes is the rounding of the
+`too_large_for_tolerance` for a circle neither had (find rh). A piece's own circle the guard
+has let in, and it is kept. Every band the overlay takes is the rounding of the
 coordinates its points came from: a face flattened into its frame keeps its model
 coordinates' size (`Overlay.source_size`, `planar_faces.flatInto`, for the overlap rules'
 coplanar faces and the boolean's imprint), which its coordinates in the frame, small near
@@ -3588,8 +3589,7 @@ cylinders, cones, spheres and tori (`math/poly.zig`: the roots of the implicit e
 along the line, degree 1, 2 or 4, by derivative isolation and bisection, the parameter
 measured from a point of the line near the surface, its centre or its axis so the
 coefficients don't cancel: a cone from the line's point nearest its axis, not its apex, which a
-slight draft puts 5e6 away, and a ring over the stretches of the line near its tube, one on
-each side of the hole, `raycast.ringStretches`, 2026-12-27; a critical point within the zone of the surface is a tangency, marked so
+slight draft puts 5e6 away, 2026-12-27; a critical point within the zone of the surface is a tangency, marked so
 (`Meeting.tangent`) and never a crossing, whatever the cosine there, which is no zero on a
 torus or a cone: the equation's critical point is only near the ray's nearest point, and by the
 cosine a ray 0.9 zones outside a ring entered it and never left, find mm; a spindle
@@ -3700,7 +3700,9 @@ facing a direction within `tol.angle`, farthest first, each with its exact area 
 centroid and its tag (`spreadOf`: its loops' triangles from one corner, each by the exact
 cross product of the stored points, and what a curved edge adds beyond its chord by
 Gauss–Legendre; by Green's integral in the plane's frame, a face 1e5 long and 1e-3 wide
-had its centroid 1,000 zones off, find re); the
+had its centroid up to 6,500 zones off, find re; two nearly concentric arcs cancel
+still: a ring about 1e8 times longer than wide has it up to 2,992 zones off, what an ulp of
+its coordinates does to such a face); the
 driver merges the faces at the farthest plane into one handle, as the mesh engine does.
 The fuzz chains cast vertical and horizontal rays at every extruded solid: the running
 count of crossings stays 0 or 1 and ends 0, and at the ray's midpoint it is the
@@ -4372,10 +4374,10 @@ the table (`-Dupdate-snapshots`) and are the body reader's fuzz seeds too.
 - **Rounding oracle** (`rounding_oracle_test.zig`, the rounding audit of 2026-12-27): one table
   of the functions that own a height, a distance, a centroid or a ray's hit, each with the
   ulps of its points' size it may be off, drawn from a hundredth to a million long and down
-  to a billionth as wide or as lean, turned and mirrored, and judged from the stored numbers
-  in `f128` (`test_exact.zig`, which their own tests read too). Each had been wrong by many
-  zones on long thin shapes, by a formula that cancels there: a new owner of such a number is
-  a row more. 200 draws a cell with the tests, 20,000 in the nightly (`-Doracle-draws`).
+  to a billionth as wide or as lean, points and segments turned and mirrored too, and judged
+  from the stored numbers in `f128` (`test_exact.zig`, which their own tests read too). All but
+  a point's distance from a segment had been wrong by many zones on long thin shapes, by a
+  formula that cancels there: a new owner of such a number is a row more. 200 draws a cell with the tests, 20,000 in the nightly (`-Doracle-draws`).
 - **Mutation sweep of the band and tie sites** (`core/scripts/locus-mutants.py`, M4's
   closing check, 2026-12-07; brepkit's `cargo mutants` run per diff): every D27 band use
   and tie (a `Comparison` made, a verdict read, a paves' `Decider` call, `either`/`both`,

@@ -467,12 +467,14 @@ pub fn onBoundaryEdge(decide: incidence.Decider, body: *const Body, e: types.Edg
 }
 
 /// The size of the numbers a distance from edge `e` is computed from, and rounded at: its end
-/// vertices' distance from the origin, or its curve's reach.
+/// vertices' distance from the origin, or where its curve is computed (`Curve.computedAt`). A
+/// line's is its point's, which a cut keeps (D28): the edges of a cube cut from the end of a
+/// bar 1e6 long lie on lines through the bar's middle, 5e5 from the origin, and a point's
+/// distance from one is rounded there.
 fn edgeSize(body: *const Body, e: types.EdgeIndex) f64 {
     const edge = body.edge(e);
     const ends = canonical.magnitude(&.{ body.point(edge.start), body.point(edge.end) });
-    const curve = body.geometry.curve(edge.curve);
-    return if (curve == .line) ends else @max(ends, curve.computedAt());
+    return @max(ends, body.geometry.curve(edge.curve).computedAt());
 }
 
 /// The size a distance from face `f`'s boundary is rounded at: its largest edge's

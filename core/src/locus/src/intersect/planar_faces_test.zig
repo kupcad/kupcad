@@ -15,6 +15,7 @@ const Body = @import("../topology/body.zig").Body;
 const Smooth = @import("../topology/smooth.zig").Smooth;
 const Affine = @import("../math/mat.zig").Affine;
 const transform = @import("../construct/transform.zig");
+const canonical = @import("../geometry/canonical.zig");
 const helpers = @import("../boolean/pipeline_test.zig");
 const primitives = @import("../construct/primitives.zig");
 const overlap = @import("../query/overlap.zig");
@@ -25,6 +26,10 @@ const Vec3 = vec.Vec3;
 const Vertices = planar_faces.Vertices;
 
 const tol = tolerance.Tolerance.fromZone(1e-5);
+/// The far reach of a face's edge past the origin, and how far past the tolerance of it another
+/// face crosses its plane, in the edge's bands.
+const LONG_EDGE: f64 = 1e5;
+const GAP_SHARES = [_]f64{ -0.5, 0, 0.5 };
 /// The first tetrahedron: its face `MEET_FIRST_FACE` in z = 0, its apex under it.
 const MEET_FIRST_APEX: Vec3 = .{ 0, 0, -1 };
 const MEET_FIRST_FACE = [3]Vec3{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 } };
@@ -254,4 +259,28 @@ fn frames(far: Vec3) [test_moves.MIRRORS.len + test_moves.MOVES.len]Affine {
     for (test_moves.MIRRORS, 0..) |m, i| out[i] = m;
     for (test_moves.affinesAt(far), 0..) |m, i| out[test_moves.MIRRORS.len + i] = m;
     return out;
+}
+
+test "planar faces: a gap along a long edge near the origin, at the tolerance of it to the edge's rounding, is a piece whichever way the edge is turned (D10)" {
+    // `keepsWithin` at the gap's own size read the edge's rounding: the gap's ends on the
+    // boundary to rounding and the gap between them beyond it, two points and no piece
+    talloc.begin();
+    defer talloc.end();
+    for (GAP_SHARES) |share| for (0..16) |k| {
+        errdefer std.debug.print("{d} bands past the tolerance, turned {d}\n", .{ share, k });
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const turn = Affine.rotate(.{ 0, 0, 1 }, 0.37 * @as(f64, @floatFromInt(k)));
+        const d = tol.xsect + share * canonical.roundingAt(LONG_EDGE);
+        const floor = [3]Vec3{ .{ -0.4 * LONG_EDGE, 0, 0 }, .{ LONG_EDGE, 0, 0 }, .{ 0, LONG_EDGE, 0 } };
+        const wall = [3]Vec3{ .{ -1, -d, 1 }, .{ 1, -d, 1 }, .{ 0, -d, -1 } };
+        var a = try helpers.tetrahedron(turn.point(.{ 0, 1, -LONG_EDGE }), turn.point(floor[0]), turn.point(floor[1]), turn.point(floor[2]));
+        defer a.deinit();
+        var b = try helpers.tetrahedron(turn.point(.{ 0, -1, 0 }), turn.point(wall[0]), turn.point(wall[1]), turn.point(wall[2]));
+        defer b.deinit();
+        var got = try pieces(&a, try faceWith(&a, &floor, &turn), &b, try faceWith(&b, &wall, &turn), &diag);
+        defer got.deinit(talloc.allocator());
+        try testing.expectEqual(@as(usize, 1), got.items.len);
+        try testing.expect(vec.distance(got.items[0].a, got.items[0].b) > 0.5);
+    };
 }

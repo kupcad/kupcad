@@ -1138,7 +1138,9 @@ fn expectWall(self: Wall, random: std.Random) !void {
             }
             // From within to without: one hit, on the wall
             const from = self.point(turn, at, -size * (0.1 + 0.3 * random.float(f64)));
-            const to = self.point(turn, at, size * (0.5 + random.float(f64)));
+            // A cone's at another height: a ray square to its axis reads alike from its apex
+            const to_at = if (self == .ring) at else 0.1 + 0.8 * random.float(f64);
+            const to = self.point(turn, to_at, size * (0.5 + random.float(f64)));
             const hits = try indexed.cast(map.point(from), map.point(to));
             defer testing.allocator.free(hits);
             try testing.expectEqual(1, hits.len);
