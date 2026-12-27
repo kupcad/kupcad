@@ -586,6 +586,118 @@ const SEAMS_CLOSE: f64 = 5000;
 /// A corner of an outline, and the unit circle's centre its next edge runs about (`addRound`).
 const RoundCorner = struct { p: Vec2, about: ?Vec2 = null };
 const NOTCHES = [_]f64{ 1.05, 1.2, 1.9 };
+/// A corner given twice, this far apart: one place to the weld; and past the zone, two.
+const CORNER_GAPS = [_]f64{ 0, 1e-15, 1e-12, 1e-8, 0.9 * tol.zone };
+const CORNER_OPEN: f64 = 3 * tol.zone;
+/// A corner given as an edge between its two ends', each this far from the next, in zones:
+/// one place to the weld, though its ends are farther apart than the zone.
+const CORNER_CHAIN: f64 = 0.6;
+/// An outline through one corner twice (each arc's circle through it, its ends 0.9 zones
+/// from it), `OPENED_CORNER` the edge ending at its corner of two lines.
+const OPENED_ON: f64 = 0.9 * tol.zone;
+const OPENED = [_]RoundCorner{
+    .{ .p = .{ 0, -1 }, .about = .{ 0, 0 } },
+    .{ .p = .{ 1, 0 }, .about = .{ 1, 1 } },
+    .{ .p = .{ 2, 1 } },
+    .{ .p = .{ 3, 3 } },
+    .{ .p = .{ 1, OPENED_ON }, .about = .{ 0, 0 } },
+    .{ .p = .{ -1, 0 } },
+    .{ .p = .{ 0, 1 }, .about = .{ 1, 1 } },
+    .{ .p = .{ 1 - OPENED_ON, 0 } },
+};
+const OPENED_CORNER: usize = 2;
+/// How near its area it is made: its corners move by less than the zone, along pieces a few
+/// units long.
+const OPENED_CLOSE: f64 = 10 * tol.zone;
+/// A disc split finely part of the way round (`fineDisc`): its radius and a piece's length
+/// in zones, and the angle so split, the rest one piece.
+const Fine = struct { radius: f64, step: f64, turn: f64 };
+const FINE_DISCS = [_]Fine{
+    .{ .radius = 2, .step = 1.6, .turn = 3.6 },
+    .{ .radius = 2, .step = 1.5, .turn = 4 },
+    .{ .radius = 3, .step = 1.7, .turn = 4 },
+    .{ .radius = 10, .step = 1.5, .turn = 3.5 },
+    .{ .radius = 10, .step = 1.9, .turn = std.math.tau },
+    .{ .radius = 50, .step = 1.5, .turn = 3.6 },
+};
+/// Discs a zone across and a little more, in zones, beside a larger one, so far apart.
+const SPECKS = [_]f64{ 0.5005, 0.55, 0.6, 0.8 };
+const SPECK_BESIDE: f64 = 5;
+const SPECK_GAPS = [_]f64{ -0.3, -0.1, 0, 0.1, 0.5 };
+const SPECK_TURNS = 24;
+/// A vertex of theirs is moved to the touch, by half the gap.
+const SPECK_CLOSE: f64 = 0.35;
+/// The first piece's start round the disc, no axis's.
+const FINE_AT: f64 = 0.3;
+/// How far a third copy's seams stand from the first's: a rounding.
+const FINE_COPY: f64 = 1e-14;
+/// Half a side of the square round it, in its radii, and how near an area is to be, in its
+/// radius squared: every edge lies on the one circle.
+const FINE_BOX: f64 = 3;
+const FINE_CLOSE: f64 = 1e-6;
+const MOST_PIECES: usize = 256;
+/// A disc of `ROUND` zones split at four seams near each other, off it on its two sides, and
+/// at two far off (`offSeams`): the review's six arcs of 2026-12-26, in zones.
+const ROUND: f64 = 10;
+const OFF_SEAMS = [_]Vec2{ .{ 9.704, 0 }, .{ 10.416, 0.301 }, .{ 9.783, 0.465 }, .{ 9.569, 1.247 }, .{ -5.729, 8.196 }, .{ -4.621, -8.868 } };
+/// Its neighbours: the four seams' steps along the circle, each so far off it one way, the
+/// other or not at all; the second and third steps are the first's by these.
+const OFF_STEPS = [_]f64{ 0.15, 0.3, 0.45, 0.6, 0.95 };
+const OFF_UNEVEN = [_][3]f64{ .{ 1, 1, 1 }, .{ 1, 0.5, 1.7 } };
+const OFF_BY = [_]f64{ 0.45, 0.95 };
+const OFF_WAYS: usize = 3;
+/// How near its area is to be, in square zones: no edge lies off the one circle.
+const OFF_CLOSE: f64 = 1e-2;
+/// A corner or a seam by the same disc: how far it stands round it and off it, in zones, and
+/// whether the outline runs from it along the circle or straight.
+const By = struct { along: f64, off: f64 = 0, arc: bool = true };
+/// The disc's two seams far off, or its notch: from the corner before to its centre, out a
+/// sixth of the way round, and back along the circle.
+const BY_SEAMS = [_]By{ .{ .along = 20 }, .{ .along = 40 } };
+const BY_NOTCH = [_]By{ .{ .along = 0, .off = -ROUND, .arc = false }, .{ .along = std.math.tau * ROUND / 6 }, .{ .along = 40 } };
+/// Discs an arc of which has its ends welded past each other by a triangle's corner beside
+/// one (`beside`, the triangle's other two inside the disc or out): made, or refused where
+/// both ends are corners. `sixths` of the disc are left.
+const Passed = struct { name: []const u8, disc: []const By, notched: bool, beside: []const By, sixths: ?f64 };
+const PASSED = [_]Passed{
+    .{ .name = "a corner past a seam", .disc = &.{ .{ .along = 0, .off = -0.6 }, .{ .along = 0.3, .off = 0.9, .arc = false } }, .notched = true, .beside = &.{.{ .along = -0.55, .off = 0.9 }}, .sixths = 5 },
+    .{ .name = "a corner past two seams", .disc = &.{ .{ .along = -0.05, .off = -0.55 }, .{ .along = 0.6, .off = -0.6 }, .{ .along = 0.7, .off = 0.9, .arc = false } }, .notched = true, .beside = &.{.{ .along = -0.2, .off = 0.9 }}, .sixths = 5 },
+    .{ .name = "a seam given way past another", .disc = &.{ .{ .along = 0, .off = 0.45 }, .{ .along = 0.3, .off = -0.55 } }, .notched = false, .beside = &.{.{ .along = 0.6, .off = 0.9 }}, .sixths = 6 },
+    .{ .name = "two seams given way past each other", .disc = &.{ .{ .along = 0, .off = 0.5 }, .{ .along = 0.3, .off = -0.5 } }, .notched = false, .beside = &.{ .{ .along = 0.5, .off = 0.95 }, .{ .along = -0.2, .off = -0.95 } }, .sixths = 6 },
+    .{ .name = "a corner past a corner", .disc = &.{ .{ .along = 0, .off = -0.9 }, .{ .along = 0.3, .off = 0.9, .arc = false } }, .notched = true, .beside = &.{ .{ .along = 0.6, .off = -0.9 }, .{ .along = -0.3, .off = 0.9 } }, .sixths = null },
+    .{ .name = "a corner past a corner, a seam between", .disc = &.{ .{ .along = 0, .off = -0.9 }, .{ .along = 0.15 }, .{ .along = 0.3, .off = 0.9, .arc = false } }, .notched = true, .beside = &.{ .{ .along = 0.6, .off = -0.9 }, .{ .along = -0.3, .off = 0.9 } }, .sixths = null },
+};
+/// How near its area is to be, in square zones: its corner moves by under a zone.
+const PASSED_CLOSE: f64 = 10;
+const MOST_BY: usize = 8;
+/// A disc of `GIVEN_BACK` zones, notched from its centre, seams near its two corners giving
+/// way each to the one nearest it and so in the other order than they stand round the disc:
+/// each edge's start in zones, and whether it runs along the circle or straight.
+const GIVEN_BACK: f64 = 4.4053;
+const GIVEN_BACK_EDGES = [_]struct { p: Vec2, arc: bool }{
+    .{ .p = .{ 4.688, 0.963 }, .arc = true },
+    .{ .p = .{ 3.821, 1.583 }, .arc = false },
+    .{ .p = .{ 0.000, 0.000 }, .arc = false },
+    .{ .p = .{ 4.501, 2.438 }, .arc = true },
+    .{ .p = .{ 4.466, 2.827 }, .arc = true },
+    .{ .p = .{ 3.097, 2.264 }, .arc = true },
+    .{ .p = .{ -3.735, 2.336 }, .arc = true },
+    .{ .p = .{ -0.780, -4.336 }, .arc = true },
+};
+/// Copies of a disc of `BY_CORNER` zones and a triangle, its corner under a zone inside the
+/// circle, in zones: the triangle's side crosses the circle within the zone of two seams of a
+/// copy, both of which give way to the crossing.
+const BY_CORNER: f64 = 31.9128;
+const BY_CORNER_DISCS = [_][]const Vec2{
+    &.{ .{ 31.927, 1.427 }, .{ 31.844, 1.801 }, .{ -17.386, 26.761 }, .{ -14.595, -28.380 } },
+    &.{ .{ 31.934, 1.252 }, .{ 31.798, 2.257 }, .{ 31.813, 2.439 }, .{ -17.693, 26.559 }, .{ -14.509, -28.424 } },
+};
+const BY_CORNER_TRIANGLE = [_]Vec2{ .{ 31.067, 2.685 }, .{ 104.738, -63.826 }, .{ 104.738, 63.826 } };
+/// How far either side of where a line touches the unit circle its two seams stand, in
+/// zones: over the zone from each other, both within it of the touch.
+const TOUCHED_SEAMS: f64 = 0.6;
+const TOUCHING = [_]Vec2{ .{ 1, -1 }, .{ 2, -1 }, .{ 2, 1 }, .{ 1, 1 } };
+const CROSSING = [_]Vec2{ .{ -2, -0.5 }, .{ -0.5, -0.5 }, .{ -0.5, 0.5 }, .{ -2, 0.5 } };
 /// Caps of one chord, whose arcs merge (`mergedCaps`): each on its circle, `at` from the
 /// unmoved one's centre in zones and its radius so much larger; the chord's ends pulled in
 /// off the circles by the corners of two triangles, one `pulled` zones inside them and one
@@ -644,6 +756,79 @@ const SPREAD_ZONES: f64 = 1.01;
 const REACH_ZONES = [_]f64{ 2.02, 2.2, 3 };
 /// Where the two lines' outlines run on to from there, and back to the corner.
 const SPREAD_FAR = [2]Vec2{ .{ 1, -1 }, .{ 1, 1 } };
+/// Caps and a sector about the origin, in zones: a circle's radius, its arcs' ends,
+/// seams up to 0.95 zones along it whose own two ends are up to 0.6 apart, and what closes
+/// them. The straight edges' ends are given this far from the arcs', times `APART_BY`: given
+/// at one place the sheet is made, apart it is refused.
+const Apart = struct { r: f64, arcs: []const [2]Vec2, sector: bool, ends: [2]Vec2 };
+const APART = [_]Apart{
+    .{ .r = 2.91513, .sector = false, .ends = .{ .{ 0.00089, 0.00045 }, .{ -0.00004, 0.001 } }, .arcs = &.{
+        .{ .{ 0.03312, 2.91494 }, .{ -0.63529, 2.84506 } },
+        .{ .{ -0.84683, 2.75908 }, .{ -1.08017, 2.70762 } },
+        .{ .{ -0.65166, 2.91959 }, .{ -1.42164, 2.54498 } },
+        .{ .{ -1.35046, 2.46968 }, .{ 0.66654, -2.8379 } },
+    } },
+    .{ .r = 2.99373, .sector = false, .ends = .{ .{ -0.00054, -0.00084 }, .{ 0.00093, 0.00038 } }, .arcs = &.{
+        .{ .{ -2.95507, 0.4796 }, .{ -2.98874, 0.17276 } },
+        .{ .{ -3.18293, 0.3671 }, .{ -2.97481, -0.33606 } },
+        .{ .{ -3.49801, -0.40841 }, .{ -2.87562, -0.83263 } },
+        .{ .{ -2.90918, -0.76589 }, .{ -2.7282, -1.23262 } },
+        .{ .{ -3.1427, -1.41254 }, .{ -0.14301, 2.99031 } },
+    } },
+    .{ .r = 346.01379, .sector = true, .ends = .{ .{ 0.0007, 0.00072 }, .{ -0.00056, -0.00083 } }, .arcs = &.{
+        .{ .{ 49.65569, -342.43226 }, .{ 50.4681, -342.31347 } },
+        .{ .{ 50.59204, -342.34116 }, .{ 51.38509, -342.17702 } },
+        .{ .{ 51.75915, -341.7302 }, .{ 51.9578, -342.09052 } },
+        .{ .{ 51.93357, -342.04228 }, .{ 52.51705, -342.00512 } },
+        .{ .{ 52.86027, -342.22187 }, .{ 106.34619, 329.26589 } },
+    } },
+};
+const APART_BY = [_]f64{ 0, 1, 10, 100 };
+const APART_CLOSE: f64 = 1e-2;
+/// A shallow outline by the origin, its top an arc of a circle of one of these radii that
+/// passes there: along the top from its corner and out from it, in zones, seams up to 0.95
+/// zones apart whose own two ends are up to 0.6 apart, the last arc going on to `SHALLOW_TO`
+/// along. The corner's line starts this many of the radius's own spacings (`SHALLOW_BY`) from
+/// where its arc does, any way (`SHALLOW_WAYS`).
+const SHALLOW_RADII = [_]f64{ 1e3, 1e4, 1e5, 1e6 };
+const SHALLOW_SEAMS = [_][2]Vec2{
+    .{ .{ 0, 0.002 }, .{ 0.822, 0.0009 } },
+    .{ .{ 0.95, 0.045 }, .{ 1.76, -0.001 } },
+    .{ .{ 2.19, -0.387 }, .{ 2.335, -0.001 } },
+    .{ .{ 2.318, -0.052 }, .{ 2.9, -0.002 } },
+};
+const SHALLOW_LAST: Vec2 = .{ 3.2, 0.26 };
+const SHALLOW_TO: f64 = 1;
+const SHALLOW_BY = [_]f64{ 0, 0.5, 1, 3, 20 };
+const SHALLOW_WAYS = [_]Vec2{ .{ 0, 1 }, .{ 1, 0 }, .{ -0.6, -0.8 } };
+const SHALLOW_UNDER: Vec2 = .{ 0.5, -3 };
+/// Discs under two zones across, a triangle's corner in each this far from its centre, in
+/// zones, and how many ways round it: the corner is within the zone of the circle all round.
+/// A disc of `HELD_MADE`'s radius or more, the corner that far out or more, is made.
+const HELD_RADII = [_]f64{ 0.51, 0.6, 0.75, 0.9, 0.97 };
+const HELD_CORNERS = [_]f64{ 0.02, 0.1, 0.3, 0.45 };
+const HELD_MADE = [2]f64{ 0.6, 0.45 };
+const HELD_TURNS: usize = 16;
+const HELD_CLOSE: f64 = 1e-6;
+/// Two corners on one ray from a disc's centre to a rounding, either side of its circle
+///: how far each is off it, in zones, the disc's radii, and the directions, a
+/// step apart from the first, whose rounding puts the two corners either way round. A sector
+/// holds them so far along its arc, less than half a turn from its start or more.
+const RAY_OFF: f64 = 0.7;
+const RAY_RADII = [_]f64{ 1, 3e-3 };
+const RAY_STEP: f64 = 0.37;
+const RAY_DIRECTIONS: usize = 18;
+const RAY_SECTOR: f64 = 5;
+const RAY_SECTOR_AT = [_]f64{ 1, 4.2 };
+/// A disc, a sector cut at either place, and each with the disc.
+const RAY_KINDS: usize = 1 + 2 * RAY_SECTOR_AT.len;
+const RAY_CLOSE: f64 = 2e-2;
+/// Two such corners beside a circle's point to +x of its centre, where its parameter starts:
+/// how far along the circle from it the first is, and the second from the first, in zones.
+const BY_SEAM = [_]f64{ -2.5, -0.9, -0.5, -0.1, 0, 0.3 };
+const BY_SEAM_ON = [_]f64{ 0, 1e-9, 0.02, 0.4, -0.02, -0.4 };
+/// Where a sector's arc is cut, along it: within one half turn, one past the half, and all along.
+const LONG_CUTS = [_][3]f64{ .{ 0.5, 1.5, 2.5 }, .{ 0.5, 2.4, 4.2 }, .{ 1, 4.2, 4.6 }, .{ 0.3, 0.6, 4.8 } };
 
 /// `p` in frame `f`: a quarter turn, mirrored in x past the fourth, moved out past the
 /// eighth.
@@ -932,7 +1117,7 @@ test "planar: a map of several sheets whose windings two of its edges tell apart
         try addArrangement(&o, case, Frame.of(f), reversed);
         // Made, its windings hold; one that came without the check does not say so
         o.run() catch |err| {
-            try testing.expectEqual(error.AtTolerance, err);
+            try testing.expect(err == error.AtTolerance or err == error.NotConsistent);
             continue;
         };
         try o.consistent();
@@ -953,7 +1138,7 @@ test "planar: a map whose windings either side of an edge are not what the edge 
     try o.consistent();
     const outer = o.windings.items[0];
     o.windings.items[0] = outer + 1;
-    try testing.expectError(error.AtTolerance, o.consistent());
+    try testing.expectError(error.NotConsistent, o.consistent());
     o.windings.items[0] = outer;
     try o.consistent();
 
@@ -1042,29 +1227,124 @@ test "planar: a disc's arcs either side of a notch over the zone wide, another d
     };
 }
 
-test "planar: an input given closed whose ends no weld can close is refused, never left open" {
-    // Two circles through one corner, an arc of each ending there and another beginning or
-    // ending 0.9 zones on: each circle's two are one smooth vertex, and the lines at their
-    // other ends 1.27 zones apart, two plain ones
+/// A disc of `fine.radius` zones about the origin, counter-clockwise: pieces of `fine.step`
+/// zones from `phase` of one on, as far as `fine.turn` round, and one for the rest.
+fn fineDisc(fine: Fine, phase: f64, mirror: f64, edges: []primitives.OutlineEdge) Outline {
+    const r = fine.radius * tol.zone;
+    const step = fine.step / fine.radius;
+    const count: usize = @intFromFloat(@floor(fine.turn / step));
+    const Place = struct {
+        fn of(radius: f64, angle: f64, x: f64) Vec2 {
+            return .{ x * radius * @cos(angle), radius * @sin(angle) };
+        }
+    };
+    for (edges[0..count], 0..) |*e, i| {
+        const from = FINE_AT + (@as(f64, @floatFromInt(i)) + phase) * step;
+        const to = FINE_AT + (@as(f64, @floatFromInt((i + 1) % count)) + phase) * step;
+        const arc: primitives.OutlineArc = .{ .c = .{ 0, 0 }, .r = r, .ccw = true };
+        e.* = .{ .a = Place.of(r, if (mirror > 0) from else to, mirror), .b = Place.of(r, if (mirror > 0) to else from, mirror), .arc = arc };
+    }
+    if (mirror < 0) std.mem.reverse(primitives.OutlineEdge, edges[0..count]);
+    return edges[0..count];
+}
+
+test "planar: a small disc split finely, copies' seams between its own and a rounding off them, is a disc" {
+    // Each seam within the zone of the next copy's, they are joined all round: at one vertex
+    // every piece was a point, and the disc nothing. Each a vertex of its own, two a rounding
+    // apart cut each other's pieces back and forth, twice as many every pass
     talloc.begin();
     defer talloc.end();
-    const on = 0.9 * tol.zone;
-    for (QUARTER_TURNS) |turn| {
+    for (FINE_DISCS) |fine| for ([_]f64{ 1, -1 }) |mirror| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("radius {d}, pieces of {d} for {d}, mirrored {d}, the last first {}\n", .{ fine.radius, fine.step, fine.turn, mirror, reversed });
+        var edges: [3][MOST_PIECES]primitives.OutlineEdge = undefined;
+        var discs: [3]Outline = undefined;
+        for (&discs, &edges, [_]f64{ 0, 0.5, FINE_COPY }) |*d, *e, phase| d.* = fineDisc(fine, phase, mirror, e);
+        const r = fine.radius * tol.zone;
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        for (0..discs.len) |k| {
+            _ = try o.addInput();
+            for (discs[if (reversed) discs.len - 1 - k else k]) |e| try o.addEdge(.{ .a = e.a, .b = e.b, .arc = e.arc });
+        }
+        try o.run();
+        for (0..discs.len) |input| {
+            var area: f64 = 0;
+            for (o.faces.items, 0..) |f, i| {
+                if (o.windingOf(@intCast(i), @intCast(input)) != 0) area += o.cycles.items[f.outer].area;
+            }
+            try testing.expectApproxEqAbs(std.math.pi, area / (r * r), FINE_CLOSE);
+        }
+        // The square less the disc, by the even-odd rule: three copies of it are one
+        const half = FINE_BOX * r;
+        const corners = [_]Vec2{ .{ -half, -half }, .{ half, -half }, .{ half, half }, .{ -half, half } };
+        var square: [corners.len]primitives.OutlineEdge = undefined;
+        for (&square, corners, 0..) |*e, a, i| e.* = .{ .a = a, .b = corners[(i + 1) % corners.len] };
+        const outlines: [4]Outline = if (reversed) .{ discs[2], discs[1], discs[0], &square } else .{ &square, discs[0], discs[1], discs[2] };
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{f}\n", .{&diag});
+        var sheet = try primitives.outlines(talloc.allocator(), tol, &outlines, &diag);
+        defer sheet.deinit();
+        try testing.expectApproxEqAbs(4 * FINE_BOX * FINE_BOX - std.math.pi, try test_helpers.areaOf(&sheet) / (r * r), FINE_CLOSE);
+    };
+}
+
+test "planar: an outline through one corner twice, two circles' arcs ending or starting 0.9 zones from it, is made as given, however near a corner's two ends are given" {
+    // Each circle's two ends by the corner were one smooth vertex, and the lines at their
+    // other ends 1.27 zones apart, two plain ones: open, and refused. The outline turns at
+    // each of the three places, so each is a corner, and the three weld into one. Its corner at (3, 3),
+    // two lines' alone, is given twice: within the zone it is one place, and past it the
+    // outline is given open, its caller's to answer for
+    talloc.begin();
+    defer talloc.end();
+    for (QUARTER_TURNS) |turn| for (CORNER_GAPS ++ .{CORNER_OPEN}) |gap| {
+        errdefer std.debug.print("turned {any}, a gap of {e}\n", .{ turn, gap });
         var o = overlay.Overlay.init(talloc.allocator(), tol);
         defer o.deinit();
         _ = try o.addInput();
-        try addRound(&o, &.{
-            .{ .p = .{ 0, -1 }, .about = .{ 0, 0 } },
-            .{ .p = .{ 1, 0 }, .about = .{ 1, 1 } },
-            .{ .p = .{ 2, 1 } },
-            .{ .p = .{ 3, 3 } },
-            .{ .p = .{ 1, on }, .about = .{ 0, 0 } },
-            .{ .p = .{ -1, 0 } },
-            .{ .p = .{ 0, 1 }, .about = .{ 1, 1 } },
-            .{ .p = .{ 1 - on, 0 } },
-        }, turn);
-        try testing.expectError(error.NotOnePoint, o.run());
+        try addRound(&o, &OPENED, turn);
+        const given = greenArea(o.added.items);
+        o.added.items[OPENED_CORNER].edge.b[0] += gap;
+        try o.run();
+        if (gap != CORNER_OPEN) try testing.expectApproxEqAbs(given, woundArea(&o, 0), OPENED_CLOSE);
+    };
+}
+
+test "planar: an outline given closed through a corner's chain of ends, each within the zone of the next, is made as given" {
+    // The corner's four ends 1.8 zones along, one vertex to the weld and one place given.
+    // Read as places no wider than the zone, each end was one of its own, the outline one
+    // given open, and it was made with its loop left open elsewhere
+    talloc.begin();
+    defer talloc.end();
+    for (QUARTER_TURNS) |turn| for ([_]f64{ 1, -1 }) |way| {
+        errdefer std.debug.print("turned {any}, along {d}\n", .{ turn, way });
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        _ = try o.addInput();
+        try addRound(&o, &OPENED, turn);
+        const given = greenArea(o.added.items);
+        const step: Vec2 = .{ way * CORNER_CHAIN * tol.zone, 0 };
+        const p = o.added.items[OPENED_CORNER].edge.b;
+        const q = vec.add2(p, step);
+        const r = vec.add2(q, step);
+        o.added.items[OPENED_CORNER + 1].edge.a = vec.add2(r, step);
+        try o.addEdge(.{ .a = q, .b = r });
+        try o.run();
+        try testing.expectApproxEqAbs(given, woundArea(&o, 0), OPENED_CLOSE);
+    };
+}
+
+/// The area the closed outline `added` winds round, by Green's theorem.
+fn greenArea(added: anytype) f64 {
+    var twice: f64 = 0;
+    for (added) |x| {
+        const e = x.edge;
+        twice += e.a[0] * e.b[1] - e.a[1] * e.b[0];
+        const arc = e.arc orelse continue;
+        const turn = overlay.arcSweep(e.a, e.b, arc);
+        twice += (if (arc.ccw) arc.r * arc.r else -arc.r * arc.r) * (turn - @sin(turn));
     }
+    return twice / 2;
 }
 
 /// The caps over the chord from `(half, 0)` to `(-half, 0)`, each its own input, on `arcs`,
@@ -1190,5 +1470,577 @@ test "planar: arcs merged that bow by less than their circle rounds are the line
         try o.run();
         try testing.expectEqual(around.len, o.edges.items.len);
         for (o.edges.items) |e| try testing.expectEqual(null, e.arc);
+    };
+}
+
+/// The disc through `seams` (in zones), `copies` of it, each an input winding once and no
+/// more, whichever way round it is given, and as outlines the one disc by the even-odd rule.
+/// A winding of two is asked for by itself: the area where an input winds at all, or winds
+/// other than none, is the disc's either way.
+fn expectDisc(seams: []const Vec2, copies: usize, frame: Frame, reversed: bool) !void {
+    var edges: [OFF_SEAMS.len]primitives.OutlineEdge = undefined;
+    const n = seams.len;
+    for (edges[0..n], 0..) |*e, i| {
+        const k = if (reversed) n - 1 - i else i;
+        const given: primitives.OutlineEdge = .{ .a = vec.scale2(seams[k], tol.zone), .b = vec.scale2(seams[(k + 1) % n], tol.zone), .arc = .{ .c = .{ 0, 0 }, .r = ROUND * tol.zone, .ccw = true } };
+        e.* = frame.edge(if (reversed) test_reorder.flipped(given) else given);
+    }
+    const once: i32 = if (reversed != frame.mirrored) -1 else 1;
+    var o = overlay.Overlay.init(talloc.allocator(), tol);
+    defer o.deinit();
+    for (0..copies) |_| {
+        _ = try o.addInput();
+        for (edges[0..n]) |e| try o.addEdge(.{ .a = e.a, .b = e.b, .arc = e.arc });
+    }
+    try o.run();
+    const disc = std.math.pi * ROUND * ROUND;
+    for (0..copies) |input| {
+        var area: f64 = 0;
+        for (o.faces.items, 0..) |f, i| {
+            try testing.expectEqual(once, o.windingOf(@intCast(i), @intCast(input)));
+            area += o.cycles.items[f.outer].area;
+        }
+        try testing.expectApproxEqAbs(disc, area / (tol.zone * tol.zone), OFF_CLOSE);
+    }
+    var outlines: [3]Outline = undefined;
+    for (outlines[0..copies]) |*x| x.* = edges[0..n];
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    errdefer std.debug.print("{f}\n", .{&diag});
+    var sheet = try primitives.outlines(talloc.allocator(), tol, outlines[0..copies], &diag);
+    defer sheet.deinit();
+    try testing.expectApproxEqAbs(disc, try test_helpers.areaOf(&sheet) / (tol.zone * tol.zone), OFF_CLOSE);
+}
+
+test "planar: a disc split at seams off its circle on its two sides winds once, alone and as copies, in every frame and order" {
+    // Its seams grouped by how near they stand, one group's lay between another's along the
+    // circle: a short arc's ends stood in the other order, it ran the whole circle round,
+    // and the disc, wound twice, was nothing by the even-odd rule
+    talloc.begin();
+    defer talloc.end();
+    for ([_]usize{ 1, 3 }) |copies| for (0..Frame.COUNT) |f| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("{d} copies, frame {d}, reversed {}\n", .{ copies, f, reversed });
+        try expectDisc(&OFF_SEAMS, copies, Frame.of(f), reversed);
+    };
+}
+
+test "planar: a disc's four seams near each other, each off its circle one way, the other or not at all, wind once" {
+    talloc.begin();
+    defer talloc.end();
+    for (OFF_STEPS) |step| for (OFF_UNEVEN) |uneven| for (OFF_BY) |by| for (0..OFF_WAYS * OFF_WAYS * OFF_WAYS * OFF_WAYS) |ways| {
+        errdefer std.debug.print("steps of {d} by {any}, {d} off, ways {d}\n", .{ step, uneven, by, ways });
+        var seams = OFF_SEAMS;
+        var along: f64 = 0;
+        var way = ways;
+        for (seams[0..4], 0..) |*p, i| {
+            const r = ROUND + by * (@as(f64, @floatFromInt(way % OFF_WAYS)) - 1);
+            way /= OFF_WAYS;
+            p.* = .{ r * @cos(along / ROUND), r * @sin(along / ROUND) };
+            if (i < 3) along += step * uneven[i];
+        }
+        try expectDisc(&seams, 1, Frame.of(ways % Frame.COUNT), ways % 2 == 1);
+    };
+}
+
+test "planar: a disc's arc whose ends another outline's corner welds past each other gives up its seam to the corner, or is refused between two corners" {
+    // Left there, the arc a third of a zone long ran the other way to it, nearly the whole
+    // circle: the disc wound twice, or its notch was filled
+    talloc.begin();
+    defer talloc.end();
+    for (PASSED) |case| for (0..Frame.COUNT) |f| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("{s}, frame {d}, reversed {}\n", .{ case.name, f, reversed });
+        const frame = Frame.of(f);
+        const at = struct {
+            fn of(p: By) Vec2 {
+                const r = (ROUND + p.off) * tol.zone;
+                return .{ r * @cos(p.along / ROUND), r * @sin(p.along / ROUND) };
+            }
+        }.of;
+        var disc: [MOST_BY]By = undefined;
+        const rest: []const By = if (case.notched) &BY_NOTCH else &BY_SEAMS;
+        @memcpy(disc[0..case.disc.len], case.disc);
+        @memcpy(disc[case.disc.len..][0..rest.len], rest);
+        const n = case.disc.len + rest.len;
+        // A corner's disc begins and ends with a corner where the case says its first is one
+        const first_corner = case.sixths == null;
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        for (0..1 + case.beside.len) |i| {
+            const input = if (reversed) case.beside.len - i else i;
+            _ = try o.addInput();
+            if (input == 0) {
+                for (0..n) |k| {
+                    const e = if (reversed) n - 1 - k else k;
+                    const last = e == n - 1;
+                    const a = at(disc[e]);
+                    const b = at(disc[(e + 1) % n]);
+                    const arc: ?overlay.Arc = if (disc[e].arc and !(last and first_corner)) .{ .c = .{ 0, 0 }, .r = ROUND * tol.zone, .ccw = true } else null;
+                    const given = frame.edge(.{ .a = a, .b = b, .arc = arc });
+                    try o.addEdge(if (reversed) test_reorder.flipped(given) else given);
+                }
+            } else {
+                const p = case.beside[input - 1];
+                const x: f64 = if (p.off > 0) 5 * ROUND * tol.zone else 0;
+                const y = ROUND * tol.zone * @as(f64, if (p.off > 0) 1 else 0.2);
+                const corners = [_]Vec2{ at(p), .{ x, y }, .{ x, -y } };
+                for (corners, 0..) |a, k| try o.addEdge(frame.edge(.{ .a = a, .b = corners[(k + 1) % corners.len] }));
+            }
+        }
+        const sixths = case.sixths orelse {
+            try testing.expectError(error.NotOnePoint, o.run());
+            continue;
+        };
+        try o.run();
+        const once: i32 = if (reversed != frame.mirrored) -1 else 1;
+        const input: u32 = @intCast(if (reversed) case.beside.len else 0);
+        var area: f64 = 0;
+        for (o.faces.items, 0..) |face, i| {
+            const w = o.windingOf(@intCast(i), input);
+            try testing.expect(w == 0 or w == once);
+            if (w == 0) continue;
+            area += o.cycles.items[face.outer].area;
+            for (o.holesOf(@intCast(i))) |h| area += o.cycles.items[h].area;
+        }
+        try testing.expectApproxEqAbs(sixths / 6 * std.math.pi * ROUND * ROUND, area / (tol.zone * tol.zone), PASSED_CLOSE);
+    };
+}
+
+test "planar: a point or a whole circle given beside a corner, on its circle and in its outline's input, does not move the corner" {
+    // Both of its ends are welded at one vertex, with the corner's: counted with the corner's
+    // class, short there, they were plain too, and the corner stood at the middle of them all
+    talloc.begin();
+    defer talloc.end();
+    const corner: Vec2 = .{ 1, 0 };
+    const beside = [2]Vec2{ .{ 1, 0.5 * tol.zone }, .{ 1, 0.9 * tol.zone } };
+    for ([_]bool{ false, true }) |whole| for (0..Frame.COUNT) |f| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("whole {}, frame {d}, reversed {}\n", .{ whole, f, reversed });
+        const frame = Frame.of(f);
+        const round: primitives.OutlineArc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true };
+        const back: primitives.OutlineArc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = false };
+        // Three quarters of the disc, from the corner; then the point there and back, or the
+        // whole circle and the rest of a turn
+        const edges = [_]primitives.OutlineEdge{
+            .{ .a = corner, .b = .{ 0, -1 }, .arc = round },
+            .{ .a = .{ 0, -1 }, .b = .{ 0, 0 } },
+            .{ .a = .{ 0, 0 }, .b = corner },
+            .{ .a = beside[0], .b = beside[1], .arc = round },
+            .{ .a = beside[1], .b = beside[0], .arc = if (whole) round else back },
+        };
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        _ = try o.addInput();
+        for (0..edges.len) |k| {
+            const e = frame.edge(edges[if (reversed) edges.len - 1 - k else k]);
+            try o.addEdge(.{ .a = e.a, .b = e.b, .arc = e.arc });
+        }
+        try o.run();
+        const at = frame.point(corner);
+        var stands = false;
+        for (o.edges.items) |e| for ([2]u32{ e.a, e.b }) |v| {
+            stands = stands or std.meta.eql(o.point(v), at);
+        };
+        try testing.expect(stands);
+        var area: f64 = 0;
+        for (o.faces.items, 0..) |face, i| area += @as(f64, @floatFromInt(o.windingOf(@intCast(i), 0))) * o.cycles.items[face.outer].area;
+        const turns: f64 = if (whole) 1.75 else 0.75;
+        try testing.expectApproxEqAbs(turns * std.math.pi, @abs(area), AREA_CLOSE);
+    };
+}
+
+test "planar: seams either side of a disc's corners that passed them go to the corners alike, whichever way round the disc is given and in every frame" {
+    // Two seams that gave way to two corners in the wrong order: one of them moved, the
+    // arc's start, a corner after it was passed one way round and the disc refused
+    talloc.begin();
+    defer talloc.end();
+    const n = GIVEN_BACK_EDGES.len;
+    for (0..Frame.COUNT) |f| for ([_]bool{ false, true }) |reversed| for ([_]bool{ false, true }) |flipped| {
+        errdefer std.debug.print("frame {d}, the last edge first {}, the other way round {}\n", .{ f, reversed, flipped });
+        const frame = Frame.of(f);
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        _ = try o.addInput();
+        for (0..n) |i| {
+            const k = if (reversed) n - 1 - i else i;
+            const x = GIVEN_BACK_EDGES[k];
+            const e = frame.edge(.{
+                .a = vec.scale2(x.p, tol.zone),
+                .b = vec.scale2(GIVEN_BACK_EDGES[(k + 1) % n].p, tol.zone),
+                .arc = if (x.arc) .{ .c = .{ 0, 0 }, .r = GIVEN_BACK * tol.zone, .ccw = true } else null,
+            });
+            try o.addEdge(if (flipped) test_reorder.flipped(e) else e);
+        }
+        try o.run();
+        const once: i32 = if (flipped != frame.mirrored) -1 else 1;
+        for (0..o.faces.items.len) |i| try testing.expectEqual(once, o.windingOf(@intCast(i), 0));
+    };
+}
+
+/// `corners` (scaled) joined into `o`'s last input in `frame`, counter-clockwise about the
+/// origin on the circle of radius `round` or, 0, by lines; the other way round `flipped`.
+fn addLoop(o: *overlay.Overlay, corners: []const Vec2, scale: f64, round: f64, frame: Frame, flipped: bool) !void {
+    for (corners, 0..) |p, i| {
+        const arc: ?overlay.Arc = if (round > 0) .{ .c = .{ 0, 0 }, .r = round, .ccw = true } else null;
+        const e = frame.edge(.{ .a = vec.scale2(p, scale), .b = vec.scale2(corners[(i + 1) % corners.len], scale), .arc = arc });
+        try o.addEdge(if (flipped) test_reorder.flipped(e) else e);
+    }
+}
+
+/// The area `input` winds round, each face by its winding.
+fn woundArea(o: *const overlay.Overlay, input: usize) f64 {
+    var area: f64 = 0;
+    for (o.faces.items, 0..) |f, i| {
+        const w: f64 = @floatFromInt(o.windingOf(@intCast(i), @intCast(input)));
+        area += w * o.cycles.items[f.outer].area;
+        for (o.holesOf(@intCast(i))) |h| area += w * o.cycles.items[h].area;
+    }
+    return area;
+}
+
+test "planar: a disc a zone or so across, touching another, is made or refused, never nothing, though both its vertices are within the zone of the touch" {
+    // Both given way to it, the circle was two arcs from the touch to itself, each a point
+    // (`Overlay.closesRound`): of discs 1.001 zones across three in four were lost
+    talloc.begin();
+    defer talloc.end();
+    for (SPECKS) |speck| for (SPECK_GAPS) |gap| for (0..SPECK_TURNS) |k| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("radius {d}, {d} apart, turn {d} of {d}, reversed {}\n", .{ speck, gap, k, SPECK_TURNS, reversed });
+        const angle = std.math.tau * @as(f64, @floatFromInt(k)) / SPECK_TURNS;
+        const away = (SPECK_BESIDE + speck + gap) * tol.zone;
+        const discs = [2]overlay.Arc{
+            .{ .c = .{ 0, 0 }, .r = SPECK_BESIDE * tol.zone, .ccw = true },
+            .{ .c = .{ away * @cos(angle), away * @sin(angle) }, .r = speck * tol.zone, .ccw = true },
+        };
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        for (0..discs.len) |i| {
+            const d = discs[if (reversed) discs.len - 1 - i else i];
+            const p: Vec2 = .{ d.c[0], d.c[1] + d.r };
+            const q: Vec2 = .{ d.c[0], d.c[1] - d.r };
+            _ = try o.addInput();
+            try o.addEdge(.{ .a = p, .b = q, .arc = d });
+            try o.addEdge(.{ .a = q, .b = p, .arc = d });
+        }
+        o.run() catch |e| {
+            try testing.expect(e == error.AtTolerance or e == error.NotConsistent);
+            continue;
+        };
+        for (0..discs.len) |i| {
+            const r = discs[if (reversed) discs.len - 1 - i else i].r;
+            try testing.expectApproxEqRel(std.math.pi * r * r, woundArea(&o, i), SPECK_CLOSE);
+        }
+    };
+}
+
+test "planar: an arc whose two seams give way to one crossing is a point, never the circle round" {
+    // From the crossing round to itself, it was cut at the triangle's corner as the whole
+    // circle is, and the disc wound twice: nothing by the even-odd rule
+    talloc.begin();
+    defer talloc.end();
+    for (0..Frame.COUNT) |f| for ([_]bool{ false, true }) |reversed| for ([_]bool{ false, true }) |flipped| {
+        errdefer std.debug.print("frame {d}, the triangle first {}, the other way round {}\n", .{ f, reversed, flipped });
+        const frame = Frame.of(f);
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        for (0..3) |i| {
+            const k = if (reversed) 2 - i else i;
+            _ = try o.addInput();
+            if (k == 2) try addLoop(&o, &BY_CORNER_TRIANGLE, tol.zone, 0, frame, flipped) else try addLoop(&o, BY_CORNER_DISCS[k], tol.zone, BY_CORNER * tol.zone, frame, flipped);
+        }
+        try o.run();
+        const disc = std.math.pi * BY_CORNER * BY_CORNER;
+        for (0..3) |i| {
+            if (i == @as(usize, if (reversed) 0 else 2)) continue;
+            try testing.expectApproxEqAbs(disc, @abs(woundArea(&o, i)) / (tol.zone * tol.zone), PASSED_CLOSE);
+        }
+    };
+}
+
+test "planar: a circle's long arc whose two seams give way to one touch is the whole circle, cut elsewhere or not, and so its copy the other way round" {
+    talloc.begin();
+    defer talloc.end();
+    const h = TOUCHED_SEAMS * tol.zone;
+    const x = @sqrt(1 - h * h);
+    for ([_]bool{ false, true }) |crossed| for (0..Frame.COUNT) |f| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("crossed {}, frame {d}, the boxes first {}\n", .{ crossed, f, reversed });
+        const frame = Frame.of(f);
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        for (0..4) |i| {
+            const k = if (reversed) 3 - i else i;
+            _ = try o.addInput();
+            switch (k) {
+                0, 1 => try addLoop(&o, &.{ .{ x, -h }, .{ x, h } }, 1, 1, frame, k == 1),
+                2 => try addLoop(&o, &TOUCHING, 1, 0, frame, false),
+                else => if (crossed) try addLoop(&o, &CROSSING, 1, 0, frame, false),
+            }
+        }
+        try o.run();
+        for ([_]f64{ std.math.pi, -std.math.pi, 2, if (crossed) 1.5 else 0 }, 0..) |want, k| {
+            const input = if (reversed) 3 - k else k;
+            const way: f64 = if (frame.mirrored) -1 else 1;
+            try testing.expectApproxEqAbs(way * want, woundArea(&o, input), AREA_CLOSE);
+        }
+    };
+}
+
+test "planar: two corners on one ray from a circle's centre to rounding, either side of the circle, cut its arcs in the order their pieces are read, whichever way round and in every frame" {
+    // Ordered by their angles, which tie, the piece between them ran the whole circle and the
+    // disc was wound twice (the review of 2026-12-27)
+    talloc.begin();
+    defer talloc.end();
+    for (RAY_RADII) |r| for (0..RAY_DIRECTIONS) |k| for (0..RAY_KINDS) |kind| for ([_]bool{ false, true }) |outer_first| for (0..Frame.COUNT) |f| {
+        errdefer std.debug.print("radius {d}, direction {d}, kind {d}, the outer first {}, frame {d}\n", .{ r, k, kind, outer_first, f });
+        const angle = RAY_STEP * @as(f64, @floatFromInt(k));
+        const frame = Frame.of(f);
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        // The round sheets, a disc or a sector one way round and it or the disc the other
+        var want: [2]f64 = @splat(std.math.pi * r * r);
+        for ([_]bool{ false, true }, &want) |flipped, *area| {
+            _ = try o.addInput();
+            const whole = kind == 0 or (flipped and kind > RAY_SECTOR_AT.len);
+            const start = angle - if (kind == 0) 2 else RAY_SECTOR_AT[(kind - 1) % RAY_SECTOR_AT.len];
+            const a = atAngle(r, start);
+            const b = atAngle(r, start + if (whole) std.math.pi else RAY_SECTOR);
+            const arc: overlay.Arc = .{ .c = .{ 0, 0 }, .r = r, .ccw = true };
+            var edges = [3]primitives.OutlineEdge{ .{ .a = a, .b = b, .arc = arc }, .{ .a = b, .b = a, .arc = arc }, undefined };
+            if (!whole) {
+                edges[1] = .{ .a = b, .b = .{ 0, 0 } };
+                edges[2] = .{ .a = .{ 0, 0 }, .b = a };
+                area.* = RAY_SECTOR / 2 * r * r;
+            }
+            for (edges[0..if (whole) 2 else 3]) |e| {
+                const placed = frame.edge(e);
+                try o.addEdge(if (flipped) test_reorder.flipped(placed) else placed);
+            }
+        }
+        // A triangle out from the one corner and one in from the other
+        for ([_]bool{ outer_first, !outer_first }) |outer| {
+            _ = try o.addInput();
+            const way: f64 = if (outer) 1 else -1;
+            const far = r * (1 + way / 2);
+            try addLoop(&o, &.{ atAngle(r + way * RAY_OFF * tol.zone, angle), atAngle(far, angle - 0.2), atAngle(far, angle + 0.2) }, 1, 0, frame, false);
+        }
+        o.run() catch |e| {
+            // The disc is cut at its east and west, where its cut goes to one of the two
+            // corners: exactly on the other's ray too, the sector's arc and the disc's leave
+            // the two corners along one circle, which has no order
+            try testing.expect(k == 0 and f % 2 == 0 and kind > RAY_SECTOR_AT.len);
+            try testing.expectEqual(error.AtTolerance, e);
+            continue;
+        };
+        const way: f64 = if (frame.mirrored) -1 else 1;
+        try testing.expectApproxEqRel(way * want[0], woundArea(&o, 0), RAY_CLOSE);
+        try testing.expectApproxEqRel(-way * want[1], woundArea(&o, 1), RAY_CLOSE);
+        for (0..o.faces.items.len) |i| for (0..2) |input| try testing.expect(@abs(o.windingOf(@intCast(i), @intCast(input))) <= 1);
+        // One map for both ways round: the triangles' six edges, the piece between the two
+        // corners, and the rest of the circle, in two where the corners are on one ray exactly
+        const edges = o.edges.items.len;
+        const sector: usize = if (kind > RAY_SECTOR_AT.len) 12 else 11;
+        try testing.expect(if (kind > 0) edges == sector else edges == 8 or edges == 9);
+    };
+}
+
+test "planar: an arc over half a turn is cut in order all along it, at corners over half a turn apart too, whichever way round and in every frame" {
+    talloc.begin();
+    defer talloc.end();
+    for (LONG_CUTS) |at| for (0..Frame.COUNT) |f| for ([_]bool{ false, true }) |flipped| {
+        errdefer std.debug.print("cut at {any}, frame {d}, the other way round {}\n", .{ at, f, flipped });
+        const frame = Frame.of(f);
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        const a = atAngle(1, 0.2);
+        const b = atAngle(1, 0.2 + RAY_SECTOR);
+        const corners = [3]primitives.OutlineEdge{ .{ .a = a, .b = b, .arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true } }, .{ .a = b, .b = .{ 0, 0 } }, .{ .a = .{ 0, 0 }, .b = a } };
+        _ = try o.addInput();
+        for (corners) |e| try o.addEdge(if (flipped) test_reorder.flipped(frame.edge(e)) else frame.edge(e));
+        for (at) |t| {
+            _ = try o.addInput();
+            try addLoop(&o, &.{ atAngle(1, 0.2 + t), atAngle(1.5, 0.1 + t), atAngle(1.5, 0.3 + t) }, 1, 0, frame, false);
+        }
+        try o.run();
+        const way: f64 = if (frame.mirrored != flipped) -1 else 1;
+        try testing.expectApproxEqAbs(way * RAY_SECTOR / 2, woundArea(&o, 0), AREA_CLOSE);
+        try testing.expectEqual(3 * at.len + 3 + at.len, o.edges.items.len);
+    };
+}
+
+/// The point at `angle` on the circle of radius `r` about the origin.
+fn atAngle(r: f64, angle: f64) Vec2 {
+    return .{ r * @cos(angle), r * @sin(angle) };
+}
+
+test "planar: an outline given closed whose corner's two ends are apart, beside a chain of seams, is refused, never left open and answered for, in every frame and order" {
+    // Joined by nearness, the arcs took an end of the corner's, and the outline, open, wound
+    // nowhere what it encloses: most of the disc gone (`Overlay.refuseOpened`)
+    talloc.begin();
+    defer talloc.end();
+    for (APART, 0..) |case, c| for (APART_BY) |by| for (0..Frame.COUNT) |f| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("case {d}, apart by {d}, frame {d}, reversed {}\n", .{ c, by, f, reversed });
+        const frame = Frame.of(f);
+        const n = case.arcs.len;
+        const arc: overlay.Arc = .{ .c = .{ 0, 0 }, .r = case.r * tol.zone, .ccw = true };
+        var edges: [8]primitives.OutlineEdge = undefined;
+        for (case.arcs, edges[0..n]) |ends, *e| e.* = .{ .a = vec.scale2(ends[0], tol.zone), .b = vec.scale2(ends[1], tol.zone), .arc = arc };
+        const from = vec.addScaled2(edges[n - 1].b, case.ends[0], by * tol.zone);
+        const to = vec.addScaled2(edges[0].a, case.ends[1], by * tol.zone);
+        edges[n] = .{ .a = from, .b = if (case.sector) .{ 0, 0 } else to };
+        edges[n + 1] = .{ .a = .{ 0, 0 }, .b = to };
+        const count = n + @as(usize, if (case.sector) 2 else 1);
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        _ = try o.addInput();
+        for (0..count) |i| {
+            const e = frame.edge(edges[if (reversed) count - 1 - i else i]);
+            try o.addEdge(if (reversed) test_reorder.flipped(e) else e);
+        }
+        if (by > 0) {
+            try testing.expectError(error.NotOnePoint, o.run());
+            continue;
+        }
+        try o.run();
+        const turn = overlay.arcSweep(edges[0].a, edges[n - 1].b, arc);
+        const area = arc.r * arc.r / 2 * (turn - if (case.sector) 0 else @sin(turn));
+        const way: f64 = if (frame.mirrored != reversed) -1 else 1;
+        try testing.expectApproxEqRel(way * area, woundArea(&o, 0), APART_CLOSE);
+    };
+}
+
+/// The point `s` along the circle of radius `r` through the origin from its top there, `out`
+/// above it: near the origin, without the rounding of the circle's own size.
+fn onTop(r: f64, s: f64, out: f64) Vec2 {
+    return .{ s, out - s * s / (r + @sqrt((r - s) * (r + s))) };
+}
+
+test "planar: an outline by the origin along a circle of a great radius, its corner given twice to the circle's own rounding, is made, in every frame and order" {
+    // Places were read at the rounding of the ends' own size, and a point of an arc is
+    // rounded at its circle's: the corner's two ends were two places, its arc joined the
+    // chain of seams beside it, and the outline was refused as opened (`Overlay.placesOf`)
+    talloc.begin();
+    defer talloc.end();
+    for (SHALLOW_RADII) |r| for (SHALLOW_BY) |by| for (SHALLOW_WAYS) |way| for ([_]bool{ false, true }) |mirrored| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("radius {d}, {d} spacings {any} off, mirrored {}, reversed {}\n", .{ r, by, way, mirrored, reversed });
+        const arc: overlay.Arc = .{ .c = .{ 0, -r }, .r = r, .ccw = false };
+        const n = SHALLOW_SEAMS.len + 1;
+        var edges: [n + 2]primitives.OutlineEdge = undefined;
+        for (SHALLOW_SEAMS, edges[0 .. n - 1]) |ends, *e| e.* = .{ .a = onTop(r, ends[0][0] * tol.zone, ends[0][1] * tol.zone), .b = onTop(r, ends[1][0] * tol.zone, ends[1][1] * tol.zone), .arc = arc };
+        edges[n - 1] = .{ .a = onTop(r, SHALLOW_LAST[0] * tol.zone, SHALLOW_LAST[1] * tol.zone), .b = onTop(r, SHALLOW_TO, 0), .arc = arc };
+        const spacing = std.math.floatEps(f64) * r;
+        edges[n] = .{ .a = edges[n - 1].b, .b = SHALLOW_UNDER };
+        edges[n + 1] = .{ .a = SHALLOW_UNDER, .b = vec.addScaled2(edges[0].a, way, by * spacing) };
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        _ = try o.addInput();
+        for (0..edges.len) |i| {
+            var e = edges[if (reversed) edges.len - 1 - i else i];
+            if (mirrored) {
+                e.a[1] = -e.a[1];
+                e.b[1] = -e.b[1];
+                if (e.arc) |*c| c.* = .{ .c = .{ c.c[0], -c.c[1] }, .r = c.r, .ccw = !c.ccw };
+            }
+            try o.addEdge(if (reversed) test_reorder.flipped(e) else e);
+        }
+        try o.run();
+        // The triangle under the chord, wound clockwise as given
+        const to = onTop(r, SHALLOW_TO, 0);
+        const sign: f64 = if (mirrored != reversed) 1 else -1;
+        const triangle = -vec.cross2(SHALLOW_UNDER, to) / 2;
+        const segment = SHALLOW_TO * SHALLOW_TO * SHALLOW_TO / (12 * r);
+        try testing.expectApproxEqAbs(sign * @abs(triangle) + sign * segment, woundArea(&o, 0), 10 * tol.zone);
+    };
+}
+
+test "planar: an arc of a great circle no longer than its own rounding, given there and back at a seam, is no curve there" {
+    // Read against the rounding of its ends' size, by the origin, it was one, and the seam of
+    // the outline's circle a corner (`Overlay.isPoint`)
+    talloc.begin();
+    defer talloc.end();
+    for (SHALLOW_RADII) |r| for ([_]f64{ 0.5, 1, 3, 20 }) |by| {
+        errdefer std.debug.print("radius {d}, {d} spacings long\n", .{ r, by });
+        const top: overlay.Arc = .{ .c = .{ 0, -r }, .r = r, .ccw = false };
+        const other: overlay.Arc = .{ .c = .{ 0, -2 * r }, .r = 2 * r, .ccw = false };
+        const left = onTop(r, -SHALLOW_TO, 0);
+        const right = onTop(r, SHALLOW_TO, 0);
+        const beside: Vec2 = .{ by * std.math.floatEps(f64) * r, 0 };
+        const edges = [_]primitives.OutlineEdge{
+            .{ .a = left, .b = .{ 0, 0 }, .arc = top },
+            .{ .a = .{ 0, 0 }, .b = beside, .arc = other },
+            .{ .a = beside, .b = .{ 0, 0 }, .arc = .{ .c = other.c, .r = other.r, .ccw = true } },
+            .{ .a = .{ 0, 0 }, .b = right, .arc = top },
+            .{ .a = right, .b = SHALLOW_UNDER },
+            .{ .a = SHALLOW_UNDER, .b = left },
+        };
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        _ = try o.addInput();
+        for (edges) |e| try o.addEdge(e);
+        try o.run();
+        try testing.expectEqual(@as(usize, 3), o.points.items.len);
+        try testing.expectEqual(@as(usize, 3), o.edges.items.len);
+    };
+}
+
+test "planar: a circle's piece between two corners on nearly one ray, over a zone apart, is refused as too short an edge, wherever on the circle it lies and in every frame" {
+    // Within a zone of where the circle's parameter starts, the piece's range came out the
+    // wrong way round, and the sheet was refused by the checker's rule for a damaged body
+    talloc.begin();
+    defer talloc.end();
+    for (RAY_RADII) |r| for (BY_SEAM) |by| for (BY_SEAM_ON) |on| for (0..Frame.COUNT) |f| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("radius {d}, {d} from the seam, {d} on, frame {d}, reversed {}\n", .{ r, by, on, f, reversed });
+        const frame = Frame.of(f);
+        const disc: overlay.Arc = .{ .c = .{ 0, 0 }, .r = r, .ccw = true };
+        var edges: [8]primitives.OutlineEdge = undefined;
+        edges[0] = .{ .a = atAngle(r, 2), .b = atAngle(r, 5), .arc = disc };
+        edges[1] = .{ .a = edges[0].b, .b = edges[0].a, .arc = disc };
+        // A triangle out from the one corner and one in from the other
+        for ([_]f64{ 1, -1 }, [_]f64{ by, by + on }, [_]usize{ 2, 5 }) |way, along, first| {
+            const angle = along * tol.zone / r;
+            const far = r * (1 + way / 2);
+            const corners = [3]Vec2{ atAngle(r + way * RAY_OFF * tol.zone, angle), atAngle(far, angle - 0.2), atAngle(far, angle + 0.2) };
+            for (corners, 0..) |p, i| edges[first + i] = .{ .a = p, .b = corners[(i + 1) % 3] };
+        }
+        for (&edges) |*e| e.* = frame.edge(e.*);
+        var outlines = [3]Outline{ edges[0..2], edges[2..5], edges[5..8] };
+        if (reversed) std.mem.reverse(Outline, &outlines);
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var sheet = primitives.outlines(talloc.allocator(), tol, &outlines, &diag) catch {
+            try testing.expectEqual(diagnostics.Code.edge_too_short, diag.first().?.code);
+            continue;
+        };
+        defer sheet.deinit();
+        // On the ray the circle is cut at to the last bit (far out, 1e-9 zones off it too), the
+        // circle goes to one corner and passes the other: the disc and one triangle, less the
+        // other
+        try testing.expect(by == 0 and @abs(on) < 1e-6);
+        try testing.expectApproxEqRel(r * r * (std.math.pi + @sin(0.2) * (2.5 * @cos(0.2) - 2)), try test_helpers.areaOf(&sheet), RAY_CLOSE);
+    };
+}
+
+test "planar: a disc under two zones across about another outline's corner is a disc or refused, never nothing, though the corner is within the zone of all of it, in every frame and order" {
+    // The corner within the zone of both, the circle was cut at it twice, from it to itself
+    // each time, and was nothing (`Anchors.at`)
+    talloc.begin();
+    defer talloc.end();
+    for (HELD_RADII) |round| for (HELD_CORNERS) |out| for (0..HELD_TURNS) |k| for (0..Frame.COUNT) |f| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("radius {d}, corner {d} from its centre, turn {d} of {d}, frame {d}, reversed {}\n", .{ round, out, k, HELD_TURNS, f, reversed });
+        const angle = std.math.tau * @as(f64, @floatFromInt(k)) / HELD_TURNS;
+        const frame = Frame.of(f);
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        for ([_]bool{ reversed, !reversed }) |triangle| {
+            _ = try o.addInput();
+            if (triangle) {
+                const corner = atAngle(out, angle);
+                try addLoop(&o, &.{ corner, vec.add2(corner, atAngle(60, angle - 0.4)), vec.add2(corner, atAngle(60, angle + 0.4)) }, tol.zone, 0, frame, false);
+            } else try addLoop(&o, &.{ atAngle(round, 1), atAngle(round, 3), atAngle(round, 5) }, tol.zone, round * tol.zone, frame, false);
+        }
+        o.run() catch |e| {
+            // The corner far enough from the centre, the map holds and nothing is refused
+            if (round >= HELD_MADE[0] and out >= HELD_MADE[1]) return e;
+            try testing.expect(e == error.AtTolerance or e == error.NotConsistent);
+            continue;
+        };
+        const way: f64 = if (frame.mirrored) -1 else 1;
+        try testing.expectApproxEqRel(way * std.math.pi * round * round, woundArea(&o, @intFromBool(reversed)) / (tol.zone * tol.zone), HELD_CLOSE);
     };
 }

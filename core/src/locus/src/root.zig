@@ -180,6 +180,7 @@ test {
     _ = @import("sketch/overlay_cases_test.zig");
     _ = @import("sketch/planar_test.zig");
     _ = @import("sketch/reach_test.zig");
+    _ = @import("sketch/resplit_test.zig");
     _ = @import("sketch/order_test.zig");
     _ = @import("query/index_cases_test.zig");
     _ = @import("sketch/offset_test.zig");

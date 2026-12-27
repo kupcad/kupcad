@@ -303,60 +303,59 @@ pub fn weld(allocator: std.mem.Allocator, points: []const Vec3, fixed: usize, ra
     return welder.weld(allocator, points, fixed, size, of, out);
 }
 
-/// Points joined through any two within `radius` of each other (`<=`, no band) into
-/// components, each one point at the centre of the smallest circle holding its points
-/// (`standing`); `of[i]` the index of its place among those appended to `out` (0 the
-/// first appended), one per component in the order of its least member. Never refused, neither at the radius to rounding nor
-/// for a component wider than it: for points whose place decides nothing, an overlay's
-/// seams (`Overlay.weldByCircle`), every grouping of which gives the same map once its
-/// circle is cut at each and merged (`Overlay.mergeSmooth`). Refused there, one circle
-/// given twice in halves, the copy's seams a chord of the zone from the first's, was
-/// refused where seams far apart built (the review of 2026-12-15, its case D).
-pub fn joinWithin(allocator: std.mem.Allocator, points: []const Vec3, radius: f64, of: []u32, out: *std.ArrayList(Vec3)) error{OutOfMemory}!void {
+/// The way `groupWithin` sweeps, a radian round from x: along x every column of a sketch's
+/// points is at one place, its points asked of each other however far apart (a grid of discs:
+/// eight times the pairs for four times the discs); along this no row or column is.
+const SWEEP: Vec2 = .{ @cos(1.0), @sin(1.0) };
+
+/// A point and how far along the sweep it is.
+const Along = struct {
+    at: f64,
+    point: u32,
+
+    fn lessThan(_: void, x: Along, y: Along) bool {
+        return x.at < y.at or (x.at == y.at and x.point < y.point);
+    }
+};
+
+/// Points grouped through any two within `radius` of each other (`<=`, no band): each one's
+/// group into `of`, numbered in the order of their least member. Nothing
+/// is refused, neither at the radius to rounding nor for a group wider than it: for ends whose
+/// place decides nothing, an overlay's seams, and to ask what a weld would close
+/// (`Overlay.joinNear`, `Overlay.closes`).
+pub fn groupWithin(allocator: std.mem.Allocator, points: []const Vec3, radius: f64, of: []u32) error{OutOfMemory}!void {
     const n = points.len;
     std.debug.assert(of.len == n);
-    if (n == 0) return;
-    const order = try allocator.alloc(u32, n);
-    defer allocator.free(order);
     const root = try allocator.alloc(u32, n);
     defer allocator.free(root);
-    for (order, root, 0..) |*o, *r, i| {
-        o.* = @intCast(i);
+    const order = try allocator.alloc(Along, n);
+    defer allocator.free(order);
+    var size: f64 = radius;
+    for (points, order, root, 0..) |p, *o, *r, i| {
+        o.* = .{ .at = p[0] * SWEEP[0] + p[1] * SWEEP[1], .point = @intCast(i) };
         r.* = @intCast(i);
+        size = @max(size, @max(@abs(p[0]), @abs(p[1])));
     }
-    // Each pair within the radius once, swept by x
-    std.mem.sort(u32, order, points, lesser);
-    for (order, 0..) |i, k| {
-        for (order[k + 1 ..]) |j| {
-            if (points[j][0] - points[i][0] > radius) break;
+    // Each pair within the radius once, swept along a slant: no farther apart along it than
+    // they are, but for its rounding
+    const reach = radius + canonical.roundingAt(size);
+    std.mem.sort(Along, order, {}, Along.lessThan);
+    for (order, 0..) |x, k| {
+        for (order[k + 1 ..]) |y| {
+            if (y.at - x.at > reach) break;
             work.add(.weld_near, 1);
-            if (vec.distance(points[i], points[j]) <= radius) unite(root, i, j);
+            if (vec.distance(points[x.point], points[y.point]) <= radius) unite(root, x.point, y.point);
         }
     }
     for (root, 0..) |*r, i| r.* = componentOf(root, @intCast(i));
-    // Each component's members, by root then index
-    for (order, 0..) |*o, i| o.* = @intCast(i);
-    std.mem.sort(u32, order, @as([]const u32, root), byRoot);
-    const index_of = try allocator.alloc(u32, n);
-    defer allocator.free(index_of);
-    var members: std.ArrayList(u32) = .empty;
-    defer members.deinit(allocator);
-    var start: usize = 0;
-    var placed: u32 = 0;
-    while (start < n) {
-        const r = root[order[start]];
-        var end = start + 1;
-        while (end < n and root[order[end]] == r) end += 1;
-        defer start = end;
-        index_of[r] = placed;
-        placed += 1;
-        const place = standing(allocator, points, 0, order[start..end], &members) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => unreachable,
-        };
-        try out.append(allocator, place);
+    // A group's least member is its root
+    var groups: u32 = 0;
+    for (of, root, 0..) |*o, r, i| {
+        if (r == i) {
+            o.* = groups;
+            groups += 1;
+        } else o.* = of[r];
     }
-    for (of, root) |*o, r| o.* = index_of[r];
 }
 
 /// Where a component stands: at its fixed point, a component holding two refused; else

@@ -942,13 +942,16 @@ const Outline = struct {
     }
 };
 
-/// What an overlay of two outlines decides: refused (and why), or its vertices that edges
-/// use, sorted, mapped back by `back`, how many edges and faces, and the nearest features
-/// of the two inputs below the minimum feature size.
+/// What an overlay of two outlines decides: refused (and why), or its corners that edges
+/// use, sorted, mapped back by `back`, how many smooth vertices (a circle is cut where it is
+/// greatest and least by x, `Overlay.Anchors`: they stand elsewhere on one turned a quarter,
+/// and decide nothing), edges and faces, and the nearest features of the two inputs below the
+/// minimum feature size.
 const Arranged = struct {
     refused: ?anyerror = null,
     vertices: [ARRANGED_MOST]Vec2 = undefined,
     count: usize = 0,
+    smooth: usize = 0,
     edges: usize = 0,
     faces: usize = 0,
     near: ?overlay.Near = null,
@@ -957,7 +960,7 @@ const Arranged = struct {
     /// vertex (when `vertices`), the nearest features' distance.
     fn alike(x: Arranged, y: Arranged, size: f64, vertices: bool) bool {
         if (x.refused != null or y.refused != null) return sameRefusal(x.refused, y.refused);
-        if (x.count != y.count or x.edges != y.edges or x.faces != y.faces) return false;
+        if (x.count != y.count or x.smooth != y.smooth or x.edges != y.edges or x.faces != y.faces) return false;
         const band = canonical.roundingAt(size);
         // Each vertex has one in the other within the band (sorted, two a rounding apart
         // in x may come in either order)
@@ -973,7 +976,7 @@ const Arranged = struct {
 
     fn same(x: Arranged, y: Arranged) bool {
         if (x.refused != null or y.refused != null) return sameRefusal(x.refused, y.refused);
-        if (x.count != y.count or x.edges != y.edges or x.faces != y.faces) return false;
+        if (x.count != y.count or x.smooth != y.smooth or x.edges != y.edges or x.faces != y.faces) return false;
         for (x.vertices[0..x.count], y.vertices[0..y.count]) |p, q| if (!sameVec2(p, q)) return false;
         if ((x.near == null) != (y.near == null)) return false;
         if (x.near) |n| return n.distance == y.near.?.distance and n.limit == y.near.?.limit;
@@ -1011,6 +1014,10 @@ fn arrange(first: Outline, second: Outline, m: ?Exact) !Arranged {
     for (used.items) |v| {
         if (last == v) continue;
         last = v;
+        if (o.joints.items[v] == .smooth) {
+            out.smooth += 1;
+            continue;
+        }
         if (out.count == ARRANGED_MOST) return error.TestUnexpectedResult;
         const p = o.point(v);
         out.vertices[out.count] = if (m) |move| move.back2(p) else p;

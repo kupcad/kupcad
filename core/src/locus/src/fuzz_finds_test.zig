@@ -10612,7 +10612,7 @@ test "Fuzz solids: a region cut off a box's bottom by a hull's face, the box shi
 test "Fuzz overlay: one input's two arcs on one circle to the zone, their bits apart, meet at a vertex smooth in every placement, mirrored, turned and far (the audit of 2026-12-14, O1-b)" {
     // Read at the given bits, the vertex between them was plain where the circles' bits
     // differ and smooth where a placement rounded them together (read at the given bits
-    // before `weldCircles`; now once, at the welded vertex, `Overlay.plainWhereMore`): a
+    // before `weldCircles`; now the arcs of one welded circle are joined there, `Overlay.joinArcs`): a
     // vertex more in one frame than in another
     talloc.begin();
     defer talloc.end();

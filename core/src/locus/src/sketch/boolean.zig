@@ -16,6 +16,7 @@ const diagnostics = @import("../diagnostics.zig");
 const types = @import("../topology/types.zig");
 const body_mod = @import("../topology/body.zig");
 const traverse = @import("../topology/traverse.zig");
+const check = @import("../topology/check.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const sew = @import("../construct/sew.zig");
 const primitives = @import("../construct/primitives.zig");
@@ -739,7 +740,12 @@ const Circles = std.AutoHashMapUnmanaged([3]u64, geometry.CurveRef);
 /// its edge's circle (D28; the audit of 2026-12-06, D4). An arc across its circle's seam (the parameter's start, the point to +x of the
 /// centre) is two edges meeting at a vertex there (one per circle, `seams`), so that no
 /// edge's range leaves its circle's period and no face swept from it is periodic (D7); an
-/// end within the zone of the seam is taken as on it. Returns how many were written.
+/// end within the zone of the seam is taken as on it. A piece no longer than the zone round
+/// its circle is refused, `edge_too_short`, as the checker refuses any under the minimum
+/// feature (`check.shortest`): its two vertices are over the zone apart only across the
+/// circle, one either side, nearly on one ray from the centre. Both its ends may be taken as
+/// on the seam, or its turn be less than its range's rounding, and its range came out empty or
+/// the wrong way round, which the checker names a damaged body. Returns how many were written.
 fn arcSpecs(b: *Builder, pts: *const Points, piece: Piece, start: types.VertexIndex, end: types.VertexIndex, circles: *Circles, seams: *std.AutoHashMapUnmanaged(u32, types.VertexIndex), out: *[2]sew.EdgeSpec) Error!usize {
     const arc = piece.arc.?;
     const ref = try circleRecord(b, arc, circles);
@@ -747,6 +753,7 @@ fn arcSpecs(b: *Builder, pts: *const Points, piece: Piece, start: types.VertexIn
     var from = range[0];
     var to = range[1];
     const slack = b.body.tol.zone / arc.r;
+    if (to - from <= slack) return b.diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "a piece of a sketch's circle", .measured = (to - from) * arc.r, .threshold = check.shortest(b.body.tol) });
     if (from >= geometry.TWO_PI - slack) {
         from = 0;
         to -= geometry.TWO_PI;

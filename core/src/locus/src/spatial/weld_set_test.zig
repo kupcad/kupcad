@@ -171,3 +171,14 @@ test "weld_set: a point and a copy of another to rounding stand where the two po
     try testing.expectApproxEqAbs(0.6 * ZONE, obtuse_places[0][0], 1e-19);
     try testing.expectApproxEqAbs(0, obtuse_places[0][1], 1e-19);
 }
+
+test "weld_set: points are grouped through any two within the radius, however wide the chain, numbered by their least" {
+    for ([_]Vec3{ vec.ZERO3, FAR }) |at| for ([_]bool{ false, true }) |reversed| {
+        const along = [_]f64{ 0, 0.75 * ZONE, 1.5 * ZONE, 2.25 * ZONE, 9 * ZONE, 9.9 * ZONE };
+        var points: [along.len]Vec3 = undefined;
+        for (along, 0..) |x, k| points[if (reversed) along.len - 1 - k else k] = vec.add(at, .{ x, 0, 0 });
+        var of: [along.len]u32 = undefined;
+        try weld_set.groupWithin(talloc.allocator(), &points, ZONE, &of);
+        try testing.expectEqualSlices(u32, if (reversed) &.{ 0, 0, 1, 1, 1, 1 } else &.{ 0, 0, 0, 0, 1, 1 }, &of);
+    };
+}
