@@ -518,9 +518,9 @@ const CLOSING_STEPS = [_]struct { path: []const u8, name: []const u8, step: Clos
 
 /// What a made solid passes: the checker, the made solid's rules and its gaps covered.
 const MADE: []const Closing = &.{ .checker, .made_rules, .cover };
-/// What a body built from exact numbers passes: the checker (a primitive's features keep the
-/// minimum by construction and its edges lie on its faces, so it takes no made solid's
-/// rules: architecture §7.1, `Builder.made`), and what a sheet the overlay made passes (its
+/// What a body built from exact numbers passes: the checker (a box's, a sphere's and a torus's
+/// features keep the minimum by it and their edges lie on their faces, so they take no made
+/// solid's rules, as a cylinder and a cone do: architecture §7.1, `Builder.made`), and what a sheet the overlay made passes (its
 /// edges meet only at its vertices by the overlay's construction, so the sheet rule, which
 /// is that overlay asked again, is for sheets from outside the kernel).
 const CHECKED: []const Closing = &.{.checker};
@@ -535,9 +535,9 @@ const PRODUCERS = [_]struct { at: []const u8, must: []const Closing, reason: []c
     .{ .at = "construct/primitives.zig:finish", .must = MADE },
     .{ .at = "construct/primitives.zig:finishWithVoids", .must = MADE },
     .{ .at = "construct/primitives.zig:box", .must = CHECKED },
-    .{ .at = "construct/primitives.zig:cylinder", .must = CHECKED },
+    .{ .at = "construct/primitives.zig:cylinder", .must = MADE },
     .{ .at = "construct/primitives.zig:sphere", .must = CHECKED },
-    .{ .at = "construct/primitives.zig:cone", .must = CHECKED },
+    .{ .at = "construct/primitives.zig:cone", .must = MADE },
     .{ .at = "construct/primitives.zig:torus", .must = CHECKED },
     .{ .at = "construct/primitives.zig:polygon", .must = CHECKED },
     .{ .at = "construct/primitives.zig:square", .must = CHECKED },

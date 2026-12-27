@@ -420,50 +420,96 @@ pub const Arc = struct {
         const t = self.circle.project(p);
         return if (self.holds(t)) self.circle.eval(t) else null;
     }
+
+    /// Whether the arc comes before `other` in the order `arcArc` takes two in: the smaller
+    /// circle's, and of one radius the one its numbers put first, which says nothing of the two
+    /// but makes the arguments' order say nothing either.
+    fn before(self: Arc, other: Arc) bool {
+        return std.mem.order(f64, &self.numbers(), &other.numbers()) == .lt;
+    }
+
+    fn numbers(self: Arc) [12]f64 {
+        const c = self.circle;
+        return .{ c.r, c.c[0], c.c[1], c.c[2], c.x[0], c.x[1], c.x[2], c.y[0], c.y[1], c.y[2], self.from, self.to };
+    }
 };
 
 /// Where the distance of a moving point `P(u)` from a circle, by the circle's nearest point,
-/// is stationary. With `P` from the circle's centre, `ρ` its distance from the circle's axis
-/// and `r` the radius, the distance's square is `|P|² − 2rρ + r²`, stationary where
-/// `ρ·(|P|²)′ = r·(ρ²)′`: a polynomial, once squared, of degree 4 for a segment and 8 for
-/// another circle (by the half angle's tangent), whose roots are these and those of
-/// `ρ·(|P|²)′ = −r·(ρ²)′`. Only the first are looked for, each by the sign of the two sides'
-/// difference (`poly.UpTo`'s `changes`), which a least place changes: where the two circles
-/// mirror themselves, as the caps' of a part turn do across the plane through their centres,
-/// both sides are zero at once and the squared polynomial has a double root there, which
-/// rounding loses.
+/// is stationary. With `ρ` the point's distance from the circle's axis, `z` its height over the
+/// circle's plane and `r` the radius, the distance's square is `(ρ − r)² + z²`, stationary where
+/// `(ρ²)′·(ρ − r) + (z²)′·ρ = 0`: a polynomial, once the root `ρ` is squared away, of degree 4
+/// for a segment and 8 for another circle (by the half angle's tangent), whose roots are these
+/// and those of the same with `−ρ`. Only the first are looked for, each by the sign of the sum
+/// (`poly.UpTo`'s `changes`), which a least place changes: where the two circles mirror
+/// themselves, as the caps' of a part turn do across the plane through their centres, both
+/// terms are zero at once and the squared polynomial has a double root there, which rounding
+/// loses.
+///
+/// Both are put together from `ρ² − r²`, itself from the difference of the radii, and `z`, each
+/// as small as the two curves are near: from `|P|²` and `ρ²`, the radius's square larger, two
+/// equal circles of radius 1,000 about one axis, leaning by less than the few zones between
+/// them, were read as near as their rounding left them, 2.4 zones too far (find nc's review).
 const Stationary = struct {
     const Poly = octics.Polynomial;
 
-    /// `(|P|²)′`, `ρ²` and `r·(ρ²)′`, each times a positive power of the parameter's `1 + u²`.
-    slope: Poly,
+    /// The circle's radius, and the positive power of `1 + u²` the ones below are times.
+    r: f64,
+    weight: Poly,
+    /// `ρ²` times the weight's square, summed of squares: none is lost near the axis.
     across: Poly,
-    pull: Poly,
+    /// `ρ² − r²`, `(ρ²)′` and `(z²)′`, each times the weight's square.
+    beyond: Poly,
+    out: Poly,
+    rise: Poly,
+    /// `(|P|²)′ = (ρ²)′ + (z²)′` times the weight.
+    slope: Poly,
 
     /// `p + u d` over `[0, 1]`.
     fn ofSegment(circle: curves.Circle, p: Vec3, d: Vec3) Stationary {
         const from = vec.sub(p, circle.c);
-        const x = Poly.of(&.{ vec.dot(from, circle.x), vec.dot(d, circle.x) });
-        const y = Poly.of(&.{ vec.dot(from, circle.y), vec.dot(d, circle.y) });
-        const across = x.mul(x).add(y.mul(y));
-        return .{ .slope = .of(&.{ 2 * vec.dot(from, d), 2 * vec.dot(d, d) }), .across = across, .pull = across.derivative().scale(circle.r) };
+        const n = circle.normal();
+        const x0 = vec.dot(from, circle.x);
+        const y0 = vec.dot(from, circle.y);
+        const z0 = vec.dot(from, n);
+        const dx = vec.dot(d, circle.x);
+        const dy = vec.dot(d, circle.y);
+        const dz = vec.dot(d, n);
+        const x: Poly = .of(&.{ x0, dx });
+        const y: Poly = .of(&.{ y0, dy });
+        const start = std.math.hypot(x0, y0);
+        const beyond: Poly = .of(&.{ (start - circle.r) * (start + circle.r), 2 * (x0 * dx + y0 * dy), dx * dx + dy * dy });
+        const out = beyond.derivative();
+        const rise: Poly = .of(&.{ 2 * z0 * dz, 2 * dz * dz });
+        return .{ .r = circle.r, .weight = .of(&.{1}), .across = x.mul(x).add(y.mul(y)), .beyond = beyond, .out = out, .rise = rise, .slope = out.add(rise) };
     }
 
     /// `other`'s point at the angle `middle + 2 atan u`: half its turn over `[−1, 1]`.
     fn ofCircle(circle: curves.Circle, other: curves.Circle, middle: f64) Stationary {
         const c = @cos(middle);
         const s = @sin(middle);
+        const n = circle.normal();
         const centre = vec.sub(other.c, circle.c);
         // The point `centre + cos θ e + sin θ f`, θ from the middle
         const e = vec.scale(vec.add(vec.scale(other.x, c), vec.scale(other.y, s)), other.r);
         const f = vec.scale(vec.sub(vec.scale(other.y, c), vec.scale(other.x, s)), other.r);
         const x: Wave = .{ .c = vec.dot(centre, circle.x), .cos = vec.dot(e, circle.x), .sin = vec.dot(f, circle.x) };
         const y: Wave = .{ .c = vec.dot(centre, circle.y), .cos = vec.dot(e, circle.y), .sin = vec.dot(f, circle.y) };
-        const length2: Wave = .{ .c = 0, .cos = 2 * vec.dot(centre, e), .sin = 2 * vec.dot(centre, f) };
+        const z: Wave = .{ .c = vec.dot(centre, n), .cos = vec.dot(e, n), .sin = vec.dot(f, n) };
+        // The point from the circle's axis, `|centre|² + 2 centre·turning + |turning|²` in the
+        // circle's plane, where `|turning|²` is `other`'s radius squared less its height's
+        const weight: Poly = .of(&.{ 1, 0, 1 });
+        const swing: Wave = .{ .c = x.c * x.c + y.c * y.c + (other.r - circle.r) * (other.r + circle.r), .cos = 2 * (x.c * x.cos + y.c * y.cos), .sin = 2 * (x.c * x.sin + y.c * y.sin) };
+        const height: Wave = .{ .c = 0, .cos = z.cos, .sin = z.sin };
+        const lift: Wave = .{ .c = 0, .cos = 2 * z.c * z.cos, .sin = 2 * z.c * z.sin };
+        const tilt = height.poly().mul(height.turned().poly()).scale(2);
         return .{
-            .slope = length2.turned().poly(),
+            .r = circle.r,
+            .weight = weight,
             .across = x.poly().mul(x.poly()).add(y.poly().mul(y.poly())),
-            .pull = x.poly().mul(x.turned().poly()).add(y.poly().mul(y.turned().poly())).scale(2 * circle.r),
+            .beyond = swing.poly().mul(weight).add(height.poly().mul(height.poly()).scale(-1)),
+            .out = swing.turned().poly().mul(weight).add(tilt.scale(-1)),
+            .rise = z.poly().mul(z.turned().poly()).scale(2),
+            .slope = swing.turned().poly().add(lift.turned().poly()),
         };
     }
 
@@ -485,11 +531,13 @@ const Stationary = struct {
     };
 
     fn value(self: *const Stationary, u: f64) f64 {
-        return self.slope.eval(u) * @sqrt(@max(self.across.eval(u), 0)) - self.pull.eval(u);
+        const rho = @sqrt(@max(self.across.eval(u), 0));
+        return self.out.eval(u) * self.beyond.eval(u) / (rho + self.r * self.weight.eval(u)) + self.rise.eval(u) * rho;
     }
 
     fn params(self: *const Stationary, lo: f64, hi: f64) octics.Zeros {
-        const squared = self.slope.mul(self.slope).mul(self.across).add(self.pull.mul(self.pull).scale(-1));
+        // `(|P|²)′²·ρ² − r²·(ρ²)′²`, `ρ²` as `r²` and what it is beyond
+        const squared = self.slope.mul(self.slope).mul(self.beyond).add(self.rise.mul(self.out.scale(2).add(self.rise)).scale(self.r * self.r));
         return octics.changes(self, value, squared, lo, hi);
     }
 };
@@ -549,8 +597,13 @@ pub fn arcSegment(a: Arc, p: Vec3, q: Vec3) f64 {
 /// circles about one centre are as near everywhere, and an end of one on the other decides
 /// it. In planes at an angle (the arcs of a part turn's two caps), at an end of either or
 /// where the distance to the one circle is stationary along the other (`Stationary`), at
-/// most eight places, in two halves of the turn.
-pub fn arcArc(a: Arc, b: Arc) f64 {
+/// most eight places, in two halves of the turn. The place moves along the smaller circle,
+/// `a` (`Arc.before`, so the answer is the same in either order): along the larger, near the
+/// smaller only on a bit of it, its distance from the smaller's axis was the rounding of its
+/// coordinates, and a circle of three zones beside one of 10,000 was read 63 zones too far
+/// (find nc's review).
+pub fn arcArc(one: Arc, other: Arc) f64 {
+    const a, const b = if (other.before(one)) .{ other, one } else .{ one, other };
     const n = a.circle.normal();
     const scale = canonical.magnitude(&.{ a.circle.c, b.circle.c }) + @max(a.circle.r, b.circle.r);
     var least = std.math.inf(f64);

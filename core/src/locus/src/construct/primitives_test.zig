@@ -854,3 +854,81 @@ test "hull: a box and a point a little over its top, the same hull in place and 
         };
     };
 }
+
+test "primitives: a cylinder, a frustum or a cone thinner than the intersection tolerance is refused as its profile turned is, at the tolerance to rounding as well, and past it made (my's review: made, and its own check called it pinched)" {
+    const sweep = @import("sweep.zig");
+    const overlap = @import("../query/overlap.zig");
+    const Code = @import("../diagnostics.zig").Code;
+    const a = testing.allocator;
+    for ([_]f64{ 1, 0.5, 0 }) |top| for ([_]bool{ false, true }) |upside| for ([_]bool{ false, true }) |center| for ([_]f64{ 1e-3, 1, 100 }) |r| for ([_]f64{ 1.05, 1.5, 1.9, 2, 2.1, 5 }) |zones| {
+        var diag = Diagnostics.init(a);
+        defer diag.deinit();
+        errdefer std.debug.print("top {d}, upside down {}, centred {}, radius {d}, {d} zones: {f}\n", .{ top, upside, center, r, zones, diag });
+        const h = zones * tol.zone;
+        const r1 = if (upside) top * r else r;
+        const r2 = if (upside) r else top * r;
+        const made = primitives.cone(a, tol, r1, r2, h, center, &diag);
+        if (zones > 2) {
+            var solid = try made;
+            defer solid.deinit();
+            try overlap.check(a, &solid, .{}, &diag);
+            continue;
+        }
+        try testing.expectError(error.Degenerate, made);
+        const code = diag.first().?.code;
+        if (zones == 2) try testing.expectEqual(Code.at_tolerance, code);
+        diag.clear();
+        const corners = [_]Vec2{ .{ 0, 0 }, .{ r1, 0 }, .{ r2, h }, .{ 0, h } };
+        const profile: []const Vec2 = if (r1 == 0) &.{ corners[0], corners[2], corners[3] } else if (r2 == 0) &.{ corners[0], corners[1], corners[3] } else &corners;
+        var drawn = try primitives.polygonsEvenOdd(a, Tolerance.fromZone(tol.zone / 100), &.{profile}, &diag);
+        defer drawn.deinit();
+        try testing.expectError(error.Degenerate, sweep.revolve(a, &drawn, vec.ZERO3, vec.Y3, 2 * std.math.pi, .{ .tolerance = tol }, &diag));
+        try testing.expectEqual(diag.first().?.code, code);
+    };
+}
+
+test "primitives: the made-solid rules are run on a cylinder and a cone wherever they can find anything, and on none of an ordinary size" {
+    const overlap = @import("../query/overlap.zig");
+    const a = testing.allocator;
+    var skipped: usize = 0;
+    // Heights about the reach of the rules, four zones, by D27's bands, then plain ones
+    const BANDS = [_]f64{ -3, -1, 0, 0.9, 1.5, 1.99, 2.01, 3, 3.9, 4.1, 6 };
+    for ([_]f64{ 1e-7, 1e-5, 1e-3 }) |zone| for ([_]f64{ 1e4, 1e6, 1e8 }) |size| for ([_][2]f64{ .{ 1, 1 }, .{ 1, 0.5 }, .{ 0, 1 }, .{ 1, 0 }, .{ 1, 1.1e-3 }, .{ 1.1e-3, 1 } }) |radii| for ([_]bool{ false, true }) |center| for (0..BANDS.len + 3) |k| for ([_]f64{ 0, 0.5 }) |gap| {
+        const fine = Tolerance.fromZone(zone);
+        const r1 = radii[0] * size * zone;
+        const r2 = radii[1] * size * zone;
+        const band = 64 * std.math.floatEps(f64) * @max(r1, r2);
+        const height = if (k < BANDS.len) 4 * zone + BANDS[k] * band else ([_]f64{ 5, 100, 1e4 })[k - BANDS.len] * zone;
+        var diag = Diagnostics.init(a);
+        defer diag.deinit();
+        errdefer std.debug.print("zone {e}, radii {e} and {e}, height {e}, centred {}, gap {d}: {f}\n", .{ zone, r1, r2, height, center, gap, diag });
+        var solid = try primitives.cone(a, fine, r1, r2, height, center, &diag);
+        defer solid.deinit();
+        for (solid.vertices.items) |*v| v.gap = @max(v.gap, gap * zone);
+        if (overlap.mayRefuseMade(&solid, height, .{})) {
+            try testing.expect(height < 6 * zone);
+            continue;
+        }
+        skipped += 1;
+        // What was not run finds nothing: no pair, no pinch, no solids touching
+        try testing.expectEqual(null, try overlap.refuseMade(a, &solid, "", .{}, &diag));
+        try testing.expectEqual(0, diag.findings.items.len);
+    };
+    try testing.expect(skipped > 500);
+}
+
+test "primitives: a cylinder, a frustum or a cone thinner than the zone, its two ends one record, is refused for its winding or its pinch, no pcurve of it said to be off its edge" {
+    const Code = @import("../diagnostics.zig").Code;
+    for ([_]f64{ 0.5, 0.95 }) |zones| for ([_]f64{ 1, 0.05, 0 }) |top| for ([_]bool{ false, true }) |center| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("{d} zones, top {d}, centred {}: {f}\n", .{ zones, top, center, diag });
+        const r = 1e3 * tol.zone;
+        if (primitives.cone(testing.allocator, tol, r, top * r, zones * tol.zone, center, &diag)) |made| {
+            var solid = made;
+            solid.deinit();
+            return error.TestExpectedError;
+        } else |_| {}
+        try testing.expectEqual(if (top == 0) Code.pinched else Code.loop_winding, diag.first().?.code);
+    };
+}

@@ -1017,12 +1017,24 @@ fn solidWithCavity(outer: []const vec.Vec2, cavity: []const vec.Vec2, map: *cons
     defer sheet.deinit();
     var solid = try sweep.revolve(a, &sheet, vec.ZERO3, vec.Y3, 2 * std.math.pi, .{}, diag);
     errdefer solid.deinit();
+    const cavity_shell = for (solid.shells.items, 0..) |shell, i| {
+        if (shell.kind == .void) break i;
+    } else return error.TestUnexpectedResult;
+    try moveShell(&solid, @fromBackingInt(@intCast(cavity_shell)), map);
+    try expectChecked(&solid);
+    return solid;
+}
+
+/// Shell `shell` of `solid` moved by `map`, the records of its faces, edges and vertices with it
+/// (none of them another shell's).
+fn moveShell(solid: *Body, shell: types.ShellIndex, map: *const mat.Affine) !void {
+    const a = testing.allocator;
     // Each record once, however many share it
     var moved: std.AutoHashMapUnmanaged([2]u32, void) = .empty;
     defer moved.deinit(a);
     const g = &solid.geometry;
     for (solid.faces.items, 0..) |face, i| {
-        if (solid.shell(face.shell).kind != .void) continue;
+        if (face.shell != shell) continue;
         if (!(try moved.getOrPut(a, .{ 0, @bitCast(face.surface) })).found_existing) {
             const frame = switch (face.surface.kind) {
                 .plane => &g.planes.items[face.surface.index].frame,
@@ -1032,9 +1044,9 @@ fn solidWithCavity(outer: []const vec.Vec2, cavity: []const vec.Vec2, map: *cons
             };
             moveFrame(frame, map);
         }
-        var loops = traverse.Loops.init(&solid, @fromBackingInt(@intCast(i)));
+        var loops = traverse.Loops.init(solid, @fromBackingInt(@intCast(i)));
         while (try loops.next()) |l| {
-            var it = traverse.Coedges.init(&solid, l);
+            var it = traverse.Coedges.init(solid, l);
             while (try it.next()) |c| {
                 const v = solid.vertex(solid.coedgeStart(c)).point;
                 if (!(try moved.getOrPut(a, .{ 1, @backingInt(v) })).found_existing) {
@@ -1059,8 +1071,6 @@ fn solidWithCavity(outer: []const vec.Vec2, cavity: []const vec.Vec2, map: *cons
             }
         }
     }
-    try expectChecked(&solid);
-    return solid;
 }
 
 fn moveFrame(frame: *geometry.Frame, map: *const mat.Affine) void {
@@ -1214,6 +1224,86 @@ test "overlap: a curved face's vertex whose foot is the tolerance from a planar 
     };
 }
 
+test "overlap: a cavity's sharp ring that passes through the floor cuts it, and is no touch, its two faces curved and every planar pair clear (find nc)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    errdefer std.debug.print("{f}\n", .{diag});
+    const lean = 1.2;
+    for ([_]f64{ -0.05, CORNER_OVER, 0.05 }) |over| for ([_]f64{ 0, 0.5, std.math.pi / 2.0, 2 }) |turn| {
+        errdefer std.debug.print("{e} over, the seam turned {d}\n", .{ over, turn });
+        const map = mat.Affine.translate(.{ 0, @sin(lean) + over, 0 }).compose(&mat.Affine.rotate(vec.Z3, -lean)).compose(&mat.Affine.rotate(vec.Y3, turn)).compose(&mat.Affine.translate(.{ 0, -2, 0 }));
+        var solid = try canWithCavity(&.{ .{ 0, 3 }, .{ 1, 2 }, .{ 0, 1 } }, &map, &diag);
+        defer solid.deinit();
+        const code: ?diagnostics.Code = if (over < 0) .faces_intersect else if (over < tol.xsect) .pinched else null;
+        try testing.expectEqual(code, try codeAt(&solid, &diag));
+    };
+}
+
+test "overlap: an arc is as near a face as its turn over it or its crossing of it, whole or between two corners and wherever it is split, its ends' gaps in its reach (find nc)" {
+    const a = testing.allocator;
+    var diag = Diagnostics.init(a);
+    defer diag.deinit();
+    errdefer std.debug.print("{f}\n", .{diag});
+    const Reading = struct {
+        fn of(solid: *const Body, d: *Diagnostics) !?overlap.Near {
+            var index = try index_mod.FaceIndex.build(testing.allocator, solid, d);
+            defer index.deinit(testing.allocator);
+            return overlap.nearest(testing.allocator, solid, &index, tol, 0, d);
+        }
+    };
+    // A can's cavity leaning, its rim's lowest point over the floor or its rim through it
+    const lean = 0.3;
+    for ([_]f64{ CORNER_OVER, -0.05 }) |over| for ([_]f64{ 0, 0.5, std.math.pi / 2.0, 2, std.math.pi, 4 }) |turn| {
+        errdefer std.debug.print("whole, {e} over, the seam turned {d}\n", .{ over, turn });
+        const map = mat.Affine.translate(.{ 0, @sin(lean) + over, 0 }).compose(&mat.Affine.rotate(vec.Z3, -lean)).compose(&mat.Affine.rotate(vec.Y3, turn)).compose(&mat.Affine.translate(.{ 0, -1, 0 }));
+        var solid = try canWithCavity(&.{ .{ 0, 2 }, .{ 1, 2 }, .{ 1, 1 }, .{ 0, 1 } }, &map, &diag);
+        defer solid.deinit();
+        const near = try Reading.of(&solid, &diag) orelse return error.TestNoNearPair;
+        try testing.expectEqual(.edge, near.a.kind);
+        try testing.expectEqual(.face, near.b.kind);
+        try testing.expectApproxEqAbs(@max(over, 0), near.distance, 1e-12);
+    };
+    // Two rings turned one radian, the second stood on its rim over the first's top, `lowest` the
+    // angle of its lowest point: through the top on both sides of it or on one, the arc's end
+    // before the other
+    var sheet = try primitives.polygonsEvenOdd(a, fine, &.{
+        &.{ .{ 1, 0 }, .{ 6, 0 }, .{ 6, 1 }, .{ 1, 1 } },
+        &.{ .{ 2.9, 10 }, .{ 3, 10 }, .{ 3, 10.1 }, .{ 2.9, 10.1 } },
+    }, &diag);
+    defer sheet.deinit();
+    const Case = struct { over: f64, lowest: f64, gap: f64 = 0, near: ?f64 };
+    for ([_]Case{
+        .{ .over = CORNER_OVER, .lowest = 0.3, .near = CORNER_OVER },
+        .{ .over = CORNER_OVER, .lowest = 0.7, .near = CORNER_OVER },
+        .{ .over = -0.05, .lowest = 0.5, .near = 0 },
+        .{ .over = -0.05, .lowest = 0.9, .near = 0 },
+        .{ .over = -0.05, .lowest = 0.1, .near = 0 },
+        .{ .over = 4.5e-5, .lowest = 0.3, .near = null },
+        .{ .over = 4.5e-5, .lowest = 0.3, .gap = 1e-5, .near = 4.5e-5 },
+    }) |case| {
+        errdefer std.debug.print("{e} over at {d}, gap {e}\n", .{ case.over, case.lowest, case.gap });
+        var solid = try sweep.revolve(a, &sheet, vec.ZERO3, vec.Y3, 1, .{}, &diag);
+        defer solid.deinit();
+        const shell = for (solid.faces.items) |face| {
+            if (solid.point(solid.coedgeStart(solid.loop(face.first_loop).first))[1] > 5) break face.shell;
+        } else return error.TestUnexpectedResult;
+        for (solid.vertices.items) |*v| {
+            if (solid.geometry.point(v.point)[1] > 5) v.gap = case.gap;
+        }
+        const stood = mat.Affine.rotate(vec.Z3, -std.math.pi / 2.0).compose(&mat.Affine.translate(.{ 0, -10, 0 })).compose(&mat.Affine.rotate(vec.Y3, -case.lowest));
+        const map = mat.Affine.rotate(vec.Y3, 0.5).compose(&mat.Affine.translate(.{ 3.5, 4 + case.over, 0 })).compose(&stood);
+        try moveShell(&solid, shell, &map);
+        const near = try Reading.of(&solid, &diag) orelse {
+            try testing.expectEqual(case.near, null);
+            continue;
+        };
+        try testing.expectEqual(.edge, near.a.kind);
+        try testing.expectEqual(.face, near.b.kind);
+        try testing.expectApproxEqAbs(case.near orelse return error.TestUnexpectedPair, near.distance, 1e-12);
+        try testing.expectApproxEqAbs(2 * tol.xsect + case.gap, near.limit, 1e-15);
+    }
+}
+
 test "overlap: a cavity's sharp ring level with a floor and within the tolerance of it is pinched wherever a part of it is over the floor, however its seam is turned, and beside the floor or past the tolerance is not (find nc)" {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
@@ -1290,4 +1380,72 @@ test "overlap: an arc lying along a face is cut where it crosses the face's boun
         try overlap.pieceMiddles(a, &solid, f, plane, .{ .circle = circle, .from = 0, .to = 2 * std.math.pi - 1e-3 }, false, tol.xsect, &middles, &diag);
         try testing.expect(middles.items.len <= case.cuts + 1 and middles.items.len >= @max(case.cuts, 1));
     };
+}
+
+test "overlap: a curved face's arc reaches a planar face of its solid by its vertices' gaps as well, a whole circle's and one's between two corners (find nc's review)" {
+    const a = testing.allocator;
+    var diag = Diagnostics.init(a);
+    defer diag.deinit();
+    errdefer std.debug.print("{f}\n", .{diag});
+    // Past the tolerance over the floor, and within it and the gap
+    const over = tol.xsect + 0.5 * tol.zone;
+    for ([_]f64{ 0, 0.4 }) |lean| for ([_]f64{ 0, tol.zone }) |gap| {
+        errdefer std.debug.print("whole, leaning {d}, gap {e}\n", .{ lean, gap });
+        const map = mat.Affine.translate(.{ 0, 0.5 * @sin(lean) + over, 0 }).compose(&mat.Affine.rotate(vec.Z3, -lean)).compose(&mat.Affine.translate(.{ 0, -1, 0 }));
+        var solid = try canWithCavity(&.{ .{ 0, 2 }, .{ 0.5, 1 }, .{ 0, 1.5 } }, &map, &diag);
+        defer solid.deinit();
+        // The ring's vertices alone, the cavity's lowest
+        for (solid.vertices.items) |*v| {
+            const p = solid.geometry.point(v.point);
+            if (std.math.hypot(p[0], p[2]) < 0.6 and p[1] < 0.6 and p[1] > tol.zone) v.gap = gap;
+        }
+        try testing.expectEqual(if (gap > 0) diagnostics.Code.pinched else null, try codeAt(&solid, &diag));
+    };
+    // Turned one radian, a fang over a ledge: the ends of its ring are over the ledge's edge,
+    // no corner inside it, and the ring between them is over the ledge
+    var sheet = try primitives.polygonsEvenOdd(a, fine, &.{&.{ .{ 1, 0 }, .{ 4, 0 }, .{ 4, 1 }, .{ 2, 1 }, .{ 2, 3 }, .{ 3, 1 + over }, .{ 4, 3 }, .{ 4, 4 }, .{ 1, 4 } }}, &diag);
+    defer sheet.deinit();
+    var solid = try sweep.revolve(a, &sheet, vec.ZERO3, vec.Y3, 1, .{}, &diag);
+    defer solid.deinit();
+    for ([_]f64{ 0, tol.zone }) |gap| {
+        errdefer std.debug.print("between two corners, gap {e}\n", .{gap});
+        for (solid.vertices.items) |*v| {
+            const p = solid.geometry.point(v.point);
+            if (@abs(p[1] - 1 - over) < 0.1 * tol.zone) v.gap = gap;
+        }
+        try testing.expectEqual(if (gap > 0) diagnostics.Code.pinched else null, try codeAt(&solid, &diag));
+    }
+}
+
+test "overlap: an arc all but level with a face, its highest point at the tolerance over it and its lowest within, is pinched wherever it is split (find nc's review)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    errdefer std.debug.print("{f}\n", .{diag});
+    // The ring, of radius 0.5, rises half the tolerance across
+    const rise = 0.5 * tol.xsect;
+    for ([_]f64{ 0, 0.5, std.math.pi / 2.0, 2, std.math.pi, 4 }) |turn| {
+        errdefer std.debug.print("the seam turned {d}\n", .{turn});
+        const map = mat.Affine.translate(.{ 0, tol.xsect - rise / 2, 0 }).compose(&mat.Affine.rotate(vec.Z3, rise)).compose(&mat.Affine.rotate(vec.Y3, turn)).compose(&mat.Affine.translate(.{ 0, -1, 0 }));
+        var solid = try canWithCavity(&.{ .{ 0, 2 }, .{ 0.5, 1 }, .{ 0, 1.5 } }, &map, &diag);
+        defer solid.deinit();
+        try testing.expectEqual(diagnostics.Code.pinched, try codeAt(&solid, &diag));
+    }
+}
+
+test "overlap: an arc a rounding past the reach over a face is a nearest pair for a caller that asks a band past it, and none without (find nc's review)" {
+    const a = testing.allocator;
+    var diag = Diagnostics.init(a);
+    defer diag.deinit();
+    errdefer std.debug.print("{f}\n", .{diag});
+    const past = 1e-13;
+    const map = mat.Affine.translate(.{ 0, 2 * tol.xsect + past - 1, 0 });
+    var solid = try canWithCavity(&.{ .{ 0, 2 }, .{ 0.5, 1 }, .{ 0, 1.5 } }, &map, &diag);
+    defer solid.deinit();
+    var index = try index_mod.FaceIndex.build(a, &solid, &diag);
+    defer index.deinit(a);
+    try testing.expectEqual(null, try overlap.nearest(a, &solid, &index, tol, 0, &diag));
+    const near = try overlap.nearest(a, &solid, &index, tol, 10 * past, &diag) orelse return error.TestNoNearPair;
+    try testing.expectEqual(.edge, near.a.kind);
+    try testing.expectEqual(.face, near.b.kind);
+    try testing.expectApproxEqAbs(2 * tol.xsect + past, near.distance, 0.1 * past);
 }

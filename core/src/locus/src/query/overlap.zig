@@ -116,7 +116,7 @@ fn rules(allocator: std.mem.Allocator, body: *const Body, index: *const index_mo
     // Curved edges lying on a face between its corners first: the faces' pairs read such
     // a face in the other's plane with no arc there for its own (`CurvedOnFace`)
     {
-        var faces: FacesAsked = .{ .allocator = allocator, .body = body, .reach = 2 * tol.xsect };
+        var faces: FacesAsked = .{ .allocator = allocator, .body = body, .reach = nearReach(tol) };
         defer faces.deinit();
         var refusals: diagnostics.Refusals = .{};
         const rule: CurvedOnFace = .{ .body = body, .tol = tol, .diag = diag, .refusals = &refusals };
@@ -124,7 +124,7 @@ fn rules(allocator: std.mem.Allocator, body: *const Body, index: *const index_mo
         try refusals.settle(diag);
     }
     try facePairs(allocator, body, index, &solids, &smooth, near, tol, options, diag);
-    var asked: FacesAsked = .{ .allocator = allocator, .body = body, .reach = 2 * tol.xsect };
+    var asked: FacesAsked = .{ .allocator = allocator, .body = body, .reach = nearReach(tol) };
     defer asked.deinit();
     var corners: CornersOnFaces = .{ .allocator = allocator, .body = body, .index = index, .solids = &solids, .decide = .{ .tol = tol, .scale = checker.extentOf(body) }, .diag = diag, .faces = &asked };
     defer corners.near.deinit(allocator);
@@ -225,10 +225,40 @@ pub fn warnTouching(allocator: std.mem.Allocator, body: *const Body, diag: *Diag
 /// the rules on it refused it (`at_tolerance`), and in place too, the corners of no gap
 /// and the mouth 4e-5 and a rounding wide (the locus session on 35e1aa5e, hb).
 pub fn refuseNear(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, label: []const u8, options: diagnostics.Options, diag: *Diagnostics) Error!?Near {
-    const decide: incidence.Decider = .{ .tol = options.tolerance orelse body.tol, .scale = checker.extentOf(body) };
-    const near = try nearest(allocator, body, index, decide.tol, NEAR_RULES_BANDS * decide.band(), diag) orelse return null;
+    const tol = options.tolerance orelse body.tol;
+    const near = try nearest(allocator, body, index, tol, nearBand(body, tol), diag) orelse return null;
     try nearRules(allocator, body, index, near, label, options, diag);
     return near;
+}
+
+/// How far past its limit a pair of `body`'s features still has the rules run (`refuseNear`).
+fn nearBand(body: *const Body, tol: Tolerance) f64 {
+    const decide: incidence.Decider = .{ .tol = tol, .scale = checker.extentOf(body) };
+    return NEAR_RULES_BANDS * decide.band();
+}
+
+/// The reach of `nearest`: the minimum feature size of a body whose vertices have no gaps, which
+/// two features of it that do not meet are apart.
+fn nearReach(tol: Tolerance) f64 {
+    return 2 * tol.xsect;
+}
+
+/// Whether `refuseMade` can find anything of a solid whose features that do not meet lie
+/// `apart` from each other or farther, as its construction knows without a search (a
+/// cylinder's or a cone's two ends, the height): false, the pair `refuseNear` looks for is
+/// past every limit `nearest` holds one to, the reach and the gaps of an edge's ends on both
+/// sides, by the rules' band and as much again for `apart`'s own rounding. For a solid of one
+/// shell whose faces about each vertex are one fan and no two of whose edges run along one
+/// curve, whatever its sizes: `refusePinched` and `warnTouching` find nothing of those either.
+/// Every primitive cylinder paid for the search, half its cost again and more (the bench,
+/// 2026-12-27).
+pub fn mayRefuseMade(body: *const Body, apart: f64, options: diagnostics.Options) bool {
+    const tol = options.tolerance orelse body.tol;
+    var gap: f64 = 0;
+    for (body.vertices.items) |v| {
+        if (!v.tombstone) gap = @max(gap, v.gap);
+    }
+    return apart < nearReach(tol) + 2 * gap + 2 * nearBand(body, tol);
 }
 
 /// Two features of a body that do not meet, the distance between them, and the least
@@ -254,7 +284,7 @@ pub const Near = struct { distance: f64, limit: f64, a: diagnostics.EntityRef, b
 /// by (`pipeline.featureSize`), so it is the same whatever the features' numbering.
 pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, tol: Tolerance, band: f64, diag: *Diagnostics) Error!?Near {
     if (body.kind != .solid) return null;
-    const reach = 2 * tol.xsect;
+    const reach = nearReach(tol);
     var best: ?Near = null;
     // A seam edge, a smooth vertex and one where seams alone meet are no features
     // (`topology/smooth.zig`)
@@ -392,6 +422,7 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
         if (near.failed) return error.OutOfMemory;
         for (near.out.items) |i| {
             const f = index.faces[i];
+            if (bounds(body, edge, f)) continue;
             const frame = planar_faces.frameOf(body, f) orelse continue;
             const plane = planar_faces.planeOf(frame);
             var places = try arcPlaces(arc, smooth.at(e[0]), plane, diag);
@@ -635,7 +666,9 @@ const Generators = struct {
 };
 
 /// Whether edge `e` is a seam along a circle a sphere or a torus is swept from, its plane the
-/// face's axis's (the other seams of the two are latitudes, square to it).
+/// face's axis's (the other seams of the two are latitudes, square to it). A sphere's two, half
+/// a turn apart on one circle, are one run through the pole: a dome's over the disc under it,
+/// from the rim to the rim.
 fn isGenerator(body: *const Body, e: *const types.Edge) bool {
     if (e.flags.tombstone or e.flags.degenerate or !e.flags.seam or e.coedge == .none or e.curve.kind != .circle) return false;
     const axis = switch (body.geometry.surface(body.face(body.loop(body.coedge(e.coedge).loop).face).surface)) {
@@ -874,6 +907,7 @@ const CornersOnFaces = struct {
         try self.about(circle.bounds(run.from, run.to), asked.gap);
         for (self.near.items) |item| {
             const f = self.index.faces[item];
+            if (bounds(b, .of(i), f)) continue;
             const plane = self.planeOf(asked, f) orelse continue;
             const curve: curves.Curve = .{ .circle = circle };
             const heights = curve_surface.heights(curve, run.from, run.to, plane);
@@ -1294,6 +1328,17 @@ fn alongOneCurve(body: *const Body, x: u32, y: u32) bool {
     const b = body.edge(types.EdgeIndex.of(y));
     if (a.curve.kind == .line and b.curve.kind == .line) return true;
     return a.curve.kind == b.curve.kind and a.curve.index == b.curve.index and a.t0 == b.t0 and a.t1 == b.t1;
+}
+
+/// Whether edge `e` bounds face `f`: an arc and its own faces are no pair, the arc lying on their
+/// boundary, and are told so before its heights over them or their corners are worked out: a
+/// fifth of the check of a plate drilled with round holes, whose every arc is the plate's own
+/// (find nc's review). A run's edges bound one planar face alike: seams alone meet inside it.
+fn bounds(body: *const Body, e: types.EdgeIndex, f: types.FaceIndex) bool {
+    const c = body.edge(e).coedge;
+    if (body.loop(body.coedge(c).loop).face == f) return true;
+    const other = body.coedge(c).partner;
+    return other != .none and body.loop(body.coedge(other).loop).face == f;
 }
 
 /// The shell of edge `e`'s faces.

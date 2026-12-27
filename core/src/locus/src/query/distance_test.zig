@@ -48,6 +48,13 @@ const ASKEW_SAMPLES: usize = 256;
 const ASKEW_POLISH: usize = 60;
 const ASKEW_LEAST: f64 = 1e-7;
 const ASKEW_CLOSE: f64 = 1e-11;
+/// Circles beside a circle of each of these radii, their own from as large down by as many
+/// decades (from a kilometre to a zone, in millimetres), the pairs drawn of each, and how near
+/// the search's answer theirs is, over the larger radius: a few roundings of a coordinate.
+const RATIO_RADII = [_]f64{ 1, 1e4 };
+const RATIO_DECADES: usize = 9;
+const RATIO_PAIRS: usize = 24;
+const RATIO_CLOSE: f64 = 1e-15;
 
 /// A body moved by `offset`, with its mesh at `resolution`.
 const Meshed = struct {
@@ -335,5 +342,60 @@ test "distance: two circles that are each other's mirror image, as a part turn's
         const a: distance.Arc = .{ .circle = .{ .c = c, .x = x, .y = y, .r = r }, .from = 0, .to = 2 * std.math.pi };
         const b: distance.Arc = .{ .circle = .{ .c = map.point(c), .x = map.vector(x), .y = map.vector(y), .r = r }, .from = 0, .to = 2 * std.math.pi };
         try testing.expectApproxEqAbs(2 * off * @sin(turn / 2), distance.arcArc(a, b), 1e-14 * (r + off) + 1e-19);
+    };
+}
+
+test "distance: a small circle beside a large one is as near it whichever is given first, and equal circles as near in both orders, to the last bit (find nc's review)" {
+    var prng = std.Random.DefaultPrng.init(0x7261);
+    const random = prng.random();
+    const Along = struct {
+        fn arc(b: distance.Arc, t: f64) Vec3 {
+            return b.circle.eval(t);
+        }
+    };
+    for (RATIO_RADII) |radius| for (0..RATIO_DECADES + 1) |decade| for (0..RATIO_PAIRS) |k| {
+        const small = radius / std.math.pow(f64, 10, @floatFromInt(decade));
+        errdefer std.debug.print("radii {e} and {e}, pair {d}\n", .{ radius, small, k });
+        // The small circle straight out from a point of the large one, at any angle or its plane
+        // square to the large one's way there, the least distance about `off`
+        const off = small * random.float(f64);
+        const lean = mat.Affine.rotate(vec.normalized(.{ random.float(f64) - 0.5, random.float(f64) - 0.5, random.float(f64) - 0.5 }).?, 3 * random.float(f64));
+        const seam = 6 * random.float(f64);
+        const a: distance.Arc = .{ .circle = .{ .c = .{ random.float(f64) * radius, 0, 0 }, .x = lean.vector(.{ @cos(seam), @sin(seam), 0 }), .y = lean.vector(.{ -@sin(seam), @cos(seam), 0 }), .r = radius }, .from = 0, .to = 2 * std.math.pi };
+        const t = 6 * random.float(f64);
+        const way = vec.sub(a.circle.eval(t + std.math.pi / 2.0), a.circle.c);
+        const out = vec.normalized(vec.cross(way, .{ random.float(f64) - 0.5, random.float(f64) - 0.5, random.float(f64) - 0.5 })).?;
+        const across = if (k % 3 == 0) vec.cross(vec.normalized(way).?, out) else vec.normalized(vec.cross(out, .{ random.float(f64) - 0.5, random.float(f64) - 0.5, random.float(f64) - 0.5 })).?;
+        const sweep: f64 = if (k % 2 == 0) 2 * std.math.pi else 1 + 5 * random.float(f64);
+        const b: distance.Arc = .{ .circle = .{ .c = vec.addScaled(a.circle.eval(t), out, off + small), .x = out, .y = across, .r = small }, .from = 0.4, .to = 0.4 + sweep };
+        const near = distance.arcArc(a, b);
+        try testing.expectEqual(near, distance.arcArc(b, a));
+        const reach = sampledLeast(a, b, Along.arc, b.from, b.to);
+        try testing.expectApproxEqAbs(reach, near, RATIO_CLOSE * radius);
+    };
+}
+
+test "distance: two equal circles about one axis, all but level with each other, are as near as they lean (find nc's review)" {
+    var prng = std.Random.DefaultPrng.init(0x6c65);
+    const random = prng.random();
+    const Along = struct {
+        fn arc(b: distance.Arc, t: f64) Vec3 {
+            return b.circle.eval(t);
+        }
+    };
+    for ([_]f64{ 1, 100, 1e3, 1e4 }) |radius| for ([_]f64{ 1e-2, 0.3, 0.9, 0.999 }) |lean| for (0..RATIO_PAIRS) |k| {
+        // Leant by a part of their gap, so that they do not meet
+        const off = (0.5 + 3 * random.float(f64)) * tol.zone;
+        errdefer std.debug.print("radius {e}, {e} apart, leant {d} of it, pair {d}\n", .{ radius, off, lean, k });
+        const placed = mat.Affine.rotate(vec.normalized(.{ random.float(f64) - 0.5, random.float(f64) - 0.5, random.float(f64) - 0.5 }).?, 3 * random.float(f64));
+        const about = 6 * random.float(f64);
+        const map = mat.Affine.translate(.{ 0, 0, off }).compose(&mat.Affine.rotate(.{ @cos(about), @sin(about), 0 }, lean * off / radius));
+        const sweep: f64 = if (k % 2 == 0) 2 * std.math.pi else std.math.pi;
+        const a: distance.Arc = .{ .circle = .{ .c = vec.ZERO3, .x = placed.vector(vec.X3), .y = placed.vector(vec.Y3), .r = radius }, .from = 0, .to = sweep };
+        const b: distance.Arc = .{ .circle = .{ .c = placed.point(map.point(vec.ZERO3)), .x = placed.vector(map.vector(vec.X3)), .y = placed.vector(map.vector(vec.Y3)), .r = radius }, .from = 0.4, .to = 0.4 + sweep };
+        const near = distance.arcArc(a, b);
+        try testing.expectEqual(near, distance.arcArc(b, a));
+        const reach = @min(sampledLeast(a, b, Along.arc, b.from, b.to), sampledLeast(b, a, Along.arc, a.from, a.to));
+        try testing.expectApproxEqAbs(reach, near, RATIO_CLOSE * radius);
     };
 }

@@ -12,6 +12,7 @@ const trig = @import("../math/trig.zig");
 const geometry = @import("../geometry/types.zig");
 const curves = @import("../geometry/curves.zig");
 const surfaces = @import("../geometry/surfaces.zig");
+const canonical = @import("../geometry/canonical.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const diagnostics = @import("../diagnostics.zig");
 const types = @import("../topology/types.zig");
@@ -109,11 +110,19 @@ pub const Builder = struct {
     options: diagnostics.Options = .{},
     /// Whose faces a refusal of the made-solid rules names, set by an operation whose input
     /// can bring features nearer than the minimum feature size (the sweeps, the hull,
-    /// polyhedron); null for the primitives, whose features keep it by construction (a box
-    /// thinner than the intersection tolerance has an edge the checker refuses; the
-    /// curved ones' faces are M5's, which the rules skip), and on which the rules cost a
-    /// third more (the bench, 2026-11-22).
+    /// polyhedron) and by the cylinder and the cone, whose two ends are as near as the height
+    /// asked for, with no edge between them but seams, which the checker measures nothing by:
+    /// one 1.05 to 1.9 zones high was made and its own check refused it (`pinched`; my's
+    /// review), where a revolve of the same profile refuses. Null for the box, whose upright
+    /// edges are as short as it is thin, which the checker refuses, and for the sphere and the
+    /// torus, which have no planar face and no edge but seams: nothing the rules read (M5).
     made: ?[]const u8 = null,
+    /// The least distance between features of the solid that do not meet, where the
+    /// construction knows it: past what the made-solid rules read they are not run
+    /// (`overlap.mayRefuseMade`, which says of what solids). A cylinder's and a cone's two ends
+    /// are the height apart, and nothing else of theirs is apart at all: a circle, a cap or an
+    /// apex at one end is no nearer any of the other's, whatever the radii.
+    apart: ?f64 = null,
     /// The lines and the planes the construction decided as sets (`decideLines`,
     /// `decidePlanes`), which `line` and `facingPlane` then read: a line by its two ends
     /// either way round, a plane by the corners it was asked with.
@@ -345,6 +354,7 @@ pub const Builder = struct {
     /// (`overlap.refuseMade`).
     fn finished(self: *Builder) Error!Body {
         if (self.body.kind == .solid) if (self.made) |label| {
+            if (self.apart) |apart| if (!overlap.mayRefuseMade(&self.body, apart, self.options)) return self.body;
             _ = try overlap.refuseMade(self.allocator, &self.body, label, self.options, self.diag);
         };
         return self.body;
@@ -354,9 +364,19 @@ pub const Builder = struct {
     /// edges lie (`cover.coverEdge`, the boolean's rule): an input within its tolerance
     /// (a sheet's vertex off its arc's circle within the zone) sweeps edges off their
     /// faces' surfaces by as much, which the gaps carry, as OCCT's `SameParameter` grows an
-    /// edge's tolerance to its pcurves. The primitives' edges lie on their faces.
+    /// edge's tolerance to its pcurves. The primitives' edges lie on their faces: a cylinder's
+    /// and a cone's (`apart`, their height) to rounding, which a cone's half angle, all but a
+    /// right one where it is wide and low, grows by the width over the height
+    /// (`v = height / cos`), and nothing is measured where that is within the approximation
+    /// tolerance a pcurve may lift by. Not where the two ends are as near as the made-solid
+    /// rules read: under the zone they share records, and an edge is off its face by the height.
     fn covered(self: *Builder) Error!void {
         if (self.body.kind != .solid or self.made == null) return;
+        if (self.apart) |apart| {
+            const extent = check.extentOf(&self.body);
+            const lift = canonical.roundingAt(extent * (1 + extent / apart));
+            if (lift < self.body.tol.approx and !overlap.mayRefuseMade(&self.body, apart, self.options)) return;
+        }
         for (self.body.edges.items, 0..) |e, i| {
             if (e.flags.tombstone) continue;
             try cover.coverEdge(&self.body, types.EdgeIndex.of(i), self.diag);
@@ -432,6 +452,8 @@ pub fn cylinder(allocator: std.mem.Allocator, tol: Tolerance, r: f64, height: f6
     var b = try Builder.init(allocator, tol, .solid, diag);
     defer b.deinit();
     errdefer b.body.deinit();
+    b.made = "faces of the cylinder, within its features nearer than the minimum feature size,";
+    b.apart = height;
     const z0: f64 = if (center) -height / 2.0 else 0;
     const z1 = z0 + height;
     const g = &b.body.geometry;
@@ -549,6 +571,8 @@ pub fn cone(allocator: std.mem.Allocator, tol: Tolerance, r1: f64, r2: f64, heig
     var b = try Builder.init(allocator, tol, .solid, diag);
     defer b.deinit();
     errdefer b.body.deinit();
+    b.made = "faces of the cone, within its features nearer than the minimum feature size,";
+    b.apart = height;
     const z0: f64 = if (center) -height / 2.0 else 0;
     const z1 = z0 + height;
     const g = &b.body.geometry;
