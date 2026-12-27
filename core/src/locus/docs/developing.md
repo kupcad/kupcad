@@ -113,10 +113,19 @@ the safety checks and is many times faster than Debug.
 | See that KupCAD still works on it | `pnpm test:core` |
 | Replay a fuzz find | `cd core/src/locus && zig build test -Dfuzz-replay=FILE -Dtest-filter="Fuzz replay"`. Give each find a file name of its own. |
 | Fuzz | `cd core && zig build fuzz-run -Dfuzz-target=locus_solids -Dfuzz-minutes=3 -Doptimize=ReleaseSafe` (also `locus`, `locus_overlay`, `locus_circles`) |
+| Ask a drawn family in every way | `python3 core/scripts/locus-probe.py run PROBE.zig` |
+| Compare what two commits answer | `python3 core/scripts/locus-probe.py compare PROBE.zig origin/main` |
+| See that the new tests fail without the fix | `python3 core/scripts/locus-probe.py without origin/main` |
 | Try to break the tests of a changed band or tie | `python3 core/scripts/locus-mutants.py run --in-diff origin/main` |
 | Rewrite the body fixtures | `cd core/src/locus && zig build test -Dupdate-snapshots`, then read the diff |
 
 A filter that matches nothing passes. Look at the count of tests run, not only at the exit code.
+
+A **probe** is a throwaway program of one Zig file that draws many cases, asks each turned, mirrored
+and reordered, and measures the results in `f128` with its own calculation. Do not write the drawing,
+the moves, the measures or the report again: copy `test/probe/example.zig` and use what
+`test/probe/probe.zig` and `exact.zig` offer. What the probe finds becomes a small test; the probe
+itself is not committed.
 
 The **edge matrix** (`fixtures/edge_matrix.txt`) holds the outcome of every near-limit boolean it
 draws. A refactor changes no line of it. A fix that means to change some rewrites it
@@ -164,8 +173,9 @@ Go through this before asking for a review, and say in the description what you 
 finding the same things; each one caught here saves a round.
 
 - [ ] **The cause** is one sentence, and the fix is at the owner. No second copy of the question is left.
-- [ ] **Each new test fails without the fix.** Take the fix out and look. A test of a rule also fails
-      when the rule's limit is dropped or doubled.
+- [ ] **Each new test fails without the fix.** `locus-probe.py without origin/main` takes it out file
+      by file and names the tests that never fail. A test of a rule also fails when the rule's limit
+      is dropped or doubled.
 - [ ] **Outcomes compared** with the commit before, on thousands of cases: how many went made to
       refused, refused to made, or changed. Every sound result now refused is explained.
 - [ ] **Independent judge.** Areas, volumes and distances are checked by something other than the kernel.
