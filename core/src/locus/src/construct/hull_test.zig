@@ -838,6 +838,25 @@ test "hull: of points passed by over a sharp ridge, the next corner is the one f
     }
 }
 
+test "hull: a top bowed by the zone, two of its faces on one plane meeting at a point alone, is a face for each, whatever order its points are listed in" {
+    // Points about a drum's rims, turned (the review of 2026-12-27): the two were taken as
+    // one face, which touched itself at that point (`singular_vertex`)
+    var pts = [_]Vec3{
+        .{ -47.19846973, -1.96553938, -16.38417256 }, .{ 45.7825345, 11.41653299, 19.32931217 },   .{ 42.49840954, 22.31046607, -17.2083785 },
+        .{ -24.25030647, 19.53077362, -40.37909753 }, .{ -48.61440495, 7.48545422, -13.43903294 }, .{ -45.33027998, -3.40847886, 23.09865772 },
+        .{ 44.14047971, 16.86350934, 1.06046907 },    .{ 27.9941377, 23.99099174, -29.57439869 },  .{ -46.97235246, 2.03849486, 4.82981543 },
+        .{ -30.82601067, -5.08898761, 35.46468318 },  .{ 2.5483538, -3.69914097, 47.0500451 },     .{ 33.60049086, 5.39388098, 32.79935296 },
+    };
+    const came = try thinHull(&pts);
+    try testing.expect(came == .made);
+    try testing.expectEqual(pts.len, came.made[0]);
+    var prng = std.Random.DefaultPrng.init(0x5e1f);
+    for (0..10) |_| {
+        prng.random().shuffle(Vec3, &pts);
+        try testing.expectEqual(came, try thinHull(&pts));
+    }
+}
+
 test "hull: a turned grid of points, most on its faces to rounding, makes its box" {
     const m = Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, 0.7);
     var pts: [GRID[0] * GRID[1] * GRID[2]]Vec3 = undefined;

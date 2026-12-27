@@ -868,22 +868,49 @@ pub fn hull(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, 
     for (groups.keys()) |key| one_plane = one_plane and key.plane == groups.keys()[0].plane;
     if (one_plane) return flat(diag, points.len);
 
-    // Each group's boundary: its triangles' sides whose reverse is not in it
+    // Each side's triangle, and the faces: a group's triangles joined side to side. A top
+    // bowed by about the zone came to three of quickhull's faces, the middle one with a
+    // record of its own, the interner giving the other two, which met at a point alone,
+    // one: taken as one face it touched itself there, refused (`singular_vertex`; points
+    // about a drum's rim, 26 sets of 48 in 1,000, the review of 2026-12-27)
     var sides: std.AutoHashMapUnmanaged([2]u32, u32) = .empty;
     defer sides.deinit(allocator);
-    for (tris, group_of) |tri, g| for (0..3) |k| try sides.put(allocator, .{ tri.corners[k], tri.corners[(k + 1) % 3] }, g);
+    for (tris, 0..) |tri, i| for (0..3) |k| try sides.put(allocator, .{ tri.corners[k], tri.corners[(k + 1) % 3] }, @intCast(i));
+    var faces: std.ArrayList(Group) = .empty;
+    defer faces.deinit(allocator);
+    const face_of = try allocator.alloc(u32, tris.len);
+    defer allocator.free(face_of);
+    @memset(face_of, NONE);
+    var reached: std.ArrayList(u32) = .empty;
+    defer reached.deinit(allocator);
+    for (group_of, 0..) |g, first| {
+        if (face_of[first] != NONE) continue;
+        face_of[first] = @intCast(faces.items.len);
+        try reached.append(allocator, @intCast(first));
+        while (reached.pop()) |i| {
+            const c = tris[i].corners;
+            for (0..3) |k| {
+                const across = sides.get(.{ c[(k + 1) % 3], c[k] }) orelse continue;
+                if (face_of[across] != NONE or group_of[across] != g) continue;
+                face_of[across] = face_of[first];
+                try reached.append(allocator, across);
+            }
+        }
+        try faces.append(allocator, groups.keys()[g]);
+    }
+    // Each face's boundary: its triangles' sides whose reverse is not in it
     var boundary: std.ArrayList(Side) = .empty;
     defer boundary.deinit(allocator);
-    for (tris, group_of) |tri, g| for (0..3) |k| {
+    for (tris, face_of) |tri, g| for (0..3) |k| {
         const a = tri.corners[k];
         const c = tri.corners[(k + 1) % 3];
-        if (sides.get(.{ c, a })) |other| if (other == g) continue;
+        if (sides.get(.{ c, a })) |across| if (face_of[across] == g) continue;
         try boundary.append(allocator, .{ .from = a, .to = c, .group = g });
     };
     const drop = try straightThrough(allocator, &b, kept.items, boundary.items, diag);
     defer allocator.free(drop);
 
-    // Each group's cycles, the dropped points passed over, as faces
+    // Each face's cycles, the dropped points passed over, as faces
     const vertex_of = try allocator.alloc(types.VertexIndex, kept.items.len);
     defer allocator.free(vertex_of);
     @memset(vertex_of, .none);
@@ -908,9 +935,9 @@ pub fn hull(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, 
     defer cycles.deinit(allocator);
     var points_of: std.ArrayList(u32) = .empty;
     defer points_of.deinit(allocator);
-    for (groups.keys(), 0..) |key, g| {
-        // The group's boundary as a successor map; a point with two successors is a group
-        // touching itself, no face
+    for (faces.items, 0..) |key, g| {
+        // The face's boundary as a successor map; a point with two successors is a face
+        // touching itself
         next.clearRetainingCapacity();
         for (boundary.items) |s| {
             if (s.group != g) continue;
