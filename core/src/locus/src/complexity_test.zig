@@ -65,6 +65,11 @@ const OFF_ARCS = 40;
 const RIM_RADIUS: f64 = 100;
 const OFF_RIM: f64 = 3e-5;
 const HULL_POINTS = 250;
+/// The points of a drum's hull (`drumOf`), a third of them outside its rim by `DRUM_OFF`
+/// zones and up to `DRUM_UNEVEN` more: within the zone of each face, not of the hull.
+const DRUM_POINTS = 240;
+const DRUM_OFF = 1.03;
+const DRUM_UNEVEN = 0.02;
 const POLYGON_POINTS = 500;
 const TREE_BOXES = 1000;
 /// Latitude bands of the sets' sphere (its faces four times the square, its staircase's
@@ -431,6 +436,33 @@ fn hullOf(n: usize) !void {
     body.deinit();
 }
 
+/// Quickhull over a drum with a cone at 45° on either end (no flat of many triangles to
+/// merge, a count of its own), and a point off the top rim over the middle of each of its
+/// sides, square between the side and the cone, which quickhull passes by as each round
+/// ends and takes last, one by one (`Quickhull.passedOutside`).
+fn drumOf(n: usize) !void {
+    const allocator = talloc.allocator();
+    const points = try allocator.alloc(Vec3, n + 2);
+    defer allocator.free(points);
+    const k = n / 3;
+    const w = 2 * std.math.pi / @as(f64, @floatFromInt(k));
+    for (points[0..n], 0..) |*p, i| {
+        const t = w * @as(f64, @floatFromInt(i % k));
+        p.* = if (i < 2 * k) .{ 50 * @cos(t), 50 * @sin(t), if (i < k) 0 else 10 } else off: {
+            const by = (DRUM_OFF + DRUM_UNEVEN * @mod(std.math.phi * @as(f64, @floatFromInt(i)), 1)) * tol.zone;
+            const r = 50 * @cos(w / 2) + by * @cos(std.math.pi / 8.0);
+            break :off .{ r * @cos(t + w / 2), r * @sin(t + w / 2), 10 + by * @sin(std.math.pi / 8.0) };
+        };
+    }
+    points[n] = .{ 0, 0, -50 };
+    points[n + 1] = .{ 0, 0, 60 };
+    var qh = hull.Quickhull.init(allocator, points, tol);
+    defer qh.deinit();
+    try qh.build();
+    // Each of them a corner
+    try testing.expectEqual(n + 2, qh.corner.count());
+}
+
 /// The interner's sets (`intern_set`): a polyhedron of a sphere's facets by `bands`
 /// latitude bands (each face asks its plane with its corners, each edge its line, the
 /// bands' quads two triangles in one plane, the rings' edges parallel ring to ring), and a
@@ -615,6 +647,14 @@ test "Complexity: the hull of points on a sphere" {
     talloc.begin();
     defer talloc.end();
     try expectGrowth(hullOf, HULL_POINTS, 4 * HULL_POINTS, &.{ .bvh_visits, .walk_steps, .check_pairs, .hull_steps, .set_steps }, &.{});
+}
+
+test "Complexity: the hull of a drum with a point off each side of its rim, passed by until the last rounds" {
+    talloc.begin();
+    defer talloc.end();
+    // Every such point asked of every face again for each of them, the steps grew as the
+    // cube: 28 s for 4,800 points (the review of 2026-12-27)
+    try expectGrowth(drumOf, DRUM_POINTS, 4 * DRUM_POINTS, &.{}, &.{.hull_steps});
 }
 
 test "Complexity: a cone's facets are not each asked for a fold with every other at its apex" {

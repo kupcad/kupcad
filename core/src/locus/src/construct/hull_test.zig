@@ -781,7 +781,7 @@ test "hull: of two points as far over a box's top, or as far off a roof's ridge,
     }
 }
 
-test "hull: a point the zone off a roof's ridge to rounding is refused alone, and held when another clearly off the ridge is a corner, whichever is listed first" {
+test "hull: a point the zone off a roof's ridge to rounding is refused alone, and held when another clearly off the ridge is a corner, not off another, whichever is listed first" {
     const pair = [2]Vec3{ .{ 0, -2, 10 + tol.zone }, .{ 0, 2, 10 + 1.2 * tol.zone } };
     var pts = [8]Vec3{ .{ -10, -5, 0 }, .{ 10, -5, 0 }, .{ 0, -5, 10 }, .{ -10, 5, 0 }, .{ 10, 5, 0 }, .{ 0, 5, 10 }, pair[0], undefined };
     try testing.expectEqual(Came{ .refused = .at_tolerance }, try thinHull(pts[0..7]));
@@ -789,6 +789,52 @@ test "hull: a point the zone off a roof's ridge to rounding is refused alone, an
         pts[6] = pair[order];
         pts[7] = pair[1 - order];
         try testing.expect(try thinHull(&pts) == .made);
+    }
+    // One the zone off another ridge, which that corner does not reach, is refused still
+    const ridges = [8]Vec3{ .{ -10, -5, 0 }, .{ 10, -5, 0 }, .{ 0, -5, 10 }, .{ 0, -5, -10 }, .{ -10, 5, 0 }, .{ 10, 5, 0 }, .{ 0, 5, 10 }, .{ 0, 5, -10 } };
+    for ([_]f64{ 0, 2, 4 }) |along| {
+        const off = [2]Vec3{ .{ 0, 2, 10 + 1.2 * tol.zone }, .{ 0, along, -10 - tol.zone } };
+        try testing.expectEqual(Came{ .refused = .at_tolerance }, try thinHull(&(ridges ++ off)));
+        try testing.expectEqual(Came{ .refused = .at_tolerance }, try thinHull(&(ridges ++ [2]Vec3{ off[1], off[0] })));
+    }
+}
+
+test "hull: a point within the zone of a face, passed by, is placed again when the face is replaced: a corner taken in its turn, whichever is listed first" {
+    // Seven points each, of a lens's rim and of a line and points off it (the review of
+    // 2026-12-27): left to `passedOutside` alone, which takes a point by its distance after
+    // every other, the first had 7 corners and 8 faces, the second 6 and 6
+    const lens = [_]Vec3{ .{ 7.178755, -1.979903, -6.640644 }, .{ 4.19643, -1.402383, -3.497347 }, .{ -0.569051, 5.410671, -7.725678 }, .{ 6.785363, -1.40766, -7.005164 }, .{ -4.091664, -1.921558, 8.575683 }, .{ 0.087023, -2.125304, 3.220448 }, .{ 5.140951, -1.505717, -4.617847 } };
+    const line = [_]Vec3{ .{ 4.442722, 5.139161, -1.962459 }, .{ 6.945824, -0.713656, 1.116342 }, .{ 8.128767, 0.469197, -5.716847 }, .{ 2.026268, 0.116946, -1.42504 }, .{ 1.919933, 0.110816, -1.350274 }, .{ 0.407522, 0.023526, -0.286607 }, .{ 7.235042, 0.4176, -5.088308 } };
+    for ([_][7]Vec3{ lens, line }, [_]Came{ .{ .made = .{ 6, 11, 7 } }, .{ .made = .{ 7, 11, 6 } } }) |set, want| {
+        for (0..7) |turn| {
+            var pts = set;
+            std.mem.rotate(Vec3, &pts, turn);
+            try testing.expectEqual(want, try thinHull(&pts));
+            std.mem.reverse(Vec3, &pts);
+            try testing.expectEqual(want, try thinHull(&pts));
+        }
+    }
+}
+
+test "hull: of points passed by over a sharp ridge, the next corner is the one farthest from the hull as it has grown, not as it was" {
+    // Over a ridge from y = −5 to 5, by 6 zones at 0, 5.9 at 1 and 5 at 2, each under the
+    // zone over either slope. The first a corner, the ridge is 4.8 and 3.6 zones up under
+    // the others: the third, 1.4 off, is next, and holds the second, 1.1 off, within the
+    // zone, as the second taken would hold the third
+    const first: Vec3 = .{ 0, 0, 10 + 6 * tol.zone };
+    const second: Vec3 = .{ 0, 1, 10 + 5.9 * tol.zone };
+    const third: Vec3 = .{ 0, 2, 10 + 5 * tol.zone };
+    for ([_][3]Vec3{ .{ first, second, third }, .{ second, third, first }, .{ third, second, first } }) |over| {
+        const pts = [6]Vec3{ .{ -1, -5, 0 }, .{ 1, -5, 0 }, .{ 0, -5, 10 }, .{ -1, 5, 0 }, .{ 1, 5, 0 }, .{ 0, 5, 10 } } ++ over;
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var made = try hull.hull(talloc.allocator(), tol, &pts, &diag);
+        defer made.deinit();
+        var corners: [3]bool = @splat(false);
+        for (0..made.vertices.items.len) |v| for ([_]Vec3{ first, second, third }, &corners) |p, *is| {
+            if (std.meta.eql(made.point(.of(@intCast(v))), p)) is.* = true;
+        };
+        try testing.expectEqual([3]bool{ true, false, true }, corners);
     }
 }
 
