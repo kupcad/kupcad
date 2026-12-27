@@ -546,7 +546,12 @@ pub fn refuseInvalid(allocator: std.mem.Allocator, body: *const Body, level: che
             .edge_too_short => if (g.entity.kind == .edge and std.mem.indexOfScalar(u32, slivers, g.entity.index) != null) error.TooSmallEdge else error.NotValid,
             // Such an edge the minimum feature size long to rounding (the rule's band, D27):
             // the same edge-length rule, the same refusal by design
-            .at_tolerance => if (g.entity.kind == .edge and std.mem.indexOfScalar(u32, slivers, g.entity.index) != null) error.TooSmallEdge else error.NotValid,
+            .at_tolerance => switch (g.entity.kind) {
+                .edge => if (std.mem.indexOfScalar(u32, slivers, g.entity.index) != null) error.TooSmallEdge else error.NotValid,
+                // A face the zone wide to rounding, the sliver rule's band
+                .face => error.Degenerate,
+                else => error.NotValid,
+            },
             else => error.NotValid,
         };
         if ((err != error.NotValid) == by_design) refusals.add(err, g);

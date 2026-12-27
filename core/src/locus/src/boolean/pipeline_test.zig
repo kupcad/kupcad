@@ -1653,6 +1653,35 @@ fn c6Half(side: f64, right: bool, turn: f64, at: Vec3, normal: Vec3) !Body {
     return transform.transform(talloc.allocator(), &m, &mat.Affine.translate(at).compose(&mat.Affine.mirror(normal).compose(&mat.Affine.translate(vec.neg(at)))), .{}, &diag);
 }
 
+test "trimByPlane: a cut leaving a corner's prism whose ends are the zone wide to rounding is refused at the tolerance, by design, wherever the box lies (find nr)" {
+    // The kept triangle's legs are 2 + √2 zones, so its area is the zone times half its
+    // perimeter: a sliver, or made, by the cut's rounding. A hundredth of a zone either side
+    // of it, one and the other
+    talloc.begin();
+    defer talloc.end();
+    const trim = @import("trim.zig");
+    const legs = 2 + @sqrt(2.0);
+    for ([_]struct { off: f64, code: ?diagnostics.Code }{ .{ .off = -0.01, .code = .sliver_face }, .{ .off = 0, .code = .at_tolerance }, .{ .off = 0.01, .code = null } }) |cut| for (0..8) |k| {
+        errdefer std.debug.print("{d} zones off, place {d}\n", .{ cut.off, k });
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const x = 0.37 * @as(f64, @floatFromInt(k));
+        var a = try box(.{ x, 0, x }, .{ 1 + x, 1, 1 + x });
+        defer a.deinit();
+        const deep = (legs + cut.off) * tol.zone / @sqrt(2.0);
+        // The edge kept at (1 + x, ·, x): the normal's height there is 1/√2
+        const normal: vec.Vec3 = .{ std.math.sqrt1_2, 0, -std.math.sqrt1_2 };
+        if (trim.trimByPlane(talloc.allocator(), &a, normal, std.math.sqrt1_2 - deep, .{}, &diag, null)) |made| {
+            var body = made;
+            body.deinit();
+            try testing.expectEqual(cut.code, null);
+        } else |err| {
+            try testing.expectEqual(error.Degenerate, err);
+            try testing.expectEqual(cut.code, diag.first().?.code);
+        }
+    };
+}
+
 test "refuseInvalid: an edge too short among simplification's slivers is refused by design only where the checker finds no fault, a fault never hidden behind it (find ko's review)" {
     // A box's edge 0, its range cut to 1e-5: too short, and its end vertex off its curve,
     // a fault. Recorded as a sliver (`simplify.recordSlivers`), the fault is still what is

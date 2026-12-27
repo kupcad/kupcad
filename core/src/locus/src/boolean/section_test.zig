@@ -4059,6 +4059,37 @@ test "slice: a ridge or a groove no wider than two zones at the plane is cut or 
     try testing.expect(refused > 0);
 }
 
+test "slice: a pyramid's corner cut where the section is the zone wide to rounding is refused at the tolerance in every frame, naming no entity of the sheet's (find nr)" {
+    // The section's right triangle has legs of 2 + √2 zones, so its area is the zone times half
+    // its perimeter: the sheet's sliver rule at its limit. A hundredth of a zone under, a
+    // feature too small; a hundredth over, a face
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const points = [_]Vec3{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 1 } };
+    const triangles = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 1, 2, 3 }, .{ 2, 0, 3 } };
+    var pyramid = try primitives.polyhedron(talloc.allocator(), tol, &points, &triangles, &diag);
+    defer pyramid.deinit();
+    for ([_]struct { off: f64, code: ?diagnostics.Code }{ .{ .off = -0.01, .code = .below_feature_size }, .{ .off = 0, .code = .at_tolerance }, .{ .off = 0.01, .code = null } }) |cut| for (0..12) |k| {
+        errdefer std.debug.print("{d} zones off, frame {d}\n", .{ cut.off, k });
+        var moved = try turned(&pyramid, Affine.rotate(vec.Z3, 0.61 * @as(f64, @floatFromInt(k))).compose(&Affine.translate(.{ 2, 1, 0 })));
+        defer moved.deinit();
+        diag.clear();
+        const legs = (2 + @sqrt(2.0) + cut.off) * tol.zone;
+        if (section.slice(talloc.allocator(), &moved, 1 - legs, .{}, &diag)) |made| {
+            var sheet = made;
+            sheet.deinit();
+            try testing.expectEqual(cut.code, null);
+        } else |err| {
+            try testing.expectEqual(error.Degenerate, err);
+            const f = diag.first().?;
+            try testing.expectEqual(cut.code, f.code);
+            try testing.expectEqual(.none, f.entity.kind);
+        }
+    };
+}
+
 const LrRing = struct {
     major: f64,
     minor: f64,

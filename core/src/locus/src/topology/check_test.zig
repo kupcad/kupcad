@@ -73,6 +73,23 @@ const STRIP_OUTER = [_]vec.Vec2{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 6e-6 }, .{ 0, 6e-6 
 const STRIP_HOLE = [_]vec.Vec2{ .{ 0.5, 1e-6 }, .{ 1.5, 1e-6 }, .{ 1, 5e-6 } };
 /// A hole past its limit (area 1 against a limit of 3.2e-5).
 const WIDE_HOLE = [_]vec.Vec2{ .{ -1, -1 }, .{ 1, -1 }, .{ 0, 0 } };
+/// The turns the tests of a face the zone wide put it in, a golden angle apart, and how far
+/// from the origin, in the scale's units.
+const TIE_TURNS = 12;
+const TIE_STEP: f64 = 2.399963;
+const TIE_FAR = [_]f64{ 0, 1, 1e3 };
+/// The widths those faces are drawn at, in zones, and what each is: a millionth either side
+/// is clear of the band within a unit of the origin.
+const TIE_WIDTHS = [_]struct { zones: f64, code: ?check.Rule }{
+    .{ .zones = 1 - 1e-6, .code = .sliver_face },
+    .{ .zones = 1, .code = .at_tolerance },
+    .{ .zones = 1 + std.math.floatEps(f64), .code = .at_tolerance },
+    .{ .zones = 1 + 1e-6, .code = null },
+};
+/// A hole as find kv's, half a zone wide by its corners, and its first side's shifts between
+/// which it passes, as wide the other way by its curves, the zone.
+const TIE_HOLE = [_]vec.Vec2{ .{ 1, 0 }, .{ 0, 0 }, .{ 0.5, 1e-5 } };
+const TIE_SHIFTS = [2]f64{ -1.4e-5, -1.6e-5 };
 /// A hole whose corners lie on one line to rounding (area 5e-15 by them, within its
 /// rounding), wound backwards by them; its first side's line moved `FLAT_SIDE_SHIFT`
 /// across itself, so that by its curves it measures backwards past rounding, within its
@@ -1324,6 +1341,114 @@ test "check: a face narrower than the zone holding a hole wound backwards is a s
         try testing.expectEqual(1, try countRule(&b, .sliver_face));
         try testing.expectEqual(@as(usize, @intFromBool(backwards)), try countRule(&b, .loop_winding));
     }
+}
+
+/// A triangle over a unit base whose area is `zones` zones times half its perimeter, times
+/// `scale`, turned by `turn` about the origin, mirrored first or not, `far` off, its outline
+/// begun at corner `start`; the finding its sheet at `t` is refused with, null for made.
+fn tiedTriangle(zones: f64, scale: f64, turn: f64, mirrored: bool, far: f64, start: usize, t: Tolerance) !?check.Rule {
+    const zone = zones * tol.zone;
+    var h = 2 * zone;
+    // Its area, h/2, is the zone times half of 1 + 2·√(1/4 + h²)
+    for (0..8) |_| h = zone * (1 + 2 * @sqrt(0.25 + h * h));
+    const drawn = [_]vec.Vec2{ .{ 0, 0 }, .{ 1, 0 }, .{ 0.5, if (mirrored) -h else h } };
+    var corners: [3]vec.Vec2 = undefined;
+    for (0..3) |i| {
+        const k = (start + i) % 3;
+        const p = drawn[if (mirrored) 2 - k else k];
+        corners[i] = .{ scale * (p[0] * @cos(turn) - p[1] * @sin(turn) + far), scale * (p[0] * @sin(turn) + p[1] * @cos(turn) - far) };
+    }
+    var edges: [3]@import("../construct/primitives.zig").OutlineEdge = undefined;
+    for (&edges, 0..) |*e, i| e.* = .{ .a = corners[i], .b = corners[(i + 1) % 3] };
+    return outlineRefusal(&edges, t);
+}
+
+/// A disc of radius `zones` zones in two arcs, the seam's point at `turn` and the second
+/// `sweep` round from it, `far` off; as `tiedTriangle`.
+fn tiedDisc(zones: f64, turn: f64, sweep: f64, far: f64, t: Tolerance) !?check.Rule {
+    const r = zones * t.zone;
+    const c: vec.Vec2 = .{ far * t.zone / tol.zone, 0 };
+    const a: vec.Vec2 = .{ c[0] + r * @cos(turn), c[1] + r * @sin(turn) };
+    const b: vec.Vec2 = .{ c[0] + r * @cos(turn + sweep), c[1] + r * @sin(turn + sweep) };
+    return outlineRefusal(&.{
+        .{ .a = a, .b = b, .arc = .{ .c = c, .r = r, .ccw = true } },
+        .{ .a = b, .b = a, .arc = .{ .c = c, .r = r, .ccw = true } },
+    }, t);
+}
+
+/// What the sheet of one outline is refused with, always as too small (`Degenerate`); null
+/// where it is made.
+fn outlineRefusal(edges: []const @import("../construct/primitives.zig").OutlineEdge, t: Tolerance) !?check.Rule {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var sheet = @import("../construct/primitives.zig").outlines(testing.allocator, t, &.{edges}, &diag) catch |err| {
+        try testing.expectEqual(error.Degenerate, err);
+        return diag.first().?.code;
+    };
+    sheet.deinit();
+    return null;
+}
+
+test "check: a face the zone wide to rounding is refused at the tolerance, by its turn, mirror, first corner, seam, scale and place alike (finds nr, no)" {
+    // By the plain comparison the triangle was made in 120 of 240 turns and a sliver in the
+    // others, and a disc of a radius of one zone and an ulp made or a sliver by its seam
+    for (TIE_WIDTHS) |width| for ([_]f64{ 1, 100, 0.01 }) |scale| for (TIE_FAR) |far| for (0..TIE_TURNS) |k| {
+        // A thousand units out the band is wider than a millionth of the zone
+        const want: ?check.Rule = if (far > 1) .at_tolerance else width.code;
+        const turn = TIE_STEP * @as(f64, @floatFromInt(k));
+        errdefer std.debug.print("{d} zones wide, scale {d}, {d} off, turn {d}\n", .{ width.zones, scale, far, k });
+        const t = tol.scaled(scale);
+        for ([_]bool{ false, true }) |mirrored| try testing.expectEqual(want, try tiedTriangle(width.zones, scale, turn, mirrored, far, k % 3, t));
+        for ([_]f64{ std.math.pi, 2.6 }) |sweep| try testing.expectEqual(want, try tiedDisc(width.zones, turn, sweep, far, t));
+    };
+}
+
+test "check: an outer loop run backwards at the sliver rule's limit is a sliver and not wound backwards, in every turn" {
+    // Within the limit its sign is no sense (find gs), at it to rounding too: the windings
+    // read the sliver rule's own verdict
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for (0..TIE_TURNS) |k| {
+        errdefer std.debug.print("turn {d}: {f}\n", .{ k, diag });
+        const turn = TIE_STEP * @as(f64, @floatFromInt(k));
+        const h = 2 * tol.zone * (1 + 2 * tol.zone * 2 * tol.zone);
+        const p = [_]vec.Vec2{ .{ 0, 0 }, .{ @cos(turn), @sin(turn) }, .{ 0.5 * @cos(turn) - h * @sin(turn), 0.5 * @sin(turn) + h * @cos(turn) } };
+        const edges = [_]@import("../construct/primitives.zig").OutlineEdge{ .{ .a = p[0], .b = p[1] }, .{ .a = p[1], .b = p[2] }, .{ .a = p[2], .b = p[0] } };
+        var b = try @import("../construct/primitives.zig").outlines(testing.allocator, Tolerance.fromZone(GS_BUILD_ZONE), &.{&edges}, &diag);
+        defer b.deinit();
+        b.tol = tol;
+        try testing.expectEqual(1, try countRule(&b, .at_tolerance));
+        b.face(types.FaceIndex.of(0)).same_sense = !b.face(types.FaceIndex.of(0)).same_sense;
+        try testing.expectEqual(0, try countRule(&b, .loop_winding));
+        try testing.expectEqual(1, try countRule(&b, .sliver_face));
+    }
+}
+
+test "check: a hole wound backwards by its curves alone at its limit to rounding is refused at the tolerance, neither passed nor a fault" {
+    // A hole as find kv's (`TIE_HOLE`), its first side's line moved until the hole, the right way round by its
+    // corners, is as wide the other way by its curves as the rule passes: the last it does not
+    // name as wound backwards is at the tolerance, the body too small and not invalid
+    var passed, var named = TIE_SHIFTS;
+    for (0..60) |_| {
+        const middle = (passed + named) / 2;
+        var b = try holedSheet(&HOLED_OUTER, &TIE_HOLE, false, middle);
+        defer b.deinit();
+        if (try countRule(&b, .loop_winding) == 0) passed = middle else named = middle;
+    }
+    try testing.expect(named != TIE_SHIFTS[1]);
+    var b = try holedSheet(&HOLED_OUTER, &TIE_HOLE, false, passed);
+    defer b.deinit();
+    var report = try check.run(testing.allocator, &b, .geometric);
+    defer report.deinit(testing.allocator);
+    try testing.expectEqual(check.Rule.at_tolerance, report.refusal().?.code);
+    try testing.expectEqual(error.Degenerate, report.refusedAs(report.refusal().?));
+    // The right way round by both readings a hole at its limit is no finding
+    const h = 2 * tol.zone;
+    var sound = try holedSheet(&HOLED_OUTER, &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 0.5, h } }, false, 0);
+    defer sound.deinit();
+    var none = try check.run(testing.allocator, &sound, .geometric);
+    defer none.deinit(testing.allocator);
+    try testing.expect(none.ok());
 }
 
 test "check: a hole whose corners lie on one line to rounding, wound backwards by its curves within its limit, runs neither way" {

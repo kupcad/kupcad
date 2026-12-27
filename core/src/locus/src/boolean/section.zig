@@ -1907,6 +1907,12 @@ fn tooNarrow(tol: Tolerance, diag: *Diagnostics, at: usize, err: Error) Error {
     if (err != error.Degenerate) return err;
     for (diag.findings.items[at..]) |*f| {
         if (f.severity != .failure) continue;
+        // At one of those rules' limits to rounding it is refused at the tolerance still (D27),
+        // without the sheet's entity: a sliver a hair wider is a face, and made
+        if (f.code == .at_tolerance and (f.entity.kind == .face or f.entity.kind == .edge)) {
+            f.* = .{ .code = .at_tolerance, .label = "a strip of the section, seen from over the plane, as wide as a face or as long as an edge must be to rounding,", .measured = f.measured, .threshold = f.threshold };
+            continue;
+        }
         // How wide the strip is: a sliver's area over half its perimeter, its limit over the zone
         const width = switch (f.code) {
             .edge_too_short, .vertices_too_close => f.measured,
