@@ -89,7 +89,10 @@ const TIE_WIDTHS = [_]struct { zones: f64, code: ?check.Rule }{
 /// A hole as find kv's, half a zone wide by its corners, and its first side's shifts between
 /// which it passes, as wide the other way by its curves, the zone.
 const TIE_HOLE = [_]vec.Vec2{ .{ 1, 0 }, .{ 0, 0 }, .{ 0.5, 1e-5 } };
+const TIE_HOLE_MIRRORED = [_]vec.Vec2{ .{ 1, 0 }, .{ 0, 0 }, .{ 0.5, -1e-5 } };
 const TIE_SHIFTS = [2]f64{ -1.4e-5, -1.6e-5 };
+/// A step from the last shift passed back inside the tie's band, 64 ulps at a size of some units.
+const TIE_INWARD: f64 = 2e-14;
 /// A hole whose corners lie on one line to rounding (area 5e-15 by them, within its
 /// rounding), wound backwards by them; its first side's line moved `FLAT_SIDE_SHIFT`
 /// across itself, so that by its curves it measures backwards past rounding, within its
@@ -1052,6 +1055,8 @@ test "geometric rules: a pole's or an apex's pcurve off its neighbours by more t
                     // One so far along that its loop turns over is named by the winding first
                     const over = fault == .turns or (fault == .zones and fault.zones == 1e4);
                     try testing.expect(code == .pcurve_outside_box or code == .pcurves_disjoint or (over and code == .loop_winding));
+                    // A turn along, it is off its box as well as off its neighbours
+                    if (fault == .turns and code != .loop_winding) try testing.expectEqual(check.Rule.pcurve_outside_box, code);
                     diag.clear();
                     try testing.expectError(error.NotValid, transform.transform(testing.allocator, &astray, &Affine.translate(.{ 1, 2, 3 }), .{}, &diag));
                 }
@@ -1068,6 +1073,53 @@ test "geometric rules: a pole's or an apex's pcurve off its neighbours by more t
             try testing.expectEqual(([_]usize{ 4, 2, 2 })[n], poles);
         }
     }
+}
+
+test "geometric rules: a pole's pcurve run round the other way to its neighbour's place a period on is named, the face's box the whole turn (find nq)" {
+    // A slice of a ball from 0 to 2.5 rad, its box widened to the whole turn, and a pole's
+    // pcurve from its start to 2π past or short of its end: on a period of its neighbour, in
+    // the box, its loop still the right way round
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const primitives = @import("../construct/primitives.zig");
+    const half_disc = [_]primitives.OutlineEdge{
+        .{ .a = .{ 0, -2 }, .b = .{ 0, 2 }, .arc = .{ .c = .{ 0, 0 }, .r = 2, .ccw = true } },
+        .{ .a = .{ 0, 2 }, .b = .{ 0, -2 } },
+    };
+    var profile = try primitives.outlines(testing.allocator, tol, &.{&half_disc}, &diag);
+    defer profile.deinit();
+    var slice = try @import("../construct/sweep.zig").revolve(testing.allocator, &profile, .{ 0, 0, 0 }, .{ 0, 1, 0 }, 2.5, .{}, &diag);
+    defer slice.deinit();
+    for (slice.faces.items) |*f| {
+        if (f.surface.kind != .plane) f.uv_box = .{ .min = .{ 0, f.uv_box.min[1] }, .max = .{ 2 * std.math.pi, f.uv_box.max[1] } };
+    }
+    var sound = try check.run(testing.allocator, &slice, .global);
+    defer sound.deinit(testing.allocator);
+    try testing.expect(sound.ok());
+    var named: usize = 0;
+    for (slice.coedges.items, 0..) |c, i| {
+        if (c.tombstone or !slice.edge(c.edge).flags.degenerate) continue;
+        const e = slice.edge(c.edge);
+        const from = if (c.same_sense) e.t0 else e.t1;
+        const to = if (c.same_sense) e.t1 else e.t0;
+        const line = slice.geometry.lines2.items[c.pcurve.index];
+        const start = line.eval(from);
+        const end = line.eval(to);
+        // The end at 0 is at 2π too
+        for ([_][2]f64{ .{ start[0], if (end[0] < 0.1) 2 * std.math.pi else end[0] }, .{ if (start[0] < 0.1) 2 * std.math.pi else start[0], end[0] } }) |to_u| {
+            if (to_u[0] == start[0] and to_u[1] == end[0]) continue;
+            errdefer std.debug.print("coedge {d}, u from {d} to {d}\n", .{ i, to_u[0], to_u[1] });
+            var round = try slice.clone(testing.allocator);
+            defer round.deinit();
+            const along = (to_u[1] - to_u[0]) / (to - from);
+            round.coedges.items[i].pcurve = try round.geometry.addLine2(testing.allocator, .{ .o = .{ to_u[0] - along * from, start[1] }, .d = .{ along, 0 } });
+            var report = try check.run(testing.allocator, &round, .geometric);
+            defer report.deinit(testing.allocator);
+            try testing.expectEqual(check.Rule.pcurves_disjoint, (report.first() orelse return error.TestNothingNamed).code);
+            named += 1;
+        }
+    }
+    try testing.expectEqual(2, named);
 }
 
 test "geometric rules: sound poles and apexes are no finding, scaled, far, turned, mirrored and read back (find nq's rule)" {
@@ -1442,6 +1494,15 @@ test "check: a hole wound backwards by its curves alone at its limit to rounding
     defer report.deinit(testing.allocator);
     try testing.expectEqual(check.Rule.at_tolerance, report.refusal().?.code);
     try testing.expectEqual(error.Degenerate, report.refusedAs(report.refusal().?));
+    // Its mirror image is at its limit the right way round by its curves, and backwards by its
+    // corners alone: no finding
+    const within = passed + TIE_INWARD;
+    for ([_]bool{ false, true }) |mirrored| {
+        var tied = if (mirrored) try holedSheet(&HOLED_OUTER, &TIE_HOLE_MIRRORED, true, -within) else try holedSheet(&HOLED_OUTER, &TIE_HOLE, false, within);
+        defer tied.deinit();
+        try testing.expectEqual(@intFromBool(!mirrored), try countRule(&tied, .at_tolerance));
+        try testing.expectEqual(0, try countRule(&tied, .loop_winding));
+    }
     // The right way round by both readings a hole at its limit is no finding
     const h = 2 * tol.zone;
     var sound = try holedSheet(&HOLED_OUTER, &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 0.5, h } }, false, 0);
