@@ -139,7 +139,9 @@ pub const Probe = struct {
 
     /// Reads `SEED COUNT [CASE]` from the command line.
     pub fn init(args: std.process.Init.Minimal) !Probe {
-        var it = std.process.Args.Iterator.init(args.args);
+        // Windows gives the command line whole, to be split into memory
+        var it = try std.process.Args.Iterator.initAllocator(args.args, allocator);
+        defer it.deinit();
         _ = it.next();
         var self: Probe = .{};
         if (it.next()) |a| self.seed = try std.fmt.parseInt(u64, a, 10);
