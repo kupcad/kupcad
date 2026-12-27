@@ -40,6 +40,14 @@ const SPINDLE_STEPS: usize = 200;
 /// touches are kept, in zones.
 const SPINDLE_NEAR: f64 = 100;
 const SPINDLE_CLEAR: f64 = 10;
+/// Cones drafted from hardly at all to plainly, by their two radii and height, and rings from
+/// thin wires to fat (the rounding audit's D2 and D3): the hits are on the wall to `ON_WALL`
+/// zones, and points `BY_WALL` zones off it are on their side. `WALL_RAYS` of each.
+const DRAFTED = [_][3]f64{ .{ 5, 5.0001, 100 }, .{ 5, 4.9999, 100 }, .{ 0.5, 0.501, 1000 }, .{ 1000, 1000.01, 20 }, .{ 10, 10.1, 100 }, .{ 10, 5, 20 }, .{ 100, 1, 0.5 }, .{ 3, 0, 4 } };
+const RINGS = [_][2]f64{ .{ 1e5, 1e-3 }, .{ 1e4, 1e-3 }, .{ 1e5, 1 }, .{ 100, 0.01 }, .{ 10, 1 }, .{ 1, 0.5 } };
+const WALL_RAYS = 40;
+const ON_WALL: f64 = 1e-3;
+const BY_WALL: f64 = 3;
 /// Spindles nearly spheres: the disc's radius, its centre off the axis in zones, the zone, and
 /// how far out the solid lies. By their poles the torus's two sheets are one to its quartic's
 /// rounding.
@@ -1091,5 +1099,117 @@ test "ray cast: a ray running shallow under a cone's side and out past the seam 
         }
         try testing.expectEqual(@as(i32, 0), in_all);
         try testing.expectEqual(@as(i32, 1), inside);
+    };
+}
+
+/// A cone from `[0]` to `[1]` in radius over the height `[2]`, or a ring of radius `[0]` and
+/// tube `[1]`, and how far a point is outside its wall, by `f128`.
+const Wall = union(enum) {
+    cone: [3]f64,
+    ring: [2]f64,
+
+    fn off(self: Wall, p: Vec3) f64 {
+        const z: f128 = p[2];
+        const rho = @sqrt(@as(f128, p[0]) * p[0] + @as(f128, p[1]) * p[1]);
+        switch (self) {
+            .cone => |c| {
+                const slope = (@as(f128, c[1]) - c[0]) / c[2];
+                return @floatCast((rho - (c[0] + slope * z)) / @sqrt(1 + slope * slope));
+            },
+            .ring => |t| return @floatCast(@sqrt((rho - t[0]) * (rho - t[0]) + z * z) - t[1]),
+        }
+    }
+
+    /// The point `out` outside the wall, `turn` about the axis, at `at` of 0 to 1 up the cone
+    /// or round the tube.
+    fn point(self: Wall, turn: f64, at: f64, out: f64) Vec3 {
+        const rho, const z = switch (self) {
+            .cone => |c| .{ c[0] + (c[1] - c[0]) * at + out, c[2] * at },
+            .ring => |t| .{ t[0] + (t[1] + out) * @cos(2 * PI * at), (t[1] + out) * @sin(2 * PI * at) },
+        };
+        return .{ rho * @cos(turn), rho * @sin(turn), z };
+    }
+
+    fn solid(self: Wall, diag: *Diagnostics) !Body {
+        return switch (self) {
+            .cone => |c| primitives.cone(testing.allocator, tol, c[0], c[1], c[2], false, diag),
+            .ring => |t| primitives.torus(testing.allocator, tol, t[0], t[1], diag),
+        };
+    }
+
+    /// Rays into the wall and points either side of it, as drawn, turned and mirrored.
+    fn expect(self: Wall, random: std.Random) !void {
+        errdefer std.debug.print("{any}\n", .{self});
+        const askew = mat.Affine.rotate(vec.normalized(.{ 1, 2, -0.7 }).?, 1.1);
+        for ([_]mat.Affine{ mat.Affine.identity, askew, askew.compose(&mat.Affine.mirror(vec.X3)) }) |map| {
+            var diag = Diagnostics.init(testing.allocator);
+            defer diag.deinit();
+            var made = try self.solid(&diag);
+            defer made.deinit();
+            var indexed = try Indexed.of(try transform.transform(testing.allocator, &made, &map, .{}, &diag));
+            defer indexed.deinit();
+            const back = map.inverse().?;
+            const zone = tol.zone;
+            const size = switch (self) {
+                .cone => |c| @min(@max(c[0], c[1]), c[2]) / 4,
+                .ring => |t| t[1],
+            };
+            for (0..WALL_RAYS) |_| {
+                const turn = 2 * PI * random.float(f64);
+                const at = 0.1 + 0.8 * random.float(f64);
+                for ([_]f64{ -BY_WALL * zone, BY_WALL * zone }) |out| {
+                    const p = self.point(turn, at, out);
+                    if (@abs(self.off(p)) < 2 * zone) continue;
+                    try testing.expectEqual(if (self.off(p) < 0) point_in_body.Place.inside else .outside, try indexed.place(map.point(p)));
+                }
+                // From within to without: one hit, on the wall
+                const from = self.point(turn, at, -size * (0.1 + 0.3 * random.float(f64)));
+                const to = self.point(turn, at, size * (0.5 + random.float(f64)));
+                const hits = try indexed.cast(map.point(from), map.point(to));
+                defer testing.allocator.free(hits);
+                try testing.expectEqual(1, hits.len);
+                try testing.expectEqual(-1, hits[0].crossing);
+                const beside = self.off(back.point(hits[0].point));
+                errdefer std.debug.print("{d} zones off the wall, from {any} to {any}\n", .{ beside / zone, from, to });
+                try testing.expect(@abs(beside) <= ON_WALL * zone);
+            }
+        }
+    }
+};
+
+test "containment and ray cast: a wall hardly drafted and a ring however thin are hit on the wall, and points beside them are on their side (the rounding audit, D2 and D3)" {
+    var prng = std.Random.DefaultPrng.init(0xd2);
+    for (DRAFTED) |c| try (Wall{ .cone = c }).expect(prng.random());
+    for (RINGS) |t| try (Wall{ .ring = t }).expect(prng.random());
+}
+
+test "ray cast: a ray beside a ring's middle plane, across it, along a chord of its hole, by its waist and in its tube alone, crosses it where its two radii there say, from a wire to a fat ring (find D3)" {
+    // Beside the plane: in it the ray meets the tube on its seams
+    for (RINGS) |t| for ([_]f64{ 0.3, -0.6 }) |lift| {
+        const major, const minor = t;
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var ring = try Indexed.of(try primitives.torus(testing.allocator, tol, major, minor, &diag));
+        defer ring.deinit();
+        const z = lift * minor;
+        const w = @sqrt((minor - z) * (minor + z));
+        // How far the chord passes from the axis: through it, through the hole, by the waist,
+        // inside the tube on either side of its middle
+        for ([_]f64{ 0, 0.6 * (major - minor), major - 1.1 * minor, major - 0.7 * minor, major + 0.5 * minor }) |past| {
+            const half = [2]f64{ @sqrt((major + w - past) * (major + w + past)), @sqrt(@max(0, (major - w - past) * (major - w + past))) };
+            const far = half[0] + 2 * minor;
+            const hits = try ring.cast(.{ past, -far, z }, .{ past, far, z });
+            defer testing.allocator.free(hits);
+            const all = [4]f64{ -half[0], -half[1], half[1], half[0] };
+            const want: []const f64 = if (half[1] > 0) &all else &.{ -half[0], half[0] };
+            errdefer std.debug.print("ring {any}, {d} from the axis, {d} up: {any}\n", .{ t, past, z, hits });
+            try testing.expectEqual(want.len, hits.len);
+            for (hits, want, 0..) |hit, y, i| {
+                // On the wall to rounding, which a shallow ray meets along its cosine
+                const steep = @abs(y) / @sqrt(past * past + y * y);
+                try testing.expectApproxEqAbs(y, hit.point[1], 32 * std.math.floatEps(f64) * major / steep);
+                try testing.expectEqual(@as(i32, if (i % 2 == 0) 1 else -1), hit.crossing);
+            }
+        }
     };
 }

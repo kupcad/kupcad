@@ -6,8 +6,10 @@
 //! The candidates: for every face whose box the segment meets (`index.zig`'s BVH), the
 //! segment's meetings with the face's surface, in closed form for a plane, a cylinder, a
 //! cone, a sphere and a torus (the roots of a polynomial of degree 1, 2 or 4 in the
-//! parameter along the segment, `math/poly.zig`, measured from the segment's point nearest
-//! the surface's centre or axis so the coefficients don't cancel; a critical point where
+//! parameter along the segment, `math/poly.zig`, measured from a point of the segment near
+//! the surface or its axis so the coefficients don't cancel; for a cone and a torus where the
+//! segment's height over the surface changes sign between the polynomial's critical points,
+//! `ProfileLine`; a critical point where
 //! the segment comes within the zone of the surface is a tangency), by Newton on
 //! `S(u, v) = O + t·d` from a grid of seeds over the face's UV box for a swept or NURBS
 //! surface (every root found is verified, a grazing pair between two seeds may be
@@ -80,6 +82,10 @@ const POLISH_STEPS: usize = 4;
 /// as a share of the box's side: the solver's rounding at the box's edge, a parameter's
 /// and not a distance (whether the point is on the face is the face's own test).
 const PARAMETER_SLACK: f64 = 1e-9;
+/// How far from a ring torus the stretches of a line its equation is read over run
+/// (`ringStretches`), in the distances from it that are asked about: what is as far off as
+/// that is on a stretch whatever its ends round to.
+const REACH_MARGIN: f64 = 2;
 /// Alternating projections between a segment and a free-form edge, at most (`edgePass`).
 const EDGE_ROUNDS: usize = 16;
 /// Halvings of a curved edge's parameter range, at most, bounding its distance from a
@@ -167,8 +173,12 @@ pub fn onePlace(body: *const Body, origin: Vec3, dir: Vec3, first: Candidate, ot
 /// solid from the touch on.
 fn strays(body: *const Body, f: types.FaceIndex, origin: Vec3, dir: Vec3, from: f64, to: f64, reach: f64) bool {
     const surface = body.geometry.surface(body.face(f).surface);
-    const form = analytic(surface, origin, dir) orelse return offSurface(body, surface, vec.addScaled(origin, dir, (from + to) / 2)) > reach;
-    const crit = poly.criticalPoints(form.f, from - form.t_c, to - form.t_c);
+    const forms = analytic(surface, origin, dir, from, to, REACH_MARGIN * reach) orelse return offSurface(body, surface, vec.addScaled(origin, dir, (from + to) / 2)) > reach;
+    // Between two stretches near the surface, or past one's end, the line is off it
+    if (forms.len != 1) return true;
+    const form = forms.items[0];
+    if (form.lo > from - form.t_c or form.hi < to - form.t_c) return true;
+    const crit = poly.criticalPoints(form.f, form.lo, form.hi);
     for (crit.slice()) |s| {
         if (offSurface(body, surface, vec.addScaled(origin, dir, form.t_c + s)) > reach) return true;
     }
@@ -573,20 +583,19 @@ fn readBeyond(body: *const Body) f64 {
 /// mm). A root that is the critical point itself is a double one, a tangency its cosine tells,
 /// zero to rounding (`CLEAN_COSINE`).
 fn surfaceRoots(allocator: std.mem.Allocator, body: *const Body, surface: surfaces.Surface, uv_box: geometry.Box2, origin: Vec3, dir: Vec3, lo: f64, hi: f64, out: *std.ArrayList(Meeting)) Error!void {
-    const form = analytic(surface, origin, dir) orelse return freeFormRoots(allocator, body, surface, uv_box, origin, dir, lo, hi, out);
-    const s_lo = lo - form.t_c;
-    const s_hi = hi - form.t_c;
-    const roots = if (form.spindle) |spindle| poly.signChanges(spindle, SpindleLine.height, form.f, s_lo, s_hi) else poly.roots(form.f, s_lo, s_hi);
-    for (roots.slice()) |s| try keep(body, surface, origin, dir, .{ .t = form.t_c + s }, out, allocator);
+    const forms = analytic(surface, origin, dir, lo, hi, REACH_MARGIN * body.tol.zone) orelse return freeFormRoots(allocator, body, surface, uv_box, origin, dir, lo, hi, out);
+    for (forms.slice()) |form| {
+        const roots = if (form.line) |line| poly.signChanges(line, ProfileLine.height, form.f, form.lo, form.hi) else poly.roots(form.f, form.lo, form.hi);
+        for (roots.slice()) |s| try keep(body, surface, origin, dir, .{ .t = form.t_c + s }, out, allocator);
+    }
     // A tangency: the segment's nearest approach to the surface, within the zone of it
-    const crit = poly.criticalPoints(form.f, s_lo, s_hi);
-    for (crit.slice()) |s| {
+    for (forms.slice()) |form| for (poly.criticalPoints(form.f, form.lo, form.hi).slice()) |s| {
         const t = form.t_c + s;
         if (offSurface(body, surface, vec.addScaled(origin, dir, t)) > body.tol.zone) continue;
         var near = false;
         for (out.items) |known| near = near or @abs(known.t - t) <= body.tol.zone;
         if (!near) try keep(body, surface, origin, dir, .{ .t = t, .tangent = true }, out, allocator);
-    }
+    };
 }
 
 /// Newton on `S(u, v) − (O + t·d) = 0` with the surface's own derivatives (the Jacobian's
@@ -624,81 +633,176 @@ fn keep(body: *const Body, surface: surfaces.Surface, origin: Vec3, dir: Vec3, m
 }
 
 /// An analytic surface's implicit equation along the line, as a polynomial in the
-/// parameter less `t_c` (the line's point nearest the surface's centre, axis or apex). For a
-/// spindle torus the line in its frame too, since not every root is a meeting with it.
-const Form = struct { f: poly.Poly, t_c: f64, spindle: ?SpindleLine = null };
+/// parameter less `t_c`, for that from `lo` to `hi`; every meeting of the line with the
+/// surface in the range asked for is in one's. `t_c` is a point of the line where the
+/// equation's terms are as small as the surface there, so that they do not cancel. For a
+/// cone and a torus the line in its frame too: the polynomial says where the line turns,
+/// and which side of the surface it is on is the line's own height (`ProfileLine`).
+const Form = struct { f: poly.Poly, t_c: f64, lo: f64, hi: f64, line: ?ProfileLine = null };
 
-/// The line `o + s·d` in the frame of a spindle torus, whose tube's circle crosses the axis
-/// (`|R| < r`: a disc cut by the axis and turned about it, an apple or a lemon). Its quartic
-/// `(ρ² + z² + R² − r²)² = 4R²ρ²` is as well zero on the tube carried on past the axis,
-/// `(ρ + R)² + z² = r²`, a sheet no face lies on; `Torus.project` takes a point of that one to
-/// the surface's own sheet, so it passed for a point of a face and an apple's points read in
-/// for out (find ml). The roots are therefore those of `height`, whose sign says the side of
-/// the own sheet alone, between the quartic's critical points (`poly.signChanges`). Not the
-/// quartic's roots sorted by the sheet they read on: by the poles of a disc turned nearly about
-/// its centre the two sheets are nearer than the quartic's rounding tells apart, `√ε·r²/R` of
-/// the axis, and a root there, or the critical point standing for two, reads on either.
-const SpindleLine = struct {
-    major: f64,
-    minor: f64,
-    o: Vec3,
-    d: Vec3,
+/// The equations of one surface along a line: two for a ring torus crossed on both sides
+/// of its hole, none where the line stays off one.
+const Forms = struct {
+    items: [2]Form = undefined,
+    len: usize = 0,
 
-    /// How far outside the disc the line's point at `s` is, inside it under 0.
-    fn height(self: SpindleLine, s: f64) f64 {
-        const p = vec.addScaled(self.o, self.d, s);
-        return std.math.hypot(std.math.hypot(p[0], p[1]) - self.major, p[2]) - self.minor;
+    fn slice(self: *const Forms) []const Form {
+        return self.items[0..self.len];
+    }
+
+    fn one(form: Form) Forms {
+        return .{ .items = .{ form, undefined }, .len = 1 };
     }
 };
 
-fn analytic(surface: surfaces.Surface, origin: Vec3, dir: Vec3) ?Form {
+/// The line `o + s·d` in the frame of a cone or a torus, and how far outside the surface's
+/// profile it is. The roots along the line are those of `height` between the critical
+/// points of the equation (`poly.signChanges`), not the equation's own, for two reasons.
+///
+/// The equation is zero as well on a sheet no face lies on: a cone's other nappe, and the
+/// tube of a spindle torus (its circle crossing the axis, `|R| < r`: a disc cut by the axis
+/// and turned about it, an apple or a lemon) carried on past the axis,
+/// `(ρ + R)² + z² = r²`. `Torus.project` takes a point of that one to the surface's own
+/// sheet, so it passed for a point of a face and an apple's points read in for out (find
+/// ml). `height`'s sign says the side of the own sheet alone. Not the quartic's roots
+/// sorted by the sheet they read on: by the poles of a disc turned nearly about its centre
+/// the two sheets are nearer than the quartic's rounding tells apart, `√ε·r²/R` of the
+/// axis, and a root there, or the critical point standing for two, reads on either.
+///
+/// And a root is as good as what is evaluated for it: `height` is good to the rounding of
+/// the point, where the equation is a difference of squares. The hit on a wall drafted from
+/// radius 5 to 5.0001 over 100 was 41 zones off it, read from the apex 5e6 away, and on a
+/// ring of radius 1e5 and tube 1e-3, `(ρ² + z² + R² − r²)²` less `4R²ρ²` was nothing but
+/// rounding: half the points about it were read in the wrong place (the rounding audit of
+/// 2026-12-27, D2 and D3).
+const ProfileLine = struct {
+    profile: union(enum) {
+        /// Of radius `r` at the frame's origin, growing by `slope` along its axis.
+        cone: struct { r: f64, slope: f64 },
+        /// The tube's circle, its centre `major` off the axis, of radius `minor`.
+        torus: struct { major: f64, minor: f64 },
+    },
+    o: Vec3,
+    d: Vec3,
+
+    /// How far outside the surface the line's point at `s` is, inside it under 0 (for a cone,
+    /// square to its axis).
+    fn height(self: ProfileLine, s: f64) f64 {
+        const p = vec.addScaled(self.o, self.d, s);
+        const rho = @sqrt(p[0] * p[0] + p[1] * p[1]);
+        switch (self.profile) {
+            .cone => |c| return rho - (c.r + c.slope * p[2]),
+            .torus => |t| {
+                const off = rho - t.major;
+                return @sqrt(off * off + p[2] * p[2]) - t.minor;
+            },
+        }
+    }
+};
+
+/// The equations of `surface` along `origin + t·dir` for `t` from `lo` to `hi`, wherever
+/// the line is within `margin` of it; null for a free-form surface.
+fn analytic(surface: surfaces.Surface, origin: Vec3, dir: Vec3, lo: f64, hi: f64, margin: f64) ?Forms {
+    const frame = switch (surface) {
+        .extrusion, .revolution, .nurbs => return null,
+        inline else => |s| s.frame,
+    };
+    const o0 = frame.toLocal(origin);
+    const d = frame.toLocalDir(dir);
+    // How fast the line leaves the axis, squared
+    const a = d[0] * d[0] + d[1] * d[1];
+    const to_axis = if (a > 0) -(o0[0] * d[0] + o0[1] * d[1]) / a else 0;
     switch (surface) {
-        .plane => |s| {
-            const o = s.frame.toLocal(origin);
-            const d = s.frame.toLocalDir(dir);
-            return .{ .f = poly.Poly.of(&.{ o[2], d[2] }), .t_c = 0 };
-        },
+        .plane => return .one(.{ .f = poly.Poly.of(&.{ o0[2], d[2] }), .t_c = 0, .lo = lo, .hi = hi }),
         .cylinder => |s| {
-            const o0 = s.frame.toLocal(origin);
-            const d = s.frame.toLocalDir(dir);
-            const a = d[0] * d[0] + d[1] * d[1];
-            const t_c = if (a > 0) -(o0[0] * d[0] + o0[1] * d[1]) / a else 0;
-            const o = vec.addScaled(o0, d, t_c);
-            return .{ .f = poly.Poly.of(&.{ o[0] * o[0] + o[1] * o[1] - s.r * s.r, 2 * (o[0] * d[0] + o[1] * d[1]), a }), .t_c = t_c };
+            const o = vec.addScaled(o0, d, to_axis);
+            const f = poly.Poly.of(&.{ o[0] * o[0] + o[1] * o[1] - s.r * s.r, 2 * (o[0] * d[0] + o[1] * d[1]), a });
+            return .one(.{ .f = f, .t_c = to_axis, .lo = lo - to_axis, .hi = hi - to_axis });
         },
         .sphere => |s| {
-            const o0 = s.frame.toLocal(origin);
-            const d = s.frame.toLocalDir(dir);
             const t_c = -vec.dot(o0, d) / vec.dot(d, d);
             const o = vec.addScaled(o0, d, t_c);
-            return .{ .f = poly.Poly.of(&.{ vec.dot(o, o) - s.r * s.r, 2 * vec.dot(o, d), vec.dot(d, d) }), .t_c = t_c };
+            const f = poly.Poly.of(&.{ vec.dot(o, o) - s.r * s.r, 2 * vec.dot(o, d), vec.dot(d, d) });
+            return .one(.{ .f = f, .t_c = t_c, .lo = lo - t_c, .hi = hi - t_c });
         },
         .cone => |s| {
             const k = @tan(s.half_angle);
-            const o0 = s.frame.toLocal(origin);
-            const d = s.frame.toLocalDir(dir);
-            const apex: Vec3 = .{ 0, 0, -s.r / k };
-            const t_c = vec.dot(vec.sub(apex, o0), d) / vec.dot(d, d);
+            // The point of the segment nearest the axis: of a slight draft's, the one nearest
+            // the apex is as far off as the apex is
+            const t_c = std.math.clamp(to_axis, lo, hi);
             const o = vec.addScaled(o0, d, t_c);
+            const l = @sqrt(o[0] * o[0] + o[1] * o[1]);
             const rho = s.r + k * o[2];
-            return .{ .f = poly.Poly.of(&.{
-                o[0] * o[0] + o[1] * o[1] - rho * rho,
-                2 * (o[0] * d[0] + o[1] * d[1]) - 2 * k * d[2] * rho,
-                d[0] * d[0] + d[1] * d[1] - k * k * d[2] * d[2],
-            }), .t_c = t_c };
+            const f = poly.Poly.of(&.{ (l - rho) * (l + rho), 2 * (o[0] * d[0] + o[1] * d[1]) - 2 * k * d[2] * rho, a - k * k * d[2] * d[2] });
+            return .one(.{ .f = f, .t_c = t_c, .lo = lo - t_c, .hi = hi - t_c, .line = .{ .profile = .{ .cone = .{ .r = s.r, .slope = k } }, .o = o, .d = d } });
         },
         .torus => |s| {
-            const o0 = s.frame.toLocal(origin);
-            const d = s.frame.toLocalDir(dir);
-            const t_c = -vec.dot(o0, d) / vec.dot(d, d);
-            const o = vec.addScaled(o0, d, t_c);
-            const g = poly.Poly.of(&.{ vec.dot(o, o) + s.major * s.major - s.minor * s.minor, 2 * vec.dot(o, d), vec.dot(d, d) });
-            const h = poly.Poly.of(&.{ o[0] * o[0] + o[1] * o[1], 2 * (o[0] * d[0] + o[1] * d[1]), d[0] * d[0] + d[1] * d[1] });
-            const spindle: ?SpindleLine = if (@abs(s.major) < s.minor) .{ .major = s.major, .minor = s.minor, .o = o, .d = d } else null;
-            return .{ .f = g.mul(g).add(h.scale(-4 * s.major * s.major)), .t_c = t_c, .spindle = spindle };
+            const profile: @FieldType(ProfileLine, "profile") = .{ .torus = .{ .major = s.major, .minor = s.minor } };
+            if (@abs(s.major) < s.minor) {
+                const t_c = -vec.dot(o0, d) / vec.dot(d, d);
+                const o = vec.addScaled(o0, d, t_c);
+                const g = poly.Poly.of(&.{ vec.dot(o, o) + s.major * s.major - s.minor * s.minor, 2 * vec.dot(o, d), vec.dot(d, d) });
+                const h = poly.Poly.of(&.{ o[0] * o[0] + o[1] * o[1], 2 * (o[0] * d[0] + o[1] * d[1]), a });
+                return .one(.{ .f = g.mul(g).add(h.scale(-4 * s.major * s.major)), .t_c = t_c, .lo = lo - t_c, .hi = hi - t_c, .line = .{ .profile = profile, .o = o, .d = d } });
+            }
+            var out: Forms = .{};
+            for (ringStretches(s.major, s.minor + margin, o0, d, lo, hi)) |stretch| {
+                const from, const to = stretch orelse continue;
+                const t_c = from + (to - from) / 2;
+                const o = vec.addScaled(o0, d, t_c);
+                const l = @sqrt(o[0] * o[0] + o[1] * o[1]);
+                // With `A = ρ² − R²` and `B = z² − r²` the torus's equation is `(A + B)² + 4R²B = 0`,
+                // and over `4R²` each term is of the tube's size on the stretch
+                const across = poly.Poly.of(&.{ (l - s.major) * (l + s.major), 2 * (o[0] * d[0] + o[1] * d[1]), a });
+                const along = poly.Poly.of(&.{ (o[2] - s.minor) * (o[2] + s.minor), 2 * o[2] * d[2], d[2] * d[2] });
+                const w = across.add(along).scale(1 / (2 * s.major));
+                out.items[out.len] = .{ .f = w.mul(w).add(along), .t_c = t_c, .lo = from - t_c, .hi = to - t_c, .line = .{ .profile = profile, .o = o, .d = d } };
+                out.len += 1;
+            }
+            return out;
         },
-        .extrusion, .revolution, .nurbs => return null,
+        .extrusion, .revolution, .nurbs => unreachable,
     }
+}
+
+/// Where the line `o + t·d` in a ring torus's frame is, between `lo` and `hi`, within
+/// `reach` of the plane of its ring and with its distance from the axis within `reach` of
+/// `major`: one stretch, or one on each side of the hole. Each is found from the point of
+/// the line nearest the axis: the way from there to a radius `R` is `c / (b + √(b² + a·c))`, `c = (R − l)(R + l)`, no two of its terms cancelling.
+fn ringStretches(major: f64, reach: f64, o: Vec3, d: Vec3, lo: f64, hi: f64) [2]?[2]f64 {
+    var from = lo;
+    var to = hi;
+    if (d[2] != 0) {
+        const t0 = (-reach - o[2]) / d[2];
+        const t1 = (reach - o[2]) / d[2];
+        from = @max(from, @min(t0, t1));
+        to = @min(to, @max(t0, t1));
+    } else if (@abs(o[2]) > reach) return .{ null, null };
+    if (!(from <= to)) return .{ null, null };
+    const a = d[0] * d[0] + d[1] * d[1];
+    const near = if (a > 0) std.math.clamp(-(o[0] * d[0] + o[1] * d[1]) / a, from, to) else from;
+    const p = vec.addScaled(o, d, near);
+    const l = @sqrt(p[0] * p[0] + p[1] * p[1]);
+    if (l > major + reach) return .{ null, null };
+    const along = p[0] * d[0] + p[1] * d[1];
+    const first = @max(from, near - wayToRadius(l, @max(-along, 0), a, major + reach));
+    const last = @min(to, near + wayToRadius(l, @max(along, 0), a, major + reach));
+    const hole = major - reach;
+    if (l >= hole) return .{ .{ first, last }, null };
+    const into = near - wayToRadius(l, @max(-along, 0), a, hole);
+    const out_of = near + wayToRadius(l, @max(along, 0), a, hole);
+    return .{
+        if (first <= into) .{ first, into } else null,
+        if (out_of <= last) .{ out_of, last } else null,
+    };
+}
+
+/// How far a line goes from a point `l` from the axis, leaving it at `b ≥ 0` (times `l`) and
+/// `a` (its rate across the axis, squared), to be `r ≥ l` from it; infinite when it never is.
+fn wayToRadius(l: f64, b: f64, a: f64, r: f64) f64 {
+    const c = (r - l) * (r + l);
+    const root = b + @sqrt(b * b + a * c);
+    return if (root > 0) c / root else std.math.inf(f64);
 }
 
 /// The line's meetings with a free-form surface over the face's UV box: from the centre of

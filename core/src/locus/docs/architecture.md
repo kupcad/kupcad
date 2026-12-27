@@ -3583,14 +3583,17 @@ its west, was in it) and the checker's hole rule (below) ask it too. `raycast.zi
 with every face's surface whose box the segment meets, in closed form for planes,
 cylinders, cones, spheres and tori (`math/poly.zig`: the roots of the implicit equation
 along the line, degree 1, 2 or 4, by derivative isolation and bisection, the parameter
-measured from the line's point nearest the centre, axis or apex so the coefficients
-don't cancel; a critical point within the zone of the surface is a tangency, marked so
+measured from a point of the line near the surface, its centre or its axis so the
+coefficients don't cancel: a cone from the line's point nearest its axis, not its apex, which a
+slight draft puts 5e6 away, and a ring over the stretches of the line near its tube, one on
+each side of the hole, `raycast.ringStretches`, 2026-12-27; a critical point within the zone of the surface is a tangency, marked so
 (`Meeting.tangent`) and never a crossing, whatever the cosine there, which is no zero on a
 torus or a cone: the equation's critical point is only near the ray's nearest point, and by the
 cosine a ray 0.9 zones outside a ring entered it and never left, find mm; a spindle
 torus's quartic is zero too on the tube carried on past the axis, no sheet of the surface, so
-its roots are the sign changes of the height over the own sheet between the quartic's critical
-points, `poly.signChanges`, however near the two sheets lie, find ml), by
+its roots, as a ring's and a cone's, are the sign changes of the height over the own sheet
+between the equation's critical points, `raycast.ProfileLine` and `poly.signChanges`, however
+near the two sheets lie, find ml), by
 Levenberg–Marquardt and then Newton on `S(u, v) = O + t·d` from a 16 × 16 grid of seeds for
 extrusion, revolution and NURBS surfaces (sampled: a grazing pair between seeds may be
 missed; a meeting Newton does not bring to rounding is a tangency too); kept when in the face or on its boundary. A meeting is on the boundary within
