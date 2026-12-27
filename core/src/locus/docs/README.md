@@ -4,23 +4,22 @@ Locus is an exact boundary-representation (B-Rep) solid modelling kernel in Zig:
 engine behind KupCAD's `engine: :brep`, and a library of its own. Nothing in Locus imports
 KupCAD.
 
-**Status (2026-11-06): M0, the foundations, nearly done.** Locus is a Zig package of its
+**Status (2026-12-27): M0 to M4 done, M5 being prepared.** Locus is a Zig package of its
 own (`build.zig`; `zig build test`, also under wasmtime; `zig build check` for
-wasm32-freestanding), pure Zig over `std`. What works: the math layer (exact predicates,
-solvers), the geometry of `architecture.md` §5.1 with the full parametric contract and
-the NURBS core, interning, the topology of §5.2 with every Euler operator, the checker
-(structural, orientation, geometric and the first global rules), tags, the body as JSON, the primitives
-(box, cylinder as two half-faces, sphere, cone, torus, the sketch faces, polyhedra), the hull, the BVH,
-bounding boxes, every rigid move, uniform scale and mirror, and the STEP writer at full
-precision. KupCAD's driver runs on this model; booleans, sweeps, tessellation and the
-measures are M1–M5 and are refused until then (`kernel.Feature`, `supports`). The first
-attempt was removed in September 2026, and the first skeleton in November; `architecture.md`
-§2 says why and what replaced them.
+wasm32-freestanding), pure Zig over `std`. It makes the primitives, extrudes and revolves of
+sketches of lines and arcs, sketch booleans, offsets and hulls, hulls of points, booleans of
+solids with planar faces, plane sections, meshes, measures and STEP files. Booleans of curved solids
+are M5, and refused until then (`supports`). `architecture.md` §10 has the milestones; its §2
+says what the first attempt taught.
 
-**Read `architecture.md`.** It is the plan: goals and non-goals, the state of the code,
-the principles as concrete rules, the package layout, the geometry and topology model,
-the tolerance and robustness policy, each operation's pipeline, naming, the checker and
-the test strategy, the milestones, and the decisions with their reasons.
+**Changing Locus? Start with [`developing.md`](developing.md):** the steps from a bug to a merged
+fix, who decides what, where a test goes, the traps, and the checklist before a review.
+
+**`architecture.md`** is the plan, to be searched rather than read through: goals and
+non-goals, the state of the code, the principles as concrete rules, the package layout, the
+geometry and topology model, the tolerance and robustness policy, each operation's pipeline,
+naming, the checker and the test strategy, the milestones, and the decisions with their
+reasons.
 
 ## Rules for changes
 
