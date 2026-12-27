@@ -64,6 +64,9 @@ pub const Counter = enum {
     /// The plane section (boolean/section.zig): stretches of a face's trace asked about a
     /// station the trace may pass on its wrong side, and gone over for how often it is run.
     section_steps,
+    /// The made solid's rules (query/overlap.zig's `foldsBack`): faces handed out about a
+    /// corner of a face for a fold with it.
+    fold_pairs,
 };
 
 const COUNTERS = std.enums.values(Counter).len;

@@ -902,7 +902,8 @@ the rules read within reach of two features to rounding lies between them; gated
 plain comparison, a union's bottom face with two corners across a mouth 5e-10 past the
 minimum, its middle the tolerance from both to rounding moved to 3e5, was made where
 the rules on it refused it `at_tolerance`, and in place with the mouth a rounding past;
-find hb, 2026-12-04). A short edge `simplify` collapsed was such a pair too, its two ends,
+find hb, 2026-12-04), or where a face is folded back over one it shares corners with,
+which no pair of its features shows (`overlap.foldsBack`, §7.1; finds nt and nx). A short edge `simplify` collapsed was such a pair too, its two ends,
 gone with it: the collapse moves the edges at them by up to its length, which may lay an edge
 within the tolerance of a face it was apart from, and the result's nearest pair no longer
 shows it, so the rules run on a result simplify collapsed an edge in as well
@@ -1628,7 +1629,30 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   third more) and by `transform` under a general map (its `refuseNear` under a similarity
   whose gaps it grew, ia); the boolean runs `refuseNear` after
   its own pinch test (audit of 2026-11-22: the hull and polyhedron made a tetrahedron
-  whose sides lay in its base's plane, a transform squashed one so). A source test holds
+  whose sides lay in its base's plane, a transform squashed one so). `refuseNear` runs the
+  rules on two signs: a pair of features nearer than the minimum (`nearest`), and a face
+  folded back over one it shares corners with (`foldsBack`; finds nt and nx, 2026-12-27):
+  two planar faces facing opposite ways, parallel within the angular tolerance or at it to
+  rounding, sharing corners off one line. Each corner is on both faces, so over the region the
+  corners span the two lie within the tolerance of each other (being within it is not
+  transitive, Segal and Séquin's R1), and `nearest` measures nothing there, every corner
+  being both faces' own. A plate's top and a chamfer 8e-5 wide along its end lay the
+  tolerance less two bands over and under a box's bottom and both took its plane (D28); the
+  plate's own bottom, 0.0085 rad off it, ran to their corner, and the union was made with
+  the bottom on the one face they became over a triangle 4.7e-3 long, away from the box.
+  It is asked of the finished body, since only there are the faces those the maker joined:
+  a wedge whose top is two triangles on one plane record, sound as built, was joined into
+  such a body by a union with a box anywhere, no face of it in a coplanar group, and the
+  hull gives a top and the chamfer beside it one face the same way. A first rule in the boolean's
+  provenance, asked of the coplanar groups' planes, saw neither, and refused sound bodies
+  too. The sign only runs the rules, which decide, so it counts all that is at a limit and
+  a corner from half the tolerance off the line of the two farthest apart: with every one
+  within that, each chord between two of them is within the tolerance of the chain, on the
+  boundary by the rules (a chain within the tolerance of its line, but on either side
+  of it, is not). What the rules find is refused `below_feature_size`; faces at the angular
+  tolerance to rounding are read both ways (`planar_faces.Band`), `at_tolerance` where
+  the two differ. OCCT leaves such a face an interference of its result with itself
+  (`BOPAlgo_AlertAcquiredSelfIntersection`, `BOPAlgo_CheckerSI`). A source test holds
   it (source_test.zig, "Producers"): every public function that hands out a body is on a
   closed list with the closing steps its calls must reach (the checker; for a made solid
   also the made solid's rules and its gaps covered), or with the reason it needs none (a

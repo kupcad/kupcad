@@ -108,6 +108,24 @@ fn expectNone(comptime run: fn (usize) anyerror!void, n: usize, ran: Counter, no
     return error.TestUnexpectedResult;
 }
 
+/// The hull of a regular polygon of `n` corners and an apex over it: `n` faces about one
+/// vertex.
+fn coneMade(n: usize) !void {
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    const points = try allocator.alloc(Vec3, n + 1);
+    defer allocator.free(points);
+    for (points[0..n], 0..) |*p, k| {
+        const t = 2 * std.math.pi * @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(n));
+        p.* = .{ 10 * @cos(t), 10 * @sin(t), 0 };
+    }
+    points[n] = .{ 0, 0, 5 };
+    var cone = try hull.hull(allocator, tol, points, &diag);
+    defer cone.deinit();
+    try testing.expectEqual(n + 1, cone.counts().faces);
+}
+
 /// A regular prism of `n` sides of circumradius `r` about `(cx, 0)`, 5 high.
 fn prism(n: usize, r: f64, cx: f64) !Body {
     const allocator = talloc.allocator();
@@ -524,6 +542,12 @@ test "Complexity: the hull of points on a sphere" {
     talloc.begin();
     defer talloc.end();
     try expectGrowth(hullOf, HULL_POINTS, 4 * HULL_POINTS, &.{ .bvh_visits, .walk_steps, .check_pairs, .hull_steps, .set_steps }, &.{});
+}
+
+test "Complexity: a cone's facets are not each asked for a fold with every other at its apex" {
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(coneMade, PRISM_SIDES, 4 * PRISM_SIDES, &.{.fold_pairs}, &.{});
 }
 
 test "Complexity: the interner's sets of a sphere's facets and a staircase's sides grow near linearly in them" {
