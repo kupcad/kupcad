@@ -80,7 +80,7 @@ rest are ways to reach it.
 | Directory | What it holds | Read |
 |---|---|---|
 | `core/` | The language, the VM, the geometry engines, the exporters, the CLI and the language server, in Zig. Builds the `kupcad` binary, `kupcad.wasm` and libkupcad. | [core/docs/architecture.md](core/docs/architecture.md): the pipeline, the memory model, the layers of `src/`, the limits, how each thing is tested. [core/docs/README.md](core/docs/README.md): the language as specified. |
-| `core/src/locus/` | Locus, the B-Rep kernel: a Zig package of its own, which imports nothing of KupCAD. | [Its README](core/src/locus/docs/README.md) (the rules for changes) and [architecture.md](core/src/locus/docs/architecture.md) (the model, the tolerances, each operation's pipeline, the decisions). |
+| `core/src/locus/` | Locus, the B-Rep kernel: a Zig package of its own, which imports nothing of KupCAD. | [developing.md](core/src/locus/docs/developing.md) (how to make a change, start there), [its README](core/src/locus/docs/README.md) (the rules for changes) and [architecture.md](core/src/locus/docs/architecture.md) (the model, the tolerances, each operation's pipeline, the decisions). |
 | `core/vendor/` | The C and C++ libraries built in: Manifold, oneTBB, Draco, HarfBuzz and SheenBidi as git submodules, and those kept as files. | [core/THIRD_PARTY_NOTICES.md](core/THIRD_PARTY_NOTICES.md) |
 | `packages/` | The front ends, in JavaScript (typed by JSDoc) and Svelte: the VS Code extension, the desktop app, the playground and the pieces they share. | [packages/README.md](packages/README.md): the packages and their conventions. [packages/architecture.md](packages/architecture.md): how they fit. |
 | `bindings/` | The Ruby gem and the Python package, over libkupcad's C API ([core/include/kupcad.h](core/include/kupcad.h)). | [bindings/ruby](bindings/ruby/README.md#development), [bindings/python](bindings/python/README.md#development) |
@@ -144,7 +144,7 @@ Paths are under `core/src/` unless they start elsewhere.
 | Add a lint rule | `tools/lint/rules/<rule>.zig`, a field of `Linter.RuleSet` named by its id (`tools/lint/linter.zig`) and its level in `tools/lint/config.zig` | A snapshot in `tools/lint/snapshots/` |
 | Add an export format or change one | `exporters/format.zig` (the formats and what each needs), the writer in `exporters/3d/` or `exporters/2d/` | A test that reads the file back, and the format's check script in `core/scripts/` |
 | Add a geometry operation | `kernel/kernel.zig` (the interface), the drivers in `kernel/engines/manifold/` and `kernel/engines/brep/`, its node in the geometry graph (`vm/dag.zig`) | `kernel/parity_test.zig` and `kernel/invariants_test.zig` |
-| Work on the B-Rep kernel | `locus/src/` | Read [its rules for changes](core/src/locus/docs/README.md#rules-for-changes) first |
+| Work on the B-Rep kernel | `locus/src/` | Read [developing.md](core/src/locus/docs/developing.md) first: the steps, who decides what, the checklist |
 | Add or change a `kupcad` command | `main.zig` (the list of commands) and `cli/<command>.zig` | The usage in the [README](README.md#usage) |
 | Change the language server | `cli/lsp.zig` and the `cli/lsp_*.zig` beside it | `cli/lsp_test.zig` drives a server in process |
 | Change what a front end receives (a preview frame, a finding, the parameter schema) | `preview/frame.zig` (and its `PROTOCOL_VERSION`), `tools/lint/finding.zig`, `tools/doc/extractor.zig` | `packages/kupcad-protocol/src/types.d.ts`, field for field, and its fixtures |

@@ -60,6 +60,28 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run Locus's tests (through wasmtime on wasm32)");
     test_step.dependOn(&runTests(b, tests, target).step);
 
+    // The probes' module (test/probe, docs/developing.md): what judges the kernel is tested
+    // with it, natively
+    if (target.result.cpu.arch != .wasm32) {
+        const probe = b.createModule(.{
+            .root_source_file = b.path("test/probe/probe.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "locus", .module = module }},
+        });
+        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "locus_probe", .root_module = probe, .filters = test_filters })).step);
+        const example = b.addExecutable(.{
+            .name = "locus_probe_example",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("test/probe/example.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "probe", .module = probe }},
+            }),
+        });
+        test_step.dependOn(&example.step);
+    }
+
     // `zig build bench`: the timed cases of test/bench/main.zig against their budgets,
     // always ReleaseFast (a Debug timing says nothing about a budget)
     const bench = b.addExecutable(.{
