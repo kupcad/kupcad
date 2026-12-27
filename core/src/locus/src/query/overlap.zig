@@ -78,7 +78,7 @@ const FOUR_PI: f64 = 4.0 * std.math.pi;
 /// lies between features as far apart as the two reaches and a band each.
 const NEAR_RULES_BANDS: f64 = 2;
 /// How far from square to its face's axis a seam's circle may lean and still be a generator
-/// (`isGenerator`), as the cosine of the two's angle: a generator's is 0 and a latitude's 1, to
+/// (`generatorAxis`), as the cosine of the two's angle: a generator's is 0 and a latitude's 1, to
 /// rounding.
 const GENERATOR_LEAN: f64 = 0.5;
 /// How far past its ends a whole circle's arc is read (`arcPlaces`), in radians: any amount will
@@ -440,7 +440,7 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
         }
     }
     // A curved edge and a planar face whose corners both its ends are
-    const curved: CurvedNear = .{ .body = body, .best = &best, .reach = reach, .band = band };
+    const curved: CurvedNear = .{ .body = body, .best = &best, .tol = tol, .reach = reach, .band = band, .diag = diag };
     try curvedBetweenCorners(allocator, body, index, &smooth, &faces, tol, &curved, diag);
     // Two edges sharing no vertex
     const Pairs = struct {
@@ -644,7 +644,7 @@ fn generators(allocator: std.mem.Allocator, body: *const Body) Error!?Generators
     errdefer allocator.free(others);
     var any = false;
     for (body.edges.items, others) |*e, *other| {
-        other.* = !isGenerator(body, e);
+        other.* = generatorAxis(body, e) == null;
         any = any or !other.*;
     }
     if (!any) {
@@ -665,18 +665,18 @@ const Generators = struct {
     }
 };
 
-/// Whether edge `e` is a seam along a circle a sphere or a torus is swept from, its plane the
-/// face's axis's (the other seams of the two are latitudes, square to it). A sphere's two, half
-/// a turn apart on one circle, are one run through the pole: a dome's over the disc under it,
-/// from the rim to the rim.
-fn isGenerator(body: *const Body, e: *const types.Edge) bool {
-    if (e.flags.tombstone or e.flags.degenerate or !e.flags.seam or e.coedge == .none or e.curve.kind != .circle) return false;
+/// The axis the face of edge `e` is turned about when `e` is a seam along a circle a sphere or
+/// a torus is swept from, its plane the axis's (the other seams of the two are latitudes, square
+/// to it), else null. A sphere's two, half a turn apart on one circle, are one run through the
+/// pole: a dome's over the disc under it, from the rim to the rim.
+fn generatorAxis(body: *const Body, e: *const types.Edge) ?Vec3 {
+    if (e.flags.tombstone or e.flags.degenerate or !e.flags.seam or e.coedge == .none or e.curve.kind != .circle) return null;
     const axis = switch (body.geometry.surface(body.face(body.loop(body.coedge(e.coedge).loop).face).surface)) {
         .sphere => |s| s.frame.z,
         .torus => |s| s.frame.z,
-        .plane, .cylinder, .cone, .extrusion, .revolution, .nurbs => return false,
+        .plane, .cylinder, .cone, .extrusion, .revolution, .nurbs => return null,
     };
-    return @abs(vec.dot(axis, body.geometry.curve(e.curve).circle.normal())) < GENERATOR_LEAN;
+    return if (@abs(vec.dot(axis, body.geometry.curve(e.curve).circle.normal())) < GENERATOR_LEAN) axis else null;
 }
 
 /// Each curved edge of `body` and each planar face whose corners both its ends are, the
@@ -687,7 +687,14 @@ fn isGenerator(body: *const Body, e: *const types.Edge) bool {
 /// plane (`coplanarOverlap`), not of a height: the faces the curve bounds lie there. A
 /// revolved face's generators are asked as its edges are (`generators`): a level lens turned
 /// all the way round, its arc nowhere an edge, was made where every part turn of it was
-/// refused by its caps' (find nc). Free-form edges are M5's.
+/// refused by its caps' (find nc); against the faces square to the axis alone, where a
+/// generator says something of its face and not of where the seam lies: a ball's cap turned
+/// 181 degrees, the seam at 180 from pole to pole a degree inside it, 1.75 zones over it in
+/// the ball's own material, was refused `below_feature_size` (find ny). No edge is asked against
+/// a face it bounds (`bounds`): the arc of a cap a degree from the half turn may be the other
+/// cap's record, the two within the zone, and so at an angle to its own cap's plane, which it
+/// then lies in and over; refused as that ball was, at a radius of 50 zones (find ny). Free-form
+/// edges are M5's.
 fn curvedBetweenCorners(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, smooth: *const Smooth, faces: *FacesAsked, tol: Tolerance, visitor: anytype, diag: *Diagnostics) Error!void {
     const Collect = struct {
         allocator: std.mem.Allocator,
@@ -708,6 +715,7 @@ fn curvedBetweenCorners(allocator: std.mem.Allocator, body: *const Body, index: 
     for (body.edges.items, 0..) |e, i| {
         if (e.flags.tombstone or e.flags.degenerate or e.coedge == .none) continue;
         const runs = if (!e.flags.seam) smooth else if (swept) |*g| (if (g.others[i]) continue else &g.smooth) else continue;
+        const axis = generatorAxis(body, &e);
         const curve = body.geometry.curve(e.curve);
         const normal = switch (curve) {
             .line, .nurbs => continue,
@@ -725,8 +733,10 @@ fn curvedBetweenCorners(allocator: std.mem.Allocator, body: *const Body, index: 
         if (near.failed) return error.OutOfMemory;
         for (near.out.items) |item| {
             const f = index.faces[item];
+            if (bounds(body, .of(i), f)) continue;
             const frame = planar_faces.frameOf(body, f) orelse continue;
             if (tol.parallel(frame.z, normal)) continue;
+            if (axis) |a| if (!tol.parallel(frame.z, a)) continue;
             const asked = try faces.of(f, diag);
             if (!faces.hasCorner(asked, span.start) or !faces.hasCorner(asked, span.end)) continue;
             const plane = planar_faces.planeOf(frame);
@@ -742,18 +752,58 @@ fn curvedBetweenCorners(allocator: std.mem.Allocator, body: *const Body, index: 
 /// its ends being the face's corners and it no straight edge. A lens of an arc and a line
 /// 1.85e-5 across, made by a sketch intersection, extruded: the sweep ran the rules only
 /// where its nearest features were near, and none were (find is, the locus session on
-/// 21e4f795).
+/// 21e4f795). An edge near the plane where the face is not is no pair of it (`strayed`): a
+/// ball's two caps turned 182 degrees apart, either side of the axis, were one 3.5 zones apart
+/// (find ny).
 const CurvedNear = struct {
     body: *const Body,
     best: *?Near,
+    tol: Tolerance,
     reach: f64,
     band: f64,
+    diag: *Diagnostics,
 
     fn visit(self: *const CurvedNear, pair: CurvedPair) Error!void {
-        const within = self.reach + incidence.edgeGap(self.body.vertex(pair.span.start).gap, self.body.vertex(pair.span.end).gap);
-        try closer(self.best, pair.height, within, self.band, .of(.edge, pair.edge), .of(.face, @backingInt(pair.face)));
+        const gap = incidence.edgeGap(self.body.vertex(pair.span.start).gap, self.body.vertex(pair.span.end).gap);
+        const within = self.reach + gap;
+        if (!(pair.height < within + self.band)) return;
+        const decide: incidence.Decider = .{ .tol = self.tol, .scale = checker.extentOf(self.body) };
+        const apart = @max(pair.height, try strayed(self.body, pair, gap, decide, self.diag));
+        try closer(self.best, apart, within, self.band, .of(.edge, pair.edge), .of(.face, @backingInt(pair.face)));
     }
 };
+
+/// How far the run of `pair` strays from the face over its plane, at least: past the wall
+/// through its two ends square to the plane, where the whole of the face lies behind that wall
+/// (`Decider.onPlane` of what of its boundary is farthest past it). An arc lies on one side of
+/// the line through its ends, in the plane as in space, so it is then over the face nowhere but
+/// about them, where the two meet. 0 where some of the face is past the wall, the edge over it
+/// or not: the pair is then as near as the plane says. Two caps of a ball always lie so, the wall
+/// through the axis and each on one side of it: the one's edge is past the other's wall when
+/// they are turned more than a quarter turn apart and less than three.
+fn strayed(body: *const Body, pair: CurvedPair, gap: f64, decide: incidence.Decider, diag: *Diagnostics) Error!f64 {
+    const a = body.point(pair.span.start);
+    const b = body.point(pair.span.end);
+    const n = vec.normalized(vec.cross(pair.plane.n, vec.sub(b, a))) orelse return 0;
+    const d = vec.dot(n, vec.scale(vec.add(a, b), 0.5));
+    const sides = curve_surface.heights(pair.curve, pair.span.from, pair.span.to, .{ .n = n, .d = d });
+    // Its normal to the side the edge runs on
+    const wall: curve_surface.Plane = if (sides.greatest >= -sides.least) .{ .n = n, .d = d } else .{ .n = vec.neg(n), .d = -d };
+    const past = @max(sides.greatest, -sides.least);
+    // No farther than from the plane, as a lens's arc over its flat side: nothing to add
+    if (past <= pair.height) return 0;
+    var farthest: f64 = 0;
+    var loops = traverse.Loops.init(body, pair.face);
+    while (loops.next() catch return corrupt(diag)) |l| {
+        if (body.loop(l).vertex != .none) farthest = @max(farthest, wall.height(body.point(body.loop(l).vertex)));
+        var it = traverse.Coedges.init(body, l);
+        while (it.next() catch return corrupt(diag)) |c| {
+            const e = body.edge(body.coedge(c).edge);
+            farthest = @max(farthest, curve_surface.heights(body.geometry.curve(e.curve), e.t0, e.t1, wall).greatest);
+        }
+    }
+    return if (decide.onPlane(farthest, gap) == .same) past else 0;
+}
 
 /// The rule on curved edges between two corners of a planar face (`CurvedPair`): one lying
 /// in the face's plane (`curve_surface.liesIn` within its reach, its ends' gaps widening

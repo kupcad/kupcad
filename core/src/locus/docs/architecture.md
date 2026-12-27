@@ -1638,8 +1638,14 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   at the middle of a level one (`overlap.arcPlaces`). And what a part turn's caps show of a
   revolved face, the arc it is swept from, a full turn has on no cap: its generators, the
   seams it is split at, are read for it between two circles of a planar face
-  (`overlap.generators`; every generator reads alike against a plane square to the axis, so
-  where the seams are decides nothing). One entry for
+  (`overlap.generators`; every generator reads alike against a plane square to the axis, and
+  against no other plane are they asked, so where the seams are decides nothing). An edge
+  is asked against no face it bounds, though its circle's record be one within the zone of
+  the face's plane, not in it; and an edge between two corners of a face, near its plane but
+  over it nowhere, is as far from the face as it passes the wall through the two corners
+  the whole face lies behind (`overlap.CurvedNear`): the caps of a ball turned about a half
+  turn lie either side of the axis, and it was refused `below_feature_size`, or made with a
+  near pair of faces a diameter apart (find ny). One entry for
   every operation that makes a solid, `overlap.refuseMade` (the pinch test, then
   `refuseNear`: `nearest` and `nearRules`), run by `Builder.finish` on every solid an
   operation made of its input (`Builder.made`: the sweeps, the hull, polyhedron) and on the

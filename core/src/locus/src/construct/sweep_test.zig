@@ -3394,3 +3394,69 @@ test "revolve: a cavity too near the roof and the tolerance to rounding from the
         try testing.expectEqual(Code.pinched, diag.first().?.code);
     };
 }
+
+test "revolve: a ball or a lemon turned about a half turn is made, its caps either side of the axis no near pair; about none or a whole one they are (find ny: the seam at the half turn was read as lying in the cap a degree from it, and a cap's edge as near the other's plane where the other is not)" {
+    const overlap = @import("../query/overlap.zig");
+    const FaceIndex = @import("../query/index.zig").FaceIndex;
+    const Turn = struct { degrees: f64, apart: enum { sides, near, thin } };
+    const turns = [_]Turn{
+        .{ .degrees = 177, .apart = .sides },
+        .{ .degrees = 179, .apart = .sides },
+        .{ .degrees = 180.5, .apart = .sides },
+        .{ .degrees = 181, .apart = .sides },
+        .{ .degrees = 182, .apart = .sides },
+        .{ .degrees = 183, .apart = .sides },
+        .{ .degrees = 192, .apart = .sides },
+        // The arc's farthest place from the axis under the tolerance from the other cap, and past it
+        .{ .degrees = 0.8, .apart = .thin },
+        .{ .degrees = 359.2, .apart = .thin },
+        .{ .degrees = 1.8, .apart = .near },
+        .{ .degrees = 358.2, .apart = .near },
+    };
+    // How far the arc's centre is behind the axis, as a part of its radius: a ball, a lemon
+    for ([_]f64{ 0, 0.4 }) |behind| for ([_]f64{ 25, 50, 100 }) |zones| for (turns) |turn| for (0..OFF_AXIS_FRAMES) |k| {
+        // Far out the tolerance is below the frame's rounding
+        if (k % 3 == 2) continue;
+        // The caps' distances are set for the largest
+        if (turn.apart != .sides and zones < 100) continue;
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{d} behind, {d} zones, turned {d} degrees, frame {d}: {f}\n", .{ behind, zones, turn.degrees, k, diag });
+        const reach = zones * tol.zone;
+        const r = reach / (1 - behind);
+        const half = r * @sqrt(1 - behind * behind);
+        const angle = turn.degrees * std.math.pi / 180.0;
+        var profile = try primitives.outlines(talloc.allocator(), tol, &.{&.{
+            .{ .a = .{ 0, -half }, .b = .{ 0, half }, .arc = .{ .c = .{ -behind * r, 0 }, .r = r, .ccw = true } },
+            .{ .a = .{ 0, half }, .b = .{ 0, -half } },
+        }}, &diag);
+        defer profile.deinit();
+        const made = revolvedInFrame(&profile, k, angle, &diag);
+        if (turn.apart == .thin) {
+            if (made) |m| {
+                var solid = m;
+                solid.deinit();
+                return error.TestThinMade;
+            } else |err| try testing.expectEqual(error.Degenerate, err);
+            continue;
+        }
+        var solid = try made;
+        defer solid.deinit();
+        var report = try check.run(talloc.allocator(), &solid, .global);
+        defer report.deinit(talloc.allocator());
+        if (report.first()) |f| std.debug.print("checker: {f}\n", .{f});
+        try testing.expect(report.ok());
+        // Sound by every rule, or by those read so far: the caps' arcs within the tolerance of
+        // the other cap's plane are M5's, and no refusal of the body
+        overlap.check(talloc.allocator(), &solid, .{}, &diag) catch |err| {
+            try testing.expectEqual(error.NotImplemented, err);
+            try testing.expect(reach * @abs(@sin(angle)) < tol.xsect);
+        };
+        var index = try FaceIndex.build(talloc.allocator(), &solid, &diag);
+        defer index.deinit(talloc.allocator());
+        const near = try overlap.nearest(talloc.allocator(), &solid, &index, tol, 0, &diag);
+        if (turn.apart == .sides) {
+            try testing.expectEqual(null, near);
+        } else try testing.expectApproxEqRel(reach * @abs(@sin(angle)), near.?.distance, 1e-6);
+    };
+}
