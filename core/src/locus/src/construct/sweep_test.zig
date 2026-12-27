@@ -2815,6 +2815,32 @@ fn circleHalves(c: vec.Vec2, r: f64, at: f64, ccw: bool) [2]primitives.OutlineEd
     return .{ .{ .a = a, .b = b, .arc = round }, .{ .a = b, .b = a, .arc = round } };
 }
 
+/// The sheet of `loops`, its circles split at the angle `at` round: a sheet splits them at 0,
+/// however they are drawn, so it is made turned back by `at` and turned.
+fn outlinesSplitAt(t: Tolerance, loops: []const []const primitives.OutlineEdge, at: f64, diag: *Diagnostics) !Body {
+    const mat = @import("../math/mat.zig");
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const Back = struct {
+        fn of(p: vec.Vec2, angle: f64) vec.Vec2 {
+            return .{ p[0] * @cos(angle) + p[1] * @sin(angle), p[1] * @cos(angle) - p[0] * @sin(angle) };
+        }
+    };
+    const back = try arena.allocator().alloc([]const primitives.OutlineEdge, loops.len);
+    for (loops, back) |loop, *out| {
+        const edges = try arena.allocator().dupe(primitives.OutlineEdge, loop);
+        for (edges) |*e| {
+            e.a = Back.of(e.a, at);
+            e.b = Back.of(e.b, at);
+            if (e.arc) |*arc| arc.c = Back.of(arc.c, at);
+        }
+        out.* = edges;
+    }
+    var drawn = try primitives.outlines(talloc.allocator(), t, back, diag);
+    defer drawn.deinit();
+    return @import("transform.zig").transform(talloc.allocator(), &drawn, &mat.Affine.rotate(vec.Z3, at), .{}, diag);
+}
+
 /// The disc of radius `r` about (`MG_CENTRE`, 0), its halves meeting `at` round from its
 /// point farthest from the y axis: a sheet's circle is split at its +x point, so it is made
 /// about the origin and turned in its plane there.
@@ -2847,6 +2873,31 @@ test "revolve: a disc is made at every turn, whatever its radius, wherever its c
                 try test_helpers.expectValidAt(&solid, .global);
             }
         }
+    };
+}
+
+test "extrude: a disc is swept up and leaning whatever its radius, wherever its circle is split, in every frame, its area times its height for a volume (finds nd and mz together: the one tested the extrusion of large discs, the other small ones' turns)" {
+    talloc.begin();
+    defer talloc.end();
+    const mat = @import("../math/mat.zig");
+    for (WHOLE_RADII) |r| for (0..WHOLE_SEAMS.len + WHOLE_SEAM_ANGLES.len) |i| {
+        const at = if (i < WHOLE_SEAMS.len) WHOLE_SEAMS[i] / r else WHOLE_SEAM_ANGLES[i - WHOLE_SEAMS.len];
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("radius {e}, split at {e}: {f}\n", .{ r, at, diag });
+        var profile = try discSplitAt(r, at, &diag);
+        defer profile.deinit();
+        for (0..OFF_AXIS_FRAMES) |k| for ([_]Vec3{ vec.Z3, .{ 0.5, 0.2, 1 }, .{ 1, 0, -1 } }) |direction| {
+            errdefer std.debug.print("along {any}, frame {d}\n", .{ direction, k });
+            const frame: mat.Affine = offAxisFrame(k).map;
+            var moved = try @import("transform.zig").transform(talloc.allocator(), &profile, &frame, .{}, &diag);
+            defer moved.deinit();
+            var solid = try sweep.extrude(talloc.allocator(), &moved, frame.vector(direction), .{}, &diag);
+            defer solid.deinit();
+            try test_helpers.expectValidAt(&solid, .global);
+            // Far out a small disc's points are rounded at the coordinates' size
+            if (k % 3 != 2) try testing.expectApproxEqRel(std.math.pi * r * r, (try mass.mass(&solid, .{}, &diag)).volume, 1e-6);
+        };
     };
 }
 
@@ -3073,9 +3124,10 @@ test "revolve: a pit the intersection tolerance deep to rounding is refused at_t
     };
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var thin = try primitives.cone(talloc.allocator(), tol, 1, 0, tol.xsect, false, &diag);
+    // The cone's own rules are these: made finer than it is asked at
+    var thin = try primitives.cone(talloc.allocator(), fine, 1, 0, tol.xsect, false, &diag);
     defer thin.deinit();
-    try testing.expectError(error.Degenerate, overlap.check(talloc.allocator(), &thin, .{}, &diag));
+    try testing.expectError(error.Degenerate, overlap.check(talloc.allocator(), &thin, .{ .tolerance = tol }, &diag));
     try testing.expectEqual(@import("../diagnostics.zig").Code.at_tolerance, diag.first().?.code);
 }
 
@@ -3135,5 +3187,180 @@ test "revolve: a slanted line from the axis is made or refused alike wherever wi
             try testing.expect(!needle.made);
             try testing.expectEqual(check.Rule.below_feature_size, diag.first().?.code);
         }
+    };
+}
+
+/// Find nc's level features, their thickness left to the test: a strip, a slot, a pit's flat
+/// floor (find na), a lens of a line and an arc whole or split in two, over the line or under
+/// it, a groove's sharp ring over the floor and under the roof, and a ball's cap over its disc.
+const Level = enum { strip, slot, pit, dome, lens, lens_split, lens_under, ring_floor, ring_roof };
+
+fn levelOutline(level: Level, h: f64, edges: *[2][8]primitives.OutlineEdge) [2][]const primitives.OutlineEdge {
+    const half = 0.01;
+    const Ring = struct {
+        fn of(points: []const vec.Vec2, out: *[8]primitives.OutlineEdge) []const primitives.OutlineEdge {
+            for (points, out[0..points.len], 0..) |p, *e, i| e.* = .{ .a = p, .b = points[(i + 1) % points.len] };
+            return out[0..points.len];
+        }
+    };
+    switch (level) {
+        .strip => return .{ Ring.of(&.{ .{ 2, 0 }, .{ 3, 0 }, .{ 3.01, h }, .{ 2.01, h } }, &edges[0]), &.{} },
+        .slot => return .{ Ring.of(&.{ .{ 2, 0 }, .{ 3, 0 }, .{ 3.1, 1 }, .{ 1.9, 1 } }, &edges[0]), Ring.of(&.{ .{ 2.2, 1 + h }, .{ 2.8, 1 + h }, .{ 2.8, 2 }, .{ 2.2, 2 } }, &edges[1]) },
+        .pit => return .{ Ring.of(&.{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 1 }, .{ 0.5, h }, .{ 0, h } }, &edges[0]), &.{} },
+        .dome => {
+            const rim: vec.Vec2 = .{ @sqrt(h * (2 - h)), 0 };
+            edges[0][0] = .{ .a = .{ 0, 0 }, .b = rim };
+            edges[0][1] = .{ .a = rim, .b = .{ 0, h }, .arc = .{ .c = .{ 0, h - 1 }, .r = 1, .ccw = true } };
+            edges[0][2] = .{ .a = .{ 0, h }, .b = .{ 0, 0 } };
+            return .{ edges[0][0..3], &.{} };
+        },
+        .lens, .lens_split, .lens_under => {
+            const way: f64 = if (level == .lens_under) -1 else 1;
+            const a: vec.Vec2 = .{ 3 - way * half, 0 };
+            const b: vec.Vec2 = .{ 3 + way * half, 0 };
+            edges[0][0] = .{ .a = a, .b = b };
+            edges[0][1] = bulgingArc(b, a, h);
+            return .{ edges[0][0..2], &.{} };
+        },
+        .ring_floor => return .{ Ring.of(&.{ .{ 1, 0 }, .{ 6, 0 }, .{ 6, 4 }, .{ 1, 4 } }, &edges[0]), Ring.of(&.{ .{ 3, h }, .{ 4, 2 }, .{ 2, 2 } }, &edges[1]) },
+        .ring_roof => return .{ Ring.of(&.{ .{ 1, 0 }, .{ 6, 0 }, .{ 6, 4 }, .{ 1, 4 } }, &edges[0]), Ring.of(&.{ .{ 3, 4 - h }, .{ 2, 2 }, .{ 4, 2 } }, &edges[1]) },
+    }
+}
+
+test "revolve: a level feature thinner than the intersection tolerance is refused turned fully as turned partway, in every frame, and past it made (finds na and nc: its faces bounded by whole circles, no vertex of theirs a feature, nothing compared them)" {
+    const overlap = @import("../query/overlap.zig");
+    const Code = @import("../diagnostics.zig").Code;
+    const fine = Tolerance.fromZone(MH_FINE_ZONE);
+    for (std.enums.values(Level)) |level| for ([_]f64{ 1.05, 1.5, 1.9, 2.2, 3 }) |zones| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{t}, {d} zones: {f}\n", .{ level, zones, diag });
+        var edges: [2][8]primitives.OutlineEdge = undefined;
+        const loops = levelOutline(level, zones * tol.zone, &edges);
+        // A lens split at its top, a vertex on its arc
+        var drawn = try outlinesSplitAt(fine, loops[0..if (loops[1].len > 0) 2 else 1], if (level == .lens_split) std.math.pi / 2.0 else 0, &diag);
+        defer drawn.deinit();
+        try testing.expectEqual(loops[0].len + loops[1].len + @intFromBool(level == .lens_split), drawn.edges.items.len);
+        for ([_]f64{ 2 * std.math.pi, 1.3, 4 }) |angle| for (0..OFF_AXIS_FRAMES) |k| {
+            // A part turn's line along the axis is as short as the pit or the dome is thin
+            if ((level == .pit or level == .dome) and angle < 6 or k % 3 == 2) continue;
+            errdefer std.debug.print("angle {d}, frame {d}\n", .{ angle, k });
+            diag.clear();
+            const frame = offAxisFrame(k);
+            var profile = try @import("transform.zig").transform(talloc.allocator(), &drawn, &frame.map, .{}, &diag);
+            defer profile.deinit();
+            const along = frame.map.vector(vec.Y3);
+            const swept = sweep.revolve(talloc.allocator(), &profile, frame.map.point(vec.ZERO3), if (frame.mirrored) vec.neg(along) else along, angle, .{ .tolerance = tol }, &diag);
+            if (zones > 2) {
+                var solid = try swept;
+                defer solid.deinit();
+                try test_helpers.expectValidAt(&solid, .global);
+                try overlap.check(talloc.allocator(), &solid, .{}, &diag);
+                continue;
+            }
+            try testing.expectError(error.Degenerate, swept);
+            const code = diag.first().?.code;
+            // A lens so thin that a cap of it is a sliver is refused as one
+            const sliver = angle < 6 and (level == .lens or level == .lens_split or level == .lens_under);
+            if (!(sliver and code == .sliver_face)) try testing.expectEqual(if (level == .ring_floor or level == .ring_roof) Code.pinched else Code.below_feature_size, code);
+        };
+    };
+}
+
+test "revolve: the caps of a small disc turned partway are as near as their circles' nearest places, wherever the circles are split (find nc: two circles at an angle were compared nowhere)" {
+    const overlap = @import("../query/overlap.zig");
+    const FaceIndex = @import("../query/index.zig").FaceIndex;
+    const fine = Tolerance.fromZone(MH_FINE_ZONE);
+    for ([_]f64{ 2e-5, 4e-5 }) |r| for ([_]f64{ 0, 0.4, 1.7 }) |split| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("radius {e}, split at {d}: {f}\n", .{ r, split, diag });
+        const off = 2.5e-5;
+        var drawn = try outlinesSplitAt(fine, &.{&circleHalves(.{ off + r, 0 }, r, split, true)}, split, &diag);
+        defer drawn.deinit();
+        var solid = try sweep.revolve(talloc.allocator(), &drawn, vec.ZERO3, vec.Y3, 1, .{ .tolerance = tol }, &diag);
+        defer solid.deinit();
+        var index = try FaceIndex.build(talloc.allocator(), &solid, &diag);
+        defer index.deinit(talloc.allocator());
+        const near = try overlap.nearest(talloc.allocator(), &solid, &index, tol, 0, &diag) orelse return error.TestNoNearPair;
+        try testing.expectApproxEqAbs(2 * off * @sin(0.5), near.distance, 1e-9);
+        try testing.expectEqual(.edge, near.b.kind);
+    };
+}
+
+test "revolve: a round ring cavity a little over the floor has one outcome wherever its circle is split: a vertex where seams alone meet is no corner (my's review: no test held it)" {
+    const overlap = @import("../query/overlap.zig");
+    const fine = Tolerance.fromZone(MH_FINE_ZONE);
+    var first: ?bool = null;
+    // Split at the lowest point of the ring, where a latitude's seam crosses a generator's, and beside it
+    for ([_]f64{ 0, std.math.pi / 2.0 }) |split| for ([_]f64{ 2 * std.math.pi, -4 }) |angle| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("split at {d}, turned {d}: {f}\n", .{ split, angle, diag });
+        var box: [4]primitives.OutlineEdge = undefined;
+        const corners = [_]vec.Vec2{ .{ 1, 0 }, .{ 6, 0 }, .{ 6, 9 }, .{ 1, 9 } };
+        for (&box, 0..) |*e, i| e.* = .{ .a = corners[i], .b = corners[(i + 1) % 4] };
+        const ring = circleHalves(.{ 3, 1 + 1.2 * tol.zone }, 1, split, true);
+        var drawn = try outlinesSplitAt(fine, &.{ &box, &ring }, split, &diag);
+        defer drawn.deinit();
+        const made = if (sweep.revolve(talloc.allocator(), &drawn, vec.ZERO3, vec.Y3, angle, .{ .tolerance = tol }, &diag)) |swept| made: {
+            var solid = swept;
+            defer solid.deinit();
+            try overlap.check(talloc.allocator(), &solid, .{}, &diag);
+            break :made true;
+        } else |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => false,
+        };
+        if (first) |f| try testing.expectEqual(f, made);
+        first = made;
+    };
+}
+
+test "revolve: a cavity too near the roof and the tolerance to rounding from the floor is pinched in every frame, and a thin lens beside one the tolerance across below the feature size, not at the tolerance in one mirrored (my's review: the first corner asked decided)" {
+    const Code = @import("../diagnostics.zig").Code;
+    const fine = Tolerance.fromZone(MH_FINE_ZONE);
+    const near = 1.5 * tol.zone;
+    // Two lenses, one thinner than the tolerance and one it to rounding, either first: thin
+    const half = 0.01;
+    for ([_][2]f64{ .{ tol.xsect, near }, .{ near, tol.xsect } }) |across| for ([_]f64{ 2 * std.math.pi, 1.3 }) |angle| for (0..OFF_AXIS_FRAMES) |k| {
+        if (k % 3 == 2) continue;
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("lenses {any} across, turned {d}, frame {d}: {f}\n", .{ across, angle, k, diag });
+        var lenses: [2][2]primitives.OutlineEdge = undefined;
+        for (&lenses, across, 0..) |*lens, thick, i| {
+            const a: vec.Vec2 = .{ 3 - half, @floatFromInt(i) };
+            const b: vec.Vec2 = .{ 3 + half, @floatFromInt(i) };
+            lens.* = .{ .{ .a = a, .b = b }, bulgingArc(b, a, thick) };
+        }
+        var drawn = try primitives.outlines(talloc.allocator(), fine, &.{ &lenses[0], &lenses[1] }, &diag);
+        defer drawn.deinit();
+        const frame = offAxisFrame(k);
+        var profile = try @import("transform.zig").transform(talloc.allocator(), &drawn, &frame.map, .{}, &diag);
+        defer profile.deinit();
+        const along = frame.map.vector(vec.Y3);
+        try testing.expectError(error.Degenerate, sweep.revolve(talloc.allocator(), &profile, frame.map.point(vec.ZERO3), if (frame.mirrored) vec.neg(along) else along, angle, .{ .tolerance = tol }, &diag));
+        const code = diag.first().?.code;
+        if (angle > 6) try testing.expectEqual(Code.below_feature_size, code) else try testing.expect(code == .below_feature_size or code == .sliver_face);
+    };
+    // Its corners on the axis, or sharp rings about it
+    for ([_]bool{ false, true }) |rings| for ([_][2]f64{ .{ tol.xsect, near }, .{ near, tol.xsect } }) |gaps| for (0..OFF_AXIS_FRAMES) |k| {
+        // Far out the tolerance is below the frame's rounding
+        if (k % 3 == 2) continue;
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("rings {}, {any} from floor and roof, frame {d}: {f}\n", .{ rings, gaps, k, diag });
+        const block = [_]vec.Vec2{ .{ 1, 0 }, .{ 5, 0 }, .{ 5, 2 }, .{ 1, 2 } };
+        const groove = [_]vec.Vec2{ .{ 3, gaps[0] }, .{ 4, 1 }, .{ 3, 2 - gaps[1] }, .{ 2, 1 } };
+        const apexes = [_]vec.Vec2{ .{ 0, 0 }, .{ 3, 0 }, .{ 3, 2 }, .{ 0, 2 }, .{ 0, 2 - gaps[1] }, .{ 1, 1 }, .{ 0, gaps[0] } };
+        var drawn = try primitives.polygonsEvenOdd(talloc.allocator(), fine, if (rings) &.{ &block, &groove } else &.{&apexes}, &diag);
+        defer drawn.deinit();
+        const frame = offAxisFrame(k);
+        var profile = try @import("transform.zig").transform(talloc.allocator(), &drawn, &frame.map, .{}, &diag);
+        defer profile.deinit();
+        const along = frame.map.vector(vec.Y3);
+        try testing.expectError(error.Degenerate, sweep.revolve(talloc.allocator(), &profile, frame.map.point(vec.ZERO3), if (frame.mirrored) vec.neg(along) else along, 2 * std.math.pi, .{ .tolerance = tol }, &diag));
+        try testing.expectEqual(Code.pinched, diag.first().?.code);
     };
 }
