@@ -960,6 +960,132 @@ test "geometric rules: pcurves a turn past their face's box, which lift onto the
     try testing.expectEqual(@as(usize, 2 * (2 + 2 + 4 * 2)), named);
 }
 
+/// What the tests of a pole's pcurve do to a degenerate edge's: moved along itself by a share
+/// of the zone where the face is widest or by whole turns, turned round, drawn as the one
+/// point of UV it starts at, drawn half as long, or left out, its neighbours joined.
+const PoleFault = union(enum) { zones: f64, turns: f64, reversed, one_point, half, left_out };
+
+/// `body` with the degenerate edge of coedge `at` put wrong, `radius` the face's largest.
+fn poleAstray(body: *const Body, at: usize, radius: f64, fault: PoleFault) !Body {
+    var b = try body.clone(testing.allocator);
+    errdefer b.deinit();
+    const c = b.coedges.items[at];
+    if (fault == .left_out) {
+        b.coedges.items[@backingInt(c.prev)].next = c.next;
+        b.coedges.items[@backingInt(c.next)].prev = c.prev;
+        b.loops.items[@backingInt(c.loop)].first = c.next;
+        for (b.vertices.items) |*v| {
+            if (v.coedge == types.CoedgeIndex.of(at)) v.coedge = c.next;
+        }
+        b.edges.items[@backingInt(c.edge)].flags.tombstone = true;
+        b.coedges.items[at].tombstone = true;
+        return b;
+    }
+    const e = b.edge(c.edge);
+    var line = b.geometry.lines2.items[c.pcurve.index];
+    const from = if (c.same_sense) e.t0 else e.t1;
+    const to = if (c.same_sense) e.t1 else e.t0;
+    const start = line.eval(from);
+    const end = line.eval(to);
+    switch (fault) {
+        .zones => |n| line.o[0] += n * b.tol.zone / radius,
+        .turns => |n| line.o[0] += n * 2 * std.math.pi,
+        .reversed => line = .{ .o = .{ end[0] + line.d[0] * from, end[1] }, .d = .{ -line.d[0], line.d[1] } },
+        .one_point => line = .{ .o = start, .d = .{ 0, 0 } },
+        .half => line = .{ .o = .{ start[0] - line.d[0] / 2 * from, start[1] }, .d = .{ line.d[0] / 2, line.d[1] } },
+        .left_out => unreachable,
+    }
+    b.coedges.items[at].pcurve = try b.geometry.addLine2(testing.allocator, line);
+    return b;
+}
+
+test "geometric rules: a pole's or an apex's pcurve off its neighbours by more than the zone where the face is widest is named, a degenerate edge left out too, and no move passes the body on (find nq: a sphere's pole a turn along measured half its volume)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const primitives = @import("../construct/primitives.zig");
+    const sweep = @import("../construct/sweep.zig");
+    const transform = @import("../construct/transform.zig");
+    const wrong = [_]PoleFault{ .{ .zones = 2 }, .{ .zones = -2 }, .{ .zones = 1e4 }, .{ .turns = 1 }, .{ .turns = -1 }, .reversed, .one_point, .half, .left_out };
+    // At the largest the parametric tolerance, taken as radians, is a thousand zones
+    for ([_]f64{ 1e-2, 2, 1000 }) |r| {
+        var sphere = try primitives.sphere(testing.allocator, tol, r, &diag);
+        defer sphere.deinit();
+        var cone = try primitives.cone(testing.allocator, tol, r, 0, 1.5 * r, false, &diag);
+        defer cone.deinit();
+        const half_disc = [_]primitives.OutlineEdge{
+            .{ .a = .{ 0, -r }, .b = .{ 0, r }, .arc = .{ .c = .{ 0, 0 }, .r = r, .ccw = true } },
+            .{ .a = .{ 0, r }, .b = .{ 0, -r } },
+        };
+        var profile = try primitives.outlines(testing.allocator, tol, &.{&half_disc}, &diag);
+        defer profile.deinit();
+        var slice = try sweep.revolve(testing.allocator, &profile, .{ 0, 0, 0 }, .{ 0, 1, 0 }, 0.7, .{}, &diag);
+        defer slice.deinit();
+        for ([_]*const Body{ &sphere, &cone, &slice }, 0..) |body, n| {
+            var poles: usize = 0;
+            for (body.coedges.items, 0..) |c, i| {
+                if (c.tombstone or !body.edge(c.edge).flags.degenerate) continue;
+                poles += 1;
+                for (wrong) |fault| {
+                    errdefer std.debug.print("radius {d}, body {d}, coedge {d}, {any}: {f}\n", .{ r, n, i, fault, diag });
+                    var astray = try poleAstray(body, i, r, fault);
+                    defer astray.deinit();
+                    var report = try check.run(testing.allocator, &astray, .geometric);
+                    defer report.deinit(testing.allocator);
+                    const code = (report.first() orelse return error.TestNothingNamed).code;
+                    // One so far along that its loop turns over is named by the winding first
+                    const over = fault == .turns or (fault == .zones and fault.zones == 1e4);
+                    try testing.expect(code == .pcurve_outside_box or code == .pcurves_disjoint or (over and code == .loop_winding));
+                    diag.clear();
+                    try testing.expectError(error.NotValid, transform.transform(testing.allocator, &astray, &Affine.translate(.{ 1, 2, 3 }), .{}, &diag));
+                }
+                // Under the zone where the face is widest it is where its neighbours are
+                for ([_]f64{ 0.5, -0.5 }) |zones| {
+                    var near = try poleAstray(body, i, r, .{ .zones = zones });
+                    defer near.deinit();
+                    var report = try check.run(testing.allocator, &near, .global);
+                    defer report.deinit(testing.allocator);
+                    try testing.expect(report.ok());
+                }
+            }
+            // The sphere's two sides' poles, the cone's two sides' apexes, the slice's poles
+            try testing.expectEqual(([_]usize{ 4, 2, 2 })[n], poles);
+        }
+    }
+}
+
+test "geometric rules: sound poles and apexes are no finding, scaled, far, turned, mirrored and read back (find nq's rule)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const primitives = @import("../construct/primitives.zig");
+    const transform = @import("../construct/transform.zig");
+    const json = @import("../io/body_json.zig");
+    var sphere = try primitives.sphere(testing.allocator, tol, 2, &diag);
+    defer sphere.deinit();
+    var cone = try primitives.cone(testing.allocator, tol, 0, 2, 3, true, &diag);
+    defer cone.deinit();
+    const maps = [_]Affine{
+        Affine.scaleBy(.{ 0.01, 0.01, 0.01 }),
+        Affine.scaleBy(.{ 100, 100, 100 }),
+        Affine.translate(.{ 3e4, -7e4, 1.1e4 }),
+        Affine.rotate(vec.normalized(.{ 0.3, 0.5, 0.9 }).?, 2.1),
+        Affine.mirror(vec.normalized(.{ 0.3, -0.5, 0.2 }).?),
+    };
+    for ([_]*const Body{ &sphere, &cone }) |body| for (maps, 0..) |first, i| for (maps, 0..) |second, j| {
+        errdefer std.debug.print("maps {d} and {d}: {f}\n", .{ i, j, diag });
+        var once = try transform.transform(testing.allocator, body, &first, .{}, &diag);
+        defer once.deinit();
+        var twice = try transform.transform(testing.allocator, &once, &second, .{}, &diag);
+        defer twice.deinit();
+        const text = try json.dump(testing.allocator, &twice);
+        defer testing.allocator.free(text);
+        var back = try json.load(testing.allocator, text);
+        defer back.deinit();
+        var report = try check.run(testing.allocator, &back, .global);
+        defer report.deinit(testing.allocator);
+        try testing.expect(report.ok());
+    };
+}
+
 test "geometric rules: pcurves a turn past their face's box are named beside a size alone, which hides no fault: the body is refused as invalid, not as too small" {
     // A cylinder at a zone of its height: its ends' vertices within the zone, its caps
     // slivers, sizes alone

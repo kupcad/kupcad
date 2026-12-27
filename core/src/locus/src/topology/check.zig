@@ -1117,8 +1117,13 @@ const Checker = struct {
     /// The first half of OpenGeometry's pcurve rules (research/opengeometry.md §6): every
     /// coedge's pcurve, at `PCURVE_SAMPLES` parameters from the edge's start to its end, lies
     /// in its face's UV box within the zone over the surface's metric there; and consecutive
-    /// coedges of a loop join in UV within that slack, a period apart counting as joined. A
-    /// coedge without a pcurve (on a plane) takes no part. A level-1 rule, which every solid
+    /// coedges of a loop join in UV within that slack, a period apart counting as joined.
+    /// Where the face is a point (a pole, an apex) that metric is none and the lift says
+    /// nothing of where a pcurve runs, by which the face is measured and meshed all the same:
+    /// there the slack is the zone where the face is widest, and a period apart is no joint
+    /// (`Slack`): a sphere's pole a turn along measured half its volume with no finding, and
+    /// with its degenerate edges left out none (find nq). A coedge without a pcurve (on a
+    /// plane) takes no part. A level-1 rule, which every solid
     /// an operation makes is held to: a face is measured and meshed over its box and its
     /// pcurves, and one whose pcurves ran a turn past its box was made and measured wrong,
     /// every other rule of the level holding (find nd: a leaning disc of 4.18879 for 3.14159).
@@ -1150,26 +1155,28 @@ const Checker = struct {
                         const uv = if (k == 0) start_uv else if (k == PCURVE_SAMPLES - 1) end_uv else pc.eval(pcurveSample(from, to, k));
                         // The metric is asked only of a point outside
                         if (inBox(face.uv_box, uv)) continue;
-                        const out = outsideBox(face.uv_box, uv, uvSlack(surface, uv, tol.zone));
+                        const out = outsideBox(face.uv_box, uv, Slack.at(surface, face.uv_box, uv, tol.zone).by);
                         if (!(out <= 1)) {
                             try self.add(.pcurve_outside_box, .of(.coedge, @backingInt(c)), out * tol.zone, tol.zone);
                             break;
                         }
                     }
-                    if (previous_end) |prev| try self.joined(surface, prev, start_uv, periods, c);
+                    if (previous_end) |prev| try self.joined(surface, face.uv_box, prev, start_uv, periods, c);
                     if (first == null) first = .{ .coedge = c, .uv = start_uv };
                     previous_end = end_uv;
                 }
                 // Round the loop: the last pcurve's end to the first's start
-                if (previous_end) |prev| if (first) |f| try self.joined(surface, prev, f.uv, periods, f.coedge);
+                if (previous_end) |prev| if (first) |f| try self.joined(surface, face.uv_box, prev, f.uv, periods, f.coedge);
             }
         }
     }
 
-    /// Whether coedge `c`'s pcurve starts, at `start`, where the one before it ends, at `end`.
-    fn joined(self: *Checker, surface: anytype, end: Vec2, start: Vec2, periods: [2]?f64, c: CoedgeIndex) Error!void {
+    /// Whether coedge `c`'s pcurve starts, at `start`, where the one before it ends, at `end`,
+    /// on a face over `box`.
+    fn joined(self: *Checker, surface: anytype, box: geometry.Box2, end: Vec2, start: Vec2, periods: [2]?f64, c: CoedgeIndex) Error!void {
         if (end[0] == start[0] and end[1] == start[1]) return;
-        const gap = uvGap(end, start, uvSlack(surface, start, self.body.tol.zone), periods);
+        const slack = Slack.at(surface, box, start, self.body.tol.zone);
+        const gap = uvGap(end, start, slack.by, .{ if (slack.point[0]) null else periods[0], if (slack.point[1]) null else periods[1] });
         if (!(gap <= 1)) try self.add(.pcurves_disjoint, .of(.coedge, @backingInt(c)), gap * self.body.tol.zone, self.body.tol.zone);
     }
 
@@ -1418,6 +1425,36 @@ fn sampleAt(e: *const types.Edge, same_sense: bool, k: usize) f64 {
     if (j == LOOP_SAMPLES) return e.t1;
     return e.t0 + (e.t1 - e.t0) * @as(f64, @floatFromInt(j)) / LOOP_SAMPLES;
 }
+
+/// How far a pcurve may lie from its place in each direction of UV (`pcurvesInBoxes`).
+const Slack = struct {
+    by: Vec2,
+    /// Whether the face is a point in this direction: from side to side of its box within
+    /// the distance (a pole, an apex).
+    point: [2]bool = .{ false, false },
+
+    /// The slack `distance` gives at `uv` on a face of `surface` over `box`: the parameter it
+    /// is worth there (`uvSlack`). Where that is the box's whole width the face is a point
+    /// there, every parameter one place, and its neighbours tell which it is: the parameter
+    /// `distance` is worth where the face is widest, over `PCURVE_SAMPLES` places across the
+    /// box. Not the parametric tolerance, taken as radians: 1e-5 on a radius of 1000 is
+    /// 1000 zones.
+    fn at(surface: anytype, box: geometry.Box2, uv: Vec2, distance: f64) Slack {
+        var slack: Slack = .{ .by = uvSlack(surface, uv, distance) };
+        if (box.isEmpty()) return slack;
+        for (0..2) |k| {
+            if (!(slack.by[k] >= box.max[k] - box.min[k])) continue;
+            slack.point[k] = true;
+            var place: Vec2 = undefined;
+            place[k] = (box.min[k] + box.max[k]) / 2;
+            for (0..PCURVE_SAMPLES) |j| {
+                place[1 - k] = pcurveSample(box.min[1 - k], box.max[1 - k], j);
+                slack.by[k] = @min(slack.by[k], uvSlack(surface, place, distance)[k]);
+            }
+        }
+        return slack;
+    }
+};
 
 /// The parameter a move of `distance` is worth in each direction of `surface` at `uv`:
 /// the distance over the surface's metric there (the derivative's length); unbounded

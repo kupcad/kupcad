@@ -4043,9 +4043,15 @@ vertex not one fan, a solid touching itself at a point) as warnings; and the pcu
 their ends too. OpenGeometry's two pcurve rules
 (research/opengeometry.md §6, 2026-11-11): every coedge's pcurve, at nine parameters from
 the edge's start to its end, lifts onto the edge's curve within `approx` (level 2; level 1
-asks it at seven between the ends) and, at level 1, lies in its face's UV box within the zone over the surface's metric there (`pcurve_outside_box`; no
-slack limit where the metric vanishes, at a pole), and consecutive coedges of a loop join
-in UV within that slack, a period apart counting as joined (`pcurves_disjoint`). The first
+asks it at seven between the ends) and, at level 1, lies in its face's UV box within the zone over the surface's metric there (`pcurve_outside_box`), and consecutive coedges of a loop join
+in UV within that slack, a period apart counting as joined (`pcurves_disjoint`). Where the
+face is a point, from side to side of its box within the zone (a pole, an apex: the metric
+vanishes), the slack is the zone over the metric where the face is widest, and a period
+apart is no joint (`check.Slack`): every parameter is one place in space there, so the lift
+says nothing of a degenerate edge's pcurve, but the face is measured and meshed by it. With
+no limit there a sphere's pole moved a turn along measured half its volume, and a sphere
+without its degenerate edges nothing, both valid (find nq, 2026-12-27). Not the parametric
+tolerance, taken as radians: 1e-5 on a radius of 1000 is 1000 zones. The first
 run of these rules over the primitives and a revolved stadium found `revolve` giving a
 torus face a `v` range below the domain, and its two spans of one arc disagreeing on the
 direction of `v` (the tangent of a turned copy against the profile's frame): the profile's
