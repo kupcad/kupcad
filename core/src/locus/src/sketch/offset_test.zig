@@ -234,7 +234,23 @@ const NEAREST_GROWTHS = [_]f64{ 2e-5, 3e-5 };
 /// features are under the minimum feature size at its coordinates).
 const NEAREST_SHIFTS = FIND_SHIFTS[0..2];
 const NEAREST_JOINS = [_]offset.Join{ .round, .bevel };
+/// The sheet's area and the length of its loops, by which it grows.
+const NEAREST_AREA: f64 = 14.2046037735;
+const NEAREST_PERIMETER: f64 = 76.8700800622;
 const NEAREST_SEEDS = [_]u64{ 2302457853240212298, 1, 2 };
+
+/// Distances past the scale guard's at this zone (1e7), and past every sheet's here and under it.
+const PAST_GUARD = [_]f64{ 1.0000001e7, 1e8, 1e9, 1e150, 1e308, std.math.floatMax(f64) };
+const PAST_SHEET = [_]f64{ 60, 1e4, 9.99e6 };
+const JOINS = [_]offset.Join{ .round, .miter, .bevel, .square };
+/// A disc, a triangle with a hole and a bent quadrilateral, given in every order.
+const ORDER_RINGS = 4;
+const ORDERS = [_][ORDER_RINGS]usize{ .{ 0, 1, 2, 3 }, .{ 3, 2, 1, 0 }, .{ 1, 3, 0, 2 }, .{ 2, 0, 3, 1 } };
+/// Three arms about the origin between three cusps this far from it, each side of an arm an arc of
+/// `ARM_RADIUS` that leaves its cusp straight out: a triangle through the cusps no bevel covers.
+const CUSP_AT: f64 = 1;
+const ARM_RADIUS: f64 = 5;
+const CUSP_LEFT: f64 = 3 * @sqrt(3.0) * CUSP_AT * CUSP_AT;
 
 /// `sheet` offset by `delta` with `join` (a miter's limit 2), ending alike with the sheet
 /// reordered (`oracle.expectReorderedEnded`).
@@ -1341,9 +1357,13 @@ test "offset: a hole's ray passing under an arc's end that stands off its circle
     // refused `edge_too_short` as stored, `hole_outside_outer` reordered. With no nearest
     // every order was refused at the tolerance (`overlay.nearestOf`), in 3 of the 15 frames
     // near the origin. The arc's piece meets the ray no farther than its end
-    // (`overlay.pieceCrossing`, find ln), so the hits have one order, the hole one face, and
-    // every frame is refused for the edge the offset leaves, 1.09e-5 long in the 5
-    // unmirrored frames and 1.19e-5 in the 10 mirrored ones
+    // (`overlay.pieceCrossing`, find ln), so the hits have one order and the hole one face.
+    // Every frame near the origin was then refused for an edge the offset left, 1.09e-5 long
+    // in the 5 unmirrored frames and 1.19e-5 in the 10 mirrored ones, while arcs merged
+    // were redrawn through their own two vertices. They keep one arc's circle now
+    // (`overlay.keptCircle`), and every such frame is made, its area the sheet's grown.
+    // Moved to (1e3, -2e3) every frame is refused at the tolerance, whichever way arcs
+    // merge: a distance is at the zone to what the coordinates round by there
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (NEAREST_GROWTHS) |growth| for (NEAREST_JOINS) |join| for (FIND_TURNS) |angle| for (test_moves.PLANE_MIRRORS, 0..) |mirror, side| for (NEAREST_SHIFTS) |shift| {
@@ -1359,7 +1379,12 @@ test "offset: a hole's ray passing under an arc's end that stands off its circle
         const refused: ?Code = if (made == null) oracle.failureSince(&diag, mark) else null;
         for (NEAREST_SEEDS) |seed| try oracle.expectReordered(&.{&sheet}, op, made, refused, seed);
         if (made) |m| try expectSoundSheet(m, &diag);
-        if (growth == 2e-5 and join == .round and shift[0] == 0 and shift[1] == 0) try testing.expectEqual(.edge_too_short, refused.?);
+        if (growth == 2e-5 and join == .round and (shift[0] != 0 or shift[1] != 0)) {
+            try testing.expectEqual(.at_tolerance, refused);
+        } else if (growth == 2e-5 and join == .round) {
+            try testing.expectEqual(null, refused);
+            try testing.expectApproxEqAbs(NEAREST_AREA + growth * NEAREST_PERIMETER, try areaOf(made.?), FIND_AREA_CLOSE);
+        }
     };
 }
 
@@ -1429,4 +1454,156 @@ test "offset: a sheet that faces down (mirrored in z, turned over) grows outward
             try testing.expectApproxEqAbs(PI * (half + delta) * (half + delta), try areaOf(&disc_offset), DOWN_AREA_CLOSE);
         };
     }
+}
+
+/// The sheet of three arms between three cusps (`CUSP_AT`).
+fn cuspedArms(diag: *Diagnostics) !Body {
+    // The upper side of the cusp on the x axis runs from it along the circle over it to where
+    // the arm's middle, 60 degrees on, crosses that: the arm's tip
+    const c: Vec2 = .{ CUSP_AT, ARM_RADIUS };
+    const middle: Vec2 = .{ @cos(PI / 3.0), @sin(PI / 3.0) };
+    const along = vec.dot2(c, middle);
+    const tip = vec.scale2(middle, along + @sqrt(along * along - CUSP_AT * CUSP_AT));
+    var edges: [6]primitives.OutlineEdge = undefined;
+    for (0..3) |k| {
+        const angle = 2 * PI * @as(f64, @floatFromInt(k)) / 3;
+        const next = angle + 2 * PI / 3.0;
+        const at = struct {
+            fn at(p: Vec2, t: f64) Vec2 {
+                return .{ p[0] * @cos(t) - p[1] * @sin(t), p[0] * @sin(t) + p[1] * @cos(t) };
+            }
+        }.at;
+        const cusp = at(.{ CUSP_AT, 0 }, angle);
+        const top = at(tip, angle);
+        edges[2 * k] = .{ .a = cusp, .b = top, .arc = .{ .c = at(c, angle), .r = ARM_RADIUS, .ccw = true } };
+        edges[2 * k + 1] = .{ .a = top, .b = at(.{ CUSP_AT, 0 }, next), .arc = .{ .c = at(.{ c[0], -c[1] }, next), .r = ARM_RADIUS, .ccw = true } };
+    }
+    return primitives.outlines(talloc.allocator(), tol, &.{&edges}, diag);
+}
+
+test "offset: grown past the scale guard's distance a sheet is refused as too large, and shrunk past its reach it is nothing, its rings in any order, with each join" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const disc = circleOutline(.{ 5.75, 5 }, 1);
+    const line = struct {
+        fn line(a: Vec2, b: Vec2) primitives.OutlineEdge {
+            return .{ .a = a, .b = b };
+        }
+    }.line;
+    const triangle = [_]primitives.OutlineEdge{ line(.{ 10, 0 }, .{ 19, 1 }), line(.{ 19, 1 }, .{ 12, 9 }), line(.{ 12, 9 }, .{ 10, 0 }) };
+    const hole = circleOutline(.{ 13, 3 }, 0.5);
+    const bent = [_]primitives.OutlineEdge{ line(.{ 20, 4 }, .{ 24, 2 }), line(.{ 24, 2 }, .{ 22, 4 }), line(.{ 22, 4 }, .{ 24, 6 }), line(.{ 24, 6 }, .{ 20, 4 }) };
+    const rings = [ORDER_RINGS][]const primitives.OutlineEdge{ &disc, &triangle, &hole, &bent };
+    for (ORDERS, 0..) |order, o| {
+        var given: [ORDER_RINGS][]const primitives.OutlineEdge = undefined;
+        for (&given, order) |*ring, k| ring.* = rings[k];
+        var sheet = try boolean.evenOddEdges(talloc.allocator(), tol, &given, &diag);
+        defer sheet.deinit();
+        for (JOINS) |join| {
+            errdefer std.debug.print("order {d}, {t}: {f}\n", .{ o, join, &diag });
+            for (PAST_GUARD) |distance| {
+                diag.clear();
+                try testing.expectError(error.InvalidInput, grown(&sheet, distance, join, &diag));
+                try testing.expectEqual(Code.too_large_for_tolerance, diag.first().?.code);
+                diag.clear();
+                if (join == .bevel) {
+                    try testing.expectError(error.InvalidInput, grown(&sheet, -distance, join, &diag));
+                    try testing.expectEqual(Code.too_large_for_tolerance, diag.first().?.code);
+                    continue;
+                }
+                var gone = try grown(&sheet, -distance, join, &diag);
+                defer gone.deinit();
+                try testing.expect(gone.isEmpty() and gone.kind == .sheet);
+            }
+            diag.clear();
+            for (PAST_SHEET) |distance| {
+                var gone = try grown(&sheet, -distance, join, &diag);
+                defer gone.deinit();
+                try testing.expect(gone.isEmpty() and gone.kind == .sheet);
+            }
+        }
+    }
+    // An empty sheet is empty at any distance
+    var empty = Body.empty(talloc.allocator(), tol);
+    defer empty.deinit();
+    empty.kind = .sheet;
+    for (JOINS) |join| for ([_]f64{ 1, 1e300, -1e300 }) |distance| {
+        var gone = try grown(&empty, distance, join, &diag);
+        defer gone.deinit();
+        try testing.expect(gone.isEmpty() and gone.kind == .sheet);
+    };
+    // A distance that is no number is refused before all
+    for ([_]f64{ std.math.inf(f64), -std.math.inf(f64), std.math.nan(f64) }) |distance| {
+        diag.clear();
+        try testing.expectError(error.InvalidInput, grown(&empty, distance, .miter, &diag));
+        try testing.expectEqual(Code.not_finite, diag.first().?.code);
+    }
+}
+
+test "offset: a sheet near the scale guard's coordinate shrinks as any other and grows up to it, a bevel held to its corner's reach, and a disc is as large as its circle" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const outline = boxOutline(.{ 1e7 - 10, 0 }, .{ 1e7, 10 });
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
+    defer sheet.deinit();
+    for (JOINS) |join| {
+        errdefer std.debug.print("{t}: {f}\n", .{ join, &diag });
+        var smaller = try grown(&sheet, -1, join, &diag);
+        defer smaller.deinit();
+        try testing.expectApproxEqAbs(64, try areaOf(&smaller), 1e-6);
+        var gone = try grown(&sheet, -20, join, &diag);
+        defer gone.deinit();
+        try testing.expect(gone.isEmpty());
+        // Grown it passes the guard
+        diag.clear();
+        try testing.expectError(error.InvalidInput, grown(&sheet, 1, join, &diag));
+        try testing.expectEqual(Code.too_large_for_tolerance, diag.first().?.code);
+        diag.clear();
+    }
+    // A square on its corner, its tip 1 under the guard: a bevel by 1.2 comes to 0.35 under it
+    const tip: f64 = 1e7 - 1;
+    var turned = try primitives.polygon(talloc.allocator(), tol, &.{ .{ tip, 0 }, .{ tip - 5, 5 }, .{ tip - 10, 0 }, .{ tip - 5, -5 } }, &diag);
+    defer turned.deinit();
+    try testing.expectError(error.InvalidInput, grown(&turned, 1.2, .bevel, &diag));
+    try testing.expectEqual(Code.too_large_for_tolerance, diag.first().?.code);
+    try testing.expectEqual(tip + 1.2, diag.first().?.measured);
+    diag.clear();
+    // A disc with a sliver off by the origin, its two corners there and its far side 6 out
+    const c: Vec2 = .{ 3, 0 };
+    const corner: Vec2 = .{ 0.05, @sqrt(9 - 2.95 * 2.95) };
+    const below: Vec2 = .{ corner[0], -corner[1] };
+    var disc = try primitives.outlines(talloc.allocator(), tol, &.{&.{ .{ .a = below, .b = corner, .arc = .{ .c = c, .r = 3, .ccw = true } }, .{ .a = corner, .b = below } }}, &diag);
+    defer disc.deinit();
+    for (JOINS) |join| {
+        var smaller = try grown(&disc, -1, join, &diag);
+        defer smaller.deinit();
+        // A disc of radius 2 less the segment past its chord 1.95 from the middle
+        const half = std.math.atan2(@sqrt(4 - 1.95 * 1.95), @as(f64, 1.95));
+        try testing.expectApproxEqAbs(4 * (PI - half + @sin(half) * @cos(half)), try areaOf(&smaller), 1e-6);
+    }
+}
+
+test "offset: a bevel leaves the triangle between a sheet's cusps however far it is shrunk, up to the scale guard, and refused past it; the other joins leave nothing" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var sheet = try cuspedArms(&diag);
+    defer sheet.deinit();
+    for (JOINS) |join| for (PAST_SHEET ++ PAST_GUARD) |distance| {
+        errdefer std.debug.print("{t} by {e}: {f}\n", .{ join, distance, &diag });
+        diag.clear();
+        if (join == .bevel and distance > 1e7) {
+            try testing.expectError(error.InvalidInput, grown(&sheet, -distance, join, &diag));
+            try testing.expectEqual(Code.too_large_for_tolerance, diag.first().?.code);
+            continue;
+        }
+        var left = try grown(&sheet, -distance, join, &diag);
+        defer left.deinit();
+        try testing.expectApproxEqAbs(if (join == .bevel) CUSP_LEFT else 0, try areaOf(&left), 1e-4);
+    };
 }

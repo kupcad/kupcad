@@ -525,7 +525,7 @@ const BoundaryArcs = struct {
 /// Whether a run of a cycle's half-edges is one piece (`chain_runs`' question), the cycle
 /// numbered from its half-edge `from`, round it twice (vertex `k` the origin of half-edge
 /// `from + k`). A run of arcs is one piece when it passes only vertices the boundary passes
-/// once between arcs of one circle (as the overlay welded it, `weldArc`: arcs it took for
+/// once between arcs of one circle (as the overlay welded it, `weldCircles`: arcs it took for
 /// one circle carry its centre and radius, the same bits; not a centre and radius each
 /// within the zone, which merged arcs of circles the overlay kept apart, their rims up to
 /// two zones apart, and left a vertex 1.4 zones off its edge's circle, the audit of
@@ -733,14 +733,21 @@ const Circles = std.AutoHashMapUnmanaged([3]u64, geometry.CurveRef);
 
 /// An arc piece as edge specifications of the new sheet, into `out`: its circle with the
 /// angles of its ends as the range, run the way the piece does.
-/// The circle is the overlay's (`weldArc`, which gave arcs it took for one circle the same
+/// The circle is the overlay's (`weldCircles`, which gave arcs it took for one circle the same
 /// centre and radius): one record per welded circle, carried, not interned again, which
 /// took two circles the overlay kept apart for one (a radius half a zone larger about the
 /// same centre, welded so from a circle 0.9 zones off it) and left a vertex 1.4 zones off
 /// its edge's circle (D28; the audit of 2026-12-06, D4). An arc across its circle's seam (the parameter's start, the point to +x of the
 /// centre) is two edges meeting at a vertex there (one per circle, `seams`), so that no
 /// edge's range leaves its circle's period and no face swept from it is periodic (D7); an
-/// end within the zone of the seam is taken as on it. Returns how many were written.
+/// end within the zone of the seam is taken as on it. A piece no longer than the zone round
+/// its circle is refused, `edge_too_short`, as the checker refuses any under the minimum
+/// feature (`check.shortest`): its two vertices are over the zone apart only across the
+/// circle, one either side, nearly on one ray from the centre. How far apart is what the
+/// refusal measures, not the arc, which may be none: a section's strip is as wide as that
+/// (`section.tooNarrow`). Both its ends may be taken as on the seam, or its turn be less than its
+/// range's rounding, and its range came out empty or the wrong way round, which the checker names
+/// a damaged body. Returns how many were written.
 fn arcSpecs(b: *Builder, pts: *const Points, piece: Piece, start: types.VertexIndex, end: types.VertexIndex, circles: *Circles, seams: *std.AutoHashMapUnmanaged(u32, types.VertexIndex), out: *[2]sew.EdgeSpec) Error!usize {
     const arc = piece.arc.?;
     const ref = try circleRecord(b, arc, circles);
@@ -748,6 +755,7 @@ fn arcSpecs(b: *Builder, pts: *const Points, piece: Piece, start: types.VertexIn
     var from = range[0];
     var to = range[1];
     const slack = b.body.tol.zone / arc.r;
+    if (to - from <= slack) return b.diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "a piece of a sketch's circle", .measured = vec.distance2(pts.at(piece.a), pts.at(piece.b)), .threshold = check.shortest(b.body.tol) });
     if (from >= geometry.TWO_PI - slack) {
         from = 0;
         to -= geometry.TWO_PI;
@@ -756,9 +764,6 @@ fn arcSpecs(b: *Builder, pts: *const Points, piece: Piece, start: types.VertexIn
     // two halves, as `wholeCircle` makes them
     if (piece.a == piece.b and from <= slack) return twoHalves(arc, ref, start, try b.vertex(.{ arc.c[0] - arc.r, arc.c[1], 0 }), out);
     if (to <= geometry.TWO_PI + slack) {
-        // Two vertices past the zone apart along the circle's radius, at one angle of it: ends of
-        // two arcs a strip no wider than two zones apart. It has no length to be an edge by
-        if (@min(to, geometry.TWO_PI) <= from) return b.diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "an arc of the sheet, its two ends at one angle of its circle,", .measured = vec.distance2(pts.at(piece.a), pts.at(piece.b)), .threshold = check.shortest(b.body.tol) });
         out[0] = .{ .start = start, .end = end, .curve = ref, .t0 = from, .t1 = @min(to, geometry.TWO_PI), .forward = arc.ccw };
         return 1;
     }

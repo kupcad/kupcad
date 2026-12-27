@@ -4119,7 +4119,8 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // quarters: read at the given bits, two circles of one input made that point a
         // plain vertex, and split elsewhere the other circle had none there (the smooth
         // reading made once, at the welded vertex, an arc wholly at it not counted,
-        // `Overlay.plainWhereMore`)
+        // a run of arcs shorter than the zone has no
+        // corner now, `Overlay.strokes`)
         "overlay 1 2 1 3 20 18 4 20 18 1 20 18 2 1 2 0 1 0 0 4 0 0 0 20 22 6 2 1 0",
         // jt (the locus_overlay smoke on the seam redesign's first draft, 9e19f780): a
         // circle touched inside exactly at the other circle's seam, turned 45° and moved
@@ -4145,7 +4146,7 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // turned 1e-9 and 3.6e6 out, one sheet's two circles touching at its vertex, their
         // ends welded circle by circle and read by the touch alone as two crossings 1.4e-5
         // apart, the sheet not simple (one input's ends of two circles welded are its own
-        // vertex, `Overlay.weldSmoothApart`)
+        // vertex, a corner, `Overlay.joinArcs`)
         "chain 3 8 2 5 3 4 5 5 0 0 0 2 0 5 1 0 4 2 2 4 4 4 1 3 1 1 2 1 3 4 6 4 2 0 0 2 2 2 3 4 2 6 1 2 4 1 0 0 3 1 3 0 2 8 6 1 0 1 1 5 2 5 4 4 4 4 2 5 3 5 1 2 1 4 1 0 1 1 0 0 4 1 3 0 3 1 2 1 3 0 1 6 2 6 4 4 6 4 5 6 1 5 3 5 2 1 0 0 3 3 1 2 1 1 1 0 2 4 2 0 4 1 5 8 3",
 
         // The locus_solids session on aef0aa4f (ju, run 208215, the renumbered oracle):
@@ -4271,6 +4272,10 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // moved, 2.1e-4 of area apart moved whole (a run of arcs across smooth vertices is
         // one piece of the offset, `offset.loopPieces`)
         "chain 1 3 1 2 3 0 4 2 1 3 1 1 0 0 2 4 1 1 10 0 9 1 6 1 0 3 1 12 -1 0 3 1 2 2 2 4 6 3",
+        // The locus session on 4756ac34 (2026-12-27): a disc and two sheets offset 1.5, then by
+        // the largest number there is with miters: refused `at_tolerance`, and `not_finite` with the
+        // rings in another order (`offset.nothingLeft`: past the scale guard, too large in any)
+        "circles 3 0 23 20 3 2 0 0 1 7 2 1 5 5 0 5 1 4 4 2 6 6 2 5 2 3 1 0 0 4 3 1 1 1 4 2 5 0 5 2 5 6 1 6 1 0 2 1 2 0 3 3 4 3 4 1 14 3 0 2 1 10 0 1 3 1 1 3 1 5",
         // kn (the locus_solids session on f1dd6bda, run 98798): ((turned gapped plate ∩
         // box) ∩ hull) ∪ gapped plate, the piece's bottom corners 5e-6 beside the plate's
         // side and 1.5e-5 under its top, the plate's top edge bent down through them on its

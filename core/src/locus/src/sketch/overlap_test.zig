@@ -24,6 +24,11 @@ const mat = @import("../math/mat.zig");
 const transform = @import("../construct/transform.zig");
 
 const tol = Tolerance.fromZone(1e-5);
+/// Where two discs touch, round the larger.
+const TOUCHED_AT = [_]f64{ 0, 0.7, 2, 4.4 };
+/// How many ways round a touch is turned, a quarter turn among them: at a circle's east and
+/// west points, where it is cut with no vertex of the sheet there, and between them.
+const TOUCH_TURNS: usize = 16;
 
 fn expectSound(sheet: *const Body) !void {
     var diag = Diagnostics.init(testing.allocator);
@@ -186,4 +191,91 @@ test "sheet overlap: a circle cut from a square touching its side leaves a verte
     }
     try testing.expectEqual(@as(usize, 1), at_touch);
     try expectSound(&cut);
+}
+
+test "sheet overlap: a disc cut from a larger one touching it inside, or joined to one touching it outside, meets it at a vertex, and passes" {
+    // Each circle goes on through the vertex, so the arcs of each could be joined there: the
+    // sheet given back, its two circles touched at no vertex of its own, and it was one whose
+    // edges meet away from its vertices. Where one input's ends are of two circles is its own
+    // vertex (`Overlay.joinArcs`)
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var large = try primitives.circle(testing.allocator, tol, 2, &diag);
+    defer large.deinit();
+    var small0 = try primitives.circle(testing.allocator, tol, 1, &diag);
+    defer small0.deinit();
+    for (TOUCHED_AT) |angle| for ([_]f64{ 1, 3 }, [_]boolean.Op{ .difference, .@"union" }) |apart, op| {
+        errdefer std.debug.print("at {d}, centres {d} apart: {f}\n", .{ angle, apart, &diag });
+        var small = try transform.transform(testing.allocator, &small0, &mat.Affine.translate(.{ apart * @cos(angle), apart * @sin(angle), 0 }), .{}, &diag);
+        defer small.deinit();
+        var made = try boolean.boolean(testing.allocator, &.{ &large, &small }, op, .{}, &diag);
+        defer made.deinit();
+        try expectSound(&made);
+    };
+}
+
+/// Two discs of radii 1 and 2, two faces, `gap` between them and the second at `angle` from the
+/// first, each circle's two vertices a radian and more from where they are nearest.
+fn twoDiscs(angle: f64, gap: f64) !Body {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var b = try primitives.Builder.init(testing.allocator, tol, .sheet, &diag);
+    defer b.deinit();
+    errdefer b.body.deinit();
+    const plane = try b.plane(geometry.Frame.world, &.{});
+    var edges: [2][2]sew.EdgeSpec = undefined;
+    var loops: [2][1]sew.LoopSpec = undefined;
+    var specs: [2]sew.FaceSpec = undefined;
+    for (&edges, &loops, &specs, [2]f64{ 1, 2 }, [2]f64{ 0, 3 + gap }) |*e, *l, *spec, r, away| {
+        const c: vec.Vec3 = .{ away * @cos(angle), away * @sin(angle), 0 };
+        const x: vec.Vec3 = .{ @cos(angle + 1.1), @sin(angle + 1.1), 0 };
+        const first = try b.vertex(vec.add(c, vec.scale(x, r)));
+        const second = try b.vertex(vec.sub(c, vec.scale(x, r)));
+        const circle = b.interner.circle(testing.allocator, &b.body.geometry, .{ .c = c, .x = x, .y = vec.cross(vec.Z3, x), .r = r }) catch |err| return b.fail(err);
+        e.* = .{
+            .{ .start = first, .end = second, .curve = circle, .t0 = 0, .t1 = std.math.pi },
+            .{ .start = second, .end = first, .curve = circle, .t0 = std.math.pi, .t1 = 2 * std.math.pi },
+        };
+        l.* = .{.{ .edges = e }};
+        spec.* = .{ .surface = plane, .loops = l, .uv_box = .{ .min = .{ c[0] - r, c[1] - r }, .max = .{ c[0] + r, c[1] + r } } };
+    }
+    return b.finish(&specs, .sheet);
+}
+
+fn expectOneTouch(sheet: *const Body) !void {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    try testing.expectError(error.NotValid, overlap.check(testing.allocator, sheet, &diag));
+    try testing.expectEqual(.not_simple, diag.first().?.code);
+    try testing.expectEqual(@as(f64, 1), diag.first().?.measured);
+}
+
+test "sheet overlap: a touch away from the sheet's vertices is counted all round a circle, at the points it is cut at too" {
+    // A whole circle is cut at its east and west points, vertices of the overlay's own; one a
+    // touch took was counted with the sheet's, so a sheet touching there passed, and failed
+    // turned by a hair (`Overlay.pointsMade`)
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for (0..TOUCH_TURNS) |k| {
+        const angle = std.math.tau * @as(f64, @floatFromInt(k)) / TOUCH_TURNS;
+        errdefer std.debug.print("turned {d} of {d}\n", .{ k, TOUCH_TURNS });
+        for ([_]f64{ 0, 0.5 * tol.zone }) |near| {
+            var plate0 = try squareWithHole(near);
+            defer plate0.deinit();
+            var plate = try transform.transform(testing.allocator, &plate0, &mat.Affine.rotate(vec.Z3, angle), .{}, &diag);
+            defer plate.deinit();
+            try expectOneTouch(&plate);
+            var discs = try twoDiscs(angle, near);
+            defer discs.deinit();
+            try expectOneTouch(&discs);
+        }
+        var plate0 = try squareWithHole(2 * tol.zone);
+        defer plate0.deinit();
+        var plate = try transform.transform(testing.allocator, &plate0, &mat.Affine.rotate(vec.Z3, angle), .{}, &diag);
+        defer plate.deinit();
+        try expectSound(&plate);
+        var discs = try twoDiscs(angle, 2 * tol.zone);
+        defer discs.deinit();
+        try expectSound(&discs);
+    }
 }

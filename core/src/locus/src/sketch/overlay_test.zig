@@ -2131,7 +2131,7 @@ test "overlay: the tangent cluster crossed nearer and farther from the tangency 
             try tangentCluster(&o, rise, quarter, mirrored, shift);
             try o.run();
             try expectPlanar(&o);
-            const counts = [3]usize{ o.points.items.len, o.edges.items.len, o.faces.items.len };
+            const counts = [3]usize{ try usedVertices(&o), o.edges.items.len, o.faces.items.len };
             if (first) |f| try testing.expectEqual(f, counts) else first = counts;
         };
     };
@@ -2356,7 +2356,7 @@ test "overlay: a small circle crossing a larger one inside it by a hair where bo
     // its own circle's point there, 1e-7 off it, and the arcs crossed where the map had no
     // vertex, a pinch in place and two cusps turned a quarter. Each depth, each move,
     // either order, mirrored or not: planar, both crossings. The two circles' seams there
-    // decide nothing: each is its own circle's (`Overlay.weldByCircle`), merged away, and
+    // decide nothing: each is joined on its own circle (`Overlay.joinArcs`), no vertex, and
     // the lens 1e-7 thick between the crossings is one edge (welded into one plain vertex,
     // two circles' seams were a third vertex between the crossings until the review of
     // 2026-12-15)
@@ -2740,7 +2740,7 @@ test "overlay: two lines through one point, each touching a circle there, one ra
             var near: usize = 0;
             for (o.points.items) |p| near += @intFromBool(vec.distance2(.{ p[0], p[1] }, touch) < IC_NEAR);
             try testing.expectEqual(@as(usize, 1), near);
-            const counts = [3]usize{ o.points.items.len, o.edges.items.len, o.faces.items.len };
+            const counts = [3]usize{ try usedVertices(&o), o.edges.items.len, o.faces.items.len };
             if (first) |f| try testing.expectEqual(f, counts) else first = counts;
         };
     }
@@ -2778,7 +2778,7 @@ test "overlay: two pairs' crossings within the zone of each other weld at their 
             }
             try o.run();
             try expectPlanar(&o);
-            const counts = [3]usize{ o.points.items.len, o.edges.items.len, o.faces.items.len };
+            const counts = [3]usize{ try usedVertices(&o), o.edges.items.len, o.faces.items.len };
             if (first) |f| try testing.expectEqualSlices(usize, &f, &counts) else first = counts;
         };
     }
@@ -3151,18 +3151,16 @@ const LONE_CENTRE: Vec2 = .{ 0.3, 0.2 };
 const LONE_RADIUS: f64 = 1.25;
 const LONE_PARTS = [_]usize{ 2, 3, 4, 8 };
 
-test "overlay: a lone circle given in arcs, started at any of them, either way round, turned by quarters and mirrored, keeps its least and greatest given points as its two vertices (the reordered-inputs oracle's island family)" {
+test "overlay: a lone circle given in arcs, started at any of them, either way round, turned by quarters and mirrored, is cut at its own least and greatest points by x, wherever its arcs were (the reordered-inputs oracle's island family)" {
     talloc.begin();
     defer talloc.end();
     // A circle's smooth vertices decide nothing, but a whole circle keeps two, and which
     // two was the joins' visiting order's: the arcs started elsewhere kept other quarter
-    // points, beside each other one way and apart the other. The run keeps its least
-    // point and its greatest, by x then y (`Overlay.mergeSmooth`), whatever its order
+    // points, beside each other one way and apart the other. Where its arcs were cut is no
+    // vertex at all (`Overlay.joinArcs`): the two are the circle's own (`Overlay.Anchors`)
     var edges: [8]overlay.InputEdge = undefined;
     for (LONE_PARTS) |parts| for (0..parts) |start| for ([_]bool{ true, false }) |ccw| for (0..QUARTER_TURNS) |quarter| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("{d} arcs, started at {d}, ccw {}, quarter turns {d}, mirrored {}\n", .{ parts, start, ccw, quarter, mirrored });
-        var least: ?Vec2 = null;
-        var greatest: ?Vec2 = null;
         for (0..parts) |k| {
             const at = (start + k) % parts;
             const from = 2 * PI * @as(f64, @floatFromInt(at)) / @as(f64, @floatFromInt(parts));
@@ -3170,12 +3168,7 @@ test "overlay: a lone circle given in arcs, started at any of them, either way r
             const a: Vec2 = .{ LONE_CENTRE[0] + LONE_RADIUS * @cos(from), LONE_CENTRE[1] + LONE_RADIUS * @sin(from) };
             const b: Vec2 = .{ LONE_CENTRE[0] + LONE_RADIUS * @cos(to), LONE_CENTRE[1] + LONE_RADIUS * @sin(to) };
             const e: overlay.InputEdge = if (ccw) .{ .a = a, .b = b, .arc = .{ .c = LONE_CENTRE, .r = LONE_RADIUS, .ccw = true } } else .{ .a = b, .b = a, .arc = .{ .c = LONE_CENTRE, .r = LONE_RADIUS, .ccw = false } };
-            const m = movedEdge(if (mirrored) mirroredEdge(e) else e, EXTREME_ENDS[quarter], .{ 0, 0 });
-            edges[if (ccw) k else parts - 1 - k] = m;
-            for ([_]Vec2{ m.a, m.b }) |p| {
-                if (least == null or lefterOrLower(p, least.?)) least = p;
-                if (greatest == null or lefterOrLower(greatest.?, p)) greatest = p;
-            }
+            edges[if (ccw) k else parts - 1 - k] = movedEdge(if (mirrored) mirroredEdge(e) else e, EXTREME_ENDS[quarter], .{ 0, 0 });
         }
         var o = Overlay.init(talloc.allocator(), tol);
         defer o.deinit();
@@ -3185,8 +3178,9 @@ test "overlay: a lone circle given in arcs, started at any of them, either way r
         try expectPlanar(&o);
         try testing.expectEqual(@as(usize, 2), o.edges.items.len);
         for (o.edges.items) |e| for ([_]u32{ e.a, e.b }) |v| {
+            const c = edges[0].arc.?.c;
             const p = o.point(v);
-            try testing.expect(std.meta.eql(p, least.?) or std.meta.eql(p, greatest.?));
+            try testing.expect(std.meta.eql(p, .{ c[0] - LONE_RADIUS, c[1] }) or std.meta.eql(p, .{ c[0] + LONE_RADIUS, c[1] }));
         };
     };
 }
@@ -3788,8 +3782,8 @@ test "overlay: two circles crossing, each split near the crossing or at it, by t
     defer talloc.end();
     // Welded together and read plain, two inputs' seams of the two circles 0.45 zones
     // either side of the crossing were one vertex at their middle, and the crossing welded
-    // onto it, 2.25e-6 off its place: two inputs' seams are welded circle by circle
-    // (`Overlay.weldByCircle`). One input's ends of its two circles welded are its
+    // onto it, 2.25e-6 off its place: an input's seams are no vertices
+    // (`Overlay.joinArcs`). One input's ends of its two circles welded are its
     // boundary meeting itself, a vertex of its own the crossing within the zone welds onto
     // (find jw: a sheet's two circles touching at a vertex of the sheet, which far out
     // the touch alone read as two crossings)
@@ -3943,7 +3937,7 @@ test "overlay: a circle touched outside by another given twice, a seam of either
     // labelled 0 for 2 (a cut at a smooth vertex gone that pass moves to the vertex it
     // went to, `Overlay.yieldSmooth`). jw, far out: one input's two circles' ends at the
     // touch, welded circle by circle, read by the touch alone as two crossings 1.4e-5 apart
-    // (one input's ends of two circles are its own vertex, `Overlay.weldSmoothApart`)
+    // (one input's ends of two circles are its own vertex, a corner, `Overlay.joinArcs`)
     var frames: [COPY_FRAMES]CopyFrame = undefined;
     copyFrames(&frames);
     const second: Vec2 = vec.add2(TOUCH_FIRST, vec.scale2(.{ @cos(TOUCH_ANGLE), @sin(TOUCH_ANGLE) }, TOUCH_FIRST_RADIUS + TOUCH_SECOND_RADIUS));
@@ -4008,7 +4002,7 @@ test "overlay: a circle given as an arc of nearly a whole turn, open or closed b
     defer talloc.end();
     // The two arcs' ends weld into one vertex, and each arc was dropped as nothing for
     // that: the circle gone, no edge. An arc whose ends weld is nothing or a whole circle
-    // by its own extent (`Overlay.wholeAt`)
+    // by how far it was given to turn (`Overlay.addRun`)
     var frames: [COPY_FRAMES]CopyFrame = undefined;
     copyFrames(&frames);
     for (WHOLE_GAPS) |gap| for (WHOLE_STARTS) |start| for (std.enums.values(WholeClosing)) |closing| for ([_]bool{ true, false }) |ccw| for (std.enums.values(WholeOther)) |other| for (frames) |fr| {

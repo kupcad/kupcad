@@ -1487,3 +1487,33 @@ test "band family: a sheet's vertex clearly within, a half band either side of, 
         };
     };
 }
+
+test "sketch boolean: an edge with a coordinate or a radius that is no finite number is refused by name, wherever it stands" {
+    // An arc's end at infinity was a point of a sheet that was made, and one at no number
+    // stopped the overlay's own arithmetic
+    const disc: overlay.Arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true };
+    const round = [2]overlay.InputEdge{ .{ .a = .{ 1, 0 }, .b = .{ -1, 0 }, .arc = disc }, .{ .a = .{ -1, 0 }, .b = .{ 1, 0 }, .arc = disc } };
+    const triangle = [3]overlay.InputEdge{ .{ .a = .{ 3, 0 }, .b = .{ 4, 0 } }, .{ .a = .{ 4, 0 }, .b = .{ 3, 1 } }, .{ .a = .{ 3, 1 }, .b = .{ 3, 0 } } };
+    for ([_]f64{ std.math.nan(f64), std.math.inf(f64), -std.math.inf(f64) }) |bad| for (0..4 * triangle.len + 7 * round.len) |at| {
+        errdefer std.debug.print("{d} at {d}\n", .{ bad, at });
+        var discs = round;
+        var corners = triangle;
+        if (at < 4 * triangle.len) {
+            const e = &corners[at / 4];
+            (if (at % 4 < 2) &e.a else &e.b)[at % 2] = bad;
+        } else {
+            const k = at - 4 * triangle.len;
+            const e = &discs[k / 7];
+            switch (k % 7) {
+                0, 1 => |i| e.a[i] = bad,
+                2, 3 => |i| e.b[i - 2] = bad,
+                4, 5 => |i| e.arc.?.c[i - 4] = bad,
+                else => e.arc.?.r = bad,
+            }
+        }
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        try testing.expectError(error.InvalidInput, boolean.evenOddEdges(testing.allocator, tol, &.{ &discs, &corners }, &diag));
+        try testing.expectEqual(diagnostics.Code.not_finite, diag.first().?.code);
+    };
+}

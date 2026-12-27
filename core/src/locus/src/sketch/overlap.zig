@@ -49,6 +49,6 @@ pub fn check(allocator: std.mem.Allocator, sheet: *const Body, diag: *Diagnostic
     }
     // Its edges meeting only at its vertices: any point past theirs, welded, is one the
     // cutting made
-    const made = o.points.items.len - o.input_points;
+    const made = o.pointsMade();
     if (made > 0) return diag.fail(error.NotValid, .{ .code = .not_simple, .entity = .{ .kind = .body }, .label = "the sheet, two of whose edges meet away from its vertices (the measured value: the points they meet at),", .measured = @floatFromInt(made), .threshold = 0 });
 }

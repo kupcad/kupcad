@@ -23,6 +23,7 @@ const overlay_mod = @import("overlay.zig");
 const boolean = @import("boolean.zig");
 const canonical = @import("../geometry/canonical.zig");
 const smooth_mod = @import("../topology/smooth.zig");
+const Tolerance = @import("../tolerance.zig").Tolerance;
 const Body = body_mod.Body;
 const VertexIndex = body_mod.VertexIndex;
 const Overlay = overlay_mod.Overlay;
@@ -52,12 +53,6 @@ pub fn offset(allocator: std.mem.Allocator, sheet: *const Body, delta: f64, join
     if (sheet.kind != .sheet) return diag.fail(error.InvalidInput, .{ .code = .empty_input, .label = "the sketch: a sheet" });
     const tol = options.tolerance orelse sheet.tol;
     if (@abs(delta) <= tol.zone) return sheet.clone(allocator) catch return error.OutOfMemory;
-    var o = Overlay.init(allocator, tol);
-    defer o.deinit();
-    _ = o.addInput() catch |e| return boolean.mapError(diag, e);
-    try boolean.addSheet(&o, sheet, diag);
-    _ = o.addInput() catch |e| return boolean.mapError(diag, e);
-    var band: Band = .{ .o = &o, .delta = delta, .join = join, .miter_limit = @max(miter_limit, LEAST_MITER_LIMIT), .zone = tol.zone, .angle = tol.angle, .diag = diag };
     var pieces = std.ArrayList(Piece).empty;
     defer pieces.deinit(allocator);
     var smooth = smooth_mod.Smooth.init(allocator, sheet) catch return error.OutOfMemory;
@@ -76,6 +71,17 @@ pub fn offset(allocator: std.mem.Allocator, sheet: *const Body, delta: f64, join
             }
         }
     }
+    if (try nothingLeft(pieces.items, delta, join, tol, diag)) {
+        var gone = Body.empty(allocator, tol);
+        gone.kind = .sheet;
+        return gone;
+    }
+    var o = Overlay.init(allocator, tol);
+    defer o.deinit();
+    _ = o.addInput() catch |e| return boolean.mapError(diag, e);
+    try boolean.addSheet(&o, sheet, diag);
+    _ = o.addInput() catch |e| return boolean.mapError(diag, e);
+    var band: Band = .{ .o = &o, .delta = delta, .join = join, .miter_limit = @max(miter_limit, LEAST_MITER_LIMIT), .zone = tol.zone, .angle = tol.angle, .diag = diag };
     const next = corners(allocator, pieces.items, delta, tol.zone) catch |e| return boolean.mapError(diag, e);
     defer allocator.free(next);
     for (pieces.items, next) |piece, after| {
@@ -93,6 +99,37 @@ pub fn offset(allocator: std.mem.Allocator, sheet: *const Body, delta: f64, join
         k.* = if (delta > 0) in_sheet or in_band else in_sheet and !in_band;
     }
     return boolean.build(allocator, tol, &o, keep, diag);
+}
+
+/// Whether the sheet the `pieces` bound is shrunk to nothing for its reach alone; refused where
+/// the distance is past the scale guard's (`too_large_for_tolerance`). Asked before the band is
+/// made, so no coordinate is computed there: grown by 1e308 with miters, a sheet of three rings
+/// was refused `at_tolerance` or `not_finite` by which ring came first.
+///
+/// A sheet grown holds a disc of the distance about each corner, so it reaches that far past its
+/// farthest one. A bevel cuts a little off that, and is held to the same limit. A sheet shrunk is
+/// no larger than it was, and past its reach nothing is left: all of it lies nearer than that to
+/// its boundary, the band holding every point as near. A bevel's does not. At a corner turned
+/// into the sheet it ends at the chord between the two sides' offsets, which passes the nearer
+/// the corner the sharper that is, and through it at a cusp, so there a part of the sheet may be
+/// left at any distance. It is computed as every offset is, up to the guard's distance, and
+/// refused past it.
+fn nothingLeft(pieces: []const Piece, delta: f64, join: Join, tol: Tolerance, diag: *Diagnostics) Error!bool {
+    // An empty sheet is empty at any distance
+    if (pieces.len == 0) return true;
+    var farthest: f64 = 0;
+    var reach: f64 = 0;
+    for (pieces) |piece| {
+        farthest = @max(farthest, @abs(piece.a[0]), @abs(piece.a[1]));
+        reach = @max(reach, overlay_mod.magnitude2(piece.a), if (piece.arc) |arc| overlay_mod.circleReach(arc) else 0);
+    }
+    if (delta > 0) {
+        try diagnostics.input.scale(diag, farthest + delta, tol);
+        return false;
+    }
+    if (join != .bevel) return -delta > reach;
+    try diagnostics.input.scale(diag, -delta, tol);
+    return false;
 }
 
 /// An edge of a loop as the loop runs it: from `a` to `b`, straight or an arc; the

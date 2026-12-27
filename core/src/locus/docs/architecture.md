@@ -1325,9 +1325,21 @@ segment's span or the arc's, or where the exact turns put a crossing. Two edges 
 one pair of vertices are one edge by their bulges over the chord within the zone alike, a
 pair at it to rounding refused where the edges merged hang on it (`withinZone`, by `oneToZone`, the equality a piece is read as its chord by too): by the
 plain comparison a square's top and a disc dipping the zone under it were one edge in
-place and a lens of 6e-8 3e5 out (the same audit). Pieces merged are the arc of their
-mean bulge, and a line where that bows by no more than a circle of its radius rounds,
-wherever the sketch lies (`arcOfBulge`): two pieces a zone long that bow by nothing were an arc of radius 1e9, all
+place and a lens of 6e-8 3e5 out (the same audit). Pieces merged keep one
+piece's own circle, the one nearest the mean of theirs, where it is within the zone of
+both vertices and of every piece, at the vertices and as far as they bow between them
+(`keptCircle`): so all the pieces the same curves part into are on their circles by the
+bits, and the map has no circle the welding of the circles did not see. Of two as near the
+mean it is the smaller, of two of one radius the one bowing farther out, each tie taken to
+rounding (`Candidate.before`), so no frame picks. Drawn through each piece's own two
+vertices, the pieces of three copies of a rounding had circles within the zone of each
+other and not all of one, and the sheet made was refused by the next step; on the mean of
+their circles, so were an offset's round joins a zone apart; and kept where they were
+within the zone of the pieces' mean bulge alone, a piece was 1.4 zones from the arc kept.
+Elsewhere, the zone to rounding included, they are the arc of their mean bulge through the
+vertices (`arcOfBulge`), which every piece's is within the zone of. Either is a line where
+it bows by no more than a circle of its radius rounds, wherever the sketch lies
+(`bowsPastRounding`): two pieces a zone long that bow by nothing were an arc of radius 1e9, all
 measured against it rounding by nearly the zone (find mb's lenses). Every band the overlay takes is the rounding of the
 coordinates its points came from: a face flattened into its frame keeps its model
 coordinates' size (`Overlay.source_size`, `planar_faces.flatInto`, for the overlap rules'
@@ -1383,7 +1395,10 @@ same answer for a vertex a little off the circle whichever piece of the arc asks
 piece's sweep alike, less than a half turn or more by the side of its far end from the
 radius through its near one, a whole turn only for ends on one ray, never by a slack on
 the angle: under 1e-9 rad was read as a whole turn, which a piece 5e-5 long of a circle of
-radius 1e5 has, 2026-11-22), which
+radius 1e5 has, 2026-11-22; and in which order points lie along an arc by the same turns
+(`halfTurnOf`, `beforeOnArc`), so the pieces between its cuts are read as they were ordered:
+sorted by their angles, two cuts either side of the circle on one ray to rounding tied, and
+the piece between them ran the whole circle, 2026-12-27), which
 of two crossings the nesting ray meets first (`compareArcX`, `compareArcXWithLine`,
 `compareLineX`, a point taken as a circle of no radius), but two segments sharing a
 vertex are ordered by the overlay's own order of their half-edges about it, the order the
@@ -1438,8 +1453,8 @@ jz: grown 2e-5 round, an arc's end welded 9.3e-6 off its circle at a cluster of 
 vertices 1.1e-5 across; a hole's ray 5.9e-6 below that end crossed the arc 1.9e-11 west
 of a line two vertices along by the circle and east of the line between by the end they
 share, and the hole was nested as stored and left outside every face reordered; the arc
-has met the ray at its end since ln, and jz's hits have an order: refused `edge_too_short`
-in every frame, where 3 of 15 were `at_tolerance`).
+has met the ray at its end since ln, and jz's hits have an order: made alike in every
+frame since merged pieces keep one circle, where 3 of 15 were `at_tolerance`).
 `orient2d`, which tells an arc's turn, is exact for every finite input: where its products
 or their tails near the underflow it computes in integers (2026-11-22, db: an arc from a
 circle's highest point to the least double east of its lowest point, whose turn's two
@@ -1831,7 +1846,8 @@ minimum size, which no map holds.
 The windings are held to every edge (`consistent`): the faces are labelled across one
 edge each, and every other edge must then say the same, for each input whose edges close.
 It is the backstop, not a proof of the map: one that does not hold (a vertex whose edges
-have no one order, or a crossing nobody saw) is refused `at_tolerance`, and one that
+have no one order, or a crossing nobody saw) is refused `below_feature_size`
+(`NotConsistent`; as `at_tolerance`, a map that did not hold passed for a tie), and one that
 holds may still have edges that cross where the windings agree.
 
 The rule outlives the map: a boundary's pieces merged into one line (`mergePieces`) lie
@@ -2046,9 +2062,9 @@ So the seam is the parameterization's point, not the shape's: it lies to +x of t
 in every frame, and a turn moves the shape past it. Read back by the overlay (a sheet an
 operand of a boolean or an offset), a vertex where arcs of one welded circle meet and
 nothing else (`Overlay.Joint`, smooth: a whole circle's halves' ends, an arc split at the
-seam, an outline's arc given in two), decides nothing. It welds
-onto another input's end within the zone of it, after those are welded, never with them
-at their middle; it cuts no edge of another curve it lies near and is no contact of two
+seam, an outline's arc given in two), decides nothing: the overlay joins the arcs there, and
+makes none (`joinArcs`, below). One it cuts a whole circle at gives way to another input's end
+within the zone of it, after those are welded, never welded with them at their middle; it cuts no edge of another curve it lies near and is no contact of two
 curves (`cutAt`, `sameMeeting`); a crossing or a touch on the radius through it is on its arcs
 (`onGivenArc`) and it gives way to the crossing's vertex within the zone of it, moved
 there (`yieldSmooth`, nothing refused at the zone to rounding: left in place it is merged
@@ -2172,10 +2188,9 @@ A run of arcs of one circle may lap itself: an arc given in two pieces, 270° an
 about one centre, was joined at the smooth vertex between them into the arc from the
 first's start to the second's end, which is the 37° of the lap, the input's area 3.65
 weighed −0.77, a full circle short (find il, the nightly of 2026-12-10; told then by
-walking each run at the ends' bits, `plainAlongLaps`). No arc is joined before the cuts
-now: each piece of a lapping run is cut at the vertices on it as any outline's are, the
-lap's pieces lie twice with their contributions summed, and two edges merge only at a
-smooth vertex of degree two between them (`mergeSmooth`), which a lap leaves none of.
+walking each run at the ends' bits, `plainAlongLaps`). Joined now with its turn carried
+(`joinArcs`, below), it is the whole circle and the arc of the lap (`addRun`), which lie
+twice there with their contributions summed.
 
 A crossing or a touch on the radius through a smooth vertex is found by whichever of the
 vertex's two arcs holds it (`onGivenArc`, exact): the radii through the arcs' ends part
@@ -2204,34 +2219,77 @@ its result (research/occt.md); two circles need no order.
 
 #### Smooth vertices: one reading, cut on their circle, merged once (the seam review of 2026-12-15)
 
-Which ends are smooth is read once, at the welded vertex (`Overlay.plainWhereMore`): every
-arc's ends are welded among themselves, circle by circle (`weldByCircle`, the welded
-circles of `weldCircles`, `canonical.sameCircle`), and an end is smooth where its class
-there (input, circle, sense, `ClassKey`) has as many arriving as leaving, whatever the
-input and either way round. The ends of a class short of that are plain (its boundary
-turns there off its circle), and no other class's; the rest are read again until none is
-short. Seams decide nothing (the consolidation after the review of 2026-12-15, its cases
-A to E; 149 of 16000 of its stress family refused by seams alone and 46 of 8000 maps
-changed by them on d1b5e5d6), and each question has one owner:
+Where an input's arc is split is no vertex (`Overlay.joinArcs`, since the study of
+2026-12-26). Before anything is welded, each input's arcs of one welded circle (`weldCircles`,
+`canonical.sameCircle`) running the same way round are joined into runs, and a run is given
+to the map as one arc from its first end to its last (`Overlay.strokes`), or as so many whole
+circles where it has no corner. How far it goes round is added up once, from its arcs' own
+turns as given and the gaps between them (`turnOn`), and is never read back from the vertices
+its ends are welded into. A smooth
+vertex is then only what a whole circle is cut at, two for a circle and every input's
+(`Overlay.Anchors`). Seams decide nothing by that, and each question has one owner:
 
-- Smooth or plain: the class, as above. Read vertex by vertex, every class there plain
-  where one was short, an outline's arc corner made another input's seam of its circle
-  0.3 zones from it plain, the two welded at their middle, and the corner moved by half
-  the seam's distance (case A). One input's ends of two circles welded together were read
-  plain as well (f4333e95, for find jw), and moved a touch of its two circles toward its
-  seams by up to 4.5e-6 (case C); jw is the meeting's, below.
-- Where a seam stands: nowhere that matters. A circle's seams are joined through any two
-  within the zone (`weld_set.joinWithin`) and never refused: every grouping is the same map
-  once the circle is cut at each and merged (`cutAt`, `mergeSmooth`). Welded as a set,
-  refused at the zone to rounding, one circle given twice in halves, the copy's seams a
-  chord of the zone on, was refused where seams far apart built (case D).
-- On this circle: a seam gives way to a plain vertex (`plainUnder`) or a meeting's place
+- Joined or a corner: by place first (`placesOf`: ends a rounding apart, one point computed
+  two ways, are at one). Where as many of the input's ends arrive at a place as leave, all of
+  one circle, its arcs go on as each other; of two curves, the place is the input's own vertex:
+  its corner, or where it touches itself (jw). An input given closed to rounding is decided by
+  that alone, no nearness asked. One input's corner is no reason another input's seam there is
+  one (case A).
+  An arc no longer than the rounding covers nothing and is left out before (`isPoint`): it is
+  no curve of its input's at a circle's seam.
+- Seams given apart: the ends of the places left over, grouped through any two within the zone
+  (`joinNear`, `weld_set.groupWithin`), are joined where as many of a circle's ends arrive in
+  the group as leave, in their order round the circle (`joinInOrder`), and are corners where
+  not. Joined nearest pair first, a piece shorter than its seams are apart had its own two ends
+  joined and its neighbours left open. A corner whose own ends are more than a rounding
+  apart, beside seams each within the zone of the next, is one group with them and refused
+  where no one point holds them all.
+- A run whose ends are within the zone of each other is a point, with no corner of its own, or
+  whole circles, by its turn (find jq; an arc of 359.9999° closed by one of 2e-6 rad was
+  nothing, the circle gone). A circle whose diameter is within the zone is a point (at it to
+  rounding refused, D27).
+- After the corners are welded a run is held to its turn once (`addRun`): the arc from the one
+  vertex to the other, and as many whole circles as it was given past that. Corners welded past
+  each other, a run between them, are refused `below_feature_size`; corners welded into one
+  leave a point or whole circles.
+- Which of two runs of one circle over each other ends at a corner, and which goes on past it,
+  the joining doesn't tell, as both ways cover the circle alike. A sheet that is another map with
+  their ends exchanged is refused `below_feature_size` (`refuseUntold`), which takes two things.
+  One is how often the circle is covered: a run whose two corners are one vertex is as many
+  whole circles as are nearest its turn, so on a circle about the zone in radius the count may
+  hang on the pairing. The other is what the runs are read as, where the corner's vertex is
+  farther than the zone from the circle (on it, the run that goes on is cut there, and the map
+  is the same): one way may have an arc within the zone of its chord and the other a long arc
+  round. The runs over an end are looked up by circle and place, so a sheet of many arcs asks
+  few, and all the refusals are gathered before one is reported, so the order of the rings
+  chooses none.
+
+An input whose ends at a place are a rounding apart is left closed by these. One given closed
+that they leave open is refused (`refuseOpened`), as the windings of an open input say
+nothing: a corner whose two ends are farther apart than a rounding, beside seams in a chain
+each within the zone of the next, where which ends are the corner's can't be told.
+
+Until then every arc's end was a vertex, and the smooth ones were welded apart, circle by
+circle, first through any two within the zone, then in their order round the circle, parted
+where a set was wider than the zone. The weld moved them, and how far an arc turns was read
+back from where they came to stand: a short arc whose two ends stood in the other order ran the
+whole circle, a disc of ten zones in six arcs wound twice, one of two zones split every 1.6
+was nothing (find mk), and each rule for which seam is which vertex's, and which gives way to
+which corner or crossing, left another such case. cadrs' `ArcRun` adds up its arcs' sweeps
+so, and CavalierContours merges arcs of one circle before its overlay
+(research/audit-2026-12-26-arcs-of-one-circle.md).
+
+What the reviews before it settled for the whole circles' two vertices, and the meetings:
+
+- On this circle: a seam gives way to a plain vertex (`Anchors.at`) or a meeting's place
   (`yieldSmooth`) only where that point lies on the seam's circle (`nearestOnCircle`, the
   cut's `onCircle`, at it to rounding refused as the cut there would be), within the zone
   of the seam. Within the zone of the seam point alone, which lies off its circle by up to
   half the zone (a copy's radius welded, an end given off it), a triangle's corner 1.3
   zones inside the circle took the seam, and the map changed with where the seam was
-  (case B).
+  (case B). The nearest to its place gives way first, and one stays where giving way
+  would leave its circle one vertex: a disc a zone across, both its vertices within the zone
+  of a touch, was two arcs from the touch to itself, and nothing.
 - Touch or crossing: `contact`'s, one decision for a circle met by a circle (`arcArc`) or
   by a line (`lineArc`), each giving it the exact sign of crossing and the gap or the
   nearer crossing's depth, and building the touch point its own canonical way (midway
@@ -2253,29 +2311,14 @@ changed by them on d1b5e5d6), and each question has one owner:
   mirrored (336 of 9000 of the symmetry test's overlays differed). A lens's keeper on one
   welded circle keeps its bits (`lensKeeper`), so its smooth vertices still read it as
   theirs.
+- Two of them, always: a smooth vertex stays where giving way to a meeting's place would
+  close an arc of a half turn or more on one vertex (`yieldSmooth`, `closesRound`). On a
+  circle two zones across both were within the zone of one crossing, and the circle, its
+  halves each from that place to itself, was gone.
 
-An arc lying wholly at the vertex, both its ends welded there,
-is not counted: shorter than the zone, it is nothing (`weldInputs` drops it), a point that
-decides nothing. Whether an arc whose ends weld is nothing or a whole circle is its own
-extent's (`wholeAt`): more than a half turn from its given start to its given end (exact,
-`arcSweep`) and its circle's diameter past the zone (at it to rounding refused, D27), it is
-the whole circle, two arcs through the point opposite its vertex (`wholeCircle`); else
-nothing. Dropped because its ends welded, an arc of 359.9999° closed by one of 2e-6 rad was
-nothing as well as the short one, the circle gone, no edge (the review of 2026-12-15, older
-than the seam review). A short class's ends are welded with the plain ones as a set: an
-arc going back the way it came, an arc with no other of its circle on (an outline's corner,
-its input going on along a line or another circle; OCCT keeps every vertex of a closed
-edge). An input's own corner given twice, its arc split 0.3 zones from it and the short
-piece nothing, is welded so at the middle of its two given points, as any corner given
-twice is (W2). A line's end on the circle near a smooth vertex is a plain
-vertex it gives way to (`plainUnder`), and a crossing or touch near it takes its place
-(`yieldSmooth`): a smooth vertex never moves a plain one (W3). Read twice, at the given
-bits and again at the welded vertex (until the seam review), a vertex was smooth or plain
-as a frame rounded its ends together or apart: two inputs' seams at one point (jm's
-family, 1e3 out), an input's two arcs on circles 1e-12 apart in centre (the audit of
-2026-12-14, O1-b), and a circle of radius 0 given in two arcs at a quarter point of
-another circle, a plain vertex there where the other circle was split there and none
-where it was split elsewhere (find jq, the reordered-inputs oracle).
+An input's own corner given twice, its arc split 0.3 zones from it and the short piece
+nothing, is welded at the middle of its two given points, as any corner given twice is (W2).
+A smooth vertex never moves a plain one (W3).
 
 A smooth vertex cuts every arc of its own circle through it (`cutAt`, `smooth_circles`),
 and nothing else (a pass cuts only once every smooth vertex beside its crossings has given
@@ -2290,8 +2333,8 @@ and no arc is joined while the passes cut. Once the cuts have settled, the map's
 vertices of degree two are merged away (`mergeSmooth`, CGAL's `remove_redundant_edges`
 and its `Are_mergeable_2`): both edges arcs of one welded circle, running on the same way
 round, each input's contribution to one the same as to the other. An arc does not end
-where it starts, so a run of such edges back to the one vertex it leaves keeps one smooth
-vertex, placed opposite that vertex through the circle's centre, and a closed run keeps
+where it starts, so a run of such edges back to the one vertex it leaves, or to one on the
+same ray from the centre (`runGoesRound`), keeps one smooth vertex, placed opposite that vertex through the circle's centre, and a closed run keeps
 two, its least and its greatest by x, then y. The choice is the circle's, made once, of
 the vertices every input's arcs end at, and a kept vertex lies on the circle alone: a
 closed run meets nothing, and opposite a run's one vertex nothing meets the circle (a
@@ -3328,7 +3371,10 @@ decides nothing: swept apart, the ray between two arcs at a seam welded the corn
 round join's circle to the seam, which a turn moves, find km, 2026-12-17; a run back to
 the vertex it left, a whole circle through a pinch, split at the point opposite it, as the
 overlay takes a whole circle as two) and each opening corner's join (round, miter, bevel,
-square) a simple region the overlay counts as a second input (D25), a miter whose reach is
+square) a simple region the overlay counts as a second input (D25), a distance past the scale
+guard's refused `too_large_for_tolerance` before any of it is made and a sheet shrunk past its
+reach nothing, but for a bevel's band, which at a cusp leaves a part of the sheet at any distance
+and is computed up to the guard (`offset.nothingLeft`), a miter whose reach is
 within the zone of the limit within it (a corner exactly at the limit was mitered or capped
 by a rounding a turn moved; the fuzzer, 2026-11-18), a corner whose tangents are opposite
 within the angular tolerance a cusp, capped (an exact one was, and the sheet moved 2e5 out
@@ -3421,7 +3467,7 @@ exact (`position`), the first piece a whole turn more where it runs on past the 
 angle. Read as the angle between the ends' normals and wrapped where it came out below 0,
 a piece of no turn whose normals rounded a hair the wrong way round (−5.6e-17) was a whole
 turn, its sagitta the diameter, and an arc went out with its end 8.9e-16 behind its start:
-by its own extent nearly the whole circle, which the overlay now reads as one (`wholeAt`;
+by its own extent nearly the whole circle, which the overlay now reads as one (`addRun`;
 a ring of three arcs hulled twice, find ja's family, the review of 2026-12-15); points
 against lines are left to the build's straight runs (D28's fourth exception), as the
 hull of points always was. The walk before it (a gift wrap with windows to the rounding at
@@ -4008,7 +4054,8 @@ ordered vertex ≥ edge ≥ face.
 *Global* (slow, level 2): faces of a shell do not intersect except along shared edges
 (the intersector run over face pairs; for a sheet, since 2026-11-12, `sketch/overlap.zig`:
 the sheet overlaid with itself winds once about every region of it, and makes no point
-past the sheet's own vertices, its edges meeting only there (`not_simple`, since
+past the sheet's own vertices, its edges meeting only there (a touch at a point the overlay
+cuts a whole circle at is one it made, `Overlay.pointsMade`; `not_simple`, since
 2026-11-16: OCCT's `BOPAlgo_CheckerSI` in 2D, the overlay's own decisions asked of one
 sheet, never a second nearness test, which would take the √(2·r·zone) a tangent arc
 stays by a side, or `zone / sin θ` at an acute corner, for a fault), a rule beside the

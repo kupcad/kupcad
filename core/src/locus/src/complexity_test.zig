@@ -59,6 +59,11 @@ const RINGS_SIDE = 8;
 const DISCS_SIDE = 6;
 const DISC_RADIUS: f64 = 0.7;
 const OPEN_POINTS = 200;
+/// Teeth along a circle and half discs beside it, its radius, and how far their arcs' ends lie off
+/// their circles, past the zone.
+const OFF_ARCS = 40;
+const RIM_RADIUS: f64 = 100;
+const OFF_RIM: f64 = 3e-5;
 const HULL_POINTS = 250;
 const POLYGON_POINTS = 500;
 const TREE_BOXES = 1000;
@@ -318,6 +323,43 @@ fn discsSketch(side: usize) !void {
     sheet.deinit();
 }
 
+/// Teeth along one circle, `n` of them, each arc's ends `OFF_RIM` from it, and as many half discs
+/// in a row, their arcs' ends as far off their circles: every end is asked which arcs of its
+/// circle go on over it (`Overlay.refuseUntold`), and none does.
+fn arcsOffTheirCircles(n: usize) !void {
+    const allocator = talloc.allocator();
+    var o = overlay.Overlay.init(allocator, tol);
+    defer o.deinit();
+    _ = try o.addInput();
+    const rim: overlay.Arc = .{ .c = .{ 0, 0 }, .r = RIM_RADIUS, .ccw = true };
+    const step = 2 * std.math.pi / @as(f64, @floatFromInt(n));
+    for (0..n) |k| {
+        var at: [3]Vec2 = undefined;
+        var foot: [3]Vec2 = undefined;
+        for (&at, &foot, [3]f64{ 0, 0.5, 1 }) |*p, *q, part| {
+            const angle = step * (@as(f64, @floatFromInt(k)) + part);
+            const out: Vec2 = .{ @cos(angle), @sin(angle) };
+            p.* = vec.scale2(out, RIM_RADIUS + OFF_RIM);
+            q.* = vec.scale2(out, RIM_RADIUS - 1);
+        }
+        // The next tooth's first corner, given at the bits it starts from
+        if (k == n - 1) {
+            foot[2] = .{ RIM_RADIUS - 1, 0 };
+        }
+        try o.addEdge(.{ .a = foot[0], .b = at[0] });
+        try o.addEdge(.{ .a = at[0], .b = at[1], .arc = rim });
+        try o.addEdge(.{ .a = at[1], .b = foot[1] });
+        try o.addEdge(.{ .a = foot[1], .b = foot[2] });
+        const x = 2 * RIM_RADIUS + 3 * @as(f64, @floatFromInt(k));
+        const east: Vec2 = .{ x + 1 + OFF_RIM, 0 };
+        const west: Vec2 = .{ x - 1 - OFF_RIM, 0 };
+        try o.addEdge(.{ .a = east, .b = west, .arc = .{ .c = .{ x, 0 }, .r = 1, .ccw = true } });
+        try o.addEdge(.{ .a = west, .b = east });
+    }
+    work.reset();
+    try o.run();
+}
+
 /// A zigzag of `n` lines that does not close: every edge's windings are asked for, and no
 /// face has any.
 fn openZigzag(n: usize) !void {
@@ -513,6 +555,12 @@ test "Complexity: a sketch of many overlapping discs, their halves joined at smo
     talloc.begin();
     defer talloc.end();
     try expectGrowth(discsSketch, DISCS_SIDE, 2 * DISCS_SIDE, &.{ .overlay_passes, .overlay_pairs, .overlay_smooth, .weld_near }, &.{});
+}
+
+test "Complexity: arcs whose ends lie off their circles ask only the arcs of their circle there" {
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(arcsOffTheirCircles, OFF_ARCS, 4 * OFF_ARCS, &.{ .overlay_pairs, .overlay_smooth, .bvh_visits, .weld_near }, &.{});
 }
 
 test "Complexity: whether an open outline closes is worked out once, not for each of its edges" {
