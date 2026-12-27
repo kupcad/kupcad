@@ -3520,34 +3520,52 @@ pub const Overlay = struct {
         var sum: f64 = 0;
         for (bulges.items) |x| sum += x;
         const mean = sum / @as(f64, @floatFromInt(bulges.items.len));
-        // Every member asked, the first refusal by `Code.outranks` reported: the bulges in
-        // order of size, which a mirror reverses
+        const size = self.lensSize(first, first);
+        const kept = try self.keptCircle(group, root, k) orelse arcOfBulge(pa, pb, mean);
+        // The arc, or the line where it is nearer than any circle stored for the arc, or where
+        // the circle reaches past the scale guard and the line holds every member
+        const drawn: ?Arc = if (kept) |arc| (if (self.asLine(arc, mean, bulges.items, size)) null else arc) else null;
+        // Every member asked of the mean, and of the line where that is drawn, the first
+        // refusal by `Code.outranks` reported: the bulges in order of size, which a mirror
+        // reverses
         var refused: Refused = .{};
-        for (bulges.items) |x| switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(x - mean), self.tol.zone, self.lensSize(first, first))})) {
+        for ([_]f64{ mean, if (drawn == null) 0 else mean }) |s| switch (self.withinBulge(bulges.items, s, size)) {
             .same => {},
             .apart => try refused.caught(error.NotTransitive),
             .at_tolerance => try refused.caught(error.AtTolerance),
         };
         try refused.settle();
         const keeper = group[k];
-        self.edges.items[keeper].arc = if (try self.keptCircle(group, root, k)) |arc|
-            (if (bowsPastRounding(mean, arc.r)) arc else null)
-        else
-            arcOfBulge(pa, pb, mean);
+        self.edges.items[keeper].arc = drawn;
         // From one vertex to the other, by their feet on it
         self.edges.items[keeper].at_a = AT_VERTEX;
         self.edges.items[keeper].at_b = AT_VERTEX;
         return .{ .edge = keeper, .redrawn = true };
     }
 
+    /// Whether every one of `bulges` is within the zone of `s`, one clearly past it whatever
+    /// the rest read, measured at `size`.
+    fn withinBulge(self: *const Overlay, bulges: []const f64, s: f64, size: f64) canonical.Verdict {
+        var holds: canonical.Verdict = .same;
+        for (bulges) |x| holds = canonical.both(holds, canonical.verdict(&.{canonical.Comparison.distance(@abs(x - s), self.tol.zone, size)}));
+        return holds;
+    }
+
+    /// Whether a lens component of `bulges`, their mean `mean`, is drawn as the line through
+    /// its vertices rather than as `arc`: where the arc bows by no more than its circle rounds
+    /// (`bowsPastRounding`), or where its circle reaches past the scale guard (`circleReach`,
+    /// which a turn keeps) and no member is clearly past the zone of the line. Two sides 6
+    /// long, bowed half a zone one way and 0.4 of one the other, have a mean circle of radius
+    /// 9e6: the sketches were refused `too_large_for_tolerance` for a circle neither had, and
+    /// made at 0.47, the mean flat to rounding (find rh). A long side that bows by more than
+    /// the zone keeps its arc, and is refused by its size.
+    fn asLine(self: *const Overlay, arc: Arc, mean: f64, bulges: []const f64, size: f64) bool {
+        if (!bowsPastRounding(mean, arc.r)) return true;
+        return circleReach(arc) > self.tol.zone / diagnostics.SCALE_GUARD and self.withinBulge(bulges, 0, size) != .apart;
+    }
+
     /// The minor arc from `a` to `b` bowing `s` from its chord (positive to its left, as
-    /// `bulge`), null for a line: where it bows by nothing, or by no more than a circle of
-    /// its radius rounds, which the line is nearer to than any circle stored for it: by the
-    /// radius, not by where the circle lies, so the same wherever the sketch does. A
-    /// piece a zone long, its ends welded off its circle on its two sides, has them at one
-    /// place round it and bows by 1e-15 zones: the mean of two was a circle of radius 1e9, all
-    /// measured against it rounding by nearly the zone, and two sheets over one chord of 1.3,
-    /// their tops 3.3 zones apart, had no union (find mb's lenses).
+    /// `bulge`), null where it bows by nothing: a line.
     fn arcOfBulge(a: Vec2, b: Vec2, s: f64) ?Arc {
         if (s == 0) return null;
         const half = vec.distance2(a, b) / 2;
@@ -3555,12 +3573,16 @@ pub const Overlay = struct {
         const left = vec.perp2(vec.scale2(vec.sub2(b, a), 1 / (2 * half)));
         const mid = vec.lerp2(a, b, 0.5);
         // Bowing left, the centre is to the right and the arc runs clockwise about it
-        const arc: Arc = .{ .c = vec.addScaled2(mid, left, if (s > 0) s - r else s + r), .r = r, .ccw = s < 0 };
-        return if (bowsPastRounding(s, r)) arc else null;
+        return .{ .c = vec.addScaled2(mid, left, if (s > 0) s - r else s + r), .r = r, .ccw = s < 0 };
     }
 
     /// Whether an arc bowing `s` on a circle of radius `r` bows by more than the circle
-    /// rounds: not, the line is nearer to it than any circle stored for it.
+    /// rounds: not, the line is nearer to it than any circle stored for it. By the radius, not
+    /// by where the circle lies, so the same wherever the sketch does. A piece a zone long,
+    /// its ends welded off its circle on its two sides, has them at one place round it and
+    /// bows by 1e-15 zones: the mean of two was a circle of radius 1e9, all measured against
+    /// it rounding by nearly the zone, and two sheets over one chord of 1.3, their tops 3.3
+    /// zones apart, had no union (find mb's lenses).
     fn bowsPastRounding(s: f64, r: f64) bool {
         return @abs(s) > canonical.roundingAt(r);
     }

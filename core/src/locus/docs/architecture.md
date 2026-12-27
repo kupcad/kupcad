@@ -1345,7 +1345,10 @@ Elsewhere, the zone to rounding included, they are the arc of their mean bulge t
 vertices (`arcOfBulge`), which every piece's is within the zone of. Either is a line where
 it bows by no more than a circle of its radius rounds, wherever the sketch lies
 (`bowsPastRounding`): two pieces a zone long that bow by nothing were an arc of radius 1e9, all
-measured against it rounding by nearly the zone (find mb's lenses). Every band the overlay takes is the rounding of the
+measured against it rounding by nearly the zone (find mb's lenses). So is one whose circle
+would reach past the scale guard where the line holds every piece (`asLine`): two sketches
+sharing a side 6 long, bowed half a zone one way and 0.4 of one the other, were refused
+`too_large_for_tolerance` for a circle neither had (find rh). Every band the overlay takes is the rounding of the
 coordinates its points came from: a face flattened into its frame keeps its model
 coordinates' size (`Overlay.source_size`, `planar_faces.flatInto`, for the overlap rules'
 coplanar faces and the boolean's imprint), which its coordinates in the frame, small near
