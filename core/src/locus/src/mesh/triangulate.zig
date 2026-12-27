@@ -192,7 +192,8 @@ pub fn triangulate(allocator: std.mem.Allocator, polygon: Polygon, diag: *Diagno
     // from it by the two sums' rounding (D27's at the products' size), not a share of it:
     // a strip 1e5 long and 0.01 wide, turned 0.3, summed products of 1e9 to an area of
     // 1000, rounded by 1.5e-6, which a slack of 1e-9 of the area refused as not simple (the
-    // audit of 2026-11-22, kind 6, item 8)
+    // audit of 2026-11-22, kind 6, item 8). Both are summed so that this holds for any number
+    // of triangles and points (`signed_area.Sum`, find oc)
     const area = signed_area.ofRings(polygon.points, polygon.starts);
     const rounding = canonical.roundingAt(covered.size + area.size);
     if (@abs(covered.value - area.value) > rounding) return notSimple(diag, covered.value, area.value);
@@ -369,16 +370,14 @@ fn directedKey(a: u32, b: u32) u64 {
 /// face's one triangle 0.66 long and 4.4e-4 wide turned 2.9e-4 from products of 0.39,
 /// and was refused as not simple by 1.3e-17, the bound taken of the turn 8.3e-18; find dq).
 fn trianglesArea(points: []const Vec2, triangles: []const [3]u32) Area {
-    var twice: f64 = 0;
-    var size: f64 = 0;
+    var sum: signed_area.Sum = .{};
     for (triangles) |t| {
         const a = points[t[0]];
         const b = points[t[1]];
         const c = points[t[2]];
-        twice += predicates.orient2d(a, b, c);
-        size += @abs((a[0] - c[0]) * (b[1] - c[1])) + @abs((a[1] - c[1]) * (b[0] - c[0]));
+        sum.add(predicates.orient2d(a, b, c), @abs((a[0] - c[0]) * (b[1] - c[1])) + @abs((a[1] - c[1]) * (b[0] - c[0])));
     }
-    return .{ .value = twice / 2, .size = size / 2 };
+    return sum.area();
 }
 
 /// No two edges of the rings cross: one passes from one side of the other to the other

@@ -27,6 +27,10 @@ const incidence = @import("../geometry/incidence.zig");
 const canonical = @import("../geometry/canonical.zig");
 const in_face = @import("in_face.zig");
 const euler = @import("../topology/euler.zig");
+const simplify = @import("../boolean/simplify.zig");
+const hull = @import("../construct/hull.zig");
+const test_moves = @import("../test_moves.zig");
+const test_renumber = @import("../test_renumber.zig");
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
 
@@ -37,6 +41,68 @@ const fine = Tolerance.fromZone(1e-7);
 /// How far a curved face's corner is held from a planar face of its solid: between the zone
 /// and the intersection tolerance.
 const CORNER_OVER: f64 = 1.5e-5;
+/// The fold's wedge (`stripWedge`): its length, and the bottom's angle to its top where
+/// nothing hangs on it, at the angular tolerance to rounding and past it.
+const WEDGE_LENGTH: f64 = 2;
+const WEDGE_SLOPE: f64 = 0.0085;
+const WEDGE_SLOPE_AT = @sqrt(1.0 / ((1.0 - tol.angle) * (1.0 - tol.angle)) - 1.0);
+/// A wedge's hinge corners' distances off the line of its ends, in tolerances, at
+/// `WEDGE_AT` of its length, and whether its faces are folded back for the rules to read.
+const WEDGE_AT = [_]f64{ 0.3, 0.75 };
+const WEDGE_CASES = [_]struct { offs: [2]f64, slope: f64 = WEDGE_SLOPE, folds: bool }{
+    .{ .offs = .{ 0, 0 }, .folds = false },
+    .{ .offs = .{ 0.45, -0.45 }, .folds = false },
+    // Each within the tolerance of the line, on either side of it: the simplification keeps
+    // both, farther than that from the line of their neighbours
+    .{ .offs = .{ 0.95, -0.95 }, .folds = true },
+    .{ .offs = .{ 3, 3 }, .folds = true },
+    .{ .offs = .{ 3, 0 }, .slope = 1e-4, .folds = true },
+    .{ .offs = .{ 3, 0 }, .slope = WEDGE_SLOPE_AT, .folds = true },
+    .{ .offs = .{ 3, 0 }, .slope = 0.0142, .folds = false },
+};
+const WEDGE_SEEDS = [_]u64{ 1, 2, 3 };
+/// A wedge's hinge corners off its line, one out and one in, that put the middle of the chord
+/// from its first end to the second of them the intersection tolerance inside the hinge's edges,
+/// and every other chord's nearer: 7/6 of the corners' offsets along y, and that chord's distance
+/// from the edge is it by the cosine of the edge's angle.
+const CHORD_OFF = 6.0 / 7.0 * @sqrt(1 + CHORD_LEAN * CHORD_LEAN);
+const CHORD_LEAN = 2 * 6.0 / 7.0 * 2e-5 / ((WEDGE_AT[1] - WEDGE_AT[0]) * WEDGE_LENGTH);
+/// A hull whose top and bottom, at the angular tolerance to rounding, share three corners
+/// `STEEP_STEP` tolerances apart: the first piece `turn` times the angular tolerance's own angle
+/// off square to the faces' line, the second `STEEP_DOWN` below the line. `STEEP_SLOPE` is the
+/// bottom's, solved for the two planes as the hull builds them.
+const STEEP_STEP: f64 = 2.05;
+const STEEP_DOWN: f64 = std.math.pi / 6.0;
+const STEEP_SLOPE: f64 = 0.014144066365972745;
+const STEEP_CASES = [_]struct { turn: f64, slope: f64 = STEEP_SLOPE, refused: ?diagnostics.Code }{
+    .{ .turn = 1, .refused = .at_tolerance },
+    .{ .turn = 0.99, .refused = null },
+    .{ .turn = 1.01, .refused = null },
+    .{ .turn = 1, .slope = 0.9999 * STEEP_SLOPE, .refused = null },
+};
+/// A tetrahedron through the wedge's middle, crossing its top and bottom away from every corner
+/// and edge, and hinge corners off a line that leave the wedge sound by itself: a pair for the
+/// rule, and none.
+const THROUGH_CORNERS = [_]Vec3{ .{ 0.9, 0.5, -1 }, .{ 1.1, 0.5, -1 }, .{ 1, 0.7, -1 }, .{ 1, 0.55, 1 } };
+const THROUGH_TRIANGLES = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 1, 2, 3 }, .{ 2, 0, 3 } };
+const THROUGH_CASES = [_]struct { offs: [2]f64, folds: bool }{
+    .{ .offs = .{ 0.6, -0.6 }, .folds = true },
+    .{ .offs = .{ 0.3, -0.3 }, .folds = false },
+};
+/// The angle and that chord each at its limit to rounding and a hair either side of it, and
+/// what the wedge is refused as when it is.
+const CHORD_CASES = [_]struct { chord: f64 = 1, slope: f64 = WEDGE_SLOPE_AT, refused: ?diagnostics.Code }{
+    .{ .refused = .at_tolerance },
+    // The chord alone decides, or the angle
+    .{ .slope = 0.999 * WEDGE_SLOPE_AT, .refused = .at_tolerance },
+    .{ .chord = 1.01, .refused = .at_tolerance },
+    // Neither: the chord on the edges, past them, and the faces not parallel
+    .{ .chord = 0.99, .refused = null },
+    .{ .chord = 0.99, .slope = 0.999 * WEDGE_SLOPE_AT, .refused = null },
+    .{ .chord = 1.01, .slope = 0.999 * WEDGE_SLOPE_AT, .refused = .below_feature_size },
+    .{ .slope = 1.001 * WEDGE_SLOPE_AT, .refused = null },
+    .{ .chord = 1.01, .slope = 1.001 * WEDGE_SLOPE_AT, .refused = null },
+};
 /// Two sheets whose faces cross along the x axis (the audit of order and frame,
 /// 2026-11-27): one in z = 0, a square with a V notch from its top whose apex lies
 /// `NOTCH_APEX` intersection tolerances over the axis; one in y = 0, drawn in (x, z), a
@@ -588,7 +654,7 @@ test "overlap: two faces' shared pieces are found alike whichever face comes fir
         for ([2][2]*const Body{ .{ &sheets[0], &sheets[1] }, .{ &sheets[1], &sheets[0] } }, &counts) |order, *count| {
             var pieces: std.ArrayList(planar_faces.Piece) = .empty;
             defer pieces.deinit(testing.allocator);
-            var band: planar_faces.Band = .{ .world = .boundary };
+            var band: planar_faces.Band = .{};
             var smooth: [2]Smooth = undefined;
             for (&smooth, order) |*s, sheet| s.* = try Smooth.init(testing.allocator, sheet);
             defer for (&smooth) |*s| s.deinit(testing.allocator);
@@ -1448,4 +1514,277 @@ test "overlap: an arc a rounding past the reach over a face is a nearest pair fo
     try testing.expectEqual(.edge, near.a.kind);
     try testing.expectEqual(.face, near.b.kind);
     try testing.expectApproxEqAbs(2 * tol.xsect + past, near.distance, 0.1 * past);
+}
+
+/// A wedge `WEDGE_LENGTH` by 1, its top strips on z = 0 between the corners of its hinge
+/// with the bottom, which falls from there at `slope`: the ends on y = 0, and one at each of
+/// `at` of the length, `offs` intersection tolerances past that line. Sound for any offs:
+/// each strip shares one edge with the bottom. The caller frees it.
+pub fn stripWedge(allocator: std.mem.Allocator, t: Tolerance, at: []const f64, offs: []const f64, slope: f64, diag: *Diagnostics) !Body {
+    var points: std.ArrayList(Vec3) = .empty;
+    defer points.deinit(allocator);
+    var triangles: std.ArrayList([3]u32) = .empty;
+    defer triangles.deinit(allocator);
+    try addStripWedge(allocator, t, at, offs, slope, 0, &points, &triangles);
+    return primitives.polyhedron(allocator, t, points.items, triangles.items, diag);
+}
+
+/// `stripWedge`'s corners, moved by `along` in x, and its triangles, added to a polyhedron's.
+fn addStripWedge(allocator: std.mem.Allocator, t: Tolerance, at: []const f64, offs: []const f64, slope: f64, along: f64, points: *std.ArrayList(Vec3), triangles: *std.ArrayList([3]u32)) !void {
+    const n: u32 = @intCast(at.len + 2);
+    const corners = points.items.len;
+    const sides = triangles.items.len;
+    for ([2]f64{ 0, 1 }) |y| for (0..n) |i| {
+        const end = i == 0 or i == n - 1;
+        const x = if (i == 0) 0 else if (i == n - 1) WEDGE_LENGTH else WEDGE_LENGTH * at[i - 1];
+        try points.append(allocator, .{ x, if (y == 1) 1 else if (end) 0 else -offs[i - 1] * t.xsect, 0 });
+    };
+    const low = 2 * n;
+    for ([2]f64{ 0, WEDGE_LENGTH }) |x| try points.append(allocator, .{ x, 1, -slope });
+    try triangles.appendSlice(allocator, &.{ .{ 0, low, low + 1 }, .{ 0, n, low }, .{ n - 1, low + 1, 2 * n - 1 }, .{ n, n + 1, low }, .{ n + 1, low + 1, low } });
+    for (0..n - 1) |k| {
+        const i: u32 = @intCast(k);
+        try triangles.appendSlice(allocator, &.{ .{ i, i + 1, n + i + 1 }, .{ i, n + i + 1, n + i }, .{ i, low + 1, i + 1 } });
+        if (i > 0) try triangles.append(allocator, .{ n + i, n + i + 1, low + 1 });
+    }
+    for (points.items[corners..]) |*p| p[0] += along;
+    for (triangles.items[sides..]) |*triangle| for (triangle) |*corner| {
+        corner.* += @intCast(corners);
+    };
+}
+
+/// Whether `body` has a face folded back over another (`overlap.foldsBack`), the one pair of it.
+fn foldsBack(body: *const Body, diag: *Diagnostics) !bool {
+    var index = try index_mod.FaceIndex.build(testing.allocator, body, diag);
+    defer index.deinit(testing.allocator);
+    var folds: std.ArrayList(overlap.Fold) = .empty;
+    defer folds.deinit(testing.allocator);
+    try overlap.foldsBack(testing.allocator, body, &index, .{ .tol = body.tol, .scale = check.extentOf(body) }, &folds, diag);
+    try testing.expect(folds.items.len <= 1);
+    return folds.items.len == 1;
+}
+
+/// The finding `overlap.refuseMade` refuses `body` with, null when it does not.
+fn refusalOf(body: *const Body) !?diagnostics.Finding {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    _ = overlap.refuseMade(testing.allocator, body, "the features of the solid", .{}, &diag) catch |err| {
+        try testing.expectEqual(error.Degenerate, err);
+        return diag.first().?;
+    };
+    return null;
+}
+
+test "overlap: a wedge's one top and one bottom sharing corners off one line, at most the angular tolerance apart, are folded back for the rules to read, in every frame and numbering, and what they find lying on each other among them (finds nt and nx)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for (WEDGE_CASES) |case| {
+        errdefer std.debug.print("{any}\n", .{case});
+        var wedge = try stripWedge(testing.allocator, tol, &WEDGE_AT, &case.offs, case.slope, &diag);
+        defer wedge.deinit();
+        try testing.expect(!try foldsBack(&wedge, &diag));
+        // The strips one face, as a boolean's simplification makes them
+        var log: simplify.Log = .{};
+        defer log.deinit(testing.allocator);
+        try simplify.run(&wedge, &diag, &log);
+        for (test_moves.MOVES) |move| {
+            errdefer std.debug.print("{s}\n", .{move.name});
+            var moved = try transform.transform(testing.allocator, &wedge, &move.affine, .{}, &diag);
+            defer moved.deinit();
+            try testing.expectEqual(case.folds, try foldsBack(&moved, &diag));
+            for (WEDGE_SEEDS) |seed| {
+                var renumbered = try test_renumber.renumbered(testing.allocator, &moved, seed);
+                defer renumbered.deinit();
+                try testing.expectEqual(case.folds, try foldsBack(&renumbered, &diag));
+            }
+            // No rule finds a fault the sign does not show
+            var scratch = Diagnostics.init(testing.allocator);
+            defer scratch.deinit();
+            overlap.check(testing.allocator, &moved, .{}, &scratch) catch try testing.expect(case.folds);
+        }
+    }
+}
+
+test "overlap: a top and the face going on from it, falling 0.0085 rad from a chain of corners off one line, are not folded back: they face one way (find nt's control)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const off = 3 * tol.xsect;
+    var solid = try hull.hull(testing.allocator, tol, &.{ .{ 0, 0, 0 }, .{ 1, -off, 0 }, .{ 2, 0, 0 }, .{ 0, 1, 0 }, .{ 2, 1, 0 }, .{ 0, -1, -WEDGE_SLOPE }, .{ 2, -1, -WEDGE_SLOPE }, .{ 0, -1, -1 }, .{ 2, -1, -1 }, .{ 0, 1, -1 }, .{ 2, 1, -1 } }, &diag);
+    defer solid.deinit();
+    // The top and the face beside it each with the three corners, or the case says nothing
+    try testing.expectEqual(7, solid.counts().faces);
+    try testing.expectEqual(11, solid.counts().vertices);
+    try testing.expect(!try foldsBack(&solid, &diag));
+}
+
+test "overlap: faces folded back over each other are refused by how far off one line their corners lie, against half the tolerance (the review of finds nt and nx)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for ([_][2]f64{ .{ 3, 3 }, .{ 0, 7 } }) |offs| {
+        errdefer std.debug.print("{any}\n", .{offs});
+        var wedge = try stripWedge(testing.allocator, tol, &WEDGE_AT, &offs, WEDGE_SLOPE, &diag);
+        defer wedge.deinit();
+        var log: simplify.Log = .{};
+        defer log.deinit(testing.allocator);
+        try simplify.run(&wedge, &diag, &log);
+        const refused = try refusalOf(&wedge) orelse return error.TestNotRefused;
+        try testing.expectEqual(.below_feature_size, refused.code);
+        try testing.expectApproxEqRel(offs[1] * tol.xsect, refused.measured, 1e-6);
+        try testing.expectApproxEqRel(0.5 * tol.xsect, refused.threshold, 1e-12);
+    }
+}
+
+test "overlap: two faces whose angle and a chord of whose shared corners are both at their limits are refused, each question read both ways with the other either way (the review of finds nt and nx)" {
+    // Read both one way, then both the other, the two agreed: parallel, every chord asked, that
+    // one on the boundary; not parallel, the chord never asked. Parallel with the chord inside
+    // by the loops, the faces lie on each other
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for (CHORD_CASES) |case| {
+        errdefer std.debug.print("{any}\n", .{case});
+        const off = CHORD_OFF * case.chord;
+        var wedge = try stripWedge(testing.allocator, tol, &WEDGE_AT, &.{ off, -off }, case.slope, &diag);
+        defer wedge.deinit();
+        var log: simplify.Log = .{};
+        defer log.deinit(testing.allocator);
+        try simplify.run(&wedge, &diag, &log);
+        for (test_moves.MOVES) |move| {
+            errdefer std.debug.print("{s}\n", .{move.name});
+            var moved = try transform.transform(testing.allocator, &wedge, &move.affine, .{}, &diag);
+            defer moved.deinit();
+            for (WEDGE_SEEDS) |seed| {
+                var renumbered = try test_renumber.renumbered(testing.allocator, &moved, seed);
+                defer renumbered.deinit();
+                const refused = try refusalOf(&renumbered);
+                try testing.expectEqual(case.refused, if (refused) |f| f.code else null);
+            }
+        }
+    }
+}
+
+test "overlap: two faces at the angular tolerance that one reading takes for apart and the other refuses are refused at the angle (the review of finds nt and nx)" {
+    // As parallel, every chord of the three corners is on both boundaries: nothing. As not, two
+    // of the corners are at one place along the faces' line or at two by rounding (`steep`),
+    // which hangs the pieces on it: no finding to agree with the first's
+    for (STEEP_CASES) |case| {
+        errdefer std.debug.print("{any}\n", .{case});
+        const y = -STEEP_STEP * tol.xsect;
+        const z = -case.slope * y;
+        const x = tol.angleSine() * case.turn * @sqrt(y * y + z * z);
+        const last = y - STEEP_STEP * tol.xsect * @sin(STEEP_DOWN);
+        const points = [_]Vec3{ vec.ZERO3, .{ x, y, z }, .{ x + STEEP_STEP * tol.xsect * @cos(STEEP_DOWN), last, -case.slope * last }, .{ 1, 0.3, 0 }, .{ 1, 1, 0 }, .{ 0.6, 1, 0 }, .{ 1, 0.3, -0.3 * case.slope }, .{ 1, 1, -case.slope }, .{ 0.6, 1, -case.slope } };
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var body = hull.hull(testing.allocator, tol, &points, &diag) catch |err| {
+            try testing.expectEqual(error.Degenerate, err);
+            const refused = diag.first().?;
+            try testing.expectEqual(case.refused, refused.code);
+            // The angle as compared, not the places' refusal
+            try testing.expectApproxEqAbs(tol.angle, refused.threshold, 1e-15);
+            try testing.expect(std.mem.startsWith(u8, refused.label, "two faces parallel"));
+            continue;
+        };
+        defer body.deinit();
+        try testing.expectEqual(case.refused, null);
+        try testing.expect(try foldsBack(&body, &diag));
+    }
+}
+
+test "overlap: a pair's four readings decide it only where all agree, any one that differs or is refused refusing it, and one that meets what the first did not has it read too" {
+    const planar_faces = @import("../intersect/planar_faces.zig");
+    // Each reading by its worlds, the points' second ahead of the angle's, and in which of
+    // them the point and the angle are met
+    const Table = struct {
+        findings: [4]?overlap.Finding,
+        point_met: [4]bool = @splat(true),
+        angle_met: [4]bool = @splat(true),
+
+        pub fn read(self: *const @This(), band: *planar_faces.Band, diag: *Diagnostics) diagnostics.Error!overlap.Finding {
+            const k = 2 * @as(usize, @backingInt(band.angle)) + @backingInt(band.points);
+            const comparison = canonical.Comparison.distance(1, 1, 1);
+            if (self.point_met[k]) band.met_point = .{ .face = .of(1), .comparison = comparison };
+            if (self.angle_met[k]) band.met_angle = .{ .face = .of(2), .label = "the angle", .comparison = comparison };
+            return self.findings[k] orelse diag.fail(error.Degenerate, .{ .code = .sliver_face });
+        }
+    };
+    for ([_]overlap.Finding{ .none, .intersect }) |finding| for (0..4) |k| for ([_]?overlap.Finding{ .pinched, null }) |other| {
+        errdefer std.debug.print("{t}, reading {d} {?t}\n", .{ finding, k, other });
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var table: Table = .{ .findings = @splat(finding) };
+        try testing.expectEqual(finding, try overlap.agreed(&table, &diag));
+        table.findings[k] = other;
+        try testing.expectError(error.Degenerate, overlap.agreed(&table, &diag));
+        // The first reading's own refusal stands; any other's is the limit's
+        const refused: diagnostics.Code = if (k == 0 and other == null) .sliver_face else .at_tolerance;
+        try testing.expectEqual(1, diag.findings.items.len);
+        try testing.expectEqual(refused, diag.first().?.code);
+    };
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    // Not met, not read: neither, and the point met with the faces apart alone
+    var table: Table = .{ .findings = .{ .none, .intersect, .intersect, .intersect }, .point_met = @splat(false), .angle_met = @splat(false) };
+    try testing.expectEqual(.none, try overlap.agreed(&table, &diag));
+    table = .{ .findings = .{ .none, .none, .none, .intersect }, .point_met = .{ false, false, true, true } };
+    try testing.expectError(error.Degenerate, overlap.agreed(&table, &diag));
+}
+
+test "overlap: of several pairs of faces folded back, one on each other and one at the tolerance, the refusal is the first by its code whatever the faces' numbers (the review of finds nt and nx)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var points: std.ArrayList(Vec3) = .empty;
+    defer points.deinit(testing.allocator);
+    var triangles: std.ArrayList([3]u32) = .empty;
+    defer triangles.deinit(testing.allocator);
+    // Three wedges in a row: at the tolerance, on each other, and sound
+    try addStripWedge(testing.allocator, tol, &WEDGE_AT, &.{ CHORD_OFF, -CHORD_OFF }, 0.999 * WEDGE_SLOPE_AT, 0, &points, &triangles);
+    try addStripWedge(testing.allocator, tol, &WEDGE_AT, &.{ 3, 3 }, WEDGE_SLOPE, 2 * WEDGE_LENGTH, &points, &triangles);
+    try addStripWedge(testing.allocator, tol, &WEDGE_AT, &.{ 0.8, -0.8 }, WEDGE_SLOPE, 4 * WEDGE_LENGTH, &points, &triangles);
+    var solids = try primitives.polyhedron(testing.allocator, tol, points.items, triangles.items, &diag);
+    defer solids.deinit();
+    var log: simplify.Log = .{};
+    defer log.deinit(testing.allocator);
+    try simplify.run(&solids, &diag, &log);
+    for (0..8) |seed| {
+        errdefer std.debug.print("seed {d}\n", .{seed});
+        var renumbered = try test_renumber.renumbered(testing.allocator, &solids, seed);
+        defer renumbered.deinit();
+        const refused = try refusalOf(&renumbered) orelse return error.TestNotRefused;
+        try testing.expectEqual(.below_feature_size, refused.code);
+    }
+}
+
+test "overlap: a face passing through two folded back soundly, away from any near feature, is no more the made solid's to find than through two that are not folded (architecture.md §7.1's limit)" {
+    // Whoever gives the crossing triangles, no maker looks for it, and the rules on the body
+    // find it. With every rule run on the sign, the fold beside it had it refused, and the same
+    // wedge a third of a tolerance straighter had it made: a refusal by coincidence
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for (THROUGH_CASES) |case| {
+        errdefer std.debug.print("{any}\n", .{case});
+        var points: std.ArrayList(Vec3) = .empty;
+        defer points.deinit(testing.allocator);
+        var triangles: std.ArrayList([3]u32) = .empty;
+        defer triangles.deinit(testing.allocator);
+        try addStripWedge(testing.allocator, tol, &WEDGE_AT, &case.offs, WEDGE_SLOPE, 0, &points, &triangles);
+        for (0..2) |k| {
+            const through = k == 1;
+            if (through) {
+                const first: u32 = @intCast(points.items.len);
+                try points.appendSlice(testing.allocator, &THROUGH_CORNERS);
+                for (THROUGH_TRIANGLES) |t| try triangles.append(testing.allocator, .{ first + t[0], first + t[1], first + t[2] });
+            }
+            var body = try primitives.polyhedron(testing.allocator, tol, points.items, triangles.items, &diag);
+            defer body.deinit();
+            var log: simplify.Log = .{};
+            defer log.deinit(testing.allocator);
+            try simplify.run(&body, &diag, &log);
+            try testing.expectEqual(case.folds, try foldsBack(&body, &diag));
+            try testing.expectEqual(null, try refusalOf(&body));
+            var of_body = Diagnostics.init(testing.allocator);
+            defer of_body.deinit();
+            const found = overlap.check(testing.allocator, &body, .{}, &of_body);
+            if (through) try testing.expectError(error.NotValid, found) else try found;
+        }
+    }
 }

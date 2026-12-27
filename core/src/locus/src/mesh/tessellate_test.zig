@@ -29,6 +29,10 @@ const tol = tolerance.Tolerance.fromZone(1e-5);
 const PI = std.math.pi;
 /// How close a mesh measure is to the exact one, relative.
 const CLOSE = 1e-12;
+/// Find oc's plate: holes along a side, a unit apart, and their sides.
+const HOLES_SIDE = 16;
+const HOLE_SIDES = 12;
+const HOLE_RADIUS: f64 = 0.3;
 /// The 2D chain fuzzer's sheet of 2026-11-21 (bw): three rings of grid points, each point
 /// with the bulge and sense of the arc it leaves by (none for a line), as the fuzzer drew
 /// them. The third ring's two arcs leave (2, 0) 7.1° apart, curving the same way, and the
@@ -1338,4 +1342,49 @@ test "tessellate: a cusp's point is its vertex's as far as an arc's end may lie 
     var points = try edges.discretize(talloc.allocator(), &solid, resolution, &diag);
     defer points.deinit(talloc.allocator());
     try expectPointsInOrder(&solid, points);
+}
+
+test "tessellate: a square with hundreds of holes, twelve-sided or round, is meshed at the first try on its edges' own points, with no warning (find oc)" {
+    // Refused as not simple by the rounding of its triangles' areas summed, the twelve-sided
+    // holes' face was failed, and a plate of it could not be exported; the round holes' was
+    // refined for nothing, each circle's points doubled and doubled again
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    const edges_of = try allocator.alloc([HOLE_SIDES]primitives.OutlineEdge, HOLES_SIDE * HOLES_SIDE);
+    defer allocator.free(edges_of);
+    const outlines = try allocator.alloc([]const primitives.OutlineEdge, HOLES_SIDE * HOLES_SIDE + 1);
+    defer allocator.free(outlines);
+    const w: f64 = HOLES_SIDE;
+    const corners = [_]Vec2{ .{ -1, -1 }, .{ w, -1 }, .{ w, w }, .{ -1, w } };
+    var square: [corners.len]primitives.OutlineEdge = undefined;
+    for (&square, corners, 0..) |*e, p, k| e.* = .{ .a = p, .b = corners[(k + 1) % corners.len] };
+    outlines[0] = &square;
+    for ([_]bool{ false, true }) |round| {
+        errdefer std.debug.print("round {}\n", .{round});
+        // A round hole is two half circles, cut into as many chords as the other has sides
+        const pieces: usize = if (round) 2 else HOLE_SIDES;
+        for (edges_of, 0..) |*ring, h| {
+            const c: Vec2 = .{ @floatFromInt(h / HOLES_SIDE), @floatFromInt(h % HOLES_SIDE) };
+            var points: [HOLE_SIDES]Vec2 = undefined;
+            for (points[0..pieces], 0..) |*p, k| {
+                const t = 2 * PI * @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(pieces));
+                p.* = .{ c[0] + HOLE_RADIUS * @cos(t), c[1] + HOLE_RADIUS * @sin(t) };
+            }
+            for (ring[0..pieces], 0..) |*e, k| e.* = .{ .a = points[k], .b = points[(k + 1) % pieces], .arc = if (round) .{ .c = c, .r = HOLE_RADIUS, .ccw = true } else null };
+            outlines[h + 1] = ring[0..pieces];
+        }
+        var diag = Diagnostics.init(allocator);
+        defer diag.deinit();
+        var sheet = try primitives.outlines(allocator, tol, outlines, &diag);
+        defer sheet.deinit();
+        var mesh = try tessellate.tessellate(allocator, &sheet, .{ .segments = HOLE_SIDES }, .{}, &diag);
+        defer mesh.deinit(allocator);
+        errdefer std.debug.print("{f}\n", .{&diag});
+        try testing.expectEqual(0, diag.warnings());
+        try testing.expectEqual(0, countStatus(mesh, .failed));
+        // n + 2h − 2 for its points as the edges are cut, none doubled
+        const holes = HOLES_SIDE * HOLES_SIDE;
+        try testing.expectEqual(corners.len + HOLE_SIDES * holes + 2 * holes - 2, mesh.triangles.len);
+    }
 }

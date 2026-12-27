@@ -2018,9 +2018,9 @@ test "degeneracy: a hull's edge across a box's floor, passing its corner within 
     var pieces: std.ArrayList(planar_faces.Piece) = .empty;
     defer pieces.deinit(talloc.allocator());
     const crossing: Vec3 = .{ 3, 3.0000200000000006, 2 };
-    const worlds = [_]struct { world: planar_faces.Band.World, starts: []const Vec3 }{
-        .{ .world = .boundary, .starts = &.{ .{ 3, 3, 2 }, crossing } },
-        .{ .world = .loops, .starts = &.{crossing} },
+    const worlds = [_]struct { points: planar_faces.Band.Points, starts: []const Vec3 }{
+        .{ .points = .boundary, .starts = &.{ .{ 3, 3, 2 }, crossing } },
+        .{ .points = .loops, .starts = &.{crossing} },
     };
     const Smooth = @import("../topology/smooth.zig").Smooth;
     var smooth_floor = try Smooth.init(talloc.allocator(), &floor);
@@ -2028,10 +2028,10 @@ test "degeneracy: a hull's edge across a box's floor, passing its corner within 
     var smooth_b = try Smooth.init(talloc.allocator(), &b);
     defer smooth_b.deinit(talloc.allocator());
     for (worlds) |w| {
-        var band: planar_faces.Band = .{ .world = w.world };
+        var band: planar_faces.Band = .{ .points = w.points };
         pieces.clearRetainingCapacity();
         try testing.expectEqual(planar_faces.Relation.crossing, try planar_faces.meet(talloc.allocator(), &floor, &smooth_floor, top, &b, &smooth_b, side, tol, &band, &pieces, &diag));
-        try testing.expect(band.met != null);
+        try testing.expect(band.met_point != null);
         try testing.expectEqual(w.starts.len, pieces.items.len);
         for (pieces.items, w.starts, 0..) |piece, start, k| {
             const end = if (k + 1 < w.starts.len) w.starts[k + 1] else Vec3{ 3, 5, 2 };

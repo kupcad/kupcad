@@ -87,7 +87,7 @@ fn pieces(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceInd
     defer smooth_b.deinit(talloc.allocator());
     var out: std.ArrayList(planar_faces.Piece) = .empty;
     errdefer out.deinit(talloc.allocator());
-    var band: planar_faces.Band = .{ .world = .boundary };
+    var band: planar_faces.Band = .{};
     try testing.expectEqual(planar_faces.Relation.crossing, try planar_faces.meet(talloc.allocator(), a, &smooth_a, fa, b, &smooth_b, fb, tol, &band, &out, diag));
     return out;
 }

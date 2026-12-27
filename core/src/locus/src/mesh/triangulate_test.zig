@@ -77,6 +77,11 @@ const FOLD_PASTS = [_]f64{ 0, 1e-15, 3e-14, 1e-13, 1e-3, -1e-15, -3e-14, -1e-3 }
 const FOLD_TIP_OFFSETS = [_]f64{ 1e-15, 1e-12, 1e-6, 1e-3 };
 /// The fold's points (`foldRing`).
 const FOLD_POINTS = 10;
+/// Find oc's faces: a square with so many holes along a side, a unit apart, of so many sides
+/// of radius `HOLES_RADIUS`, whose triangles' areas summed in order missed the square's less
+/// the holes' by more than the bound from most first points and orders of the holes.
+const HOLES_FACES = [_]struct { side: usize, sides: usize }{ .{ .side = 16, .sides = 12 }, .{ .side = 20, .sides = 12 }, .{ .side = 24, .sides = 6 } };
+const HOLES_RADIUS: f64 = 0.3;
 
 /// The rings' signed area (`math/area.zig`, each ring about its first point).
 fn polygonArea(polygon: Polygon) f64 {
@@ -854,5 +859,75 @@ test "triangulate: a notch's side up to a tip and back down past its corner, at 
         // A corner within the band of the wedge's far side is a touch
         const touches = past == 1e-3 and off <= 1e-12;
         try testing.expectEqual(!touches, made);
+    };
+}
+
+/// How a square's holes are stored (`holesFace`).
+const HolesStored = struct {
+    /// The point each hole is stored from, and whether the outer ring comes last and the
+    /// holes backwards.
+    first: usize = 0,
+    backwards: bool = false,
+    quarter: usize = 0,
+    mirrored: bool = false,
+    /// One hole more inside the first, its size to the holes': a hole twice (1), or one in it.
+    inside_first: ?f64 = null,
+};
+
+/// The square with `side` by `side` holes of `sides` sides, its rings appended to `points` and
+/// `starts`.
+fn holesFace(side: usize, sides: usize, stored: HolesStored, points: *std.ArrayList(Vec2), starts: *std.ArrayList(u32)) !void {
+    const allocator = talloc.allocator();
+    const holes = side * side + @intFromBool(stored.inside_first != null);
+    const w: f64 = @floatFromInt(side);
+    const outer = [_]Vec2{ .{ -1, -1 }, .{ w, -1 }, .{ w, w }, .{ -1, w } };
+    try starts.append(allocator, 0);
+    for (0..holes + 1) |i| {
+        const ring = if (stored.backwards) holes - i else i;
+        const n = if (ring == 0) outer.len else sides;
+        const hole = if (ring > side * side) 1 else ring;
+        const size = if (ring > side * side) stored.inside_first.? * HOLES_RADIUS else HOLES_RADIUS;
+        for (0..n) |k| {
+            const at = (stored.first + (if (stored.mirrored) n - k else k)) % n;
+            var p: Vec2 = if (ring == 0) outer[at] else p: {
+                const t = -2 * std.math.pi * @as(f64, @floatFromInt(at)) / @as(f64, @floatFromInt(sides));
+                break :p .{ @as(f64, @floatFromInt((hole - 1) / side)) + size * @cos(t), @as(f64, @floatFromInt((hole - 1) % side)) + size * @sin(t) };
+            };
+            if (stored.mirrored) p[0] = -p[0];
+            for (0..stored.quarter) |_| {
+                const q = p;
+                p = .{ -q[1], q[0] };
+            }
+            try points.append(allocator, p);
+        }
+        try starts.append(allocator, @intCast(points.items.len));
+    }
+}
+
+test "triangulate: a square with hundreds of holes is triangulated whatever each ring's first point, the holes' order, a quarter turn or a mirror, and refused with a hole twice or a hole in a hole (find oc)" {
+    // The areas were held to each other by 64 ulps of their products' size and summed in
+    // order, which rounds with the number of triangles: 332.99999999996993 against
+    // 333.0000000000073 at 20 by 20 holes, and the union of a plate with these was refused,
+    // its export too. At 16 by 16 the answer hung on where the holes were stored from
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    for (HOLES_FACES) |face| for ([_]HolesStored{ .{}, .{ .first = 5, .backwards = true }, .{ .quarter = 1 }, .{ .first = 2, .mirrored = true }, .{ .inside_first = 1 }, .{ .inside_first = 0.5, .backwards = true } }) |stored| {
+        errdefer std.debug.print("{any}, {any}\n", .{ face, stored });
+        var points: std.ArrayList(Vec2) = .empty;
+        defer points.deinit(allocator);
+        var starts: std.ArrayList(u32) = .empty;
+        defer starts.deinit(allocator);
+        try holesFace(face.side, face.sides, stored, &points, &starts);
+        if (stored.inside_first != null) {
+            try expectRefused(points.items, starts.items, .not_simple);
+            continue;
+        }
+        var diag = Diagnostics.init(allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("{f}\n", .{&diag});
+        const triangles = try triangulate.triangulate(allocator, .{ .points = points.items, .starts = starts.items }, &diag);
+        defer allocator.free(triangles);
+        try testing.expectEqual(points.items.len + 2 * face.side * face.side - 2, triangles.len);
     };
 }
