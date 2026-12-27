@@ -464,7 +464,11 @@ const Stationary = struct {
     /// `(|P|²)′ = (ρ²)′ + (z²)′` times the weight.
     slope: Poly,
 
-    /// `p + u d` over `[0, 1]`.
+    /// `p + u d`, `p` the point of a segment's line nearest the circle's centre: the polynomials' values
+    /// near it are then as exact as the point's distance from the centre and the radius are.
+    /// Expanded about an end 10,000 away, `ρ² − r²` beside a circle of three zones was the
+    /// rounding of that distance's square, and the least was read up to six zones too far
+    /// (find nz).
     fn ofSegment(circle: curves.Circle, p: Vec3, d: Vec3) Stationary {
         const from = vec.sub(p, circle.c);
         const n = circle.normal();
@@ -549,7 +553,20 @@ const Stationary = struct {
 /// (its radius square to the line), or where the line crosses the circle; askew to it, at an
 /// end of either or where the distance to the circle is stationary along the segment
 /// (`Stationary`).
+///
+/// The segment is read from its end nearer the circle's centre, and from both, the lesser
+/// taken, where the two are as near (`incidence.segmentFoot`'s reference): the same to the
+/// last bit whichever way round it is given.
 pub fn arcSegment(a: Arc, p: Vec3, q: Vec3) f64 {
+    const to_p = vec.distanceSq(p, a.circle.c);
+    const to_q = vec.distanceSq(q, a.circle.c);
+    if (to_p < to_q) return arcSegmentFrom(a, p, q);
+    if (to_q < to_p) return arcSegmentFrom(a, q, p);
+    return @min(arcSegmentFrom(a, p, q), arcSegmentFrom(a, q, p));
+}
+
+/// `arcSegment`, the segment read from its end `p`.
+fn arcSegmentFrom(a: Arc, p: Vec3, q: Vec3) f64 {
     const c = a.circle.c;
     const n = a.circle.normal();
     var least = std.math.inf(f64);
@@ -560,18 +577,18 @@ pub fn arcSegment(a: Arc, p: Vec3, q: Vec3) f64 {
     if (!(length2 > 0)) return least;
     const hp = vec.dot(n, vec.sub(p, c));
     const hq = vec.dot(n, vec.sub(q, c));
+    // The centre's foot on the segment's line, which both branches measure from
+    const s = vec.dot(vec.sub(c, p), d) / length2;
+    const foot = vec.addScaled(p, d, s);
     if (!(@abs(hp - hq) <= canonical.roundingAt(canonical.magnitude(&.{ c, p, q }) + a.circle.r))) {
-        const stationary = Stationary.ofSegment(a.circle, p, d);
-        const at = stationary.params(0, 1);
-        for (at.slice()) |s| {
-            const x = vec.addScaled(p, d, s);
+        const at = Stationary.ofSegment(a.circle, foot, d).params(-s, 1 - s);
+        for (at.slice()) |u| {
+            const x = vec.addScaled(foot, d, u);
             if (a.at(x)) |on| least = @min(least, vec.distance(on, x));
         }
         return least;
     }
-    // The centre's foot on the line, and how far from the centre it lies across
-    const s = vec.dot(vec.sub(c, p), d) / length2;
-    const foot = vec.addScaled(p, d, s);
+    // How far from the centre the foot lies across
     const off = vec.sub(vec.sub(foot, c), vec.scale(n, vec.dot(n, vec.sub(foot, c))));
     const across = vec.length(off);
     if (across > a.circle.r) {

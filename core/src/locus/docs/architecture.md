@@ -1625,7 +1625,8 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   crossings), which take a revolve's circles about one axis and an extrusion's caps', and
   askew to its plane, as a part turn's two caps' arcs are to each other, where the distance
   to the circle is stationary along the other (`distance.Stationary`, a polynomial of degree
-  4 or 8). A full turn's profile has no real vertex
+  4 or 8, about a place near the circle: a segment's nearest its centre, never an end 10,000
+  away, whose own rounding is zones; find nz). A full turn's profile has no real vertex
   off the axis and no straight edge but its seams, and `nearest` had found no pair at all:
   a strip 1.5 zones wide across the axis swept two annuli lying on each other, made, its
   check refusing it `pinched` (the audit of curved edges, 2026-12-11). Edges alone were

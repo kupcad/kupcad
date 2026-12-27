@@ -55,6 +55,16 @@ const RATIO_RADII = [_]f64{ 1, 1e4 };
 const RATIO_DECADES: usize = 9;
 const RATIO_PAIRS: usize = 24;
 const RATIO_CLOSE: f64 = 1e-15;
+/// Segments far longer than the circle they pass, the circles' radii in zones, the pairs drawn
+/// of each kind (`LongPass`), and how near a search about the circle the answer is, over the
+/// segment's length and the radius: a rounding or two of a coordinate.
+const LONG_LENGTHS = [_]f64{ 1, 100, 1e4 };
+const LONG_RADII = [_]f64{ 1.05, 3, 100, 1e4 };
+const LONG_PAIRS: usize = 12;
+const LONG_CLOSE: f64 = 1e-15;
+/// How far the search's own last step is from the least, over what it searched, at most.
+const LONG_POLISHED: f64 = 1e-12;
+const LongPass = enum { askew, from_its_end, past_its_end, through_the_axis, along_the_axis, level, in_the_plane, nearly_level, tangent, through_the_circle, halved_by_the_centre };
 
 /// A body moved by `offset`, with its mesh at `resolution`.
 const Meshed = struct {
@@ -327,6 +337,80 @@ test "distance: an arc and a segment or another arc in planes at any angle, agai
         try testing.expectApproxEqAbs(near, distance.arcArc(b, a), close);
         try testing.expectApproxEqAbs(sampledLeast(a, ends, Along.segment, 0, 1), distance.arcSegment(a, ends[0], ends[1]), close);
     }
+}
+
+test "distance: a segment far longer than the circle it passes is as near it as a search about the circle finds, whichever way round and mirrored to the last bit (find nz: read from its first end, up to thousands of zones too far)" {
+    var prng = std.Random.DefaultPrng.init(0x6e7a);
+    const random = prng.random();
+    const Along = struct {
+        fn line(ray: [2]Vec3, u: f64) Vec3 {
+            return vec.addScaled(ray[0], ray[1], u);
+        }
+        fn mirrored(v: Vec3) Vec3 {
+            return .{ -v[0], v[1], v[2] };
+        }
+        fn direction(r: std.Random) Vec3 {
+            return vec.normalized(.{ r.float(f64) - 0.5, r.float(f64) - 0.5, r.float(f64) - 0.5 }).?;
+        }
+    };
+    for (std.enums.values(LongPass)) |pass| for (LONG_LENGTHS) |length| for (LONG_RADII) |zones| for (0..LONG_PAIRS) |k| {
+        errdefer std.debug.print("{t}, {d} long, radius {d} zones, pair {d}\n", .{ pass, length, zones, k });
+        const r = zones * tol.zone;
+        const off = (0.2 + 3 * random.float(f64)) * tol.zone;
+        const n = Along.direction(random);
+        const x = vec.normalized(vec.cross(n, Along.direction(random))).?;
+        const whole = k % 3 != 0;
+        const from = 6 * random.float(f64);
+        const a: distance.Arc = .{ .circle = .{ .c = vec.scale(Along.direction(random), 3 * random.float(f64)), .x = x, .y = vec.cross(n, x), .r = r }, .from = from, .to = from + if (whole) 2 * std.math.pi else 0.01 + 6 * random.float(f64) };
+        const c = a.circle.c;
+        // A place of the segment near the circle, its direction, and how far along it that is
+        const on = a.circle.eval(6 * random.float(f64));
+        const out = vec.normalized(vec.sub(on, c)).?;
+        const free = Along.direction(random);
+        const level = vec.normalized(vec.cross(n, free)).?;
+        const way: Vec3 = switch (pass) {
+            .askew, .from_its_end, .past_its_end, .through_the_axis, .through_the_circle, .halved_by_the_centre => free,
+            .along_the_axis => n,
+            .level, .in_the_plane => level,
+            .nearly_level => vec.normalized(vec.addScaled(level, n, std.math.pow(f64, 10, -3 - 13 * random.float(f64)))).?,
+            .tangent => vec.cross(n, out),
+        };
+        const beside = vec.addScaled(c, vec.cross(n, level), 2 * r * random.float(f64));
+        const place: Vec3 = switch (pass) {
+            .askew => vec.addScaled(on, vec.normalized(vec.cross(way, Along.direction(random))).?, off),
+            .from_its_end, .past_its_end, .tangent => vec.addScaled(on, Along.direction(random), off),
+            .through_the_axis => vec.addScaled(c, n, 2 * r * (random.float(f64) - 0.5)),
+            .along_the_axis => vec.addScaled(on, out, off - 1.7 * tol.zone),
+            .level, .nearly_level => vec.addScaled(beside, n, off),
+            .in_the_plane => beside,
+            .through_the_circle => on,
+            // Both ends as near the centre, often to the last bit
+            .halved_by_the_centre => vec.addScaled(c, vec.normalized(vec.cross(way, out)).?, r + off),
+        };
+        const part: f64 = switch (pass) {
+            .from_its_end => 0,
+            .past_its_end => -0.1 * random.float(f64),
+            .halved_by_the_centre => 0.5,
+            else => random.float(f64),
+        };
+        const ends = [2]Vec3{ vec.addScaled(place, way, -part * length), vec.addScaled(place, way, (1 - part) * length) };
+        const near = distance.arcSegment(a, ends[0], ends[1]);
+        try testing.expectEqual(near, distance.arcSegment(a, ends[1], ends[0]));
+        const across: distance.Arc = .{ .circle = .{ .c = Along.mirrored(c), .x = Along.mirrored(a.circle.x), .y = Along.mirrored(a.circle.y), .r = r }, .from = a.from, .to = a.to };
+        try testing.expectEqual(near, distance.arcSegment(across, Along.mirrored(ends[0]), Along.mirrored(ends[1])));
+        // Searched about the segment's point nearest the centre, as far to each side as any
+        // place of it is nearest the circle at
+        const run = vec.sub(ends[1], ends[0]);
+        const long = vec.length(run);
+        const unit = vec.scale(run, 1 / long);
+        const foot = std.math.clamp(vec.dot(vec.sub(c, ends[0]), unit), 0, long);
+        const middle = vec.addScaled(ends[0], unit, foot);
+        const reach = 2.5 * (r + vec.distance(c, middle));
+        const searched = sampledLeast(a, [2]Vec3{ middle, unit }, Along.line, @max(-foot, -reach), @min(long - foot, reach));
+        const close = LONG_CLOSE * (length + r + 3);
+        // Where the two cross the search ends a step's polish from the crossing
+        try testing.expect(near <= searched + close and near >= searched - close - LONG_POLISHED * reach);
+    };
 }
 
 test "distance: two circles that are each other's mirror image, as a part turn's caps' are, are nearest where they face each other (find nc)" {

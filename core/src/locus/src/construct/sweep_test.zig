@@ -3288,6 +3288,36 @@ test "revolve: the caps of a small disc turned partway are as near as their circ
     };
 }
 
+test "extrude: a notch's tip by a pin hole, extruded leaning over the hole, is as near its rim at the far end as at the near one, however long (find nz: the long edge read from its other end, the pair not seen)" {
+    const overlap = @import("../query/overlap.zig");
+    const FaceIndex = @import("../query/index.zig").FaceIndex;
+    for ([_]f64{ 1.5, 20 }) |zones| for ([_]f64{ 1, 1e3, 7e3 }) |height| for ([_]f64{ 0, 0.7, 2, 4 }) |turn| for ([_]f64{ -1, 1 }) |lean| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("hole {d} zones, {d} high, turned {d}, leaning {d}: {f}\n", .{ zones, height, turn, lean, diag });
+        const At = struct {
+            fn at(angle: f64, p: vec.Vec2) vec.Vec2 {
+                return .{ 0.3 + @cos(angle) * p[0] - @sin(angle) * p[1], 0.2 + @sin(angle) * p[0] + @cos(angle) * p[1] };
+            }
+        };
+        const r = zones * tol.zone;
+        // The hole's rim five zones from the notch's tip, in the way the edge leans or its opposite
+        const apart = 5 * tol.zone;
+        const corners = [_]vec.Vec2{ .{ -1, -1 }, .{ 1, -1 }, .{ 1, 1 }, .{ -1, 1 }, .{ -1, 0.3 }, .{ 0, 0 }, .{ -1, -0.3 } };
+        var outline: [corners.len]primitives.OutlineEdge = undefined;
+        for (&outline, 0..) |*e, i| e.* = .{ .a = At.at(turn, corners[i]), .b = At.at(turn, corners[(i + 1) % corners.len]) };
+        var plate = try primitives.outlines(talloc.allocator(), tol, &.{ &outline, &circleHalves(At.at(turn, .{ apart + r, 0 }), r, 0, true) }, &diag);
+        defer plate.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &plate, .{ lean * height * @cos(turn), lean * height * @sin(turn), height }, .{}, &diag);
+        defer solid.deinit();
+        var index = try FaceIndex.build(talloc.allocator(), &solid, &diag);
+        defer index.deinit(talloc.allocator());
+        // The edge leans at 45 degrees over the hole at one cap, whichever its lean
+        const near = try overlap.nearest(talloc.allocator(), &solid, &index, tol, 0, &diag) orelse return error.TestNoNearPair;
+        try testing.expectApproxEqAbs(apart / @sqrt(2.0), near.distance, 1e-15 * height + 1e-14);
+    };
+}
+
 test "revolve: a round ring cavity a little over the floor has one outcome wherever its circle is split: a vertex where seams alone meet is no corner (my's review: no test held it)" {
     const overlap = @import("../query/overlap.zig");
     const fine = Tolerance.fromZone(MH_FINE_ZONE);
