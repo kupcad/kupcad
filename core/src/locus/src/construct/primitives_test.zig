@@ -2,7 +2,10 @@ const std = @import("std");
 const talloc = @import("../test_alloc.zig");
 const testing = std.testing;
 const vec = @import("../math/vec.zig");
+const mat = @import("../math/mat.zig");
 const geometry = @import("../geometry/types.zig");
+const canonical = @import("../geometry/canonical.zig");
+const planar_faces = @import("../intersect/planar_faces.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const diagnostics_mod = @import("../diagnostics.zig");
 const Diagnostics = diagnostics_mod.Diagnostics;
@@ -35,6 +38,14 @@ const LOW_APEX: [2]f64 = .{ 0.3, 0.3 };
 const LOW_TRIANGLES = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 1, 2, 3 }, .{ 2, 0, 3 } };
 const LOW_THIN = [_]f64{ 1.25, 1.5, 1.9 };
 const LOW_APART = [_]f64{ 2.5, 3, 5 };
+/// A flat needle of a prism `NEEDLE_LONG` long, 1 wide at its short end and 1 deep, and an
+/// edge over the needle by that end, of a solid of its own, by zones under, at and over
+/// the least two features lie apart: the needle's three corners, listed from any of them.
+const NEEDLE_LONG = [_]f64{ 1e2, 1e4, 1e5, 1e6 };
+const NEEDLE_TURNS = 12;
+const NEEDLE_APART = [_]f64{ 1.9, 2, 2.1 };
+const NEEDLE_TOPS = [_][3]u32{ .{ 0, 1, 2 }, .{ 1, 2, 0 }, .{ 2, 0, 1 } };
+const NEEDLE_REST = [_][3]u32{ .{ 3, 5, 4 }, .{ 0, 4, 1 }, .{ 0, 3, 4 }, .{ 1, 5, 2 }, .{ 1, 4, 5 }, .{ 2, 3, 0 }, .{ 2, 5, 3 }, .{ 6, 7, 9 }, .{ 6, 9, 8 }, .{ 6, 10, 7 }, .{ 6, 11, 10 }, .{ 8, 10, 11 }, .{ 8, 9, 10 }, .{ 6, 8, 11 }, .{ 7, 10, 9 } };
 /// How far along each axis a second unit cube is nudged in the tests of a hull of two cubes
 /// nearly one: their corners 1.73 and 2.6 zones apart, past the zone the hull welds at,
 /// about the intersection tolerance.
@@ -977,4 +988,64 @@ test "primitives: a cone so wide and low that its half angle's rounding lifts it
         for (solid.edges.items) |e| gap = @max(gap, e.gap);
         try testing.expect(gap > 0.1 * tol.approx);
     };
+}
+
+/// The needle and the edge `apart` over it, moved by `m`.
+fn needlePoints(long: f64, apart: f64, m: *const mat.Affine) [12]Vec3 {
+    var pts = [12]Vec3{
+        .{ long, 0, 0 },     .{ -1, 0.5, 0 },    .{ -1, -0.5, 0 },             .{ long, 0, -1 },            .{ -1, 0.5, -1 },           .{ -1, -0.5, -1 },
+        .{ -0.3, 0, apart }, .{ 0.2, 0, apart }, .{ -0.3, -0.2, apart + 0.6 }, .{ 0.2, -0.2, apart + 0.6 }, .{ 0.2, 0.2, apart + 0.6 }, .{ -0.3, 0.2, apart + 0.6 },
+    };
+    for (&pts) |*p| p.* = m.point(p.*);
+    return pts;
+}
+
+test "a polyhedron with an edge by a needle's short end is made or refused by how far apart they are, not by the corner the needle is listed from, turned (find E2)" {
+    talloc.begin();
+    defer talloc.end();
+    var prng = std.Random.DefaultPrng.init(0xe2);
+    const random = prng.random();
+    for (NEEDLE_LONG) |long| for (0..NEEDLE_TURNS) |turn| {
+        const axis = vec.normalized(.{ random.floatNorm(f64), random.floatNorm(f64), random.floatNorm(f64) }).?;
+        const m = if (turn == 0) mat.Affine.identity else mat.Affine.rotate(axis, 6 * random.float(f64));
+        for (NEEDLE_APART, [_]?diagnostics_mod.Code{ .below_feature_size, .at_tolerance, null }) |apart, want| {
+            const pts = needlePoints(long, apart * tol.zone, &m);
+            var origin: ?Vec3 = null;
+            for (NEEDLE_TOPS) |top| {
+                errdefer std.debug.print("{e} long, {d} zones apart, turn {d}, from {any}\n", .{ long, apart, turn, top });
+                var diag = Diagnostics.init(talloc.allocator());
+                defer diag.deinit();
+                if (primitives.polyhedron(talloc.allocator(), tol, &pts, &([1][3]u32{top} ++ NEEDLE_REST), &diag)) |made| {
+                    var b = made;
+                    defer b.deinit();
+                    try testing.expectEqual(want, null);
+                    // Its plane holds its own corners to their rounding
+                    const plane = b.geometry.planes.items[b.faces.items[0].surface.index];
+                    for (pts[0..3]) |p| try testing.expect(@abs(plane.height(p)) <= canonical.roundingAt(long));
+                    // The one origin, the point its heights are read from, so its band is one too
+                    if (origin) |o| try testing.expectEqual(o, plane.frame.origin);
+                    origin = plane.frame.origin;
+                } else |_| try testing.expectEqual(want, diag.first().?.code);
+            }
+        }
+    };
+}
+
+test "band: a point's height on a face's plane is at the tolerance to the rounding of the plane where the point is, far from the frame's origin along it (find E2)" {
+    // The normal rounded, the height 1e6 along the plane is off by as much over 1e6
+    var prng = std.Random.DefaultPrng.init(0xe2b);
+    const random = prng.random();
+    for (0..200) |_| {
+        const z = vec.normalized(.{ random.floatNorm(f64), random.floatNorm(f64), random.floatNorm(f64) }).?;
+        const x = vec.perpendicular(z);
+        const at = 1e6 * (1 + random.float(f64));
+        // The point by the world's origin, the frame's a long way off along the plane
+        const frame = geometry.Frame.init(vec.scale(x, -at), x, z);
+        // Square to `x` as given, not to the frame's rounding
+        const square = vec.normalized(vec.cross(x, vec.cross(z, x))).?;
+        const p = vec.scale(square, tol.xsect);
+        try testing.expect(planar_faces.planeVerdict(frame, p, 0, tol) == .at_tolerance);
+        try testing.expect(planar_faces.planeVerdict(frame, vec.scale(square, 1.01 * tol.xsect), 0, tol) == .apart);
+        try testing.expect(planar_faces.planeVerdict(frame, vec.scale(square, 0.99 * tol.xsect), 0, tol) == .same);
+    }
 }

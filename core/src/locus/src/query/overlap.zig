@@ -1999,7 +1999,7 @@ fn onShell(body: *const Body, t: types.ShellIndex, p: Vec3, tol: Tolerance, diag
     var faces = traverse.Faces.init(body, t);
     while (faces.next() catch return corrupt(diag)) |g| {
         const frame = planar_faces.frameOf(body, g) orelse continue;
-        if (planar_faces.planeVerdict(planar_faces.planeOf(frame), p, 0, tol) == .apart) continue;
+        if (planar_faces.planeVerdict(frame, p, 0, tol) == .apart) continue;
         const height = vec.dot(vec.sub(p, frame.origin), frame.z);
         if (try planar_faces.placed(body, .own, g, vec.addScaled(p, frame.z, -height), 0, tol, diag) != .outside) return true;
     }

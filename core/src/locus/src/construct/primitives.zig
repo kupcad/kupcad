@@ -13,6 +13,7 @@ const geometry = @import("../geometry/types.zig");
 const curves = @import("../geometry/curves.zig");
 const surfaces = @import("../geometry/surfaces.zig");
 const canonical = @import("../geometry/canonical.zig");
+const incidence = @import("../geometry/incidence.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const diagnostics = @import("../diagnostics.zig");
 const types = @import("../topology/types.zig");
@@ -866,10 +867,14 @@ pub fn polyhedron(allocator: std.mem.Allocator, tol: Tolerance, points: []const 
         for (0..3) |k| {
             if (vertices[t[k]] == vertices[t[(k + 1) % 3]]) return diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "a triangle's edge", .measured = @floatFromInt(f) });
         }
-        const n = vec.normalized(vec.cross(vec.sub(p1, p0), vec.sub(p2, p0))) orelse return diag.fail(error.Degenerate, .{ .code = .face_without_loop, .label = "a flat triangle", .measured = @floatFromInt(f) });
+        // The plane read from the corners whichever is listed first: normal and origin taken
+        // at the first, a needle's plane 1e6 long missed its own corners by 2.6 zones, and
+        // two solids 1.9 zones apart were made or refused by the listing (the rounding
+        // audit of 2026-12-27, E2)
+        const plane = incidence.CornersPlane.through(.{ p0, p1, p2 }) orelse return diag.fail(error.Degenerate, .{ .code = .face_without_loop, .label = "a flat triangle", .measured = @floatFromInt(f) });
         const x = vec.normalized(vec.sub(p1, p0)) orelse return diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "a triangle's edge", .measured = @floatFromInt(f) });
         c.* = .{ p0, p1, p2 };
-        face.* = .{ .frame = Frame.init(p0, x, n), .holds = c };
+        face.* = .{ .frame = Frame.init(plane.on, x, plane.normal), .holds = c };
         for (0..3) |k| pieces[3 * f + k] = .{ c[k], c[(k + 1) % 3] };
     }
     try b.decideLines(pieces);

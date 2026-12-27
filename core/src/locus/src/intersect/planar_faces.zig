@@ -573,8 +573,8 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
     var marks: std.ArrayList(Mark) = .empty;
     defer marks.deinit(allocator);
     // Each face's boundary on the other's plane
-    const in_b = try crossings(allocator, a, smooth_a, fa, 0, b, fb, planeOf(frame_b), tol, &marks, diag);
-    const in_a = try crossings(allocator, b, smooth_b, fb, 1, a, fa, planeOf(frame_a), tol, &marks, diag);
+    const in_b = try crossings(allocator, a, smooth_a, fa, 0, b, fb, frame_b, tol, &marks, diag);
+    const in_a = try crossings(allocator, b, smooth_b, fb, 1, a, fa, frame_a, tol, &marks, diag);
     if (in_b or in_a) return .{ .coplanar = .{ .first = in_a, .second = in_b } };
     if (marks.items.len == 0) return .apart;
     const along = lineDirection(vec.normalized(vec.cross(frame_a.z, frame_b.z)) orelse return .apart);
@@ -715,22 +715,24 @@ pub fn outward(body: *const Body, f: types.FaceIndex) Vec3 {
     return in_face.outwardNormal(body, f, .{ 0, 0 });
 }
 
-/// Appends to `marks` where face `f`'s edges meet `plane`, face `g` of `other`'s (an edge
-/// lying in it gives those of its ends on it), a mark at a vertex of `f` that vertex in
-/// slot `side` (`Vertices`); true when every edge lies in it, the face then lying in the
-/// plane. An end on the plane is within the intersection tolerance and its
+/// Appends to `marks` where face `f`'s edges meet the plane of `frame`, face `g` of
+/// `other`'s (an edge lying in it gives those of its ends on it), a mark at a vertex of `f`
+/// that vertex in slot `side` (`Vertices`); true when every edge lies in it, the face then
+/// lying in the plane. An end on the plane is within the intersection tolerance and its
 /// vertex's gap (`onPlaneOf`), as a boolean takes a vertex to lie on a face
 /// (`boolean/pave.zig`'s vertex–face): an edge leaving such a vertex at a shallow angle
 /// crosses the plane's exact line far from it, inside the other face, where the boolean,
 /// rightly, made no edge (the solids fuzzer, 2026-11-13). A run of arcs across smooth
 /// vertices (`smooth`, `body`'s) bounding `f` is one edge between its real vertices
 /// (`runOn`, from its first edge; a whole circle, which has no real vertex, one closed
-/// curve, `closedCrossings`), as the nearest features take it (`query/overlap.zig`'s `arcItem`): a smooth
-/// vertex inside it is no feature and is never asked onto the plane (seams decide nothing). Asked, the seam a
-/// sweep split a cap's arc at, the arc's end 2e-5 along it on a side's plane and the arc
-/// leaving that plane square there, was the tolerance off the plane to rounding and refused
-/// `at_tolerance`, which the arc turned to put its seam elsewhere was not (find kk).
-fn crossings(allocator: std.mem.Allocator, body: *const Body, smooth: *const Smooth, f: types.FaceIndex, side: u1, other: *const Body, g: types.FaceIndex, plane: Plane, tol: Tolerance, marks: *std.ArrayList(Mark), diag: *Diagnostics) Error!bool {
+/// curve, `closedCrossings`), as the nearest features take it (`query/overlap.zig`'s
+/// `arcItem`): a smooth vertex inside it is no feature and is never asked onto the plane
+/// (seams decide nothing). Asked, the seam a sweep split a cap's arc at, the arc's end 2e-5
+/// along it on a side's plane and the arc leaving that plane square there, was the
+/// tolerance off the plane to rounding and refused `at_tolerance`, which the arc turned to
+/// put its seam elsewhere was not (find kk).
+fn crossings(allocator: std.mem.Allocator, body: *const Body, smooth: *const Smooth, f: types.FaceIndex, side: u1, other: *const Body, g: types.FaceIndex, frame: Frame, tol: Tolerance, marks: *std.ArrayList(Mark), diag: *Diagnostics) Error!bool {
+    const plane = planeOf(frame);
     var every_in = true;
     var any = false;
     var loops = traverse.Loops.init(body, f);
@@ -774,7 +776,7 @@ fn crossings(allocator: std.mem.Allocator, body: *const Body, smooth: *const Smo
             for ([_]types.VertexIndex{ edge.start, edge.end }, &on) |v, *end_on| {
                 const p = body.point(v);
                 const vertex: VertexOf = .{ .body = body, .v = v };
-                end_on.* = try vertex.bounds(other, g, diag) or try onPlaneOf(other, g, plane, p, body.vertex(v).gap, tol, diag);
+                end_on.* = try vertex.bounds(other, g, diag) or try onPlaneOf(other, g, frame, p, body.vertex(v).gap, tol, diag);
                 if (end_on.*) try marks.append(allocator, .{ .p = p, .gap = body.vertex(v).gap, .vertex = .one(side, vertex) });
             }
             // The edge lies in the plane when both its ends do, as a section takes a line
@@ -1180,7 +1182,7 @@ pub fn placed(body: *const Body, read: in_face.Boundary, f: types.FaceIndex, p: 
 }
 
 /// Whether `p`, reaching `gap` beyond the tolerance (its vertex's, 0 for a point that is
-/// none), lies on `plane`, face `g` of `body`'s: within its reach of it
+/// none), lies on the plane of `frame`, face `g` of `body`'s: within its reach of it
 /// (`incidence.Decider.onPlane`), as the paves put a vertex on a face. At its reach to
 /// rounding it is refused (`at_tolerance`, naming `g`; D27) where the height decides, `p`
 /// in `g` or on its boundary (`place`); outside `g` it is off the plane, as the paves take
@@ -1188,8 +1190,8 @@ pub fn placed(body: *const Body, read: in_face.Boundary, f: types.FaceIndex, p: 
 /// for the overlap rules (`meet`, `query/overlap.zig`'s `onShell`). Read as within, a box's
 /// bottom the tolerance over another's top to rounding once moved far lay in its plane,
 /// and the two solids' faces "lay on each other" (`faces_intersect`; dt, dy).
-pub fn onPlaneOf(body: *const Body, g: types.FaceIndex, plane: Plane, p: Vec3, gap: f64, tol: Tolerance, diag: *Diagnostics) Error!bool {
-    return switch (planeVerdict(plane, p, gap, tol)) {
+pub fn onPlaneOf(body: *const Body, g: types.FaceIndex, frame: Frame, p: Vec3, gap: f64, tol: Tolerance, diag: *Diagnostics) Error!bool {
+    return switch (planeVerdict(frame, p, gap, tol)) {
         .same => true,
         .apart => false,
         .at_tolerance => |c| if (try place(body, g, p, gap, tol, diag) == .outside) false else diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(g)), .label = "a point on a face's plane or not", .measured = c.measured, .threshold = c.limit }),
@@ -1198,9 +1200,14 @@ pub fn onPlaneOf(body: *const Body, g: types.FaceIndex, plane: Plane, p: Vec3, g
 
 /// `onPlaneOf`'s height decision, at its reach to rounding answered (`at_tolerance`), not
 /// refused: for a probe, a point the caller chose (`query/overlap.zig`'s `onShell`), which
-/// says nothing there, as `placed` answers for `place`.
-pub fn planeVerdict(plane: Plane, p: Vec3, gap: f64, tol: Tolerance) canonical.Verdict {
-    const decide: incidence.Decider = .{ .tol = tol, .scale = @max(canonical.magnitude(&.{p}), @abs(plane.d)) };
+/// says nothing there, as `placed` answers for `place`. Its band is read at the point's
+/// size, the plane's distance from the origin, and how far `p` lies from the frame's own
+/// origin along the plane, over which the normal's rounding turns the height: without the
+/// last, the height by a needle's short end 1e6 from a frame at its far one was 6.8e4 bands
+/// off, made or refused by its rounding (the rounding audit of 2026-12-27, E2).
+pub fn planeVerdict(frame: Frame, p: Vec3, gap: f64, tol: Tolerance) canonical.Verdict {
+    const plane = planeOf(frame);
+    const decide: incidence.Decider = .{ .tol = tol, .scale = @max(@max(canonical.magnitude(&.{p}), @abs(plane.d)), vec.distance(p, frame.origin)) };
     return decide.onPlane(plane.height(p), gap);
 }
 

@@ -124,19 +124,19 @@ pub fn planeCrossing(p0: Vec3, h0: f64, p1: Vec3, h1: f64) Vec3 {
 }
 
 /// The plane through a triangle's three corners, and a point's height over it: the one
-/// reading of it (the hull's, `distance.closestOnTriangle`'s), good to `HEIGHT_ULPS` of
-/// the point's distance and its size however thin the triangle: the exact turn of the
-/// three and the point over the normal's length, taken as the point's offset along the
-/// normal. The normal is crossed at the corner across from the longest side, whose two
-/// sides are the shortest and meet at the widest angle, so a needle's is as good as any;
-/// where they lie near one line (`SQUARE_ENOUGH`), or two sides tie for the longest, it is
-/// the exact one rounded (`predicates.planeNormal`). Crossed at the corner given first, a
-/// triangle 1e5 long and 1e-2 wide read heights 8 zones off: the hull indexed a face that
-/// was not there, left points three zones outside itself and refused sound ones, and a
-/// triangle's nearest point was 58 zones off at 1e-4 wide (the rounding audit of
-/// 2026-12-27, D1 and D6). `predicates.orient3d`'s value over the length does not serve:
-/// its sign alone is exact. The same to the last bit whichever corner is first, and
-/// negated run the other way or mirrored.
+/// reading of it (the hull's, `distance.closestOnTriangle`'s, the plane a polyhedron's
+/// triangle asks for), good to `HEIGHT_ULPS` of the point's distance and its size however
+/// thin the triangle: the exact turn of the three and the point over the normal's length,
+/// taken as the point's offset along the normal. The normal is crossed at the corner across
+/// from the longest side, whose two sides are the shortest and meet at the widest angle, so
+/// a needle's is as good as any; where they lie near one line (`SQUARE_ENOUGH`), or two
+/// sides tie for the longest, it is the exact one rounded (`predicates.planeNormal`).
+/// Crossed at the corner given first, a triangle 1e5 long and 1e-2 wide read heights 8
+/// zones off: the hull indexed a face that was not there, left points three zones outside
+/// itself and refused sound ones, and a triangle's nearest point was 58 zones off at 1e-4
+/// wide (the rounding audit of 2026-12-27, D1 and D6). `predicates.orient3d`'s value over
+/// the length does not serve: its sign alone is exact. The same to the last bit whichever
+/// corner is first, and negated run the other way or mirrored.
 pub const CornersPlane = struct {
     /// A point of the triangle: the corner the normal is crossed at, or the corners' middle.
     on: Vec3,
