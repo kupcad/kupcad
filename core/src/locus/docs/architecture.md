@@ -4684,7 +4684,10 @@ those within the zone, in the order along x: the same findings in the same order
 bookkeeping (17.2 times on a sphere's points): the next face from a priority queue in the
 scan's order, the removed faces' points placed again once each, and a round stitching
 only its new faces: the same hull, faces in the same order, and the same band decisions
-(`shaped_at_band`, `near`, `passedAtBand`), compared with the old on 65,800 point sets. And a ray's meeting
+(`shaped_at_band`, `near`, `passedAtBand`), compared with the old on 65,800 point sets. And its
+merge of a flat end's triangles (cubic: eight times as long for twice a drum's points): a
+growing face keeps how far its corners lay from each neighbour's plane and measures the new
+ones alone (`Quickhull.Merging`), the same to the last bit on 2,800 point sets. And a ray's meeting
 with a face of many holes, which walked the face's loops four times (its edges' distance,
 the crossing count, the chords and the slivers: 15.6 times for four times the holes): the
 face index keeps each face of many edges in trees (`FaceEdges.buildForRays`), the count
