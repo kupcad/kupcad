@@ -112,3 +112,53 @@ test "faces: a small face far from its plane's origin has its own area and centr
         for (0..3) |k| try testing.expectApproxEqAbs((Vec3{ at[0] + 0.005, at[1] + 0.005, z })[k], found[0].centroid[k], 1e-8);
     }
 }
+
+/// Long thin faces, by length and width, and what their centroid is good to, in ulps of the
+/// length (the rounding audit's D8).
+const NEEDLES = [_][2]f64{ .{ 1e5, 1e-3 }, .{ 1e6, 1 }, .{ 1e4, 1e-3 }, .{ 1e5, 0.1 }, .{ 100, 1e-3 }, .{ 3, 2 } };
+const CENTROID_ULPS = 8;
+
+/// The centroid of a triangle's or a quadrilateral's stored corners, from its two triangles'
+/// exact areas in `f128`.
+fn centroidExactly(p: [4]Vec3) Vec3 {
+    var sum: [3]f128 = .{ 0, 0, 0 };
+    var total: f128 = 0;
+    for ([_][2]usize{ .{ 1, 2 }, .{ 2, 3 } }) |k| {
+        var u: [2][3]f128 = undefined;
+        for (k, &u) |i, *v| for (v, p[i], p[0]) |*x, a, b| {
+            x.* = @as(f128, a) - b;
+        };
+        const n: [3]f128 = .{ u[0][1] * u[1][2] - u[0][2] * u[1][1], u[0][2] * u[1][0] - u[0][0] * u[1][2], u[0][0] * u[1][1] - u[0][1] * u[1][0] };
+        const area = @sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        for (&sum, u[0], u[1]) |*s, a, b| s.* += area * (a + b) / 3;
+        total += area;
+    }
+    var out: Vec3 = undefined;
+    for (&out, sum, p[0]) |*x, s, b| x.* = @floatCast(s / total + b);
+    return out;
+}
+
+test "faces: a long thin face's centroid is its corners' to rounding, on the face, however it is turned (the rounding audit, D8)" {
+    for (NEEDLES) |size| for (0..8) |k| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        const long, const wide = size;
+        const turn = 0.8 * @as(f64, @floatFromInt(k));
+        var corners = [4]Vec2{ .{ -0.3 * long, 0 }, .{ 0.7 * long, 0 }, .{ 0.7 * long, wide }, .{ -0.3 * long, 0.4 * wide } };
+        for (&corners) |*corner| {
+            const q = corner.*;
+            corner.* = .{ q[0] * @cos(turn) - q[1] * @sin(turn), q[0] * @sin(turn) + q[1] * @cos(turn) };
+        }
+        var sheet = try primitives.polygon(testing.allocator, tol, &corners, &diag);
+        defer sheet.deinit();
+        var slab = try sweep.extrude(testing.allocator, &sheet, .{ 0, 0, 1 }, .{}, &diag);
+        defer slab.deinit();
+        const found = try faces.byDirection(testing.allocator, &slab, .{ 0, 0, 1 }, &diag);
+        defer testing.allocator.free(found);
+        try testing.expectEqual(@as(usize, 1), found.len);
+        var points: [4]Vec3 = undefined;
+        for (corners, &points) |q, *p| p.* = .{ q[0], q[1], 1 };
+        errdefer std.debug.print("{any} turned {d}: {any} for {any}\n", .{ size, turn, found[0].centroid, centroidExactly(points) });
+        try expectVec(centroidExactly(points), found[0].centroid, CENTROID_ULPS * std.math.floatEps(f64) * long);
+    };
+}

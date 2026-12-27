@@ -419,6 +419,15 @@ pub const Decider = struct {
         return canonical.Comparison.distance(0, self.tol.xsect + 2 * self.tol.zone, self.scale).band;
     }
 
+    /// The decisions for coordinates of `size` too. A distance is rounded at
+    /// the largest number it is computed from: a point's from a long edge near the origin, at
+    /// the edge's far end. Read at the point alone, the band was 5e4 times under the
+    /// rounding of the distance from an edge 1e5 long, and a point at its limit was decided
+    /// by it (the rounding audit of 2026-12-27, D10).
+    pub fn sized(self: Decider, size: f64) Decider {
+        return .{ .tol = self.tol, .scale = @max(self.scale, size) };
+    }
+
     /// How far a search must reach to see every distance `within` decides against `limit`
     /// as not apart: the limit and its band.
     pub fn reachOf(self: Decider, limit: f64) f64 {

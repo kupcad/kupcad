@@ -13,6 +13,8 @@ const types = @import("../topology/types.zig");
 const in_face = @import("in_face.zig");
 const face_edges = @import("face_edges.zig");
 const incidence = @import("../geometry/incidence.zig");
+const canonical = @import("../geometry/canonical.zig");
+const planar_faces = @import("../intersect/planar_faces.zig");
 const Vec2 = vec.Vec2;
 
 const tol = Tolerance.fromZone(1e-5);
@@ -30,6 +32,11 @@ const SHORT_ARCS = [_]f64{ 0.05, FIND_SHORT_ARC, 1.0 };
 const ARC_STARTS = [_]f64{ 0, 0.7, 2.2, 4.0 };
 const RADIUS_SHARES = [_]f64{ 0.2, 0.5, 0.634, 0.9, 0.99, 1.01, 1.3 };
 const POINT_ANGLES = 24;
+
+/// The far ends of a face's edge running past the origin, and how far past its reach a point
+/// near the origin is asked, in the edge's bands (`canonical.roundingAt` its farther end).
+const LONG_EDGES = [_]f64{ 1e3, 1e5, 9e5 };
+const BAND_SHARES = [_]f64{ -3, -0.5, 0, 0.5, 3 };
 
 /// A box's top front edge whose corners lie `GAPPED_EDGE_MISS` of the zone under its line,
 /// carrying that gap, and points of its front face under that edge: by how many
@@ -166,4 +173,33 @@ test "in face: a point under an edge whose ends carry gaps, on it by the segment
         try testing.expectEqual(depth.place, try in_face.placeWithin(decide, .own, &box, front, q, 0, null, &diag));
         try testing.expectEqual(depth.place, try in_face.placeWithin(decide, .own, &box, front, q, 0, &index, &diag));
     }
+}
+
+test "in face: a point near the origin at its reach of a long edge is at the tolerance to the edge's rounding, not to its own, however the face is turned (the rounding audit, D10)" {
+    // The edge's ends are rounded at their own size and the distance with them: read at the
+    // point's size, the verdict was which way the ends had rounded
+    talloc.begin();
+    defer talloc.end();
+    for (LONG_EDGES) |long| for (0..8) |k| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const turn = 0.8 * @as(f64, @floatFromInt(k));
+        const along: Vec2 = .{ @cos(turn), @sin(turn) };
+        const across: Vec2 = .{ -along[1], along[0] };
+        var corners = [3]Vec2{ .{ -0.4 * long, 0 }, .{ long, 0 }, .{ 0, long } };
+        for (&corners) |*corner| {
+            const q = corner.*;
+            corner.* = .{ q[0] * along[0] + q[1] * across[0], q[0] * along[1] + q[1] * across[1] };
+        }
+        var sheet = try primitives.polygon(talloc.allocator(), tol, &corners, &diag);
+        defer sheet.deinit();
+        for (BAND_SHARES) |share| for ([_]f64{ -1, 1 }) |side| {
+            const off = side * (tol.xsect + share * canonical.roundingAt(long));
+            const p: vec.Vec3 = .{ off * across[0], off * across[1], 0 };
+            errdefer std.debug.print("an edge {d} long turned {d}: {d} bands past reach, side {d}\n", .{ long, turn, share, side });
+            const got = try planar_faces.placed(&sheet, .own, types.FaceIndex.of(0), p, 0, tol, &diag);
+            const want: std.meta.Tag(in_face.Placed) = if (share < -1) .boundary else if (share <= 1) .at_tolerance else if (side > 0) .inside else .outside;
+            try testing.expectEqual(want, std.meta.activeTag(got));
+        };
+    };
 }

@@ -430,14 +430,17 @@ pub fn boundaryVerdict(decide: incidence.Decider, read: Boundary, body: *const B
 }
 
 /// Two parts of a face's boundary as one: `canonical.either`, and of two at the tolerance
-/// the nearer (the least measured, then the least limit), so the comparison reported is
+/// the nearer (the least measured, then the least limit, then the widest band: two edges
+/// meeting at the corner a point is nearest have it each at its own size), so the comparison reported is
 /// the same whichever edge the loop starts at or which way it runs (as the least distance
 /// was before the edges were read by their own limits).
 pub fn onEither(a: canonical.Verdict, b: canonical.Verdict) canonical.Verdict {
     if (a == .at_tolerance and b == .at_tolerance) {
         const x = a.at_tolerance;
         const y = b.at_tolerance;
-        return if (y.measured < x.measured or (y.measured == x.measured and y.limit < x.limit)) b else a;
+        if (y.measured != x.measured) return if (y.measured < x.measured) b else a;
+        if (y.limit != x.limit) return if (y.limit < x.limit) b else a;
+        return if (y.band > x.band) b else a;
     }
     return canonical.either(a, b);
 }
@@ -447,7 +450,9 @@ pub fn onEither(a: canonical.Verdict, b: canonical.Verdict) canonical.Verdict {
 /// vertices' points within the tolerance, the point's gap and the edge's
 /// (`incidence.edgeGap` of the vertices' gaps), or its line between their feet within the
 /// point's reach (`incidence.Decider.onEdgeOrLine`); a curve by its distance within its
-/// range or from an end vertex (`boundaryEdgeDistance`, `onCurve`).
+/// range or from an end vertex (`boundaryEdgeDistance`, `onCurve`). Its band is read at the
+/// edge's size as well as at `decide`'s, whose caller may know the point alone
+/// (`incidence.Decider.sized`).
 pub fn onBoundaryEdge(decide: incidence.Decider, body: *const Body, e: types.EdgeIndex, p: Vec3, gap: f64) canonical.Verdict {
     const edge = body.edge(e);
     switch (body.geometry.curve(edge.curve)) {
@@ -455,10 +460,32 @@ pub fn onBoundaryEdge(decide: incidence.Decider, body: *const Body, e: types.Edg
             const p0 = body.point(edge.start);
             const p1 = body.point(edge.end);
             const edge_gap = incidence.edgeGap(body.vertex(edge.start).gap, body.vertex(edge.end).gap);
-            return decide.onEdgeOrLine(incidence.segmentDistance(p0, p1, p), incidence.lineDistance(line, p0, p1, p), gap, edge_gap);
+            return decide.sized(edgeSize(body, e)).onEdgeOrLine(incidence.segmentDistance(p0, p1, p), incidence.lineDistance(line, p0, p1, p), gap, edge_gap);
         },
-        .circle, .ellipse, .nurbs => return decide.onCurve(boundaryEdgeDistance(body, e, p), gap),
+        .circle, .ellipse, .nurbs => return decide.sized(edgeSize(body, e)).onCurve(boundaryEdgeDistance(body, e, p), gap),
     }
+}
+
+/// The size of the numbers a distance from edge `e` is computed from, and rounded at: its end
+/// vertices' distance from the origin, or its curve's reach.
+fn edgeSize(body: *const Body, e: types.EdgeIndex) f64 {
+    const edge = body.edge(e);
+    const ends = canonical.magnitude(&.{ body.point(edge.start), body.point(edge.end) });
+    const curve = body.geometry.curve(edge.curve);
+    return if (curve == .line) ends else @max(ends, curve.computedAt());
+}
+
+/// The size a distance from face `f`'s boundary is rounded at: its largest edge's
+/// (`edgeSize`), or a lone vertex's.
+pub fn boundarySize(body: *const Body, f: types.FaceIndex, diag: *Diagnostics) Error!f64 {
+    var size: f64 = 0;
+    var loops = traverse.Loops.init(body, f);
+    while (loops.next() catch return corrupt(diag)) |l| {
+        if (body.loop(l).vertex != .none) size = @max(size, vec.length(body.point(body.loop(l).vertex)));
+        var it = traverse.Coedges.init(body, l);
+        while (it.next() catch return corrupt(diag)) |c| size = @max(size, edgeSize(body, body.coedge(c).edge));
+    }
+    return size;
 }
 
 /// The distance from `p` to edge `e` as a face's boundary reads it: the edge's curve within

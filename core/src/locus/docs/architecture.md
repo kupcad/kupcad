@@ -3694,7 +3694,10 @@ nearest, and each is polished on the exact faces by alternating projection (a fa
 nearest point is its surface's foot when that is in the face, else its edges' nearest),
 so the gap is the exact geometry's; within the zone it is 0. `faces.zig`: the planar faces
 facing a direction within `tol.angle`, farthest first, each with its exact area and area
-centroid by Green's theorem over its loops (Gauss–Legendre per edge) and its tag; the
+centroid and its tag (`spreadOf`: its loops' triangles from one corner, each by the exact
+cross product of the stored points, and what a curved edge adds beyond its chord by
+Gauss–Legendre; by Green's integral in the plane's frame, a face 1e5 long and 1e-3 wide
+had its centroid 1,000 zones off, find re); the
 driver merges the faces at the farthest plane into one handle, as the mesh engine does.
 The fuzz chains cast vertical and horizontal rays at every extruded solid: the running
 count of crossings stays 0 or 1 and ends 0, and at the ray's midpoint it is the
