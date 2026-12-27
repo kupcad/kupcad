@@ -1528,10 +1528,16 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   and a hole 2e-5 across moved 3e5 out whole (the audit of tolerance semantics,
   2026-12-10). The profile's reach along the radius, least (on the axis's side) and
   greatest (the largest radius), is each edge's own (`curve_surface.heights`: a line's
-  ends, an arc's ends and turns), never its box's corners, which turn with the frame: by
+  ends, an arc's ends and turns; the least past the axis a line's vertices', since a line's
+  record may be another's within the zone of them), never its box's corners, which turn with the frame: by
   them every profile about an axis turned off the world's axes was refused as crossing it,
   and an arc's largest radius grew 14% turned 45°, closing a turn in place that it left
-  open turned (the audit of curved edges, 2026-12-11). A generator's copy is read on the
+  open turned (the audit of curved edges, 2026-12-11). A profile past the axis by more than
+  the zone crosses it and is refused; by the zone to rounding it is refused `at_tolerance`,
+  as is an axis the zone off the profile's plane; and every distance from the axis is read
+  at one size, the sheet's and the axis's (`ProfileFrame.scale`). By a plain comparison
+  first and each vertex's own size after, a disc whose nearest point was the zone past the
+  axis was refused by three codes and in 5 frames of 96 made (find nr, 2026-12-27). A generator's copy is read on the
   circle the interner keeps, which may turn the other way (a circle is the same either way
   round): the edge then runs it the other way (`copyCurve`, `keptRange`). Read its own way, an
   arc centred on the axis turned by π, on the profile's own circle reversed, ran from the
@@ -4147,7 +4153,7 @@ the table (`-Dupdate-snapshots`) and are the body reader's fuzz seeds too.
   `overlay.magnitude2`), a circle's or an ellipse's `|c| + r`, which its points are computed
   at (`check.curveReach`), and for a decision about a model its farthest vertex's or curve's
   (`check.extentOf`: the checker's edge lengths, the paves, the operands' feature size, the
-  overlap rules' gate), a slice its solid's farthest point's (`Section.farthest`), the
+  overlap rules' gate, a profile's distances from its axis, `ProfileFrame.scale`), a slice its solid's farthest point's (`Section.farthest`), the
   hull's farthest point's, or a revolve's farthest swept circle's
   (`ProfileFrame.sweptReach`, no less than its solid's, so what the turn's rule makes the
   checker does not refuse). Never a box's corners, which a turn moves; a box

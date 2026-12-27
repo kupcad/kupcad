@@ -3148,21 +3148,22 @@ const LC_OFFSETS = [_]f64{ 0, 0.5e-5 };
 const LC_TURNS = [_]f64{ std.math.pi / 2.0, 0.3 };
 /// Find lc's disc's neighbours (`lcRevolved`): its centre `past` beyond touching the axis
 /// at and past the zone and the intersection tolerance, turned by `turn` either way, and
-/// what the revolve gives in place and far out (`test_moves.FAR_BASE`; null: made). At the
-/// zone, 1 + 1e-5 less 1 is 1e-5 and 6.6e-17: in place past the zone by its band, off the
-/// axis, the caps' chord there under the intersection tolerance (`sweep.Turn.of`); far out
-/// the zone to rounding (`at_tolerance`). Past it, the chord decides alike everywhere: a
+/// what the revolve gives in every frame (null: made). At the zone, 1 + 1e-5 less 1 is 1e-5
+/// and 6.6e-17: the zone to the rounding of the disc's own size (`at_tolerance`), in place as
+/// far out. In place it was read at the size of its nearest point, 1e-5, past the zone by that
+/// band, and refused `below_feature_size` by the caps' chord there (`sweep.Turn.of`), until
+/// find nr (2026-12-27: `ProfileFrame.scale`). Past it, the chord decides alike everywhere: a
 /// quarter turn 3e-5 off, its chord 4.2e-5, made; 0.3 turns 2e-5 and 3e-5 off, chords of
 /// 6e-6 and 9e-6, below the feature size; and a quarter turn 2e-5 off, its chord 2.8e-5,
 /// made (find le: refused `at_tolerance` in place by the overlap rules before, its crown
 /// asked again at the vertex there, `LE_PASTS`).
-const LC_NEIGHBOURS = [_]struct { past: f64, turn: f64, in_place: ?diagnostics.Code, far: ?diagnostics.Code }{
-    .{ .past = 1e-5, .turn = std.math.pi / 2.0, .in_place = .below_feature_size, .far = .at_tolerance },
-    .{ .past = 1e-5, .turn = 0.3, .in_place = .below_feature_size, .far = .at_tolerance },
-    .{ .past = 2e-5, .turn = std.math.pi / 2.0, .in_place = null, .far = null },
-    .{ .past = 2e-5, .turn = 0.3, .in_place = .below_feature_size, .far = .below_feature_size },
-    .{ .past = 3e-5, .turn = std.math.pi / 2.0, .in_place = null, .far = null },
-    .{ .past = 3e-5, .turn = 0.3, .in_place = .below_feature_size, .far = .below_feature_size },
+const LC_NEIGHBOURS = [_]struct { past: f64, turn: f64, code: ?diagnostics.Code }{
+    .{ .past = 1e-5, .turn = std.math.pi / 2.0, .code = .at_tolerance },
+    .{ .past = 1e-5, .turn = 0.3, .code = .at_tolerance },
+    .{ .past = 2e-5, .turn = std.math.pi / 2.0, .code = null },
+    .{ .past = 2e-5, .turn = 0.3, .code = .below_feature_size },
+    .{ .past = 3e-5, .turn = std.math.pi / 2.0, .code = null },
+    .{ .past = 3e-5, .turn = 0.3, .code = .below_feature_size },
 };
 
 /// Find le: find lc's disc (`lcRevolved`) about the intersection tolerance off the axis,
@@ -13953,14 +13954,14 @@ test "Fuzz chains: a profile whose face passes a point on the axis twice is refu
     };
 }
 
-test "Fuzz chains: find lc's disc at and past the zone and the intersection tolerance off the axis, turned partway, is made or refused alike either way in every frame of a placement (find lc)" {
+test "Fuzz chains: find lc's disc at and past the zone and the intersection tolerance off the axis, turned partway, is made or refused alike either way in every frame (find lc)" {
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (LC_NEIGHBOURS) |case| for (KK_SPLIT_SIGNS) |sign| for (test_moves.MOVES, 0..) |move, m| {
         const angle = sign * case.turn;
         errdefer std.debug.print("{e} off, the turn {d}, move {d} ({s}): {any}\n", .{ case.past, angle, m, move.name, diag.first() });
         const swept = lcRevolved(case.past, angle, move, &diag);
-        if (if (move.base == test_moves.FAR_BASE) case.far else case.in_place) |code| {
+        if (case.code) |code| {
             try testing.expectError(error.Degenerate, swept);
             try testing.expectEqual(code, diag.findings.items[diag.findings.items.len - 1].code);
         } else {
