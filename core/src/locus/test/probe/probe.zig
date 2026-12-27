@@ -33,7 +33,7 @@ pub const LADDER = [_]f64{ 0.5, 0.99, 1.0, 1.01, 1.5, 1.99, 2.0, 2.01, 3.0, 3.99
 
 /// The union, difference or intersection of two solids.
 pub fn boolean(a: *const Body, b: *const Body, op: locus.boolean.pipeline.Op, diag: *Diagnostics) locus.Error!Body {
-    return locus.boolean.pipeline.boolean(allocator, a, b, op, .{}, diag);
+    return locus.boolean.pipeline.boolean(allocator, a, b, op, .{}, diag, null);
 }
 
 /// The sheet of one outline of lines and arcs.
@@ -214,6 +214,24 @@ pub fn fault(body: *const Body) ?[]const u8 {
 
 test {
     _ = exact;
+}
+
+test "Probe: every shortcut a probe may call compiles and answers" {
+    // The body of a function nobody calls is not compiled: `boolean` gave an argument too few
+    std.testing.refAllDecls(@This());
+    std.testing.refAllDecls(Turned);
+    std.testing.refAllDecls(Draw);
+    std.testing.refAllDecls(Probe);
+    std.testing.refAllDecls(exact);
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var a = try primitives.box(allocator, TOLERANCE, 2, 2, 2, false, &diag);
+    defer a.deinit();
+    var b = try primitives.box(allocator, TOLERANCE, 2, 2, 2, true, &diag);
+    defer b.deinit();
+    var both = try boolean(&a, &b, .intersection, &diag);
+    defer both.deinit();
+    try std.testing.expectApproxEqAbs(1, measure(&both).volume, 1e-12);
 }
 
 test "Probe: a case draws the same alone as among the others, and a size keeps its bounds" {
