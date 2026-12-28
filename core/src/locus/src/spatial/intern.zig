@@ -23,10 +23,10 @@
 //! it (an extrusion asks its caps first, one at a time). Asked one at a time, the first
 //! kept: points (welded within the zone; a construction's points are its input's, apart
 //! past the zone, or the primitives' own), circles (but a sweep's copies of its sheet's,
-//! `ownCircle`) and the curved surfaces (the same as a whole, no extent to hold), planes of
-//! exact geometry asking for no extent (a sketch's plane, an extrusion's caps, a
-//! revolution's caps and the planes its edges across the axis sweep), the primitives' lines (their edges' own, none near another), and the
-//! hull's edges (a follow-up: its loops are made face by face, after `straightThrough`
+//! `ownCircle`) and the curved surfaces (the same as a whole, no extent to hold; but a
+//! revolution's sides, `ownSurface`), planes of exact geometry asking for no extent (a
+//! sketch's plane, an extrusion's caps, a revolution's caps), the primitives' lines (their
+//! edges' own, none near another), and the hull's edges (a follow-up: its loops are made face by face, after `straightThrough`
 //! decided which points they pass).
 
 const std = @import("std");
@@ -58,6 +58,8 @@ pub const Error = error{
 const KeyGrid = struct {
     welder: grid.PointWelder,
     keys: std.ArrayList(Vec3) = .empty,
+    /// The records no lookup takes (`addOwn`), by index, ascending.
+    own: std.ArrayList(u32) = .empty,
 
     fn init(radius: f64, margin: f64) KeyGrid {
         return .{ .welder = grid.PointWelder.initWithMargin(radius, margin) };
@@ -66,12 +68,14 @@ const KeyGrid = struct {
     fn deinit(self: *KeyGrid, allocator: std.mem.Allocator) void {
         self.welder.deinit(allocator);
         self.keys.deinit(allocator);
+        self.own.deinit(allocator);
     }
 
-    /// Every kept index whose key is within `reach` of `key`, in ascending order, into
-    /// `out`.
+    /// Every kept index whose key is within `reach` of `key` and which a lookup may take, in
+    /// ascending order, into `out`.
     fn candidates(self: *const KeyGrid, allocator: std.mem.Allocator, key: Vec3, reach: f64, out: *std.ArrayList(u32)) Error!void {
         try self.welder.near(allocator, self.keys.items, key, reach, out);
+        leaveOut(out, self.own.items);
     }
 
     /// Room for `count` more keys: a set's records, added at once.
@@ -85,7 +89,32 @@ const KeyGrid = struct {
         errdefer _ = self.keys.pop();
         try self.welder.add(allocator, self.keys.items, @intCast(self.keys.items.len - 1));
     }
+
+    /// `add` for a record that is its asker's alone: no lookup takes it, nor is refused
+    /// against it.
+    fn addOwn(self: *KeyGrid, allocator: std.mem.Allocator, key: Vec3) Error!void {
+        try self.own.ensureUnusedCapacity(allocator, 1);
+        try self.add(allocator, key);
+        self.own.appendAssumeCapacity(@intCast(self.keys.items.len - 1));
+    }
 };
+
+/// A lookup's candidates without those of `own`, both ascending: records each its asker's
+/// alone (a seam's, a sweep's).
+fn leaveOut(found: *std.ArrayList(u32), own: []const u32) void {
+    if (own.len == 0) return;
+    var kept: usize = 0;
+    for (found.items) |i| {
+        if (std.sort.binarySearch(u32, own, i, order) != null) continue;
+        found.items[kept] = i;
+        kept += 1;
+    }
+    found.shrinkRetainingCapacity(kept);
+}
+
+fn order(i: u32, kept: u32) std.math.Order {
+    return std.math.order(i, kept);
+}
 
 /// What a swept surface is made of: its generator's record, and the direction it is swept
 /// along (`b` then zero) or the axis it is turned about, its origin and direction.
@@ -105,8 +134,6 @@ pub const Interner = struct {
     scratch: std.ArrayList(u32) = .empty,
     /// The points no other is welded onto or refused against (`seam`), by index.
     seams: std.ArrayList(u32) = .empty,
-    /// The circles no other is taken for (`ownCircle`), by index, ascending.
-    own_circles: std.ArrayList(u32) = .empty,
     /// The point the lines', planes' and axes' keys are taken from (`canonical.lineKey`):
     /// the first point given, so it moves with the model and the keys are the model's size
     /// from it, whatever its distance from the origin.
@@ -142,7 +169,6 @@ pub const Interner = struct {
         self.swept.deinit(allocator);
         self.scratch.deinit(allocator);
         self.seams.deinit(allocator);
-        self.own_circles.deinit(allocator);
         self.* = undefined;
     }
 
@@ -178,29 +204,12 @@ pub const Interner = struct {
         return null;
     }
 
-    /// The lookup's candidates without those of `own`, ascending: records each its asker's
-    /// alone (a seam's, a sweep's copies').
-    fn leaveOut(self: *Interner, own: []const u32) void {
-        if (own.len == 0) return;
-        var kept: usize = 0;
-        for (self.scratch.items) |i| {
-            if (std.sort.binarySearch(u32, own, i, order) != null) continue;
-            self.scratch.items[kept] = i;
-            kept += 1;
-        }
-        self.scratch.shrinkRetainingCapacity(kept);
-    }
-
-    fn order(i: u32, kept: u32) std.math.Order {
-        return std.math.order(i, kept);
-    }
-
     /// The index of `p` in the arena: the first kept point within `zone`, else `p` added.
     pub fn point(self: *Interner, allocator: std.mem.Allocator, g: *Geometry, p: Vec3) Error!PointIndex {
         _ = self.keyOrigin(p);
         try self.points.near(allocator, g.points.items, p, try self.reach(&.{p}, 0), &self.scratch);
         // A seam is no point another is the same as (`seam`)
-        self.leaveOut(self.seams.items);
+        leaveOut(&self.scratch, self.seams.items);
         const Points = struct {
             kept: []const Vec3,
             p: Vec3,
@@ -319,7 +328,6 @@ pub const Interner = struct {
     /// about a centre 6e6 out passed, its points computed at 1.2e7 (find lh).
     pub fn circle(self: *Interner, allocator: std.mem.Allocator, g: *Geometry, item: curves.Circle) Error!CurveRef {
         try self.circles.candidates(allocator, item.c, try self.reach(&.{item.c}, item.coordinateReach()), &self.scratch);
-        self.leaveOut(self.own_circles.items);
         if (try self.first(Records(curves.Circle, canonical.sameCircle){ .kept = g.circles.items, .item = item, .tol = self.tol })) |i| return CurveRef.of(.circle, i);
         const ref = try g.addCircle(allocator, item);
         errdefer _ = g.circles.pop();
@@ -332,11 +340,9 @@ pub const Interner = struct {
     /// its sheet's circle, whose sameness the sheet decided (`sweep.copyCurve`).
     pub fn ownCircle(self: *Interner, allocator: std.mem.Allocator, g: *Geometry, item: curves.Circle) Error!CurveRef {
         _ = try self.reach(&.{item.c}, item.coordinateReach());
-        try self.own_circles.ensureUnusedCapacity(allocator, 1);
         const ref = try g.addCircle(allocator, item);
         errdefer _ = g.circles.pop();
-        try self.circles.add(allocator, item.c);
-        self.own_circles.appendAssumeCapacity(ref.index);
+        try self.circles.addOwn(allocator, item.c);
         return ref;
     }
 
@@ -403,6 +409,47 @@ pub const Interner = struct {
         const ref = try g.addTorus(allocator, item);
         errdefer _ = g.tori.pop();
         try self.tori.add(allocator, item.frame.origin);
+        return ref;
+    }
+
+    /// The surface `item`, a plane, cylinder, cone, sphere or torus, added as it is, no kept
+    /// one taken for it and none asked later taken for it: a sweep's side, whose sameness its
+    /// generator decides (`sweep.Sides`). Taken for one within the zone, a side's rims lay off
+    /// its face by as much (find oz). Its key is its frame's origin, which no lookup reads: a
+    /// cone's apex may lie past the scale guard, however near its face.
+    pub fn ownSurface(self: *Interner, allocator: std.mem.Allocator, g: *Geometry, item: surfaces.Surface) Error!SurfaceRef {
+        const frame, const size: f64 = switch (item) {
+            .plane => |plane_of| .{ plane_of.frame, 0 },
+            inline .cylinder, .cone, .sphere => |round| .{ round.frame, round.r },
+            .torus => |ring| .{ ring.frame, ring.major + ring.minor },
+            .extrusion, .revolution, .nurbs => unreachable,
+        };
+        _ = try self.reach(&.{frame.origin}, size);
+        const keys = switch (item) {
+            .plane => &self.planes,
+            .cylinder => &self.cylinders,
+            .cone => &self.cones,
+            .sphere => &self.spheres,
+            .torus => &self.tori,
+            .extrusion, .revolution, .nurbs => unreachable,
+        };
+        const ref = switch (item) {
+            .plane => |record| try g.addPlane(allocator, record),
+            .cylinder => |record| try g.addCylinder(allocator, record),
+            .cone => |record| try g.addCone(allocator, record),
+            .sphere => |record| try g.addSphere(allocator, record),
+            .torus => |record| try g.addTorus(allocator, record),
+            .extrusion, .revolution, .nurbs => unreachable,
+        };
+        errdefer switch (item) {
+            .plane => _ = g.planes.pop(),
+            .cylinder => _ = g.cylinders.pop(),
+            .cone => _ = g.cones.pop(),
+            .sphere => _ = g.spheres.pop(),
+            .torus => _ = g.tori.pop(),
+            .extrusion, .revolution, .nurbs => unreachable,
+        };
+        try keys.addOwn(allocator, frame.origin);
         return ref;
     }
 

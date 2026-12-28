@@ -314,12 +314,18 @@ fn decideExtruded(b: *Builder, sheet: *const Body, smooth: *const Smooth, direct
 /// The lines `revolve` asks for, each as it asks: each straight edge of the profile, and
 /// each edge along the axis (`edgesAlongAxis`), which is a line whatever its curve, between
 /// its vertices at each of the `splits` angles (`verts`, the profile's vertices at each);
-/// decided as a set.
-fn decideRevolved(b: *Builder, sheet: *const Body, along: []const bool, verts: []const types.VertexIndex, splits: usize) Error!void {
+/// those that bound planes alone decided as a set, a cylinder's or a cone's generators by the
+/// profile's own lines (`Builder.sweptLines`). In the set, a cone all but flat had its
+/// generator up to the zone off it, taken for the one across the axis from it, two outlines'
+/// cylinders or cones each other's, and either was refused `at_tolerance` by how the two lay
+/// (find oz).
+fn decideRevolved(b: *Builder, sheet: *const Body, along: []const bool, places: []const Place, verts: []const types.VertexIndex, splits: usize) Error!void {
     const allocator = b.allocator;
     const n_vertices = sheet.vertices.items.len;
     var pieces: std.ArrayList(intern_set.Piece) = .empty;
     defer pieces.deinit(allocator);
+    var generators: std.ArrayList(Builder.SweptLine) = .empty;
+    defer generators.deinit(allocator);
     var shells = traverse.Shells.init(sheet);
     while (shells.next() catch return corrupt(b.diag)) |s| {
         var faces = traverse.Faces.init(sheet, s);
@@ -332,12 +338,18 @@ fn decideRevolved(b: *Builder, sheet: *const Body, along: []const bool, verts: [
                     if (sheet.geometry.curve(sheet.edge(e).curve) != .line and !along[@backingInt(e)]) continue;
                     const ia = @backingInt(sheet.coedgeStart(c));
                     const ib = @backingInt(sheet.coedgeEnd(c));
-                    for (0..splits) |k| try pieces.append(allocator, .{ b.body.point(verts[k * n_vertices + ia]), b.body.point(verts[k * n_vertices + ib]) });
+                    // Across the axis it bounds planes alone, along it nothing
+                    const flat = along[@backingInt(e)] or canonical.tieToRounding(b.body.tol, places[ia].axial, places[ib].axial);
+                    for (0..splits) |k| {
+                        const piece: intern_set.Piece = .{ b.body.point(verts[k * n_vertices + ia]), b.body.point(verts[k * n_vertices + ib]) };
+                        if (flat) try pieces.append(allocator, piece) else try generators.append(allocator, .{ .ends = piece, .line = sheet.edge(e).curve, .copy = @intCast(k) });
+                    }
                 }
             }
         }
     }
     try b.decideLines(pieces.items);
+    try b.sweptLines(generators.items);
 }
 
 /// The sheet turned about the axis through `origin` along `axis`, which must lie in the
@@ -367,6 +379,12 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, axis_origin: Ve
     var moved: ?Body = if (frame.onto) |*map| try transform.transform(allocator, input, map, .{ .tolerance = tol, .limits = options.limits, .cancel = options.cancel }, diag) else null;
     defer if (moved) |*m| m.deinit();
     const placed: *const Body = if (moved) |*m| m else input;
+    // The profile with every arc split at its torus's seam (D7) and where it touches the axis,
+    // and its lines level with the axis or across it to the zone made so
+    var profile = try splitArcs(allocator, placed, frame, tol, diag);
+    defer profile.deinit();
+    try levelProfile(allocator, &profile, frame, tol, diag);
+    const sheet = &profile;
     // The angle by what it opens across the profile, a length (`Turn.of`): a turn short of
     // the full one by no more than the zone at the largest radius is the full one, and a
     // partial turn whose caps lie within the intersection tolerance of each other at the
@@ -376,13 +394,9 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, axis_origin: Ve
     // wedge 8e-3 thick was no angle (the audit of 2026-11-22). Each a verdict (D27): at its
     // limit to rounding refused, `at_tolerance`, never decided by the placement's rounding
     // of the reach
-    const reach = profileReach(placed, frame, tol);
+    const reach = profileReach(sheet, frame, tol);
     const turn = try Turn.of(angle, reach, tol, diag);
 
-    // The profile with every arc split at its torus's seam (D7) and where it touches the axis
-    var profile = try splitArcs(allocator, placed, frame, tol, diag);
-    defer profile.deinit();
-    const sheet = &profile;
     const counts = try countSheet(sheet, diag);
     const sides = counts.coedges * turn.spans();
     if (sides > options.limits.faces_per_body) return diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "the profile's edges", .measured = @floatFromInt(sides), .threshold = @floatFromInt(options.limits.faces_per_body) });
@@ -433,7 +447,7 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, axis_origin: Ve
 
     // Every line the solid asks for, decided as a set (`Builder.decideLines`): the copies
     // of the profile's straight edges at each split angle, as the generators below ask
-    try decideRevolved(&b, sheet, along, verts, turn.splits);
+    try decideRevolved(&b, sheet, along, places, verts, turn.splits);
 
     // A partial turn's caps, decided as one set (`Builder.decidePlanes`): one item per
     // end (`capFrame`), holding every face's points there (`capHolds`), so every face's
@@ -486,6 +500,8 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, axis_origin: Ve
     defer allocator.free(specs);
     var conics = try CopiedConics.init(allocator, sheet, turn.splits, if (turn.full) frame.scale else null);
     defer conics.deinit(allocator);
+    var kept_sides: Sides = .{};
+    defer kept_sides.deinit(allocator);
 
     var ci: usize = 0;
     var li: usize = 0;
@@ -549,8 +565,9 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, axis_origin: Ve
                     std.debug.assert(turn.middle == null or turn.spans() == kept.len);
                     for (0..turn.spans()) |k| {
                         const k_end = turn.endSplit(k);
-                        const side = try revolvedFace(&b, curve, .{
+                        const side = try revolvedFace(&b, &kept_sides, curve, .{
                             .frame = frame,
+                            .curve = edge.curve,
                             .u0 = turn.at(k),
                             .u1 = turn.spanEnd(k),
                             .low = gens[k * counts.coedges + ci],
@@ -1161,6 +1178,8 @@ fn specOf(copied: Copied, start: types.VertexIndex, end: types.VertexIndex) sew.
 /// One swept edge over one angular span: what `revolvedFace` needs.
 const RevolvedEdge = struct {
     frame: ProfileFrame,
+    /// The profile's record of the curve swept.
+    curve: geometry.CurveRef,
     u0: f64,
     u1: f64,
     /// The generator at `u0`, at `u1`, and at the profile's own place (angle 0), which a
@@ -1181,7 +1200,7 @@ const SideFace = struct { spec: sew.FaceSpec, edge_count: usize };
 /// the director arc at `b`, the generator at `u1` back, the director arc at `a` back),
 /// reversed when the surface's own orientation asks; a director arc of a point on the
 /// axis is a degenerate edge, left out on a plane (which has no singularity there).
-fn revolvedFace(b: *Builder, curve: curves.Curve, r: RevolvedEdge, outward: Vec3, edges: []sew.EdgeSpec) Error!SideFace {
+fn revolvedFace(b: *Builder, sides: *Sides, curve: curves.Curve, r: RevolvedEdge, outward: Vec3, edges: []sew.EdgeSpec) Error!SideFace {
     const g = &b.body.geometry;
     const tol = b.body.tol;
     const frame = r.frame;
@@ -1193,7 +1212,7 @@ fn revolvedFace(b: *Builder, curve: curves.Curve, r: RevolvedEdge, outward: Vec3
 
     const d_axial = r.place_b.axial - r.place_a.axial;
     const d_radial = r.place_b.swept() - r.place_a.swept();
-    if (curve == .line and try level(d_axial, r, tol, b.diag, "a line of the profile across the axis or oblique, its ends the zone apart along the axis to rounding")) return planeSector(b, r, outward, edges);
+    if (curve == .line and canonical.tieToRounding(tol, d_axial, 0)) return planeSector(b, sides, r, outward, edges);
 
     // The parametric surfaces: u the angle, v along the generator as each kind has it,
     // read at both ends, and the generator's parameter mapped to v linearly
@@ -1201,13 +1220,12 @@ fn revolvedFace(b: *Builder, curve: curves.Curve, r: RevolvedEdge, outward: Vec3
     var v_a: f64 = undefined;
     var v_b: f64 = undefined;
     switch (curve) {
-        // v is read off the surface record the interner gives, whose frame may be another
-        // generator's on the same cylinder or cone (two collinear pieces of a profile, as
-        // where an outline crosses itself): its origin is where that one's v began
-        .line => if (try level(d_radial, r, tol, b.diag, "a line of the profile along the axis or oblique, its ends the zone apart in their distance from it to rounding")) {
-            // Along the axis: a cylinder, v the axial coordinate, its radius the middle of
-            // the ends' (`middle`)
-            surface = b.interner.cylinder(b.allocator, g, .{ .frame = Frame.init(frame.origin, frame.r_dir, frame.z), .r = middle(r.place_a.radius, r.place_b.radius) }) catch |e| return b.fail(e);
+        // v is read off the record the side takes, whose frame may be another generator's on
+        // the same cylinder or cone (two collinear pieces of a profile, as where an outline
+        // crosses itself): its origin is where that one's v began
+        .line => if (canonical.tieToRounding(tol, d_radial, 0)) {
+            // Along the axis (`levelProfile`): a cylinder, v the axial coordinate
+            surface = try sides.of(b, r, .{ .cylinder = .{ .frame = Frame.init(frame.origin, frame.r_dir, frame.z), .r = middle(r.place_a.radius, r.place_b.radius) } });
             const record = g.surface(surface).cylinder.frame;
             v_a = vec.dot(vec.sub(frame.onAxis(r.place_a.axial), record.origin), record.z);
             v_b = vec.dot(vec.sub(frame.onAxis(r.place_b.axial), record.origin), record.z);
@@ -1218,12 +1236,10 @@ fn revolvedFace(b: *Builder, curve: curves.Curve, r: RevolvedEdge, outward: Vec3
             const low_is_a = r.place_a.axial < r.place_b.axial;
             const low_place = if (low_is_a) r.place_a else r.place_b;
             const half_angle = trig.atan2(if (low_is_a) d_radial else -d_radial, @abs(d_axial));
-            surface = b.interner.cone(b.allocator, g, .{ .frame = Frame.init(frame.onAxis(low_place.axial), frame.r_dir, frame.z), .r = low_place.swept(), .half_angle = half_angle }) catch |e| return b.fail(e);
-            // The height along the axis is v·cos α from the record's origin
+            surface = try sides.of(b, r, .{ .cone = .{ .frame = Frame.init(frame.onAxis(low_place.axial), frame.r_dir, frame.z), .r = low_place.swept(), .half_angle = half_angle } });
             const record = g.surface(surface).cone;
-            const cos_a = @cos(record.half_angle);
-            v_a = vec.dot(vec.sub(frame.onAxis(r.place_a.axial), record.frame.origin), record.frame.z) / cos_a;
-            v_b = vec.dot(vec.sub(frame.onAxis(r.place_b.axial), record.frame.origin), record.frame.z) / cos_a;
+            v_a = coneV(record, frame, r.place_a);
+            v_b = coneV(record, frame, r.place_b);
         },
         .circle => |c| {
             // Centred on the axis a sphere, off it a torus; v is the angle about the
@@ -1235,9 +1251,9 @@ fn revolvedFace(b: *Builder, curve: curves.Curve, r: RevolvedEdge, outward: Vec3
             const centre = try frame.decided(c.c, tol, .none, b.diag);
             const base = Frame.init(frame.onAxis(centre.axial), frame.r_dir, frame.z);
             if (centre.on_axis) {
-                surface = b.interner.sphere(b.allocator, g, .{ .frame = base, .r = c.r }) catch |e| return b.fail(e);
+                surface = try sides.of(b, r, .{ .sphere = .{ .frame = base, .r = c.r } });
             } else {
-                surface = b.interner.torus(b.allocator, g, .{ .frame = base, .major = centre.radius, .minor = c.r }) catch |e| return b.fail(e);
+                surface = try sides.of(b, r, .{ .torus = .{ .frame = base, .major = centre.radius, .minor = c.r } });
             }
             const base_curve = g.curve(r.base.curve);
             const t_a = if (r.base.forward) r.base.t0 else r.base.t1;
@@ -1284,28 +1300,212 @@ fn revolvedFace(b: *Builder, curve: curves.Curve, r: RevolvedEdge, outward: Vec3
     return .{ .spec = .{ .surface = surface, .same_sense = same_sense, .loops = &.{}, .uv_box = box }, .edge_count = SIDE_EDGES };
 }
 
-/// Whether a line of the profile from `r`'s `a` to its `b` keeps one coordinate about the
-/// axis within the zone, `d` their difference in it (along the axis, a plane across it; in
-/// the distance from it, a cylinder), else a cone; the zone to rounding refused
-/// (`at_tolerance`, D27, `what` saying which), as the profile's points are on the axis
-/// or not (`ProfileFrame.decided`).
-fn level(d: f64, r: RevolvedEdge, tol: Tolerance, diag: *Diagnostics, what: []const u8) Error!bool {
-    return switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(d), tol.zone, @max(r.place_a.scale, r.place_b.scale))})) {
-        .same => true,
-        .apart => false,
-        .at_tolerance => |c| diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = what, .measured = c.measured, .threshold = c.limit }),
-    };
+/// The surfaces a turn's sides lie on, one record per curve of the profile, as a surface of
+/// revolution is (`Interner.revolution`): the spans of an edge, the arcs of one circle. A line's
+/// record passes its pieces' ends within the zone only, so a piece takes a surface kept for its
+/// line where that holds the piece's own rims to rounding (`canonical.largestBand`), else one of
+/// its own. Looked up by sameness within the zone (`Interner.cylinder` and the others), two
+/// outlines whose radii differed by half a zone shared the first's cylinder, the second's rims
+/// off it by as much (find oz).
+const Sides = struct {
+    kept: primitives.Kept(geometry.CurveRef, geometry.SurfaceRef) = .{},
+
+    fn deinit(self: *Sides, allocator: std.mem.Allocator) void {
+        self.kept.deinit(allocator);
+    }
+
+    /// The record for the side `r` sweeps, `item` where none kept for its curve holds it.
+    fn of(self: *Sides, b: *Builder, r: RevolvedEdge, item: surfaces.Surface) Error!geometry.SurfaceRef {
+        var records = self.kept.of(r.curve);
+        while (records.next()) |surface| {
+            if (surface.kind != std.meta.activeTag(item)) continue;
+            // An arc's is its circle's own, wherever its vertices lie by it
+            if (r.curve.kind != .line or holdsRims(b.body.geometry.surface(surface), r, b.body.tol)) return surface;
+        }
+        const surface = b.interner.ownSurface(b.allocator, &b.body.geometry, item) catch |e| return b.fail(e);
+        try self.kept.add(b.allocator, r.curve, surface);
+        return surface;
+    }
+
+    /// Whether the circles both ends of `r` sweep lie on `surface`, about the same axis.
+    fn holdsRims(surface: surfaces.Surface, r: RevolvedEdge, tol: Tolerance) bool {
+        for ([2]Place{ r.place_a, r.place_b }) |rim| {
+            const p = vec.addScaled(r.frame.onAxis(rim.axial), r.frame.r_dir, rim.swept());
+            const at = surface.project(p, tol.approx, geometry.PROJECT_STEPS);
+            if (!canonical.tieToRounding(tol, vec.distance(surface.eval(at[0], at[1]), p), 0)) return false;
+        }
+        return true;
+    }
+};
+
+/// The `v` of `cone`, about `frame`'s axis, at the rim `place` sweeps: by the coordinate that
+/// changes the faster along the generator. By the height alone, on a cone all but flat, whose
+/// rims lie a part of the zone apart along the axis, the height's rounding was the radius's.
+fn coneV(cone: surfaces.Cone, frame: ProfileFrame, place: Place) f64 {
+    const sin_a = @sin(cone.half_angle);
+    const cos_a = @cos(cone.half_angle);
+    if (@abs(sin_a) > cos_a) return (place.swept() - cone.r) / sin_a;
+    return vec.dot(vec.sub(frame.onAxis(place.axial), cone.frame.origin), cone.frame.z) / cos_a;
 }
 
-/// The middle of the two ends' coordinates `a` and `b` of a line `level` keeps within the
-/// zone, where its plane across the axis or its cylinder along it stands: the same bits
-/// whichever end the coedge starts at, which a mirror reverses. At its start's, a
-/// bottom whose far end lay 9e-6 up swept a plane through its near end in place and
-/// through its far end mirrored, the solid 8.5e-5 smaller (the audit of tolerance
-/// semantics, 2026-12-10); between the two, as a short edge collapses into its middle
-/// (`simplify.settle`, OCCT's `MakeVertex`), each end lies within half the zone of it.
+/// The middle of two coordinates `a` and `b`: the same bits whichever comes first, which a
+/// mirror reverses. At the first's, a bottom whose far end lay 9e-6 up swept a plane through
+/// its near end in place and through its far end mirrored, the solid 8.5e-5 smaller (the audit
+/// of tolerance semantics, 2026-12-10); between the two, as a short edge collapses into its
+/// middle (`simplify.settle`, OCCT's `MakeVertex`), each lies within half their spread of it.
 fn middle(a: f64, b: f64) f64 {
     return (a + b) / 2;
+}
+
+/// A vertex of the profile in `levelRuns`: the vertex its run is known by, and there the least
+/// and greatest coordinate of the run's vertices and of the fixed ones among them.
+const Run = struct {
+    parent: u32,
+    least: f64 = std.math.inf(f64),
+    greatest: f64 = -std.math.inf(f64),
+    fixed_least: f64 = std.math.inf(f64),
+    fixed_greatest: f64 = -std.math.inf(f64),
+
+    fn rootOf(runs: []Run, v: usize) u32 {
+        var at: u32 = @intCast(v);
+        while (runs[at].parent != at) {
+            runs[at].parent = runs[runs[at].parent].parent;
+            at = runs[at].parent;
+        }
+        return at;
+    }
+
+    /// The one coordinate the run's vertices take: the fixed ones', the middle of the least
+    /// and the greatest where none is; null where the run stays as drawn, level to rounding
+    /// already, past the zone from end to end, or through two fixed places. A run the zone from
+    /// end to end to rounding is refused (`at_tolerance`, D27), naming `entity`, a vertex of it.
+    fn value(self: Run, scale: f64, tol: Tolerance, entity: diagnostics.EntityRef, diag: *Diagnostics) Error!?f64 {
+        if (canonical.tieToRounding(tol, self.least, self.greatest)) return null;
+        const fixed = self.fixed_least <= self.fixed_greatest;
+        if (fixed and !canonical.tieToRounding(tol, self.fixed_least, self.fixed_greatest)) return null;
+        return switch (canonical.verdict(&.{canonical.Comparison.distance(self.greatest - self.least, tol.zone, scale)})) {
+            .same => if (fixed) middle(self.fixed_least, self.fixed_greatest) else middle(self.least, self.greatest),
+            .apart => null,
+            .at_tolerance => |c| diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = entity, .label = "lines of the profile level with the axis or across it, the zone from end to end to rounding: level or oblique, either could be computed", .measured = c.measured, .threshold = c.limit }),
+        };
+    }
+};
+
+/// The profile's lines that keep one coordinate about the axis within the zone made to keep it
+/// exactly: along the axis (their distance from it; they sweep cylinders) and across it (their
+/// place along it; planes). Lines joined end to end are one run, decided together, its vertices
+/// all put on one value (`Run.value`), so each side's rims lie on its surface. A vertex that
+/// also ends an arc, an ellipse or a spline is fixed, as its curve is: it gives its run the
+/// value, and a run through two that differ stays as drawn, each of its lines sweeping the cone
+/// through its own two rims, as does a line past the zone. Taken for a cylinder or a plane
+/// through the middle of its ends while the ends kept their own places, a side leaning part of
+/// the zone had its rims off its face by half as much, and nothing said so (find oz).
+fn levelProfile(allocator: std.mem.Allocator, profile: *Body, frame: ProfileFrame, tol: Tolerance, diag: *Diagnostics) Error!void {
+    const n = profile.vertices.items.len;
+    const places = allocator.alloc(Place, n) catch return profileCopy(diag);
+    defer allocator.free(places);
+    for (profile.vertices.items, places, 0..) |v, *place, i| {
+        if (!v.tombstone) place.* = try frame.decided(profile.geometry.point(v.point), tol, .of(.vertex, i), diag);
+    }
+    const fixed = allocator.alloc(bool, n) catch return profileCopy(diag);
+    defer allocator.free(fixed);
+    @memset(fixed, false);
+    for (profile.edges.items) |e| {
+        if (e.flags.tombstone or e.curve.kind == .line) continue;
+        fixed[@backingInt(e.start)] = true;
+        fixed[@backingInt(e.end)] = true;
+    }
+    const moves = allocator.alloc(Vec3, n) catch return profileCopy(diag);
+    defer allocator.free(moves);
+    @memset(moves, vec.ZERO3);
+    const runs = allocator.alloc(Run, n) catch return profileCopy(diag);
+    defer allocator.free(runs);
+    const coordinate = allocator.alloc(f64, n) catch return profileCopy(diag);
+    defer allocator.free(coordinate);
+    // Each vertex's run put on one value, along the radius and along the axis, and the line the
+    // run's edges then lie on, once drawn
+    const Drawn = struct { run: ?u32 = null, line: ?geometry.CurveRef = null };
+    const drawn = allocator.alloc([2]Drawn, n) catch return profileCopy(diag);
+    defer allocator.free(drawn);
+    @memset(drawn, .{ .{}, .{} });
+    for ([2]Vec3{ frame.r_dir, frame.z }, [2]bool{ true, false }, 0..) |direction, radial, which| {
+        for (profile.vertices.items, places, coordinate) |v, place, *c| {
+            if (!v.tombstone) c.* = if (radial) place.swept() else place.axial;
+        }
+        try levelRuns(profile, coordinate, fixed, runs, frame.scale, tol, diag);
+        for (profile.vertices.items, coordinate, moves, drawn, 0..) |v, c, *move, *on, i| {
+            if (v.tombstone) continue;
+            const run = Run.rootOf(runs, i);
+            const value = try runs[run].value(frame.scale, tol, .of(.vertex, i), diag) orelse continue;
+            on[which].run = run;
+            if (!fixed[i]) move.* = vec.addScaled(move.*, direction, value - c);
+        }
+    }
+    for (profile.vertices.items, moves) |*v, move| {
+        if (v.tombstone or isZero(move)) continue;
+        v.point = profile.geometry.addPoint(profile.allocator, vec.add(profile.geometry.point(v.point), move)) catch return profileCopy(diag);
+    }
+    // A moved vertex's lines, drawn anew between their ends; those of one run are one line
+    for (profile.edges.items, 0..) |*e, i| {
+        if (e.flags.tombstone or e.curve.kind != .line) continue;
+        const a = @backingInt(e.start);
+        const b = @backingInt(e.end);
+        const shared: ?*?geometry.CurveRef = for (0..2) |which| {
+            const run = drawn[a][which].run orelse continue;
+            if (run == drawn[b][which].run) break &drawn[run][which].line;
+        } else null;
+        if (shared == null and isZero(moves[a]) and isZero(moves[b])) continue;
+        const start = profile.point(e.start);
+        const end = profile.point(e.end);
+        const ref = if (shared != null and shared.?.* != null) shared.?.*.? else new: {
+            const line = curves.Line.throughMiddle(start, end) orelse return diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "an edge of the profile" });
+            break :new profile.geometry.addLine(profile.allocator, line) catch return profileCopy(diag);
+        };
+        if (shared) |slot| slot.* = ref;
+        const line = profile.geometry.curve(ref).line;
+        e.curve = ref;
+        e.t0 = line.project(start);
+        e.t1 = line.project(end);
+        if (e.t0 < e.t1) continue;
+        // The run's line goes the other way, and an edge goes its curve's
+        std.mem.swap(f64, &e.t0, &e.t1);
+        std.mem.swap(types.VertexIndex, &e.start, &e.end);
+        for (traverse.coedgesOfEdge(profile, .of(i))) |c| {
+            if (c != .none) profile.coedge(c).same_sense = !profile.coedge(c).same_sense;
+        }
+    }
+}
+
+fn isZero(move: Vec3) bool {
+    return move[0] == 0 and move[1] == 0 and move[2] == 0;
+}
+
+/// The runs of the profile's lines whose ends' `coordinate` is the same within the zone, into
+/// `runs`, one item a vertex. A line between two fixed vertices joins nothing, nothing of it
+/// free to move. One the zone long in the coordinate to rounding is refused (`at_tolerance`).
+/// No line is level both ways: it would be shorter than any edge.
+fn levelRuns(profile: *const Body, coordinate: []const f64, fixed: []const bool, runs: []Run, scale: f64, tol: Tolerance, diag: *Diagnostics) Error!void {
+    for (runs, 0..) |*run, i| run.* = .{ .parent = @intCast(i) };
+    for (profile.edges.items, 0..) |e, i| {
+        if (e.flags.tombstone or e.curve.kind != .line) continue;
+        const a = @backingInt(e.start);
+        const b = @backingInt(e.end);
+        if (fixed[a] and fixed[b]) continue;
+        switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(coordinate[a] - coordinate[b]), tol.zone, scale)})) {
+            .same => runs[Run.rootOf(runs, a)].parent = Run.rootOf(runs, b),
+            .apart => {},
+            .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, i), .label = "a line of the profile, its ends the zone apart along the axis or in their distance from it to rounding: level or oblique, either could be computed", .measured = c.measured, .threshold = c.limit }),
+        }
+    }
+    for (profile.vertices.items, coordinate, fixed, 0..) |v, c, held, i| {
+        if (v.tombstone) continue;
+        const run = &runs[Run.rootOf(runs, i)];
+        run.least = @min(run.least, c);
+        run.greatest = @max(run.greatest, c);
+        if (!held) continue;
+        run.fixed_least = @min(run.fixed_least, c);
+        run.fixed_greatest = @max(run.fixed_greatest, c);
+    }
 }
 
 /// The pcurve of a generator at angle `u` whose parameter maps to v linearly: v_a at its
@@ -1320,14 +1520,15 @@ fn generatorPcurve(b: *Builder, gen: Copied, u: f64, v_a: f64, v_b: f64) Error!g
 /// A line across the axis sweeps an annulus sector (a disc sector when one end is on the
 /// axis): a planar face facing `outward`, no pcurves, its loop laid by its winding in the
 /// plane, a degenerate inner arc left out.
-fn planeSector(b: *Builder, r: RevolvedEdge, outward: Vec3, edges: []sew.EdgeSpec) Error!SideFace {
+fn planeSector(b: *Builder, sides: *Sides, r: RevolvedEdge, outward: Vec3, edges: []sew.EdgeSpec) Error!SideFace {
     const g = &b.body.geometry;
     const frame = r.frame;
     const normal = if (vec.dot(outward, frame.z) > 0) frame.z else vec.neg(frame.z);
-    // Across the axis exactly: no plane tilted from it comes near; through the middle of
-    // the ends' places along it (`middle`)
-    const facing = try b.facingPlane(Frame.init(frame.onAxis(middle(r.place_a.axial, r.place_b.axial)), frame.r_dir, normal), &.{});
-    const plane = g.surface(facing.surface).plane;
+    // Across the axis exactly, its ends at one place along it (`levelProfile`); the record
+    // may face the other way, as `Builder.facingPlane` says
+    const surface = try sides.of(b, r, .{ .plane = .{ .frame = Frame.init(frame.onAxis(middle(r.place_a.axial, r.place_b.axial)), frame.r_dir, normal) } });
+    const plane = g.surface(surface).plane;
+    const same_sense = vec.dot(plane.frame.z, normal) > 0;
     var kept: usize = 0;
     for (0..SIDE_EDGES) |i| {
         if (edges[i].flags.degenerate) continue;
@@ -1347,8 +1548,8 @@ fn planeSector(b: *Builder, r: RevolvedEdge, outward: Vec3, edges: []sew.EdgeSpe
     }
     // Counter-clockwise about the face's own normal: about the record's when it faces the
     // record's way, clockwise about it when not
-    if ((winding < 0) == facing.same_sense) reverseLoop(loop);
-    return .{ .spec = .{ .surface = facing.surface, .same_sense = facing.same_sense, .loops = &.{}, .uv_box = box }, .edge_count = kept };
+    if ((winding < 0) == same_sense) reverseLoop(loop);
+    return .{ .spec = .{ .surface = surface, .same_sense = same_sense, .loops = &.{}, .uv_box = box }, .edge_count = kept };
 }
 
 /// Which edges of the profile lie along the axis, by edge: those whose ends are on it

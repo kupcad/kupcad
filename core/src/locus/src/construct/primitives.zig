@@ -60,6 +60,44 @@ fn hashWords(words: []const u64) u64 {
     return h;
 }
 
+/// The records kept for each key (what a sweep's lines or sides are swept from), the last first:
+/// more than one where a kept one does not hold what asks. Those a line of the profile has are
+/// within the zone of each other and past rounding apart, so few.
+pub fn Kept(comptime Key: type, comptime Ref: type) type {
+    return struct {
+        const Self = @This();
+        const Item = struct { ref: Ref, before: ?u32 };
+
+        last: std.AutoHashMapUnmanaged(Key, u32) = .empty,
+        items: std.ArrayList(Item) = .empty,
+
+        pub const Records = struct {
+            items: []const Item,
+            at: ?u32,
+
+            pub fn next(self: *Records) ?Ref {
+                const item = self.items[self.at orelse return null];
+                self.at = item.before;
+                return item.ref;
+            }
+        };
+
+        pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
+            self.last.deinit(allocator);
+            self.items.deinit(allocator);
+        }
+
+        pub fn of(self: *const Self, key: Key) Records {
+            return .{ .items = self.items.items, .at = self.last.get(key) };
+        }
+
+        pub fn add(self: *Self, allocator: std.mem.Allocator, key: Key, ref: Ref) error{OutOfMemory}!void {
+            try self.items.append(allocator, .{ .ref = ref, .before = self.last.get(key) });
+            try self.last.put(allocator, key, @intCast(self.items.items.len - 1));
+        }
+    };
+}
+
 /// A decided line's key (`Builder.decideLines`): its two ends' bits, the lesser first, so
 /// either way round is one key.
 fn endsKey(a: Vec3, b: Vec3) [6]u64 {
@@ -188,6 +226,41 @@ pub const Builder = struct {
             if (entry.found_existing) continue;
             errdefer table.removeByPtr(entry.key_ptr);
             self.interner.lineSet(self.body.allocator, &self.body.geometry, &.{piece}, entry.value_ptr[0..1]) catch |e| return self.fail(e);
+        }
+    }
+
+    /// An edge of a curved face swept from a line: its ends, the line's record in what is swept
+    /// and which copy of it this is.
+    pub const SweptLine = struct { ends: intern_set.Piece, line: geometry.CurveRef, copy: u32 };
+
+    /// The lines of `edges`, after `decideLines`: one record per line swept and copy, taken
+    /// where it passes an edge's own ends to rounding, else one of its own. Which edges are on
+    /// one line what is swept decided, so none is asked against another by the zone: a face on a
+    /// plane holds any line near it by its height, a cylinder or a cone its own generator alone.
+    pub fn sweptLines(self: *Builder, edges: []const SweptLine) Error!void {
+        const table = &self.decided_lines.?;
+        const Key = struct { line: geometry.CurveRef, copy: u32 };
+        var kept: Kept(Key, geometry.CurveRef) = .{};
+        defer kept.deinit(self.allocator);
+        for (edges) |edge| {
+            const entry = try table.getOrPut(self.allocator, endsKey(edge.ends[0], edge.ends[1]));
+            if (entry.found_existing) continue;
+            errdefer table.removeByPtr(entry.key_ptr);
+            const key: Key = .{ .line = edge.line, .copy = edge.copy };
+            var records = kept.of(key);
+            const held = while (records.next()) |ref| {
+                const line_of = self.body.geometry.curve(ref).line;
+                for (edge.ends) |end| {
+                    if (!canonical.tieToRounding(self.body.tol, canonical.lineOffset(line_of, end), 0)) break;
+                } else break ref;
+            } else null;
+            if (held) |ref| {
+                entry.value_ptr.* = ref;
+                continue;
+            }
+            if (curves.Line.through(edge.ends[0], edge.ends[1]) == null) return self.diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "an edge" });
+            self.interner.lineSet(self.body.allocator, &self.body.geometry, &.{edge.ends}, entry.value_ptr[0..1]) catch |e| return self.fail(e);
+            try kept.add(self.allocator, key, entry.value_ptr.*);
         }
     }
 
