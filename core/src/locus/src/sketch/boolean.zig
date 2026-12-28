@@ -740,31 +740,34 @@ const Circles = std.AutoHashMapUnmanaged([3]u64, geometry.CurveRef);
 /// its edge's circle (D28; the audit of 2026-12-06, D4). An arc across its circle's seam (the parameter's start, the point to +x of the
 /// centre) is two edges meeting at a vertex there (one per circle, `seams`), so that no
 /// edge's range leaves its circle's period and no face swept from it is periodic (D7); an
-/// end within the zone of the seam is taken as on it. A piece no longer than the zone round
+/// end within the zone of the seam (`Tolerance.atSeam`) makes no vertex there, and the range
+/// passes the period by as much: it ends where its vertex is. Cut to the seam, it ended up to
+/// the zone off its vertex, and the faces swept from the two were open there, by the checker's
+/// rules within every gap: a D of radius 1 at 1003 from the axis, its arc 0.9 zones past the
+/// seam, turned to 0.9945 of its volume (find sa). A piece no longer than the zone round
 /// its circle is refused, `edge_too_short`, as the checker refuses any under the minimum
 /// feature (`check.shortest`): its two vertices are over the zone apart only across the
 /// circle, one either side, nearly on one ray from the centre. How far apart is what the
 /// refusal measures, not the arc, which may be none: a section's strip is as wide as that
-/// (`section.tooNarrow`). Both its ends may be taken as on the seam, or its turn be less than its
-/// range's rounding, and its range came out empty or the wrong way round, which the checker names
-/// a damaged body. Returns how many were written.
+/// (`section.tooNarrow`). Its turn may be less than its
+/// range's rounding, and its range come out empty, which the checker names a damaged body. Returns how many were written.
 fn arcSpecs(b: *Builder, pts: *const Points, piece: Piece, start: types.VertexIndex, end: types.VertexIndex, circles: *Circles, seams: *std.AutoHashMapUnmanaged(u32, types.VertexIndex), out: *[2]sew.EdgeSpec) Error!usize {
     const arc = piece.arc.?;
     const ref = try circleRecord(b, arc, circles);
     const range = rangeOf(pts, piece);
     var from = range[0];
     var to = range[1];
-    const slack = b.body.tol.zone / arc.r;
+    const slack = b.body.tol.atSeam(arc.r);
     if (to - from <= slack) return b.diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "a piece of a sketch's circle", .measured = vec.distance2(pts.at(piece.a), pts.at(piece.b)), .threshold = check.shortest(b.body.tol) });
     if (from >= geometry.TWO_PI - slack) {
-        from = 0;
+        from -= geometry.TWO_PI;
         to -= geometry.TWO_PI;
     }
     // A whole circle from a vertex another passage of the boundary also uses, on the seam:
     // two halves, as `wholeCircle` makes them
-    if (piece.a == piece.b and from <= slack) return twoHalves(arc, ref, start, try b.vertex(.{ arc.c[0] - arc.r, arc.c[1], 0 }), out);
+    if (piece.a == piece.b and from <= slack) return twoHalves(arc, ref, from, start, try b.vertex(.{ arc.c[0] - arc.r, arc.c[1], 0 }), out);
     if (to <= geometry.TWO_PI + slack) {
-        out[0] = .{ .start = start, .end = end, .curve = ref, .t0 = from, .t1 = @min(to, geometry.TWO_PI), .forward = arc.ccw };
+        out[0] = .{ .start = start, .end = end, .curve = ref, .t0 = from, .t1 = to, .forward = arc.ccw };
         return 1;
     }
     const seam = try seamOf(b, arc, ref, seams);
@@ -814,18 +817,18 @@ fn seamOf(b: *Builder, arc: overlay_mod.Arc, ref: geometry.CurveRef, seams: *std
 /// rad and sliced through its middle; the audit of 2026-12-06, batch 4's open item).
 fn wholeCircle(b: *Builder, arc: overlay_mod.Arc, circles: *Circles, seams: *std.AutoHashMapUnmanaged(u32, types.VertexIndex), out: *[2]sew.EdgeSpec) Error!usize {
     const ref = try circleRecord(b, arc, circles);
-    return twoHalves(arc, ref, try seamOf(b, arc, ref, seams), try b.vertex(.{ arc.c[0] - arc.r, arc.c[1], 0 }), out);
+    return twoHalves(arc, ref, 0, try seamOf(b, arc, ref, seams), try b.vertex(.{ arc.c[0] - arc.r, arc.c[1], 0 }), out);
 }
 
-/// The two halves of circle record `ref` from `seam`, its vertex at parameter 0, to
-/// `opposite`, at π, and back, the way `arc` runs.
-fn twoHalves(arc: overlay_mod.Arc, ref: geometry.CurveRef, seam: types.VertexIndex, opposite: types.VertexIndex, out: *[2]sew.EdgeSpec) usize {
+/// The two halves of circle record `ref` from `seam`, its vertex at parameter `from`, at the
+/// seam, to `opposite`, at π, and back, the way `arc` runs.
+fn twoHalves(arc: overlay_mod.Arc, ref: geometry.CurveRef, from: f64, seam: types.VertexIndex, opposite: types.VertexIndex, out: *[2]sew.EdgeSpec) usize {
     if (arc.ccw) {
-        out[0] = .{ .start = seam, .end = opposite, .curve = ref, .t0 = 0, .t1 = std.math.pi, .forward = true };
-        out[1] = .{ .start = opposite, .end = seam, .curve = ref, .t0 = std.math.pi, .t1 = geometry.TWO_PI, .forward = true };
+        out[0] = .{ .start = seam, .end = opposite, .curve = ref, .t0 = from, .t1 = std.math.pi, .forward = true };
+        out[1] = .{ .start = opposite, .end = seam, .curve = ref, .t0 = std.math.pi, .t1 = from + geometry.TWO_PI, .forward = true };
     } else {
-        out[0] = .{ .start = seam, .end = opposite, .curve = ref, .t0 = std.math.pi, .t1 = geometry.TWO_PI, .forward = false };
-        out[1] = .{ .start = opposite, .end = seam, .curve = ref, .t0 = 0, .t1 = std.math.pi, .forward = false };
+        out[0] = .{ .start = seam, .end = opposite, .curve = ref, .t0 = std.math.pi, .t1 = from + geometry.TWO_PI, .forward = false };
+        out[1] = .{ .start = opposite, .end = seam, .curve = ref, .t0 = from, .t1 = std.math.pi, .forward = false };
     }
     return 2;
 }

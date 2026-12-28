@@ -24,6 +24,9 @@ const vec = @import("../math/vec.zig");
 const trig = @import("../math/trig.zig");
 const predicates = @import("../math/predicates.zig");
 const canonical = @import("../geometry/canonical.zig");
+const meeting_mod = @import("../geometry/meeting.zig");
+const LineCircle = meeting_mod.LineCircle;
+const CommonChord = meeting_mod.CommonChord;
 const curves = @import("../geometry/curves.zig");
 const weld_set = @import("../spatial/weld_set.zig");
 const bvh_mod = @import("../spatial/bvh.zig");
@@ -166,17 +169,13 @@ fn crossingOf(p: [2]Vec2, q: [2]Vec2) Vec2 {
     return vec.lerp2(p[0], p[1], from / (from - to));
 }
 
-/// Where segment `s` crosses `arc`'s circle, inside the segment by the exact predicates.
+/// Where segment `s` crosses `arc`'s circle (`LineCircle`), inside the segment by the exact
+/// predicates.
 fn circleCrossings(s: [2]Vec2, arc: Arc) Found {
     var found: Found = .{};
-    const d = vec.sub2(s[1], s[0]);
-    const f = vec.sub2(s[0], arc.c);
-    const a = vec.dot2(d, d);
-    const b = 2 * vec.dot2(f, d);
-    const root = @sqrt(@max(b * b - 4 * a * (vec.dot2(f, f) - arc.r * arc.r), 0));
-    for ([_]predicates.Root{ .first, .second }, [_]f64{ -root, root }) |which, signed| {
+    for ([_]predicates.Root{ .first, .second }, LineCircle.of(s[0], s[1], arc.c, arc.r).crossings()) |which, p| {
         const place = predicates.lineCircleCrossing(s[0], s[1], arc.c, arc.r, which) orelse continue;
-        if (place == .inside) found.add(vec.addScaled2(s[0], d, (-b + signed) / (2 * a)));
+        if (place == .inside) found.add(p);
     }
     return found;
 }
@@ -3015,17 +3014,15 @@ pub const Overlay = struct {
         const end = self.placeOf(g.b, g.at_b);
         if (!on_link) return if (onArcStrictly(start, end, arc, p)) p else null;
         // The circle within the zone of `w`: this far either side of its foot
-        const zone = self.tol.zone;
         const to_w = vec.sub2(self.point(w), arc.c);
         const d = vec.length2(to_w);
-        const cosine = (d * d + arc.r * arc.r - zone * zone) / (2 * d * arc.r);
-        if (!(@abs(cosine) < 1)) return null;
+        const reach = meeting_mod.angleWithin(arc.r, d, self.tol.zone) orelse return null;
         const foot = trig.atan2(to_w[1], to_w[0]);
         const at_start = vec.distance2(start, p) < vec.distance2(end, p);
         const from = vec.sub2(if (at_start) start else end, arc.c);
         // From that end into the arc, to the stretch's far side
         const inward: f64 = if (at_start == arc.ccw) 1 else -1;
-        const far = foot + inward * trig.atan2(@sqrt((1 - cosine) * (1 + cosine)), cosine);
+        const far = foot + inward * reach;
         const stretch = @mod(inward * (far - trig.atan2(from[1], from[0])), 2 * std.math.pi);
         if (stretch > std.math.pi) return null;
         const angle = far - inward * stretch / 2;
@@ -3155,15 +3152,15 @@ pub const Overlay = struct {
         const b = ends[1];
         const d = vec.sub2(b, a);
         const s = vec.dot2(vec.sub2(arc.c, a), d) / vec.dot2(d, d);
-        const foot = vec.addScaled2(a, d, s);
-        const off = vec.distance2(foot, arc.c);
+        const meeting = LineCircle.of(a, b, arc.c, arc.r);
+        const off = meeting.off;
         const scale = @max(magnitude2(a), magnitude2(b), circleReach(arc));
         const crossing = predicates.lineCircleDiscriminant(a, b, arc.c, arc.r) > 0;
         switch (try self.contact(crossing, if (crossing) arc.r - off else off - arc.r, scale)) {
             .apart => return .{},
             .touch => {
                 // Midway between the perpendicular's foot and the circle
-                const p = vec.addScaled2(arc.c, vec.sub2(foot, arc.c), (off + arc.r) / (2 * off));
+                const p = vec.addScaled2(arc.c, vec.sub2(meeting.foot, arc.c), (off + arc.r) / (2 * off));
                 if (s <= 0 or s >= 1 or !self.onGivenArc(arc_edge, p)) return .{};
                 return .touchAt(p);
             },
@@ -3182,9 +3179,8 @@ pub const Overlay = struct {
     /// are welded to one, but an arc a lens merge redrew (`mergeLenses`) is on a circle of
     /// its own, and taken for the other's by its centre alone, it crossed it unseen, the map
     /// not planar. How the circles lie is the exact sign on their centres and radii (D26,
-    /// `predicates.circlePair`). Crossing, the two points, `h²` in factored form,
-    /// `((r₁ + r₂)² − d²)(d² − (r₁ − r₂)²) / 4d²`, each factor positive (two within the
-    /// zone of each other are one, welded). Whether a crossing or a miss is a touch is
+    /// `predicates.circlePair`). Crossing, the two points (`CircleMeeting.crossings`; two
+    /// within the zone of each other are one, welded). Whether a crossing or a miss is a touch is
     /// `contact`'s, as for a line (`lineArc`): missing each other by no more than the zone,
     /// outside (`d − (r₁ + r₂)`) or inside (`|r₁ − r₂| − d`), or crossing by no more than
     /// their rounding (those gaps below 0, the nearer taken), one point, coincidence first
@@ -5016,25 +5012,20 @@ fn middleOf(a: Vec2, b: Vec2, arc: Arc) Vec2 {
 /// flag (research/occt.md); for two circles no order is needed.
 const CircleMeeting = struct {
     /// The middle of the centres, the unit vector from the first centre to the second,
-    /// the centres' distance and its square, and the radii.
+    /// the centres' distance and the radii.
     middle: Vec2,
     along: Vec2,
     dist: f64,
-    d2: f64,
     r1: f64,
     r2: f64,
 
-    /// The two crossings of crossing circles: the radical line's foot, `(r₁² − r₂²)/2d`
-    /// along from the middle, and `h` either side across, `h²` in factored form
-    /// (`arcArc`). The same two points with the circles swapped, in the other order.
+    /// The two crossings of crossing circles, the ends of their common chord
+    /// (`CommonChord`). The same two points with the circles swapped, in the other order.
     fn crossings(self: CircleMeeting) [2]Vec2 {
-        const foot = vec.addScaled2(self.middle, self.along, (self.r1 * self.r1 - self.r2 * self.r2) / (2 * self.dist));
-        const d2 = self.d2;
-        const sum = self.r1 + self.r2;
-        const diff = self.r1 - self.r2;
-        const h = @sqrt(@max((sum * sum - d2) * (d2 - diff * diff), 0)) / (2 * self.dist);
+        const chord = CommonChord.of(self.r1, self.r2, self.dist);
+        const foot = vec.addScaled2(self.middle, self.along, chord.from_middle);
         const across = vec.perp2(self.along);
-        return .{ vec.addScaled2(foot, across, h), vec.addScaled2(foot, across, -h) };
+        return .{ vec.addScaled2(foot, across, chord.half), vec.addScaled2(foot, across, -chord.half) };
     }
 
     /// Midway between the nearest points of circles outside each other: `(r₁ − r₂)/2`
@@ -5060,7 +5051,6 @@ fn meetingOfCircles(a: Arc, b: Arc) CircleMeeting {
         .middle = vec.scale2(vec.add2(a.c, b.c), 0.5),
         .along = vec.scale2(between, 1.0 / dist),
         .dist = dist,
-        .d2 = vec.dot2(between, between),
         .r1 = a.r,
         .r2 = b.r,
     };

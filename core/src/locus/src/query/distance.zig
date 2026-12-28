@@ -32,6 +32,7 @@ const predicates = @import("../math/predicates.zig");
 const poly = @import("../math/poly.zig");
 const curves = @import("../geometry/curves.zig");
 const canonical = @import("../geometry/canonical.zig");
+const meeting = @import("../geometry/meeting.zig");
 const Vec3 = vec.Vec3;
 const Body = body_mod.Body;
 const Box3 = geometry.Box3;
@@ -577,7 +578,7 @@ fn arcSegmentFrom(a: Arc, p: Vec3, q: Vec3) f64 {
         };
         return least;
     }
-    const half = @sqrt(a.circle.r * a.circle.r - across * across) / @sqrt(length2);
+    const half = meeting.halfChord(a.circle.r, across) / @sqrt(length2);
     for ([_]f64{ s - half, s + half }) |sx| {
         if (!(sx >= 0 and sx <= 1)) continue;
         const x = vec.addScaled(p, d, sx);
@@ -631,11 +632,10 @@ pub fn arcArc(one: Arc, other: Arc) f64 {
     const ra = a.circle.r;
     const rb = b.circle.r;
     if (apart > @abs(ra - rb) and apart < ra + rb) {
-        const along = (apart * apart + ra * ra - rb * rb) / (2 * apart);
+        const chord = meeting.CommonChord.of(ra, rb, apart);
         const side = vec.cross(n, u);
-        const off = @sqrt(@max(ra * ra - along * along, 0));
         for ([_]f64{ -1, 1 }) |sign| {
-            const x = vec.addScaled(vec.addScaled(a.circle.c, u, along), side, sign * off);
+            const x = vec.addScaled(vec.addScaled(a.circle.c, u, apart / 2 + chord.from_middle), side, sign * chord.half);
             const pa = a.at(x) orelse continue;
             const pb = b.at(vec.addScaled(x, n, vec.dot(n, between))) orelse continue;
             least = @min(least, vec.distance(pa, pb));

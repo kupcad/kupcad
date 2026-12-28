@@ -86,6 +86,9 @@ exactly what it takes.
 | Is a point on a plane, a curve or an edge, with the gaps? | `geometry/incidence.zig`: `Decider` |
 | How high is a point over the plane of three corners? Which way does it face? | `incidence.CornersPlane`; `predicates.planeNormal`, never a cross product rounded at the first corner |
 | How far apart are a point and a segment, or two segments? | `incidence.segmentDistance`, `incidence.segmentsNearest` |
+| Where do a line and a circle, or two circles, cross? | `geometry/meeting.zig` |
+| Where does an edge end when its vertex is beside its curve's own point? | `topology/cover.zig`: `endsAtVertices` |
+| Is a parameter at a closed curve's seam? | `Tolerance.atSeam` in `tolerance.zig` |
 | Which side of a line, a circle or a plane is a point on, exactly? | `math/predicates.zig` |
 | Where do two planar faces meet? | `intersect/planar_faces.zig` |
 | Is a point in a face? In a solid? | `query/in_face.zig`; `query/point_in_body.zig` |

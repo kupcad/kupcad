@@ -707,6 +707,15 @@ fn liftedGapped(zone: f64, miss: f64, lift: f64) !Body {
         if (a[1] != 0 or b[1] != 0 or a[2] >= RUN_TOP or b[2] >= RUN_TOP) continue;
         body.geometry.lines.items[e.curve.index].o[2] += lift;
     }
+    // The uprights' ranges still end at their vertices
+    for (body.edges.items) |*e| {
+        if (e.flags.tombstone or e.curve.kind != .line) continue;
+        const line = body.geometry.curve(e.curve);
+        const feet = [2]f64{ line.line.project(body.point(e.start)), line.line.project(body.point(e.end)) };
+        if (@abs(feet[0] - e.t0) < lift / 2 and @abs(feet[1] - e.t1) < lift / 2) continue;
+        e.t0 = feet[0];
+        e.t1 = feet[1];
+    }
     var report = try check.run(talloc.allocator(), &body, .global);
     defer report.deinit(talloc.allocator());
     if (report.first() != null) return error.NotBuilt;

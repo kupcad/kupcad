@@ -23,6 +23,7 @@ const Tolerance = @import("../tolerance.zig").Tolerance;
 const curve_surface = @import("curve_surface.zig");
 const geometry = @import("../geometry/types.zig");
 const canonical = @import("../geometry/canonical.zig");
+const meeting = @import("../geometry/meeting.zig");
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 const Box2 = geometry.Box2;
@@ -221,7 +222,7 @@ fn planeCone(plane: Plane, cone: surfaces.Cone, region: Region, tol: Tolerance, 
 
 fn planeSphere(plane: Plane, sphere: surfaces.Sphere) Trace {
     const h = plane.height(sphere.frame.origin);
-    return Trace.of(&.{circleIn(plane, vec.addScaled(sphere.frame.origin, plane.n, -h), halfChord(sphere.r, h))});
+    return Trace.of(&.{circleIn(plane, vec.addScaled(sphere.frame.origin, plane.n, -h), meeting.halfChord(sphere.r, h))});
 }
 
 fn planeTorus(plane: Plane, torus: surfaces.Torus, region: Region, tol: Tolerance, diag: *Diagnostics) Error!Trace {
@@ -239,7 +240,7 @@ fn planeTorus(plane: Plane, torus: surfaces.Torus, region: Region, tol: Toleranc
         const long = std.math.hypot(way * lean.sin, lean.cos);
         const n = Vec2{ way * lean.sin / long, lean.cos / long };
         const h = torus.major * n[0] - lean.d / long;
-        const s = halfChord(torus.minor, h);
+        const s = meeting.halfChord(torus.minor, h);
         const foot = Vec2{ torus.major - h * n[0], -h * n[1] };
         const along = vec.scale2(.{ @abs(n[1]), -n[0] * std.math.sign(n[1]) }, s);
         far.* = vec.add2(foot, along);
@@ -338,9 +339,3 @@ const Lean = struct {
         return .{ circleIn(plane, c, (ends + radii[2]) / 2), @abs(ends - radii[2]) / 2 };
     }
 };
-
-/// Half the chord of a circle of radius `r` at `h` from its centre, 0 past it: by the
-/// product, which keeps the digits beside the crown the difference of squares loses.
-fn halfChord(r: f64, h: f64) f64 {
-    return @sqrt(@max((r - @abs(h)) * (r + @abs(h)), 0));
-}

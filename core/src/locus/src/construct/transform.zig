@@ -143,6 +143,13 @@ pub fn transform(allocator: std.mem.Allocator, body: *const Body, input: *const 
         e.t0 *= ls;
         e.t1 *= ls;
     }
+    // A stretch multiplies what its edges' ends miss their vertices by, the rounding of every
+    // place the body was at: a tetrahedron moved 1e6 out and back, then stretched 1000 one way,
+    // missed by 2.2e-7 and was refused `vertex_off_curve`. They are read where they are now
+    if (shape == .general) for (out.edges.items) |*e| {
+        if (e.flags.tombstone or e.flags.degenerate) continue;
+        e.t0, e.t1 = cover.endsAtVertices(g.curve(e.curve), .{ e.t0, e.t1 }, .{ out.point(e.start), out.point(e.end) });
+    };
     // Pcurves: by their surface's factors (`Scale`) and their edge's line's; a pcurve record
     // serves one scaling
     const pcurve_scaled = try allocator.alloc(bool, g.lines2.items.len);

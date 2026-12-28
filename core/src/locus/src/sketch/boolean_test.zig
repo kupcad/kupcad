@@ -32,6 +32,24 @@ const tol = Tolerance.fromZone(1e-5);
 const PI = std.math.pi;
 /// The last of the points along the curved side of the shallow-curve test.
 const LAST_ALONG: usize = 40;
+/// The discs of nearly one circle (find rb): their radii, their centres' distances in zones,
+/// their radii's difference as a share of that distance, their line's turns (none straight up
+/// or down, where two equal ones of 1e4 are refused, no plane's map: a find of its own), and how
+/// near their closed form an area comes, over the radius times the zone: a vertex welded or
+/// left out within the tolerance moves the outline by up to it.
+const NEAR_RADII = [_]f64{ 1, 50, 1e4, 1e5 };
+const NEAR_APART = [_]f64{ 3, 40, 1000 };
+const NEAR_SHARES = [_]f64{ 0, 0.5, -0.8 };
+const NEAR_TURNS = [_]f64{ 0, 0.7, 2.4, PI, 4 };
+const NEAR_CLOSE: f64 = 2;
+/// How many of them are refused below the minimum feature size on each radius.
+const NEAR_REFUSED: usize = 25;
+/// The bars a small disc cuts across their side (find rb): their lengths, the discs' radii and
+/// how deep the side lies in the disc, over its radius; and the turns of them all.
+const BAR_LENGTHS = [_]f64{ 10, 1e4, 1e6 };
+const BAR_DISCS = [_]f64{ 1e-2, 0.1, 1 };
+const BAR_DEPTHS = [_]f64{ -0.6, 0, 0.5 };
+const BAR_TURNS = 8;
 /// Discs whose arcs a narrow strip cuts in pieces of a sweep below any angular slack: the
 /// radius and the strip's width, the piece's sweep their quotient (5e-10, 5e-11, 5e-10 rad).
 const WIDE_DISCS = [_][2]f64{ .{ 1e5, 5e-5 }, .{ 1e6, 5e-5 }, .{ 1e6, 5e-4 } };
@@ -1515,5 +1533,91 @@ test "sketch boolean: an edge with a coordinate or a radius that is no finite nu
         defer diag.deinit();
         try testing.expectError(error.InvalidInput, boolean.evenOddEdges(testing.allocator, tol, &.{ &discs, &corners }, &diag));
         try testing.expectEqual(diagnostics.Code.not_finite, diag.first().?.code);
+    };
+}
+
+/// The area of a disc of radius `r` past a chord `h` from its centre.
+fn pastChord(r: f64, h: f64) f64 {
+    return r * r * (std.math.acos(h / r) - h / r * @sqrt((1 - h / r) * (1 + h / r)));
+}
+
+/// The disc of radius `r` about `c`, its two halves from angle `at`.
+fn discFrom(c: Vec2, r: f64, at: f64, diag: *Diagnostics) !Body {
+    const arc: overlay.Arc = .{ .c = c, .r = r, .ccw = true };
+    const p = vec.addScaled2(c, .{ @cos(at), @sin(at) }, r);
+    const q = vec.addScaled2(c, .{ @cos(at), @sin(at) }, -r);
+    return primitives.outlines(talloc.allocator(), tol, &.{&.{ .{ .a = p, .b = q, .arc = arc }, .{ .a = q, .b = p, .arc = arc } }}, diag);
+}
+
+test "sketch boolean: two discs of nearly one circle, a few zones apart up to a thousand, unite, meet and part by their closed forms, or are refused nearer than the minimum feature size, from a radius of 1 to 1e5, either way round (find rb: at 1e5 the union and the intersection were each 800 zones times the radius too large, and valid)" {
+    talloc.begin();
+    defer talloc.end();
+    var refused: [NEAR_RADII.len]usize = @splat(0);
+    for (NEAR_RADII, &refused) |r, *below| for (NEAR_APART) |zones| for (NEAR_SHARES) |share| for (NEAR_TURNS) |turn| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("radius {d}, {d} zones apart, the radii {d} of it, turned {d}: {f}\n", .{ r, zones, share, turn, diag });
+        const c: Vec2 = .{ 0.3, -0.2 };
+        const e = vec.addScaled2(c, .{ @cos(turn), @sin(turn) }, zones * tol.zone);
+        const apart = vec.distance2(c, e);
+        const other = r + share * apart;
+        var a = try discFrom(c, r, 0.4, &diag);
+        defer a.deinit();
+        var b = try discFrom(e, other, 2.1, &diag);
+        defer b.deinit();
+        // The chord's distances from the two centres
+        const h = apart / 2 + (r - other) / apart * (r + other) / 2;
+        const lens = pastChord(r, h) + pastChord(other, apart - h);
+        const areas = [2]f64{ PI * r * r, PI * other * other };
+        for ([_]boolean.Op{ .@"union", .intersection, .difference }, [_]f64{ areas[0] + areas[1] - lens, lens, areas[0] - lens }) |op, want| for ([_]bool{ false, true }) |swapped| {
+            if (swapped and op == .difference) continue;
+            errdefer std.debug.print("{t}, swapped {}\n", .{ op, swapped });
+            diag.clear();
+            var made = boolean.boolean(talloc.allocator(), if (swapped) &.{ &b, &a } else &.{ &a, &b }, op, .{}, &diag) catch |err| {
+                // The circles nearer each other across from their chord than the minimum
+                // feature size, where the result has both sides
+                try testing.expect(zones * (1 - @abs(share)) < 2);
+                try testing.expectEqual(error.Degenerate, err);
+                try testing.expectEqual(.below_feature_size, diag.first().?.code);
+                below.* += 1;
+                continue;
+            };
+            defer made.deinit();
+            try test_helpers.expectValid(&made);
+            try testing.expectApproxEqAbs(want, try areaOf(&made), NEAR_CLOSE * r * tol.zone);
+        };
+    };
+    // As many on every radius
+    try testing.expectEqual(@as([NEAR_RADII.len]usize, @splat(NEAR_REFUSED)), refused);
+}
+
+test "sketch boolean: a long bar cut by a small disc across its side is the disc's cap, a corner on the circle and on the side, whatever the bar's length (find rb: refused, or a corner up to 1.4 zones off the circle)" {
+    talloc.begin();
+    defer talloc.end();
+    for (BAR_LENGTHS) |length| for (BAR_DISCS) |r| for (BAR_DEPTHS) |depth| for (0..BAR_TURNS) |k| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("length {d}, radius {d}, {d} deep, turn {d}: {f}\n", .{ length, r, depth, k, diag });
+        const turn = 2 * PI * @as(f64, @floatFromInt(k)) / BAR_TURNS;
+        const d: Vec2 = .{ @cos(turn), @sin(turn) };
+        const n = vec.perp2(d);
+        const c: Vec2 = .{ 0.3, -0.2 };
+        const low = vec.addScaled2(c, n, depth * r);
+        const high = vec.addScaled2(low, n, 10 * r);
+        const corners = [4]Vec2{ vec.addScaled2(low, d, -0.3 * length), vec.addScaled2(low, d, 0.7 * length), vec.addScaled2(high, d, 0.7 * length), vec.addScaled2(high, d, -0.3 * length) };
+        var bar = try primitives.polygon(talloc.allocator(), tol, &corners, &diag);
+        defer bar.deinit();
+        var disc = try discFrom(c, r, 0.4, &diag);
+        defer disc.deinit();
+        var cap = try boolean.boolean(talloc.allocator(), &.{ &bar, &disc }, .intersection, .{}, &diag);
+        defer cap.deinit();
+        try test_helpers.expectValid(&cap);
+        const rounding = canonical.roundingAt(length);
+        for (cap.vertices.items) |v| {
+            if (v.tombstone) continue;
+            const p = cap.geometry.point(v.point);
+            try testing.expectApproxEqAbs(r, vec.distance2(.{ p[0], p[1] }, c), rounding);
+        }
+        try testing.expectApproxEqAbs(pastChord(r, depth * r), try areaOf(&cap), 2 * r * rounding + 1e-9 * r * r);
     };
 }

@@ -112,6 +112,19 @@ pub const Tolerance = struct {
         return @sqrt(self.angle * (2.0 - self.angle));
     }
 
+    /// How far, in the parameter of a circle or of any other period, an end may lie from the
+    /// place the period starts and be at that seam: what the zone is worth where a unit of the
+    /// parameter is `speed` long (a circle's radius). The one owner of "is this end at the
+    /// seam": a maker splits no range there (`sketch/boolean.zig`'s `arcSpecs`,
+    /// `construct/sweep.zig`'s `insideArc`), and the range, kept as it is, passes its period by
+    /// as much, which the checker's UV box rule allows for (`topology/check.zig`). The range is
+    /// never cut to the seam: its end is its vertex's place on the curve (find sa). A length,
+    /// not the parametric tolerance taken as radians, which on a radius of 0.1 is a tenth of the
+    /// zone and on one of 1000 a thousand zones.
+    pub fn atSeam(self: Tolerance, speed: f64) f64 {
+        return self.zone / speed;
+    }
+
     /// Whether two parameters of a curve with domain length `span` are the same.
     pub fn sameParam(self: Tolerance, t0: f64, t1: f64, span: f64) bool {
         return @abs(t0 - t1) <= self.param * @max(span, 1.0);

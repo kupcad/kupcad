@@ -4339,6 +4339,10 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // under face, meeting them along two lines 4.7e-3 out of one, lay on it
         // (`faces_intersect`; refused by the overlap rules, `overlap.foldsBack`)
         "solids 0 0 4 2 3 1 3 3 1 1 10 15 11 3 1 0 1 4 2 4 1 3 0 3 5 2 -1 0 10 15 1 1 1 8 3 4 3 0 1 0 2 3 3 0 4 4 1 2 3 4 2 3 3 4 0 4 2 2 1 1 8 9 16 1 0 6 2 3 0 2 4 2 4 3 4 3 1 1 7 0 12 0",
+        // the locus_solids smoke on 511d5000: a hull cut to a corner 0.03 across at the origin
+        // by a plate, its edge on a line from 2.8 off, ends 5.9e-16 off its vertex along it:
+        // refused by the size of the body, `vertex_off_curve` (find sa's rule)
+        "solids 1 4 0 0 1 1 2 2 0 0 0 0 4 4 3 1 14 9 3 1 0 10 3 1 2 1 3 0 4 0 4 3 1 17 5 13 13 0",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});

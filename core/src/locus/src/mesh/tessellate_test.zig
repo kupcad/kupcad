@@ -148,14 +148,13 @@ const POLE_OFFS = [_][2]f64{ .{ -0.49, 0.49 }, .{ 0.49, -0.49 }, .{ -0.3, 0.3 },
 const POLE_BESIDE = [_]f64{ -1.8, -1.4, -1.2, -1.02, 1.02, 1.2, 1.4, 1.8 };
 const POLE_ANGLES = [_]f64{ PI, 3.3 };
 const POLE_SEGMENTS = 8;
-/// The crescent of the test of an arc's end as far past its vertex as it may lie, in zones
-/// but for `PAST_R` and `PAST_SPAN`: as above, of radii `PAST_R` and `PAST_TIGHT_R` and
+/// The crescent of the test of a cusp beside a seam and another record of its arcs' circles,
+/// in zones but for `PAST_R` and `PAST_SPAN`: as above, of radii `PAST_R` and `PAST_TIGHT_R` and
 /// `PAST_SPAN` wide, both its centres `PAST_CENTRES` off the axis. The cusp is drawn
-/// `PAST_BESIDE` from the world's axis, so the flatter arc's end is on its circle's seam,
-/// nearly the zone past the cusp: `PAST_LEAST` at least. A sliver beside the profile has an
-/// arc whose circle the half turn's copy of the tighter arc's is within the zone of, its
-/// centre `PAST_TWIN` off the axis. That copy ends at the cusp, on a circle of its own, no
-/// farther short of it than `PAST_SHORT`, its points `PAST_STEP` apart.
+/// `PAST_BESIDE` from the world's axis, so the flatter arc's end is nearly
+/// the zone from its circle's seam. A sliver beside the profile has an arc whose circle the
+/// half turn's copy of the tighter arc's is within the zone of, its centre `PAST_TWIN` off the
+/// axis; its points are `PAST_STEP` apart. Each arc ends within `PAST_MOST` of its vertex.
 const PAST_R: f64 = 0.03;
 const PAST_TIGHT_R: f64 = 360;
 const PAST_CENTRES: f64 = -0.49;
@@ -163,8 +162,7 @@ const PAST_BESIDE: f64 = 1.48;
 const PAST_TWIN: f64 = 1.45;
 const PAST_STEP: f64 = 0.1;
 const PAST_SPAN: f64 = 0.25;
-const PAST_LEAST: f64 = 0.98;
-const PAST_SHORT: f64 = 1e-6;
+const PAST_MOST: f64 = 1e-6;
 
 fn meshOf(body: *const Body, resolution: tolerance.Resolution) !Mesh {
     var diag = Diagnostics.init(talloc.allocator());
@@ -1284,11 +1282,11 @@ test "tessellate: a crescent whose cusp is on the axis is meshed, no point of an
     try testing.expect(made > POLE_SPANS.len * 2 * POLE_OFFS.len * POLE_BESIDE.len);
 }
 
-test "tessellate: a cusp's point is its vertex's as far as an arc's end may lie past it, nearly the zone" {
-    // The flatter arc's end lies past the cusp by nearly the zone, on its circle's seam: twice
-    // that, and the tighter arc's short of it, while a sweep's copies were looked up among
-    // each other's circles (find og). A point the tighter arc has between the two is the
-    // vertex's; taken as the edge's, it is a whole turn on, and the mesh is refused
+test "tessellate: a crescent whose arcs end at a cusp near a seam, another circle within the zone of a copy's, ends each at the cusp's vertex and is meshed in order" {
+    // The flatter arc's end lay past the cusp by the zone twice: cut to its circle's seam
+    // (find sa), and on another record of its circle, the copies looked up among each other's
+    // (find og). A point the tighter arc had between them was the vertex's; taken as the
+    // edge's, it was a whole turn on, and the mesh was refused. Every arc ends at its vertices
     talloc.begin();
     defer talloc.end();
     const Edge = primitives.OutlineEdge;
@@ -1326,7 +1324,7 @@ test "tessellate: a cusp's point is its vertex's as far as an arc's end may lie 
     defer profile.deinit();
     var solid = try sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Y3, PI, .{}, &diag);
     defer solid.deinit();
-    // How far past the vertex at the cusp an arc's end lies, and short of it
+    // How far past its vertex an arc's end lies, and short of it, in zones
     var past: f64 = 0;
     var short: f64 = 0;
     for (solid.edges.items) |e| {
@@ -1338,7 +1336,7 @@ test "tessellate: a cusp's point is its vertex's as far as an arc's end may lie 
             short = @max(short, -into);
         }
     }
-    try testing.expect(past > PAST_LEAST and short < PAST_SHORT);
+    try testing.expect(past < PAST_MOST and short < PAST_MOST);
     const resolution: tolerance.Resolution = .{ .segments = @intFromFloat(2 * PI * PAST_TIGHT_R / PAST_STEP) };
     var points = try edges.discretize(talloc.allocator(), &solid, resolution, &diag);
     defer points.deinit(talloc.allocator());
