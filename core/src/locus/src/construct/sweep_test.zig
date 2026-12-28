@@ -4033,3 +4033,29 @@ test "revolve: an ellipse's or a spline's arc ending part of the zone beside the
         try testing.expectApproxEqRel(want, (try mass.mass(&solid, .{}, &diag)).volume, near);
     };
 }
+
+test "extrude and revolve: a profile's spline is swept whole however many spans it has (253 and more overflowed a counter of the degree's type)" {
+    const mat = @import("../math/mat.zig");
+    const test_bodies = @import("test_bodies.zig");
+    const turn: f64 = 1;
+    for ([_]usize{ 252, 253, 300 }) |spans| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var profile = try test_bodies.longSplineSheet(talloc.allocator(), tol, spans, &diag);
+        defer profile.deinit();
+        const drawn = profile.geometry.curve(.of(.nurbs, 0));
+        const up: mat.Affine = .translate(.{ 0, 0, 2 });
+        const about: mat.Affine = .rotate(vec.Y3, turn);
+        for ([_]mat.Affine{ up, about }, 0..) |far, k| {
+            var solid = if (k == 0) try sweep.extrude(talloc.allocator(), &profile, .{ 0, 0, 2 }, .{}, &diag) else try sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Y3, turn, .{}, &diag);
+            defer solid.deinit();
+            try expectValid(&solid);
+            // The spline and its copy at the far cap, as drawn in the middle of every span
+            try testing.expectEqual(2, solid.geometry.nurbs_curves.items.len);
+            for ([_]mat.Affine{ .identity, far }, 0..) |map, i| for (0..spans) |span| {
+                const t = @as(f64, @floatFromInt(span)) + 0.5;
+                try expectVec(map.point(drawn.eval(t)), solid.geometry.curve(.of(.nurbs, i)).eval(t), 1e-12);
+            };
+        }
+    }
+}

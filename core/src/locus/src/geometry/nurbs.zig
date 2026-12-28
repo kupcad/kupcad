@@ -267,7 +267,8 @@ pub const Curve = struct {
         var best = dom.t0;
         var best_d = std.math.inf(f64);
         const p = self.degree;
-        var span = p;
+        // Not of the degree's own type, a byte, which a spline of 253 spans overflows
+        var span: usize = p;
         while (span <= self.n()) : (span += 1) {
             const a = self.knots[span];
             const b = self.knots[span + 1];

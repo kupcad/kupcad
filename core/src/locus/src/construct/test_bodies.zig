@@ -279,3 +279,31 @@ pub fn roofBlock(allocator: std.mem.Allocator, tol: Tolerance, r: f64, low: f64,
     try specs.append(mem, .{ .surface = floor.surface, .same_sense = floor.same_sense, .loops = bottoms, .uv_box = box });
     return b.finish(specs.items, .outer);
 }
+
+/// A sheet on z = 0 between a line on the x axis from 10 to 30 and one uniform cubic spline of
+/// `spans` spans over it, which swings between heights 5 and 5.2 at every other control point.
+pub fn longSplineSheet(allocator: std.mem.Allocator, tol: Tolerance, spans: usize, diag: *Diagnostics) !Body {
+    var b = try primitives.Builder.init(allocator, tol, .sheet, diag);
+    defer b.deinit();
+    errdefer b.body.deinit();
+    const points = try allocator.alloc(vec.Vec4, spans + 3);
+    defer allocator.free(points);
+    const knots = try allocator.alloc(f64, spans + 7);
+    defer allocator.free(knots);
+    const last = points.len - 1;
+    for (points, 0..) |*q, i| {
+        const along = @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(last));
+        const height: f64 = if (i == 0 or i == last) 0 else if (i % 2 == 1) 5.2 else 5;
+        q.* = .{ 30 - 20 * along, height, 0, 1 };
+    }
+    for (knots, 0..) |*t, i| t.* = @floatFromInt(@min(@max(i, 3), spans + 3) - 3);
+    const right = try b.vertex(.{ 30, 0, 0 });
+    const left = try b.vertex(.{ 10, 0, 0 });
+    const spline = try b.body.geometry.addNurbsCurve(allocator, .{ .degree = 3, .knots = knots, .points = points });
+    const edges = [2]sew.EdgeSpec{
+        .{ .start = right, .end = left, .curve = spline, .t0 = 0, .t1 = @floatFromInt(spans) },
+        try b.straight(left, right),
+    };
+    const plane = try b.plane(geometry.Frame.world, &.{});
+    return b.finish(&.{.{ .surface = plane, .loops = &.{.{ .edges = &edges }}, .uv_box = .{ .min = .{ 10, 0 }, .max = .{ 30, 6 } } }}, .sheet);
+}
