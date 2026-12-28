@@ -2481,7 +2481,8 @@ test "revolve: an arc from the axis to the axis within the zone of it all along 
         // Split at its seam: a face for each half and each of the turn's spans, the caps
         try testing.expectEqual(@as(usize, 4), solid.counts().faces);
         // A parabola to the bulge's square over the chord's: ∫ x²/2 dy = 8/15 s²h
-        try testing.expectApproxEqRel(angle * 8.0 / 15.0 * MH_FLAT_BULGE * MH_FLAT_BULGE * h, (try mass.mass(&solid, .{}, &diag)).volume, 1e-6);
+        // An ulp of the radius is 2.3e-6 of the bulge, which its edges round by
+        try testing.expectApproxEqRel(angle * 8.0 / 15.0 * MH_FLAT_BULGE * MH_FLAT_BULGE * h, (try mass.mass(&solid, .{}, &diag)).volume, 1e-5);
     }
 }
 

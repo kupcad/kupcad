@@ -24,6 +24,8 @@ const tol = Tolerance.fromZone(1e-5);
 const PI = std.math.pi;
 /// How close the quadrature gets to a closed form, relative.
 const CLOSE = 1e-9;
+/// The radius of rings thin beside it.
+const RING: f64 = 1000;
 /// Far from the origin: coordinates of 1e5, where one's ulp is 1.5e-11.
 const FAR: vec.Vec3 = .{ 1e5, -2e5, 3e5 };
 
@@ -225,6 +227,30 @@ test "mass: a boolean's result with a gapped vertex measures the same about any 
     // But for the dent the corner makes in the side: the cones over its pieces about the
     // corner, at most its gap times the strip of the side the hull crosses (0.75 of it)
     try testing.expectApproxEqAbs(p.volume + d.volume, u.volume, report.max_gap * 0.75);
+}
+
+test "mass: a curved face part of the zone off its edges measures the volume its edges bound, however far they lie from the shell's middle (find oz)" {
+    // A thin ring far from its axis, turned most of the way, its outer side's cone leaning half
+    // a zone more than its edges say: they bound the same solid still, and the measure is off by
+    // no more than the skin. Left open along the rim, it was off by the gap's area times the
+    // distance from the rim's plane to the middle of the shell's box, which a tilt makes as
+    // large as the ring: 15 % of the volume
+    const high = 0.1;
+    const ring_profile = [_]Vec2{ .{ RING, 0 }, .{ RING + 0.01, 0 }, .{ RING + 0.05, high }, .{ RING, high } };
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var sheet = try primitives.polygon(testing.allocator, tol, &ring_profile, &diag);
+    defer sheet.deinit();
+    for ([_]mat.Affine{ .identity, .rotate(.{ 0.36, 0.48, 0.8 }, 2.1) }) |tilt| for ([_]f64{ 3, 2 * PI }) |angle| {
+        var moved = try transform.transform(testing.allocator, &sheet, &tilt, .{}, &diag);
+        defer moved.deinit();
+        var ring = try sweep.revolve(testing.allocator, &moved, vec.ZERO3, tilt.vector(vec.Y3), angle, .{}, &diag);
+        defer ring.deinit();
+        const before = try mass.mass(&ring, .{}, &diag);
+        ring.geometry.cones.items[0].half_angle += tol.zone / 2 / high;
+        const after = try mass.mass(&ring, .{}, &diag);
+        try testing.expectApproxEqAbs(before.volume, after.volume, before.area * tol.zone);
+    };
 }
 
 test "genus: a sphere 0, a torus 1, a slab with a hole 1, as the mesh engine counts them" {

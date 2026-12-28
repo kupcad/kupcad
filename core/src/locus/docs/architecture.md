@@ -3562,7 +3562,10 @@ curves a gap apart, with the ribbons from its loops down to that region where an
 lies off the plane within the tolerance (D28: each face on its source's plane, each edge
 on its source's line), so a shell's faces close but for the gaps squared and its volume
 is the same about any point (2026-11-14: open, about a centre 50 units from a gapped
-corner, a union measured 0.0084 over itself; the 10K fuzz session). An arc adds its chord's
+corner, a union measured 0.0084 over itself; the 10K fuzz session). A curved face is its UV
+region with ribbons out from the region's rim to its edges (`rimRibbon`), closed alike
+(2026-12-28: a ring 0.01 thick at a radius of 1000, its rims half a zone off their
+cylinder, measured 30 % off; find oz). An arc adds its chord's
 share and twice the area between the two, `r²(θ − sin θ)` by its series where θ is small
 (`curves.segmentTerm`, which the overlay's cycles and the checker's loops take too): by its
 centre, the terms are of size r² and cancel down to θ³ (find ll). Genus from
