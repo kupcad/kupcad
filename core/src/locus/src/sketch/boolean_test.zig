@@ -157,7 +157,9 @@ const BOWED_SIDES = [_][2]f64{ .{ 0.5, -0.41 }, .{ 0.45, -0.5 }, .{ -0.55, 0.42 
 /// coordinate of it does. Three bowed one way: the one nearest their mean, on its own circle,
 /// in the turns (`diagonal`) where the guard takes one that reaches 1.07e7 from the origin
 /// (the review of find rh). The mean's circle past the guard however it is turned and a member
-/// clearly past the zone of the line, or at it to rounding: refused.
+/// clearly past the zone of the line, or at it to rounding: refused by the arc's size, for a
+/// line that may not hold every member is not drawn for it, and `at_tolerance` was a refusal of
+/// the line alone.
 const BowedAs = union(enum) { arc: f64, refused: diagnostics.Code };
 const BOWED_CASES = [_]struct { long: f64, bows: []const f64, at: Vec2 = .{ 0, 0 }, diagonal: bool = false, as: BowedAs }{
     .{ .long = 6.03, .bows = &.{ 0.6, -0.35 }, .as = .{ .arc = 0.125 } },
@@ -166,7 +168,7 @@ const BOWED_CASES = [_]struct { long: f64, bows: []const f64, at: Vec2 = .{ 0, 0
     .{ .long = 17.9711, .bows = &.{ -0.7531, -0.8905, -0.7292 }, .diagonal = true, .as = .{ .arc = -0.7531 } },
     .{ .long = 2, .bows = &.{ -0.7531, -0.8905, -0.7292 }, .at = .{ 7e6, 7e6 }, .as = .{ .arc = -0.7531 } },
     .{ .long = 10.863, .bows = &.{ 1.05, 0.3, -0.6 }, .as = .{ .refused = .too_large_for_tolerance } },
-    .{ .long = 10.863, .bows = &.{ 1, 0.3, -0.55 }, .as = .{ .refused = .at_tolerance } },
+    .{ .long = 10.863, .bows = &.{ 1, 0.3, -0.55 }, .as = .{ .refused = .too_large_for_tolerance } },
 };
 
 /// The tests of an offset's corners whose offsets' ends lie within the zone, no join
@@ -1605,6 +1607,12 @@ test "sketch boolean: a side two or three sketches share keeps one's own circle,
             .refused => |code| {
                 try testing.expect(std.meta.isError(made));
                 try testing.expectEqual(code, diag.first().?.code);
+                // Their union has no such side, and needs no circle for it
+                diag.deinit();
+                diag = Diagnostics.init(talloc.allocator());
+                var all = try boolean.boolean(talloc.allocator(), operands[0..case.bows.len], .@"union", .{}, &diag);
+                defer all.deinit();
+                try testing.expectApproxEqAbs(case.long * @as(f64, @floatFromInt(case.bows.len)), try areaOf(&all), 0.05 * tol.zone * case.long);
             },
         }
     };

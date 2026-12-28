@@ -273,7 +273,9 @@ pub const SegmentsNear = struct { p: Vec3, q: Vec3, distance: f64, parallel: boo
 /// bounds to the extrema of their lines). Every candidate is a point of one segment and its
 /// foot on the other, so none is nearer than the least. The least is good to a few ulps of the
 /// segments' size at any angle over the parallel limit (`parallelLines`, a sine of 64 ε); under
-/// it their crossing is not asked, and an end's distance is up to about 21 ulps over it.
+/// it their crossing is not asked, and an end's distance is over it by up to that sine times half
+/// the shorter's length: 64 ulps of the size where they cross at their middles about the origin,
+/// 46.5 the most met among random ones.
 ///
 /// Every reference moves with the geometry, an end the nearer of two or both ends' middle
 /// (`segmentFoot`). The candidates the least ties exactly (a rounding's coincidence; the

@@ -365,11 +365,15 @@ const Sides = struct {
 
     /// The side before `place` toward the segment's origin (`end` 0) or after it toward its far
     /// end (`end` its length). Nothing meets the segment between, so it is the end's own, where
-    /// the end lies past the place and clear of the boundary. Halfway to it is not as good: a
-    /// segment from 3.5 zones off a round wall to a touch is 0.9 zones off it there, on the
-    /// boundary, so in, and the touch was a lone exit from a solid it never entered; nor is a
-    /// step past the end, which from inside a wire 10 zones thick was out on its other side (find
-    /// or2).
+    /// the end is clear of the boundary; also where the place reaches past the end, by up to the
+    /// zone (`cast` asks that far beyond the segment), for the crossings sum to the change from
+    /// end to end. A step out from there began beyond an edge the start is a zone and a half off:
+    /// in the cube, and the segment left a cube it was never in.
+    ///
+    /// Halfway to the end is not as good: a segment from 3.5 zones off a round wall to a touch is
+    /// 0.9 zones off it there, on the boundary, so in, and the touch was a lone exit from a solid
+    /// it never entered; nor is a step past the end, which from inside a wire 10 zones thick was
+    /// out on its other side (find or2).
     ///
     /// An end on the boundary says nothing. A place whose every meeting crosses its face the same
     /// way (`crosses`) then says it, as a clean crossing does: a shallow way in through a ring's
@@ -379,10 +383,8 @@ const Sides = struct {
         const way: f64 = if (side == .after) 1 else -1;
         const t = if (side == .after) place[place.len - 1].t else place[0].t;
         const left = way * (end - t);
-        if (left > 0) {
-            const own = try self.at(end);
-            if (own != .boundary) return own;
-        }
+        const own = try self.at(end);
+        if (own != .boundary) return own;
         if (crosses(place)) return cleanSide(place[0], side);
         return self.at(t + way * @max(left / 2, SIDE_STEP_ZONES * self.body.tol.zone));
     }

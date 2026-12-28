@@ -1349,7 +1349,9 @@ measured against it rounding by nearly the zone (find mb's lenses). So is the ar
 bulge whose circle the scale guard would refuse where the line holds every piece (`asLine`): two sketches
 sharing a side 6 long, bowed half a zone one way and 0.4 of one the other, were refused
 `too_large_for_tolerance` for a circle neither had (find rh). A piece's own circle the guard
-has let in, and it is kept. Every band the overlay takes is the rounding of the
+has let in, and it is kept. Where the line holds every piece but one at the zone to rounding the
+arc stays, refused by its size only where it bounds the result: as the line it was refused
+`at_tolerance` inside a union too, which needs no circle. Every band the overlay takes is the rounding of the
 coordinates its points came from: a face flattened into its frame keeps its model
 coordinates' size (`Overlay.source_size`, `planar_faces.flatInto`, for the overlap rules'
 coplanar faces and the boolean's imprint), which its coordinates in the frame, small near
@@ -3660,7 +3662,8 @@ the edge still, so in: an entry and no exit, find jg, 2026-12-11); a place
 that is one candidate strictly inside its face, not tangent, crosses by the sign of its
 normal (`raycast.Candidate.isClean`, the one decision of it, a point's classification
 asking the same); any other (edge, vertex, tangency) is decided by classifying the points halfway to its neighbours, before the first and past the
-last the segment's own ends (`Sides.toEnd`: along a tangent the segment stays within the zone
+last the segment's own ends, also where the place reaches past them (`Sides.toEnd`: a step from
+a start a zone and a half off a cube's edge was in the cube; along a tangent the segment stays within the zone
 of a curved face for √(2·r·zone), and a side 16 zones off, or halfway to an end 3.5 zones off
 the wall, was on the boundary, a touch counted as an exit, 2026-11-16 and find or2; an end on
 the boundary itself leaves it to the normals of the place's faces where they agree), the

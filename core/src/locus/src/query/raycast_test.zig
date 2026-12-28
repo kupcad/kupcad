@@ -52,6 +52,16 @@ const BY_WALL: f64 = 3;
 /// How far off the wall a segment that touches it starts or ends (find or2), in zones: within
 /// four of the zone halfway to the touch is on the boundary.
 const TOUCH_STARTS = [_]f64{ 1.2, 2, 3.5, 5, 100 };
+/// A post on a plate, 5 in radius at its foot and one of `POST_TOPS` at its top, 10 up, in each
+/// size; touched so many zones off its wall (`POST_OFF`), 2 up, by a segment that rises from
+/// half a zone over the plate, by each of `POST_TURNS` round the post.
+const POST_TOPS = [_]f64{ 5, 4, 3, 6 };
+const POST_SIZES = [_]f64{ 1, 0.1, 0.02 };
+const POST_OFF = [_]f64{ 0, 0.5, 0.9, -0.5 };
+const POST_TURNS = [_]f64{ 0, 0.4, 1.3 };
+/// How far a segment starts from a box's edge, in zones along x and along y each: over the zone
+/// from it, and still within the zone of it a zone behind the start.
+const EDGE_STARTS = [_]f64{ 1.1, 1.2, 1.3 };
 /// Spindles nearly spheres: the disc's radius, its centre off the axis in zones, the zone, and
 /// how far out the solid lies. By their poles the torus's two sheets are one to its quartic's
 /// rounding.
@@ -1280,4 +1290,57 @@ test "ray cast: a ray in a ring's middle plane, whose seams it meets, goes in an
             for (hits, 0..) |hit, i| try testing.expectEqual(@as(i32, if (i % 2 == 0) 1 else -1), hit.crossing);
         }
     }
+}
+
+test "ray cast: a segment from a plate up to a touch of the post on it is a touch, though by rounding it meets every face there the same way (the review of find or2)" {
+    // The end on the plate says nothing of its side, nor do the wall's normals: their cosine is
+    // zero to rounding, or a nearest approach's
+    for (POST_TOPS) |top| for (POST_SIZES) |size| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var profile = try primitives.polygon(testing.allocator, tol, &.{ .{ 0, -1 }, .{ 100, -1 }, .{ 100, 0 }, .{ 5 * size, 0 }, .{ top * size, 10 * size }, .{ 0, 10 * size } }, &diag);
+        defer profile.deinit();
+        var turned = try sweep.revolve(testing.allocator, &profile, .{ 0, 0, 0 }, .{ 0, 1, 0 }, 2 * PI, .{}, &diag);
+        defer turned.deinit();
+        var post = try Indexed.of(try transform.transform(testing.allocator, &turned, &.rotate(vec.X3, PI / 2.0), .{}, &diag));
+        defer post.deinit();
+        const lean = (top - 5) / 10;
+        for (POST_TURNS) |turn| for (POST_OFF) |off| for ([_]f64{ 1, -1 }) |way| {
+            const out: Vec3 = .{ @cos(turn), @sin(turn), 0 };
+            const along: Vec3 = .{ -@sin(turn) * way, @cos(turn) * way, 0 };
+            // From the plate to twice the touch's height, up the wall's own slope
+            var ends: [2]Vec3 = undefined;
+            for (&ends, [_]f64{ -2 + 0.5 * tol.zone / size, 2 }) |*p, up| {
+                p.* = vec.addScaled(vec.scale(out, (5 + lean * (2 + up)) * size + off * tol.zone), along, 3 * up * size);
+                p[2] = (2 + up) * size;
+            }
+            try testing.expectEqual(point_in_body.Place.boundary, try post.place(ends[0]));
+            for ([_][2]Vec3{ ends, .{ ends[1], ends[0] } }) |s| {
+                const hits = try post.cast(s[0], s[1]);
+                defer testing.allocator.free(hits);
+                errdefer std.debug.print("a post {d} wide at its top, size {d}, turned {d}, {d} zones off, from {any} to {any}: {any}\n", .{ top, size, turn, off, s[0], s[1], hits });
+                try testing.expectEqual(2, hits.len);
+                try testing.expectEqual(1, hits[0].crossing);
+                try testing.expectEqual(-1, hits[1].crossing);
+            }
+        };
+    };
+}
+
+test "ray cast: a segment that starts or ends over the zone from an edge, the edge within the zone behind it, counts the change from end to end (the review of find or2)" {
+    // Before the start is the start's own side. A step back from it was over the edge, in the
+    // box from outside and out of it from inside: a lone exit, or a lone entry
+    var box = try makeBox();
+    defer box.deinit();
+    for (EDGE_STARTS) |by| for ([_]f64{ 1, -1 }) |side| {
+        const near: Vec3 = .{ 10 + side * by * tol.zone, 10 + side * by * tol.zone, 5 };
+        const want: point_in_body.Place = if (side > 0) .outside else .inside;
+        try testing.expectEqual(want, try box.place(near));
+        // Square off the edge, and aslant
+        for ([_]Vec3{ .{ 10 + side * 5, 10 + side * 5, 5 }, .{ 10 + side * 5, 10 + side * 2.5, 4 } }) |far| {
+            try testing.expectEqual(want, try box.place(far));
+            try box.expectConsistent(near, far);
+            try box.expectConsistent(far, near);
+        }
+    };
 }
