@@ -42,3 +42,21 @@ test "cover: a spline has no point past its ends: one that stops short of its ve
         try testing.expectEqual(weight, points[2][3]);
     };
 }
+
+test "cover: a spline whose own end is past its vertex, on a slant, is put on the vertex as one that stops short of it is, at either end, and where its range stops an ulp or a few before it" {
+    const knots = [_]f64{ 0, 0, 0, 1, 1, 1 };
+    for ([_]f64{ -0.95, -0.5, -0.05, 0.05, 0.5, 0.95 }) |zones| for ([_]f64{ 0, 0.5, 1.4 }) |slope| for ([_]usize{ 0, 2 }) |end| for ([_]f64{ 0, 1, 8 }) |ulps| {
+        // Its end leg along (1, slope), its vertex beside the end square to an axis along y
+        var points = [3]vec.Vec4{ vec.weighted(.{ 2, 3, 0 }, 1), vec.weighted(.{ 1, slope, 0 }, 1.5), vec.weighted(vec.ZERO3, 2) };
+        if (end == 0) std.mem.swap(vec.Vec4, &points[0], &points[2]);
+        const curve: curves.Curve = .{ .nurbs = .{ .degree = 2, .knots = &knots, .points = &points } };
+        var at = [2]Vec3{ curve.eval(0), curve.eval(1) };
+        const vertex: Vec3 = .{ zones * ZONE, 0, 0 };
+        at[end / 2] = vertex;
+        const short = ulps * std.math.floatEps(f64);
+        const range: [2]f64 = if (end == 0) .{ short, 1 } else .{ 0, 1 - short };
+        const ends = cover.splineEndsAtVertices(curve.nurbs, &points, range, at);
+        try testing.expectEqual([2]f64{ 0, 1 }, ends);
+        for (ends, at) |t, p| try testing.expect(vec.distance(curve.eval(t), p) <= canonical.roundingAt(4));
+    };
+}

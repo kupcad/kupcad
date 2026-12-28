@@ -3951,6 +3951,49 @@ test "sweep: an ellipse's arc across its seam a zone or two from an end is extru
     };
 }
 
+test "revolve: a spline ending part of the zone short of the axis or past it, on a slant, ends at its pole, whichever way it runs (one past it was cut back to its vertex's foot, up to a zone beside the pole, or refused edge_off_surface)" {
+    const knots = [_]f64{ 0, 0, 0, 0, 1, 1, 1, 1 };
+    for ([_]f64{ 1, -1 }) |side| for (POLE_SHORT) |zones| for ([_]f64{ -1.4, 0, 0.6 }) |slope| for ([_]bool{ false, true }) |back| for ([_]f64{ 1, 2 * std.math.pi }) |angle| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{d} zones, slope {d}, back {}, turned {d}: {f}\n", .{ side * zones, slope, back, angle, diag });
+        var points: [4]vec.Vec4 = undefined;
+        for (&points, [_]Vec3{ .{ 3, 0, 0 }, .{ 3.5, 2, 0 }, .{ 1.2, 4 - 1.2 * slope, 0 }, .{ side * zones * tol.zone, 4, 0 } }, [_]f64{ 1, 1.3, 0.8, 1 }) |*q, p, w| q.* = vec.weighted(p, w);
+        const from = vec.project4(points[0]);
+        const top = vec.project4(points[3]);
+        if (back) std.mem.reverse(vec.Vec4, &points);
+        var b = try primitives.Builder.init(talloc.allocator(), tol, .sheet, &diag);
+        defer b.deinit();
+        const v = [3]types.VertexIndex{ try b.vertex(from), try b.vertex(top), try b.vertex(vec.ZERO3) };
+        const spline = try b.body.geometry.addNurbsCurve(talloc.allocator(), .{ .degree = 3, .knots = &knots, .points = &points });
+        const down = try b.line(top, vec.ZERO3);
+        const out = try b.line(vec.ZERO3, from);
+        const edges = [_]sew.EdgeSpec{
+            .{ .start = v[0], .end = v[1], .curve = spline, .t0 = 0, .t1 = 1, .forward = !back },
+            lineEdge(b.body.geometry.curve(down).line, down, v[1], v[2], top, vec.ZERO3),
+            lineEdge(b.body.geometry.curve(out).line, out, v[2], v[0], vec.ZERO3, from),
+        };
+        const plane = try b.plane(geometry.Frame.world, &.{});
+        var profile = try b.finish(&.{.{ .surface = plane, .loops = &.{.{ .edges = &edges }}, .uv_box = .{ .min = .{ -1, -1 }, .max = .{ 4, 5 } } }}, .sheet);
+        defer profile.deinit();
+        var solid = try sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Y3, angle, .{}, &diag);
+        defer solid.deinit();
+        try expectValid(&solid);
+        for (solid.edges.items) |e| {
+            if (e.flags.tombstone or e.flags.degenerate) continue;
+            const curve = solid.geometry.curve(e.curve);
+            try testing.expect(vec.distance(curve.eval(e.t0), solid.point(e.start)) <= 1e-12);
+            try testing.expect(vec.distance(curve.eval(e.t1), solid.point(e.end)) <= 1e-12);
+        }
+    };
+}
+
+fn lineEdge(line: curves.Line, ref: geometry.CurveRef, start: types.VertexIndex, end: types.VertexIndex, p: Vec3, q: Vec3) sew.EdgeSpec {
+    const t = line.project(p);
+    const u = line.project(q);
+    return .{ .start = start, .end = end, .curve = ref, .t0 = @min(t, u), .t1 = @max(t, u), .forward = t < u };
+}
+
 test "revolve: an ellipse's or a spline's arc ending part of the zone beside the axis ends at its vertex put on it (splines refused vertex_off_curve since the checker holds an edge's ends to its vertices)" {
     // A spline at its own end, one weighted 3 throughout, one that runs on to the axis, its edge
     // ending inside it, and one that runs on half as far

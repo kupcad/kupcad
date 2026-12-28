@@ -50,18 +50,23 @@ pub fn endsAtVertices(curve: curves.Curve, range: [2]f64, at: [2]Vec3) [2]f64 {
 }
 
 /// `endsAtVertices` for a free-form curve whose control points, `points`, are the caller's to
-/// move: an end that comes to the curve's own end with its vertex elsewhere, past it, is put on
+/// move: an end at the curve's own end, or that comes to it with its vertex past it, is put on
 /// the vertex by its control point (a clamped curve begins at its first and ends at its last),
 /// and the curve with it, by no more than the vertex was moved. A spline ending 0.1 to 0.9 zones
 /// beside the axis stopped that far short of its pole, and one trimmed a little less than that
-/// before its own end too; a prism on a spline, moved 1e6 out and back, missed its corners by
-/// that rounding a stretch multiplied.
+/// before its own end too; one ending as far past the axis, on a slant, cut back to its vertex's
+/// foot, ended beside its pole, the solid open there by up to a zone. A prism on a spline, moved
+/// 1e6 out and back, missed its corners by that rounding a stretch multiplied.
 pub fn splineEndsAtVertices(curve: nurbs.Curve, points: []vec.Vec4, range: [2]f64, at: [2]Vec3) [2]f64 {
     const domain = curve.domain();
     const rounding = canonical.roundingAt(@max(vec.length(at[0]), vec.length(at[1])));
-    const ends = endsAtVertices(.{ .nurbs = curve }, range, at);
-    for (ends, [2]f64{ domain.t0, domain.t1 }, at, [2]usize{ 0, points.len - 1 }) |t, end, p, i| {
-        if (t == end and vec.distance(vec.project4(points[i]), p) > rounding) points[i] = vec.weighted(p, points[i][3]);
+    var ends = endsAtVertices(.{ .nurbs = curve }, range, at);
+    for (&ends, range, [2]f64{ domain.t0, domain.t1 }, at, [2]usize{ 0, points.len - 1 }) |*t, was, end, p, i| {
+        // Its own end to the rounding of the curve's parameters, which a trim may leave it short by
+        const own = @abs(was - end) <= canonical.roundingAt(@max(@abs(domain.t0), @abs(domain.t1)));
+        if (!own and t.* != end) continue;
+        t.* = end;
+        if (vec.distance(vec.project4(points[i]), p) > rounding) points[i] = vec.weighted(p, points[i][3]);
     }
     // The other end's stretch may have moved with it
     return endsAtVertices(.{ .nurbs = curve }, ends, at);
