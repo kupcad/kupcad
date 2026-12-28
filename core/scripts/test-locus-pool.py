@@ -7,6 +7,7 @@ tests as `pnpm test:locus` and `pnpm check:locus-step` and the nightly's matrix,
     pnpm test:locus:all                      every check, on the cores less two
     pnpm test:locus:all --jobs 6             with 6 workers (or KUPCAD_TEST_JOBS=6)
     pnpm test:locus:all --only suite,step    some of suite, step, matrix, wasm
+    pnpm test:locus:all --only wasm --wasm-optimize debug     wasm32 with its safety checks
     pnpm test:locus:all --out DIR            the logs kept in DIR (a new directory)
     pnpm test:locus:all --times FILE         the last run's times read and written there
 
@@ -23,6 +24,8 @@ without one counts as long.
 
 Every test the binary lists must report exactly once. A test process that dies fails the
 test it ran, and the next test gets a new process.
+
+`suite` also runs the probe module's few tests (`zig build test-probe`), as `zig build test` does.
 
 The STEP check reads the files the suite's tests write (-Dstep-corpus), so no test runs
 twice for it: the files of the tests validate-locus-step.py's FILTERS name, the set it writes
@@ -365,6 +368,7 @@ def options():
     parser = argparse.ArgumentParser(description="Locus's whole check, in parallel")
     parser.add_argument("--jobs", default=os.environ.get("KUPCAD_TEST_JOBS"))
     parser.add_argument("--only", default=",".join(CHECKS))
+    parser.add_argument("--wasm-optimize", default="fast", choices=["debug", "safe", "fast"])
     parser.add_argument("--out", type=pathlib.Path)
     parser.add_argument("--times", type=pathlib.Path, default=LOCUS / ".zig-cache/pool-times.json")
     given = parser.parse_args()
@@ -392,7 +396,7 @@ def check(given, work):
         full = ["-Doptimize=ReleaseSafe", "-Dedge-matrix=true"]
         suites.append(Suite("matrix", full, filters=("edge matrix",)))
     if "wasm" in given.only:
-        suites.append(Suite("wasm", ["-Dtarget=wasm32-wasi", "-Doptimize=ReleaseFast"]))
+        suites.append(Suite("wasm", ["-Dtarget=wasm32-wasi", f"-Doptimize={given.wasm_optimize}"]))
     pool.run(suites)
     red = 0
     for s in suites:
@@ -404,6 +408,12 @@ def check(given, work):
             code, text = pool.read_back(s) if code == 0 else (1, "not read: the suite is red")
             print(f"step exit {code}: {text}", flush=True)
             red = red or code
+    if "suite" in given.only:
+        code = pool.sh(["zig", "build", "test-probe", "--summary", "all"], "probe.log")
+        if code:
+            print((work / "probe.log").read_text()[-LOG_SHOWN:], end="")
+        print(f"probe exit {code}", flush=True)
+        red = red or code
     # Written whole, then renamed: another run may be reading it
     given.times.parent.mkdir(parents=True, exist_ok=True)
     whole = given.times.with_suffix(f".{os.getpid()}")

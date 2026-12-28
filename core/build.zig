@@ -566,7 +566,10 @@ pub fn build(b: *std.Build) void {
         run_locus_wasm_tests.addFileArg2(locus_wasm_tests.getEmittedBin(), .{});
 
         const test_wasm_step = b.step("test-wasm", "Run WASM tests");
-        test_wasm_step.dependOn(&run_wasm_test.step);
+        // Without Locus's, which CI runs in parallel (core/scripts/test-locus-pool.py)
+        const test_wasm_core_step = b.step("test-wasm-core", "Run WASM tests but Locus's own");
+        test_wasm_step.dependOn(test_wasm_core_step);
+        test_wasm_core_step.dependOn(&run_wasm_test.step);
         test_wasm_step.dependOn(&run_locus_wasm_tests.step);
 
         // tatfi's own tests, with every table it reads, on wasm32 too: its offsets and lengths
@@ -577,7 +580,7 @@ pub fn build(b: *std.Build) void {
         });
         const run_tatfi_wasm_test = b.addSystemCommand(&.{ "wasmtime", "--" });
         run_tatfi_wasm_test.addFileArg2(tatfi_wasm_test.getEmittedBin(), .{});
-        test_wasm_step.dependOn(&run_tatfi_wasm_test.step);
+        test_wasm_core_step.dependOn(&run_tatfi_wasm_test.step);
     } else {
         const lsp_kit = b.dependency("lsp_kit", .{
             .target = target,

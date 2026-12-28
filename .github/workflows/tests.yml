@@ -346,16 +346,21 @@ jobs:
           # Debug, with UBSan on the C++ kernel. The core, the export checks and wasm here, and
           # Locus with its boolean results read back by OpenCascade as a job of its own beside
           # it: one after the other (core 11, Locus 55, Locus's STEP 32, wasm 25 minutes) they
-          # outgrew the job's 120 (2026-12-10), as macOS's did its 60.
+          # outgrew the job's 120 (2026-12-10), as macOS's did its 60. Locus's Debug tests run
+          # on every core of the runner (locus_pool: the checks core/scripts/test-locus-pool.py
+          # is given): one at a time, with the STEP check after them, they took 144 minutes,
+          # and on wasm32 82 (2026-12-28).
           - name: linux debug
             os: ubuntu-latest
             core_task: test:core
             locus_task: ""
-            wasm_task: test:wasm
+            locus_pool: wasm
+            wasm_task: test:wasm:core
           - name: linux debug locus
             os: ubuntu-latest
             core_task: ""
-            locus_task: test:locus
+            locus_task: ""
+            locus_pool: suite,step
             wasm_task: ""
           # The mode the released binaries are built in, which nothing tested.
           - name: linux release-safe
@@ -375,7 +380,8 @@ jobs:
           - name: macos debug locus
             os: macos-latest
             core_task: ""
-            locus_task: test:locus
+            locus_task: ""
+            locus_pool: suite
             wasm_task: ""
           # Windows, in the mode its release is built in: drive letters in file URIs, the
           # profile folder, the console, processes. Cross-compiled on Linux, the tests weren't
@@ -416,6 +422,14 @@ jobs:
         if: matrix.locus_task != ''
         run: pnpm ${{ matrix.locus_task }}
 
+      - name: Install Python
+        if: matrix.locus_pool != ''
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .tool-versions
+          cache: pip
+          cache-dependency-path: core/scripts/requirements.txt
+
       - name: Check the fuzz corpus is formatted and lint-clean
         if: matrix.core_task == 'test:core'
         run: pnpm check:examples
@@ -434,14 +448,6 @@ jobs:
           pnpm install --frozen-lockfile --filter kupcad
           pnpm check:gltf
 
-      - name: Install Python
-        if: matrix.name == 'linux debug' || matrix.name == 'linux debug locus'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version-file: .tool-versions
-          cache: pip
-          cache-dependency-path: core/scripts/requirements.txt
-
       # lib3mf is the 3MF Consortium's library: its strict reader refuses what the format
       # doesn't allow, and its warnings fail the check too.
       - name: Validate exported 3MF with lib3mf
@@ -455,15 +461,6 @@ jobs:
       - name: Validate exported STEP with OpenCascade
         if: matrix.name == 'linux debug'
         run: pnpm check:step
-
-      # The same reader over every boolean result Locus's tests check and its solids fuzzer's
-      # plain run (about 900 files): a message from the reader, a shape its checker finds
-      # invalid, or solids, faces or a volume other than Locus's fails.
-      - name: Validate Locus's boolean results with OpenCascade
-        if: matrix.name == 'linux debug locus'
-        run: |
-          pip install -r core/scripts/requirements.txt
-          pnpm check:locus-step
 
       # ezdxf's recovering reader and auditor: an error, or anything it had to fix, fails
       # the check; an SVG must be well-formed XML with a path per shape.
@@ -525,3 +522,27 @@ jobs:
       - name: Run wasm tests
         if: matrix.wasm_task != ''
         run: pnpm ${{ matrix.wasm_task }}
+
+      # How long each test took the last time: the pool starts the longest first, so none is
+      # left running alone at the end. Without them it only takes longer
+      - name: Restore the times of Locus's tests
+        if: matrix.locus_pool != ''
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: core/src/locus/.zig-cache/pool-times.json
+          key: locus-times-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: locus-times-${{ matrix.name }}-
+
+      # Locus's tests, standalone too, on all the runner's cores: `suite` is `pnpm test:locus`,
+      # `wasm` the same tests on wasm32 in Debug, as `pnpm test:wasm` runs them. With `step`,
+      # OpenCascade reads every boolean result those tests check and the solids
+      # fuzzer's plain run (about 14,600 files): a message from the reader, a shape its checker
+      # finds invalid, or solids, faces or a volume other than Locus's fails.
+      - name: Run Locus's tests in parallel (${{ matrix.locus_pool }})
+        if: matrix.locus_pool != ''
+        env:
+          CHECKS: ${{ matrix.locus_pool }}
+        run: |
+          case "$CHECKS" in *step*) pip install -r core/scripts/requirements.txt ;; esac
+          jobs=$(python3 -c 'import os; print(os.cpu_count())')
+          pnpm test:locus:all --only "$CHECKS" --wasm-optimize debug --jobs "$jobs"

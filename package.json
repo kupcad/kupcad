@@ -21,6 +21,7 @@
     "check:drawings": "cd core && zig build && python3 scripts/validate-drawings.py",
     "check:examples": "cd core && zig build && ./zig-out/bin/kupcad fmt --check src/frontend/fuzz_corpus/canonical && ./zig-out/bin/kupcad check --max-warnings 0 src/frontend/fuzz_corpus",
     "test:wasm": "cd core && zig build test-wasm -Dtarget=wasm32-wasi -Doptimize=debug --summary all",
+    "test:wasm:core": "cd core && zig build test-wasm-core -Dtarget=wasm32-wasi -Doptimize=debug --summary all",
     "test:wasm:safe": "cd core && zig build test-wasm -Dtarget=wasm32-wasi -Doptimize=safe --summary all",
     "test:wasm:threads": "cd core && zig build test-wasm -Dtarget=wasm32-wasi -Doptimize=debug -Dwasm_threads=true --summary all",
     "check": "pnpm lint && pnpm fmt:check && tsc -p scripts/jsconfig.json && pnpm -r check",
