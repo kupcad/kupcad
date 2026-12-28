@@ -21,7 +21,6 @@ const vec = @import("../math/vec.zig");
 const trig = @import("../math/trig.zig");
 const geometry = @import("../geometry/types.zig");
 const curves = @import("../geometry/curves.zig");
-const nurbs = @import("../geometry/nurbs.zig");
 const surfaces = @import("../geometry/surfaces.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const Affine = @import("../math/mat.zig").Affine;
@@ -928,7 +927,6 @@ fn profileFrame(sheet: *const Body, origin: Vec3, z: Vec3, tol: Tolerance, diag:
             if (vec.dot(n, fr.normal) < 1.0 - tol.angle) return diag.fail(error.InvalidInput, .{ .code = .not_positive, .entity = .of(.face, fi), .label = "a profile face's agreement with the first's plane" });
             continue;
         }
-        if (@abs(vec.dot(n, z)) > tol.angle) return diag.fail(error.InvalidInput, .{ .code = .not_positive, .entity = .{ .kind = .argument }, .label = "the axis's lie in the profile's plane", .measured = vec.dot(n, z) });
         const scale = @max(check.extentOf(sheet), vec.length(origin));
         const onto = try ontoAxis(sheet, sheet.geometry.planes.items[face.surface.index].frame.origin, n, origin, z, scale, tol, diag);
         const r_dir = vec.normalized(vec.cross(z, n)).?;
@@ -953,8 +951,12 @@ fn profileFrame(sheet: *const Body, origin: Vec3, z: Vec3, tol: Tolerance, diag:
 /// through the axis nearest its own; null where the axis lies in the profile's to rounding.
 /// The axis is in the profile's plane where its greatest height over it beside the profile is
 /// within the reach a vertex lies on a face by (`incidence.Decider.onPlane`), at it to rounding
-/// `at_tolerance` (D27): beside the profile, from its least place along the axis to its
-/// greatest, so neither the point that names the axis nor where a circle is split decides (D7).
+/// `at_tolerance` (D27): beside the profile, from its least place along the axis, laid on the
+/// plane, to its greatest, so neither the point that names the axis nor where a circle is split
+/// decides (D7). No angle is asked: by the angular tolerance too, a square of 0.04 with its axis
+/// 0.3 zones off at its ends was refused where one of 2 was made at 1.9. A spline's places are
+/// its control points' over the range (`curve_surface.heights`), which reach past the curve, so
+/// an axis leaning beside one may be refused a little early, never made late.
 /// At its vertices, a disc of radius 1 about an axis leaning 1.2 zones a unit was made with
 /// its seam's ends level and refused with them upright; at the axis's origin, one axis was made
 /// named at the profile and refused named 1000 along it.
@@ -965,7 +967,10 @@ fn profileFrame(sheet: *const Body, origin: Vec3, z: Vec3, tol: Tolerance, diag:
 /// the half plane its faces' angles start at, each arc about the axis ending that far from its
 /// vertex (find sa's class).
 fn ontoAxis(sheet: *const Body, on: Vec3, n: Vec3, origin: Vec3, z: Vec3, scale: f64, tol: Tolerance, diag: *Diagnostics) Error!?Affine {
-    const across: curve_surface.Plane = .{ .n = z, .d = vec.dot(z, origin) };
+    const lean = vec.dot(n, z);
+    // The axis laid on the plane: an axis square to it has no such line, and is in none of its
+    const laid = vec.normalized(vec.addScaled(z, n, -lean)) orelse return diag.fail(error.InvalidInput, .{ .code = .not_positive, .entity = .{ .kind = .argument }, .label = "the axis's lie in the profile's plane", .measured = lean });
+    const across: curve_surface.Plane = .{ .n = laid, .d = vec.dot(laid, origin) };
     var least = std.math.inf(f64);
     var greatest = -std.math.inf(f64);
     for (sheet.vertices.items) |v| {
@@ -980,10 +985,10 @@ fn ontoAxis(sheet: *const Body, on: Vec3, n: Vec3, origin: Vec3, z: Vec3, scale:
         least = @min(least, along.least);
         greatest = @max(greatest, along.greatest);
     }
-    const lean = vec.dot(n, z);
     const named = vec.dot(vec.sub(origin, on), n);
-    const low = named + lean * least;
-    const high = named + lean * greatest;
+    const climb = lean / vec.dot(laid, z);
+    const low = named + climb * least;
+    const high = named + climb * greatest;
     const most = @max(@abs(low), @abs(high));
     const decide: incidence.Decider = .{ .tol = tol, .scale = scale };
     switch (decide.onPlane(most, 0)) {
@@ -994,7 +999,8 @@ fn ontoAxis(sheet: *const Body, on: Vec3, n: Vec3, origin: Vec3, z: Vec3, scale:
     if (most <= canonical.roundingAt(scale)) return null;
     // About the radial line under the axis's middle beside the profile, and up to the axis there
     const height = (low + high) / 2;
-    const foot = vec.addScaled(vec.addScaled(origin, z, (least + greatest) / 2), n, -height);
+    const middle_place = (least + greatest) / 2;
+    const foot = vec.addScaled(vec.addScaled(origin, laid, middle_place), n, -named);
     const radial = vec.normalized(vec.cross(z, n)).?;
     const normal = vec.cross(radial, z);
     const turn = Affine.rotateAbout(foot, radial, trig.atan2(vec.dot(vec.cross(n, normal), radial), vec.dot(n, normal)));
@@ -1829,29 +1835,10 @@ fn copyCurve(b: *Builder, copied: ?CopiedConics.Slot, curve: curves.Curve, range
             const points = try b.allocator.alloc(vec.Vec4, n.points.len);
             defer b.allocator.free(points);
             for (n.points, points) |q, *mapped| mapped.* = vec.weighted(map.point(vec.project4(q)), q[3]);
-            const at: [2]Vec3 = if (same_sense) .{ pa, pb } else .{ pb, pa };
-            endPointsAt(.{ .degree = n.degree, .knots = n.knots, .points = points }, points, range, at);
+            const ends = cover.splineEndsAtVertices(.{ .degree = n.degree, .knots = n.knots, .points = points }, points, range, if (same_sense) .{ pa, pb } else .{ pb, pa });
             const ref = g.addNurbsCurve(b.allocator, .{ .degree = n.degree, .knots = n.knots, .points = points }) catch |e| return b.fail(e);
-            const ends = cover.endsAtVertices(g.curve(ref), range, at);
             return .{ .curve = ref, .t0 = ends[0], .t1 = ends[1], .forward = same_sense };
         },
-    }
-}
-
-/// The free-form `curve`'s first and last control points, in `points`, put at the vertices `at`
-/// where the edge's `range` ends at the curve's own ends and its vertices were put elsewhere: a
-/// curve has no point past its end to stop at (`cover.endsAtVertices`), and one that begins at
-/// its first control point begins there wherever the point lies. A spline ending 0.1 to 0.9
-/// zones beside the axis stopped that far short of its pole, and was refused for it.
-fn endPointsAt(curve: nurbs.Curve, points: []vec.Vec4, range: [2]f64, at: [2]Vec3) void {
-    const domain = curve.domain();
-    const rounding = canonical.roundingAt(@max(vec.length(at[0]), vec.length(at[1])));
-    for (range, [2]f64{ domain.t0, domain.t1 }, at, [2]usize{ 0, points.len - 1 }) |t, end, p, i| {
-        if (t != end) continue;
-        const last = vec.project4(points[i]);
-        // A curve whose end is no control point's place (its knots not clamped) keeps its own
-        if (vec.distance(curve.eval(t), last) > rounding or vec.distance(last, p) <= rounding) continue;
-        points[i] = vec.weighted(p, points[i][3]);
     }
 }
 

@@ -3862,6 +3862,30 @@ test "revolve: an axis leaning from the profile's plane is in it by its height b
     };
 }
 
+test "revolve: a small square and its axis are held to the height a large one is, not to an angle, and an axis square to the profile's plane is in none of it" {
+    for ([_]f64{ 1, 0.1, 0.02, 1e-3, 1e-4 }) |half| for ([_]f64{ 0, 0.3, 1.9, 2.1 }) |zones| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{d} either side, {d} zones: {f}\n", .{ half, zones, diag });
+        var profile = try primitives.polygon(talloc.allocator(), tol, &.{ .{ half, -half }, .{ 2 * half, -half }, .{ 2 * half, half }, .{ half, half } }, &diag);
+        defer profile.deinit();
+        const turned = sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, .{ 0, 1, zones * tol.zone / half }, 1, .{}, &diag);
+        if (zones * tol.zone > tol.xsect) {
+            try testing.expectError(error.InvalidInput, turned);
+            try testing.expectEqual(.not_positive, diag.findings.items[0].code);
+            continue;
+        }
+        var solid = try turned;
+        defer solid.deinit();
+        try expectValid(&solid);
+        // The square turned into the axis's plane, no point of it past its height there
+        try testing.expectApproxEqRel(3 * half * half * half, (try mass.mass(&solid, .{}, &diag)).volume, 3 * tol.xsect / half);
+        diag.clear();
+        try testing.expectError(error.InvalidInput, sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Z3, 1, .{}, &diag));
+        try testing.expectEqual(.not_positive, diag.findings.items[0].code);
+    };
+}
+
 /// The sheet between the arc of `curve` from `t0` to `t1`, counter-clockwise, and the straight
 /// way back to its start, by `corner` where there is one, as a sheet read from outside may be.
 fn arcSheet(curve: curves.Curve, t0: f64, t1: f64, corner: ?Vec3, diag: *Diagnostics) !Body {
@@ -3928,8 +3952,9 @@ test "sweep: an ellipse's arc across its seam a zone or two from an end is extru
 }
 
 test "revolve: an ellipse's or a spline's arc ending part of the zone beside the axis ends at its vertex put on it (splines refused vertex_off_curve since the checker holds an edge's ends to its vertices)" {
-    // A spline at its own end, and one that runs on to the axis, its edge ending inside it
-    const Kind = enum { ellipse, spline, longer_spline };
+    // A spline at its own end, one weighted 3 throughout, one that runs on to the axis, its edge
+    // ending inside it, and one that runs on half as far
+    const Kind = enum { ellipse, spline, weighted_spline, longer_spline, trimmed_spline };
     for (std.enums.values(Kind)) |kind| for (POLE_SHORT) |zones| for ([_]f64{ 1, 4, 2 * std.math.pi }) |angle| {
         var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
@@ -3938,14 +3963,21 @@ test "revolve: an ellipse's or a spline's arc ending part of the zone beside the
         const spline = kind != .ellipse;
         const reach: f64 = if (spline) 1 else 1.5;
         const to = std.math.pi / 2.0 - zones * tol.zone / reach;
-        const circle = try nurbs.circleArc(talloc.allocator(), vec.ZERO3, vec.X3, vec.Y3, 1, 0, if (kind == .longer_spline) std.math.pi / 2.0 else to);
+        const circle = try nurbs.circleArc(talloc.allocator(), vec.ZERO3, vec.X3, vec.Y3, 1, 0, switch (kind) {
+            .longer_spline => std.math.pi / 2.0,
+            .trimmed_spline => (to + std.math.pi / 2.0) / 2,
+            else => to,
+        });
+        if (kind == .weighted_spline) for (circle.points) |*q| {
+            q.* = @as(vec.Vec4, .{ 3 * q[0], 3 * q[1], 3 * q[2], 3 * q[3] });
+        };
         defer talloc.allocator().free(circle.knots);
         defer talloc.allocator().free(circle.points);
         const curve: curves.Curve = if (spline) .{ .nurbs = .{ .degree = circle.degree, .knots = circle.knots, .points = circle.points } } else .{ .ellipse = .{ .c = vec.ZERO3, .x = vec.X3, .y = vec.Y3, .a = reach, .b = 0.8 } };
         const range: [2]f64 = switch (kind) {
             .ellipse => .{ 0, to },
-            .spline => .{ curve.domain().t0, curve.domain().t1 },
-            .longer_spline => .{ curve.domain().t0, curve.project(.{ @cos(to), @sin(to), 0 }, tol.approx, geometry.PROJECT_STEPS) },
+            .spline, .weighted_spline => .{ curve.domain().t0, curve.domain().t1 },
+            .longer_spline, .trimmed_spline => .{ curve.domain().t0, curve.project(.{ @cos(to), @sin(to), 0 }, tol.approx, geometry.PROJECT_STEPS) },
         };
         var profile = try arcSheet(curve, range[0], range[1], vec.ZERO3, &diag);
         defer profile.deinit();
@@ -3954,7 +3986,7 @@ test "revolve: an ellipse's or a spline's arc ending part of the zone beside the
         try expectValid(&solid);
         const want = angle * reach * reach * @as(f64, if (spline) 1 else 0.8) / 3;
         // A spline's last control point, its end, goes with the vertex, and the curve near it
-        const near: f64 = if (kind == .spline) zones * tol.zone else 1e-9;
+        const near: f64 = if (spline and kind != .longer_spline) zones * tol.zone else 1e-9;
         try testing.expectApproxEqRel(want, (try mass.mass(&solid, .{}, &diag)).volume, near);
     };
 }

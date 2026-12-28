@@ -9,6 +9,7 @@ const vec = @import("../math/vec.zig");
 const diagnostics = @import("../diagnostics.zig");
 const geometry = @import("../geometry/types.zig");
 const curves = @import("../geometry/curves.zig");
+const nurbs = @import("../geometry/nurbs.zig");
 const canonical = @import("../geometry/canonical.zig");
 const types = @import("types.zig");
 const body_mod = @import("body.zig");
@@ -28,7 +29,8 @@ const Error = diagnostics.Error;
 /// ends carried from where the body was made. An end at its vertex to rounding stays as it is.
 /// From the end itself, by Newton's steps along the tangent, so a curve that comes near its
 /// vertex twice keeps its own end; within a free-form curve's domain, past which it has no
-/// point. No edge is turned round.
+/// point (`splineEndsAtVertices`). An edge no longer than its vertices moved may come out the
+/// wrong way round, which the checker names (`edge_range_reversed`).
 pub fn endsAtVertices(curve: curves.Curve, range: [2]f64, at: [2]Vec3) [2]f64 {
     const rounding = canonical.roundingAt(@max(vec.length(at[0]), vec.length(at[1])));
     const domain = curve.domain();
@@ -44,7 +46,25 @@ pub fn endsAtVertices(curve: curves.Curve, range: [2]f64, at: [2]Vec3) [2]f64 {
             t.* = if (curve == .nurbs) std.math.clamp(next, domain.t0, domain.t1) else next;
         }
     }
-    return if (ends[0] < ends[1]) ends else range;
+    return ends;
+}
+
+/// `endsAtVertices` for a free-form curve whose control points, `points`, are the caller's to
+/// move: an end that comes to the curve's own end with its vertex elsewhere, past it, is put on
+/// the vertex by its control point (a clamped curve begins at its first and ends at its last),
+/// and the curve with it, by no more than the vertex was moved. A spline ending 0.1 to 0.9 zones
+/// beside the axis stopped that far short of its pole, and one trimmed a little less than that
+/// before its own end too; a prism on a spline, moved 1e6 out and back, missed its corners by
+/// that rounding a stretch multiplied.
+pub fn splineEndsAtVertices(curve: nurbs.Curve, points: []vec.Vec4, range: [2]f64, at: [2]Vec3) [2]f64 {
+    const domain = curve.domain();
+    const rounding = canonical.roundingAt(@max(vec.length(at[0]), vec.length(at[1])));
+    const ends = endsAtVertices(.{ .nurbs = curve }, range, at);
+    for (ends, [2]f64{ domain.t0, domain.t1 }, at, [2]usize{ 0, points.len - 1 }) |t, end, p, i| {
+        if (t == end and vec.distance(vec.project4(points[i]), p) > rounding) points[i] = vec.weighted(p, points[i][3]);
+    }
+    // The other end's stretch may have moved with it
+    return endsAtVertices(.{ .nurbs = curve }, ends, at);
 }
 
 /// Vertex `v`'s gap grown to cover its distance from `line` beyond the intersection

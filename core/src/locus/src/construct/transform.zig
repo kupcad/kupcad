@@ -147,6 +147,13 @@ pub fn transform(allocator: std.mem.Allocator, body: *const Body, input: *const 
     // place the body was at: a tetrahedron moved 1e6 out and back, then stretched 1000 one way,
     // missed by 2.2e-7 and was refused `vertex_off_curve`. They are read where they are now
     if (shape == .general) for (out.edges.items) |*e| {
+        if (e.flags.tombstone or e.flags.degenerate or e.curve.kind != .nurbs) continue;
+        const rec = g.nurbs_curves.items[e.curve.index];
+        const points = g.point4_pool.items[rec.points.start..][0..rec.points.len];
+        e.t0, e.t1 = cover.splineEndsAtVertices(g.curve(e.curve).nurbs, points, .{ e.t0, e.t1 }, .{ out.point(e.start), out.point(e.end) });
+    };
+    // After every spline has its ends, which two edges of one record may each have moved
+    if (shape == .general) for (out.edges.items) |*e| {
         if (e.flags.tombstone or e.flags.degenerate) continue;
         e.t0, e.t1 = cover.endsAtVertices(g.curve(e.curve), .{ e.t0, e.t1 }, .{ out.point(e.start), out.point(e.end) });
     };
