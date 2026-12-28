@@ -1,18 +1,22 @@
 //! A solid's faces by the way they face (docs/architecture.md §7.6; KupCAD's `on_face`):
 //! the planar faces whose outward normal is the direction's within the body's angle
 //! tolerance, the farthest along it first, each with its exact area and area centroid
-//! (Green's theorem over its loops in the plane's coordinates, each edge by Gauss–Legendre
-//! quadrature: exact for lines, to rounding for arcs and ellipses, to the rule for NURBS)
-//! and its tag. A curved face has no one normal and is never matched.
+//! (`spreadOf`: triangles for its corners, Gauss–Legendre quadrature for what lies between a
+//! curved edge and its chord) and its tag. Between straight sides both are to rounding, however
+//! long and thin the face; so is what an arc or an ellipse adds, a NURBS's to the rule. But what
+//! two nearly concentric arcs add cancels: of a ring about 1e8 times longer than wide the
+//! centroid is off by up to 2,992 zones, as far as one ulp of its coordinates moves it. A curved
+//! face has no one normal and is never matched.
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
+const predicates = @import("../math/predicates.zig");
+const surfaces = @import("../geometry/surfaces.zig");
 const diagnostics = @import("../diagnostics.zig");
 const types = @import("../topology/types.zig");
 const body_mod = @import("../topology/body.zig");
 const traverse = @import("../topology/traverse.zig");
 const integrals = @import("../topology/integrals.zig");
-const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 const Body = body_mod.Body;
 const Diagnostics = diagnostics.Diagnostics;
@@ -50,59 +54,67 @@ pub fn byDirection(allocator: std.mem.Allocator, body: *const Body, direction: V
             const n0 = plane.normal(0, 0);
             const normal = if (face.same_sense) n0 else vec.neg(n0);
             if (1 - vec.dot(normal, d) > body.tol.angle) continue;
-            const moments = try planarMoments(body, f, diag);
-            if (moments.area == 0) continue;
-            const uv: Vec2 = .{ moments.about[0] + moments.u / moments.area, moments.about[1] + moments.v / moments.area };
-            const centroid = plane.eval(uv[0], uv[1]);
-            try out.append(allocator, .{ .face = f, .normal = normal, .centroid = centroid, .area = @abs(moments.area), .depth = vec.dot(centroid, d), .tag = face.tag });
+            const spread = try spreadOf(body, f, plane, diag) orelse continue;
+            try out.append(allocator, .{ .face = f, .normal = normal, .centroid = spread.centroid, .area = spread.area, .depth = vec.dot(spread.centroid, d), .tag = face.tag });
         }
     }
     std.mem.sort(Match, out.items, {}, Match.farther);
     return out.toOwnedSlice(allocator);
 }
 
-/// A planar face's signed area and first moments in its plane's coordinates about `about`, a
-/// point of its boundary: `A = ½∮(u dv − v du)`, `∬u = ∮ u²/2 dv`, `∬v = −∮ v²/2 du`
-/// (Green), over every loop the way it runs, so holes subtract; the signs cancel in the
-/// centroid whichever way the plane faces. About the plane's origin, which may be far from
-/// the face (a sketch's plane is the world's), a face of 1e-4 9e6 out summed moments of
-/// 1e13 and its centroid was 7.7 off (§9.2: from a local point).
-const Moments = struct { area: f64, u: f64, v: f64, about: Vec2 };
+/// The area and the area's centroid of a planar face.
+const Spread = struct { area: f64, centroid: Vec3 };
 
-fn planarMoments(body: *const Body, f: types.FaceIndex, diag: *Diagnostics) Error!Moments {
-    const plane = body.geometry.surface(body.face(f).surface).plane;
-    var m: Moments = .{ .area = 0, .u = 0, .v = 0, .about = .{ 0, 0 } };
-    var about: ?Vec2 = null;
+/// Planar face `f`'s area and centroid, null for a face of no area. The area is the sum over
+/// its edges, each loop the way it runs so that holes subtract, of the triangle from one of
+/// the face's corners to the edge's two ends, and of what lies between a curved edge and
+/// its chord (`½∮ q × dq`, `⅓∮ q (q × dq)` by Gauss–Legendre, `q` from the edge's own start,
+/// about which a chord adds nothing). A triangle's is the exact cross product of its corners,
+/// rounded once (`predicates.planeNormal`), and its centroid is its corners' middle, so a
+/// long thin face's lies on it: by the edges' integrals in the plane's coordinates,
+/// `∮ u²/2 dv`, the squares of the face's length cancelled down to its width, and the
+/// centroid of one 1e5 long and 1e-3 wide was up to 6,500 zones off, beside the face (the rounding
+/// audit of 2026-12-27, D8).
+fn spreadOf(body: *const Body, f: types.FaceIndex, plane: surfaces.Plane, diag: *Diagnostics) Error!?Spread {
+    const n = plane.normal(0, 0);
+    var on: ?Vec3 = null;
+    var area: f64 = 0;
+    // Of the area, about `on`
+    var moment = vec.ZERO3;
     var loops = traverse.Loops.init(body, f);
     while (loops.next() catch return corrupt(diag)) |l| {
         var it = traverse.Coedges.init(body, l);
         while (it.next() catch return corrupt(diag)) |c| {
-            const coedge = body.coedge(c);
-            const edge = body.edge(coedge.edge);
+            const edge = body.edge(body.coedge(c).edge);
             if (edge.flags.degenerate) continue;
+            const a = body.point(body.coedgeStart(c));
+            const b = body.point(body.coedgeEnd(c));
+            const corner = on orelse a;
+            on = corner;
+            const triangle = vec.dot(predicates.planeNormal(corner, a, b), n) / 2;
+            area += triangle;
+            const middle = vec.scale(vec.add(vec.sub(a, corner), vec.sub(b, corner)), 1.0 / 3.0);
+            moment = vec.addScaled(moment, middle, triangle);
             const curve = body.geometry.curve(edge.curve);
-            const from = if (coedge.same_sense) edge.t0 else edge.t1;
-            const to = if (coedge.same_sense) edge.t1 else edge.t0;
+            if (curve == .line) continue;
+            const from, const to = if (body.coedge(c).same_sense) .{ edge.t0, edge.t1 } else .{ edge.t1, edge.t0 };
+            const start = curve.eval(from);
             const step = (to - from) / @as(f64, @floatFromInt(integrals.EDGE_SPANS));
             for (0..integrals.EDGE_SPANS) |k| {
-                const a = from + step * @as(f64, @floatFromInt(k));
+                const at = from + step * @as(f64, @floatFromInt(k));
                 for (integrals.GAUSS_10.nodes, integrals.GAUSS_10.weights) |x, w| {
-                    const t = a + step * (x + 1) / 2;
-                    const s = curve.sample(t);
-                    if (about == null) about = plane.project(s.p);
-                    const p = vec.sub2(plane.project(s.p), about.?);
-                    // The tangent in the plane's coordinates: the frame's axes' components
-                    const dp: Vec2 = .{ vec.dot(s.d1, plane.frame.x), vec.dot(s.d1, plane.frame.y) };
-                    const weight = w * step / 2;
-                    m.area += weight * 0.5 * (p[0] * dp[1] - p[1] * dp[0]);
-                    m.u += weight * 0.5 * p[0] * p[0] * dp[1];
-                    m.v -= weight * 0.5 * p[1] * p[1] * dp[0];
+                    const s = curve.sample(at + step * (x + 1) / 2);
+                    const q = vec.sub(s.p, start);
+                    const swept = w * step / 2 * vec.dot(vec.cross(q, s.d1), n);
+                    area += swept / 2;
+                    moment = vec.add(moment, vec.add(vec.scale(vec.sub(start, corner), swept / 2), vec.scale(q, swept / 3)));
                 }
             }
         }
     }
-    m.about = about orelse m.about;
-    return m;
+    if (area == 0) return null;
+    const uv = plane.project(vec.addScaled(on.?, moment, 1 / area));
+    return .{ .area = @abs(area), .centroid = plane.eval(uv[0], uv[1]) };
 }
 
 fn corrupt(diag: *Diagnostics) Error {

@@ -342,8 +342,8 @@ fn over(p: Vec3, t: [3]Vec3, n: Vec3) bool {
 /// The nearest points of segments `p1 q1` and `p2 q2`, and their distance: the paves' one
 /// solve (`incidence.segmentsNearest`), the least of the segments' common perpendicular
 /// where it meets both strictly inside them and each segment's ends against the other
-/// segment, each segment read from its middle, so neither the arguments' order, an edge's
-/// direction nor a mirror rounds it. RTCD §5.1.9's clamp and recompute finds a side's
+/// segment, each point read from the end nearer it, so neither the arguments' order, an
+/// edge's direction nor a mirror rounds it. RTCD §5.1.9's clamp and recompute finds a side's
 /// least only from the side its solve starts on, and two segments parallel to rounding
 /// (its denominator rounded to 0, `s = 0` taken, "arbitrary") were measured from the first
 /// one's start: an edge sloping 2e-9 over its length 2 above another under half of it,
@@ -360,9 +360,8 @@ pub fn segmentSegment(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) Near {
 /// The common perpendicular of segments `p1 q1` and `p2 q2` where it meets both strictly
 /// inside them, its foot on the first first, and its length; null when it meets either
 /// outside, or the two are parallel to rounding or a point: the least distance of the two
-/// is then at an end of one of them. A distance of two points of the segments wherever the
-/// solve's rounding puts them, so never below the least. The paves' solve about the
-/// segments' middles (`incidence.commonPerpendicular`, `segmentsNearest`'s inside
+/// is then at an end of one of them. A distance of two points of the segments, so never below
+/// the least. The paves' solve (`incidence.commonPerpendicular`, `segmentsNearest`'s inside
 /// candidate), so neither the arguments' order nor a segment's direction nor a mirror or
 /// a quarter turn rounds it (find A).
 pub fn commonPerpendicular(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) ?Near {

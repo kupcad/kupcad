@@ -687,18 +687,23 @@ test "paves: two edges' closest points are their crossing to rounding at every a
         for (NEAR_PARALLEL_ANGLES) |theta| {
             const lines = nearParallel(place.offset, place.flip, theta, x, u);
             const s = x / 2;
-            const st = incidence.closestOnLines(lines[0], lines[1], lines[2], lines[3]) orelse return error.TestUnexpectedResult;
-            const ts = incidence.closestOnLines(lines[2], lines[3], lines[0], lines[1]) orelse return error.TestUnexpectedResult;
-            try testing.expectApproxEqAbs(s, st[0], band * (1 + s));
-            try testing.expectApproxEqAbs(u, st[1], band * (1 + u));
-            try testing.expectApproxEqAbs(u, ts[0], band * (1 + u));
-            try testing.expectApproxEqAbs(s, ts[1], band * (1 + s));
+            const p, const d, const q, const e = lines;
+            const inside = s < 1 and u < 1;
+            const c = incidence.commonPerpendicular(p, vec.add(p, d), q, vec.add(q, e));
+            const back = incidence.commonPerpendicular(q, vec.add(q, e), p, vec.add(p, d));
+            try testing.expectEqual(inside, c != null);
+            try testing.expectEqual(inside, back != null);
+            if (!inside) continue;
+            for ([_][2]Vec3{ c.?, .{ back.?[1], back.?[0] } }) |feet| {
+                try testing.expectApproxEqAbs(0, vec.distance(feet[0], vec.addScaled(p, d, s)), 2 * band * (1 + vec.length(p)));
+                try testing.expectApproxEqAbs(0, vec.distance(feet[1], vec.addScaled(q, e, u)), 2 * band * (1 + vec.length(p)));
+            }
         }
         // Parallel to the cross product's rounding: no crossing either way round
         for (PARALLEL_TO_ROUNDING_ANGLES) |theta| {
             const lines = nearParallel(place.offset, place.flip, theta, x, u);
-            try testing.expect(incidence.closestOnLines(lines[0], lines[1], lines[2], lines[3]) == null);
-            try testing.expect(incidence.closestOnLines(lines[2], lines[3], lines[0], lines[1]) == null);
+            try testing.expect(incidence.parallelLines(lines[1], lines[3]) and incidence.parallelLines(lines[3], lines[1]));
+            try testing.expect(incidence.commonPerpendicular(lines[0], vec.add(lines[0], lines[1]), lines[2], vec.add(lines[2], lines[3])) == null);
         }
     };
 }

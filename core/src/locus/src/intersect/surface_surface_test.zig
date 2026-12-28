@@ -68,21 +68,6 @@ fn expectCircle(c: Vec3, r: f64, curve: curves.Curve) !void {
     try expectVec(vec.Z3, circle.normal(), CLOSE);
 }
 
-test "planeSurface: a plane across another is a line in both; parallel ones coincide or miss" {
-    const wall: Surface = .{ .plane = .{ .frame = Frame.fromAxis(.{ 3, 0, 0 }, vec.normalized(.{ 1, 1, 0 }).?) } };
-    const cut = try traceAt(wall, 4);
-    try testing.expectEqual(.curves, cut.kind);
-    const line = cut.curves[0].line;
-    try testing.expectApproxEqAbs(@as(f64, 4), line.o[2], CLOSE);
-    try testing.expectApproxEqAbs(@as(f64, 0), line.d[2], CLOSE);
-    // On the wall: (p − (3, 0, 0))·n = 0
-    try testing.expectApproxEqAbs(@as(f64, 0), vec.dot(vec.sub(line.o, .{ 3, 0, 0 }), vec.normalized(.{ 1, 1, 0 }).?), CLOSE);
-    try testing.expectApproxEqAbs(@as(f64, 0), vec.dot(line.d, .{ 1, 1, 0 }), CLOSE);
-    const floor: Surface = .{ .plane = .{ .frame = Frame.fromAxis(.{ 5, 5, 2 }, vec.neg(vec.Z3)) } };
-    try testing.expectEqual(.coincident, (try traceAt(floor, 2)).kind);
-    try testing.expectEqual(.none, (try traceAt(floor, 2.5)).kind);
-}
-
 test "planeSurface: a cylinder is a circle along the normal, two lines lying in the plane, an ellipse tilted" {
     const standing: Surface = .{ .cylinder = .{ .frame = Frame.fromAxis(.{ 1, 2, -3 }, vec.Z3), .r = 4 } };
     const ring = try traceAt(standing, 6);
@@ -279,7 +264,7 @@ test "planeSurface: a leaning cone's or torus's trace lies no farther from its c
 test "planeSurface: an axis tilted from the normal or the plane by the zone over the region, to rounding, is refused, at the solid's size (find lq)" {
     // Compared with the zone alone, the tilt was within it or past it by how the frame's sines
     // rounded: a circle or two lines in one frame, an ellipse or a conic refused in another
-    const Kind = enum { standing, lying, cone, torus, plane };
+    const Kind = enum { standing, lying, cone, torus };
     for ([_]f64{ 1, 1e4 }) |out| for (std.enums.values(Kind)) |kind| for ([_]f64{ 0, 0.7, 2.9 }) |turn| for ([_]f64{ -2.5, -0.5, 0, 0.5, 2.5 }) |share| {
         errdefer std.debug.print("{t} turned {d}, {d} bands past the zone at a solid {d} times the region\n", .{ kind, turn, share, out });
         const scale = EXTENT * out;
@@ -293,7 +278,6 @@ test "planeSurface: an axis tilted from the normal or the plane by the zone over
             .lying => .{ .cylinder = .{ .frame = Frame.fromAxis(vec.ZERO3, flat), .r = 2 } },
             .cone => .{ .cone = .{ .frame = Frame.fromAxis(vec.ZERO3, upright), .r = 2, .half_angle = PI / 6.0 } },
             .torus => .{ .torus = .{ .frame = Frame.fromAxis(vec.ZERO3, upright), .major = 4, .minor = 1 } },
-            .plane => .{ .plane = .{ .frame = Frame.fromAxis(vec.ZERO3, upright) } },
         };
         var diag = Diagnostics.init(testing.allocator);
         defer diag.deinit();
@@ -306,7 +290,6 @@ test "planeSurface: an axis tilted from the normal or the plane by the zone over
         } else {
             const made = try cut;
             switch (kind) {
-                .plane => try testing.expectEqual(if (share < 0) Trace.Kind.none else .curves, made.kind),
                 .standing => try testing.expect((made.curves[0] == .circle) == (share < 0)),
                 .lying => try testing.expect((made.curves[0] == .line) == (share < 0)),
                 .cone, .torus => try testing.expect(made.curves[0] == .circle),

@@ -1,6 +1,6 @@
 //! Where two surfaces meet (docs/architecture.md §7.2). So far a plane against each kind
-//! (`planeSurface`), what a plane section needs, exact in closed form: a plane cuts a
-//! plane in a line; a cylinder in a circle (its axis along the plane's normal), two lines
+//! but a plane (`planeSurface`), what a plane section needs, exact in closed form: a plane cuts
+//! a cylinder in a circle (its axis along the plane's normal), two lines
 //! (its axis in the plane) or an ellipse; a cone along its axis in a circle; a sphere in a
 //! circle; a torus along its axis in two circles. Whether the plane crosses a face, or only
 //! touches it at its crown or misses it, is the caller's to say, from the face's own vertices
@@ -49,7 +49,6 @@ const TORUS_BEND: f64 = @sqrt(2.0);
 
 /// What a plane cuts from a surface.
 pub const Trace = struct {
-    kind: Kind,
     count: u8 = 0,
     /// The curves, in the plane: lines (the point nearest the region given), circles and
     /// ellipses turning counter-clockwise about the plane's normal. The circles of a surface
@@ -59,21 +58,12 @@ pub const Trace = struct {
     /// or a torus leans, its trace no circle (`CONE_BEND`, `TORUS_BEND`).
     aside: [2]f64 = .{ 0, 0 },
 
-    pub const Kind = enum {
-        /// A plane parallel to this one and apart from it.
-        none,
-        /// The surface is the plane.
-        coincident,
-        /// The plane meets the surface along `curves`.
-        curves,
-    };
-
     pub fn slice(self: *const Trace) []const Curve {
         return self.curves[0..self.count];
     }
 
     fn of(list: []const Curve) Trace {
-        var out: Trace = .{ .kind = .curves, .count = @intCast(list.len) };
+        var out: Trace = .{ .count = @intCast(list.len) };
         @memcpy(out.curves[0..list.len], list);
         return out;
     }
@@ -91,10 +81,11 @@ pub const Region = struct { near: Vec3, extent: f64, scale: f64, round: ?[2]f64 
 /// edges to read it by (`boolean/section.zig`): asked again here, by the crown alone and at
 /// the surface's own scale, the face and its edges could answer apart, and a section was left
 /// open or filled (find lk). At the crown or past it the trace is the crown's own: a lying
-/// cylinder's generator twice, a sphere's pole, a torus's circle twice.
+/// cylinder's generator twice, a sphere's pole, a torus's circle twice. Not asked of a planar
+/// face, whose section runs through its edges' crossings.
 pub fn planeSurface(plane: Plane, surface: Surface, region: Region, tol: Tolerance, diag: *Diagnostics) Error!Trace {
     return switch (surface) {
-        .plane => |p| try planePlane(plane, p.frame.origin, p.frame.z, region, tol, diag),
+        .plane => unreachable,
         .cylinder => |c| try planeCylinder(plane, c, region, tol, diag),
         .cone => |c| try planeCone(plane, c, region, tol, diag),
         .sphere => |s| planeSphere(plane, s),
@@ -143,22 +134,6 @@ fn tiltWithin(sin: f64, region: Region, tol: Tolerance, diag: *Diagnostics) Erro
         .apart => false,
         .at_tolerance => |c| diag.fail(error.Degenerate, .{ .code = .at_tolerance, .measured = c.measured, .threshold = c.limit, .label = "a face's axis tilted from the slicing plane or its normal by the zone over the face to within rounding: cut along it or across, either could be computed" }),
     };
-}
-
-/// Two planes: parallel (coincident within the zone, measured at the point of the
-/// surface's plane nearest `near`) or a line through the point nearest `near`.
-fn planePlane(plane: Plane, origin: Vec3, normal: Vec3, region: Region, tol: Tolerance, diag: *Diagnostics) Error!Trace {
-    if (try alongNormal(plane, normal, region, tol, diag)) {
-        const foot = vec.addScaled(region.near, normal, -vec.dot(normal, vec.sub(region.near, origin)));
-        return .{ .kind = if (@abs(plane.height(foot)) <= tol.zone) .coincident else .none };
-    }
-    // The line of `n1·x = d1`, `n2·x = d2`: `(d1 (n2 × u) + d2 (u × n1)) / |u|²`, `u = n1 × n2`
-    const u = vec.cross(plane.n, normal);
-    const d2 = vec.dot(normal, origin);
-    const through = vec.scale(vec.add(vec.scale(vec.cross(normal, u), plane.d), vec.scale(vec.cross(u, plane.n), d2)), 1 / vec.lengthSq(u));
-    const d = vec.normalized(u).?;
-    const o = vec.addScaled(through, d, vec.dot(d, vec.sub(region.near, through)));
-    return Trace.of(&.{.{ .line = .{ .o = o, .d = d } }});
 }
 
 /// Where the surface's axis (through `origin` along unit `axis`) crosses the plane, as a
@@ -300,7 +275,7 @@ const Lean = struct {
     /// both, so a centre the zone off to rounding is refused for nothing. `bend` is how far the
     /// surface's trace may lie from its own circle, over what `circle` measures.
     fn trace(self: Lean, plane: Plane, f: geometry.Frame, list: []const [3]Vec2, bend: f64, tol: Tolerance) Trace {
-        var out: Trace = .{ .kind = .curves, .count = @intCast(list.len) };
+        var out: Trace = .{ .count = @intCast(list.len) };
         for (list, out.curves[0..list.len], out.aside[0..list.len]) |at, *curve, *aside| {
             const own, const apart = self.circle(plane, f, at, tol);
             const unround = bend * apart;

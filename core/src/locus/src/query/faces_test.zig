@@ -9,6 +9,7 @@ const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const primitives = @import("../construct/primitives.zig");
 const sweep = @import("../construct/sweep.zig");
 const faces = @import("faces.zig");
+const exact = @import("../test_exact.zig");
 const test_helpers = @import("../test_helpers.zig");
 const expectVec = test_helpers.expectVec;
 const Vec2 = vec.Vec2;
@@ -111,4 +112,34 @@ test "faces: a small face far from its plane's origin has its own area and centr
         try testing.expectApproxEqAbs(@as(f64, 1e-4), found[0].area, 1e-10);
         for (0..3) |k| try testing.expectApproxEqAbs((Vec3{ at[0] + 0.005, at[1] + 0.005, z })[k], found[0].centroid[k], 1e-8);
     }
+}
+
+/// Long thin faces, by length and width, and what their centroid is good to, in ulps of the
+/// length (the rounding audit's D8).
+const NEEDLES = [_][2]f64{ .{ 1e5, 1e-3 }, .{ 1e6, 1 }, .{ 1e4, 1e-3 }, .{ 1e5, 0.1 }, .{ 100, 1e-3 }, .{ 3, 2 } };
+const CENTROID_ULPS = 8;
+
+test "faces: a long thin face's centroid is its corners' to rounding, on the face, however it is turned (the rounding audit, D8)" {
+    for (NEEDLES) |size| for (0..8) |k| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        const long, const wide = size;
+        const turn = 0.8 * @as(f64, @floatFromInt(k));
+        var corners = [4]Vec2{ .{ -0.3 * long, 0 }, .{ 0.7 * long, 0 }, .{ 0.7 * long, wide }, .{ -0.3 * long, 0.4 * wide } };
+        for (&corners) |*corner| {
+            const q = corner.*;
+            corner.* = .{ q[0] * @cos(turn) - q[1] * @sin(turn), q[0] * @sin(turn) + q[1] * @cos(turn) };
+        }
+        var sheet = try primitives.polygon(testing.allocator, tol, &corners, &diag);
+        defer sheet.deinit();
+        var slab = try sweep.extrude(testing.allocator, &sheet, .{ 0, 0, 1 }, .{}, &diag);
+        defer slab.deinit();
+        const found = try faces.byDirection(testing.allocator, &slab, .{ 0, 0, 1 }, &diag);
+        defer testing.allocator.free(found);
+        try testing.expectEqual(@as(usize, 1), found.len);
+        var points: [4]Vec3 = undefined;
+        for (corners, &points) |q, *p| p.* = .{ q[0], q[1], 1 };
+        errdefer std.debug.print("{any} turned {d}: {any} for {any}\n", .{ size, turn, found[0].centroid, exact.centroid(points) });
+        try expectVec(exact.centroid(points), found[0].centroid, CENTROID_ULPS * std.math.floatEps(f64) * long);
+    };
 }

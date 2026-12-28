@@ -70,6 +70,9 @@ const HULL_POINTS = 250;
 const DRUM_POINTS = 240;
 const DRUM_OFF = 1.03;
 const DRUM_UNEVEN = 0.02;
+/// The points of a flat drum's hull (`flatDrumOf`), and how far off its rim a third lie.
+const FLAT_DRUM_POINTS = 480;
+const FLAT_DRUM_OFF = 0.9;
 const POLYGON_POINTS = 500;
 const TREE_BOXES = 1000;
 /// Latitude bands of the sets' sphere (its faces four times the square, its staircase's
@@ -463,6 +466,26 @@ fn drumOf(n: usize) !void {
     try testing.expectEqual(n + 2, qh.corner.count());
 }
 
+/// Quickhull over a drum with flat ends, a point under a zone off the top rim over the middle
+/// of each of its sides: ends of many triangles in one plane each, merged into one face
+/// (`Quickhull.merge`).
+fn flatDrumOf(n: usize) !void {
+    const allocator = talloc.allocator();
+    const points = try allocator.alloc(Vec3, n);
+    defer allocator.free(points);
+    const k = n / 3;
+    const w = 2 * std.math.pi / @as(f64, @floatFromInt(k));
+    const off = FLAT_DRUM_OFF * tol.zone;
+    for (points, 0..) |*p, i| {
+        const t = w * @as(f64, @floatFromInt(i % k));
+        const r = 50 * @cos(w / 2) + off;
+        p.* = if (i < 2 * k) .{ 50 * @cos(t), 50 * @sin(t), if (i < k) 0 else 10 } else .{ r * @cos(t + w / 2), r * @sin(t + w / 2), 10 + off };
+    }
+    var qh = hull.Quickhull.init(allocator, points, tol);
+    defer qh.deinit();
+    try qh.build();
+}
+
 /// The interner's sets (`intern_set`): a polyhedron of a sphere's facets by `bands`
 /// latitude bands (each face asks its plane with its corners, each edge its line, the
 /// bands' quads two triangles in one plane, the rings' edges parallel ring to ring), and a
@@ -655,6 +678,14 @@ test "Complexity: the hull of a drum with a point off each side of its rim, pass
     // Every such point asked of every face again for each of them, the steps grew as the
     // cube: 28 s for 4,800 points (the review of 2026-12-27)
     try expectGrowth(drumOf, DRUM_POINTS, 4 * DRUM_POINTS, &.{}, &.{.hull_steps});
+}
+
+test "Complexity: the hull of a drum whose flat ends are many triangles in one plane each" {
+    talloc.begin();
+    defer talloc.end();
+    // Every corner of an end measured from every neighbour again each time the end had grown,
+    // the steps grew as the cube: 0.4 s for 1,920 points (the review of 2026-12-27)
+    try expectGrowth(flatDrumOf, FLAT_DRUM_POINTS, 4 * FLAT_DRUM_POINTS, &.{}, &.{.hull_steps});
 }
 
 test "Complexity: a cone's facets are not each asked for a fold with every other at its apex" {

@@ -29,6 +29,9 @@ const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
 
 const NONE: u32 = std.math.maxInt(u32);
+/// From how many triangles on a face of the hull keeps what its corners measured from its
+/// neighbours' planes as it grows (`Merging`): fewer are measured again.
+const KEEPS_MEASURES: usize = 8;
 
 const HalfEdge = struct {
     end: u32,
@@ -299,24 +302,115 @@ pub const Quickhull = struct {
         return .{ e2.end, e0.end, e1.end };
     }
 
-    /// Whether the corners of face of the hull `set` all lie within the zone of the plane
-    /// of triangle `into` (`canonical.Tally` of their distances from it), and the most of
-    /// those distances.
-    fn within(self: *const Quickhull, set: u32, into: u32) struct { verdict: canonical.Verdict, most: f64 } {
-        var tally: canonical.Tally = .{};
-        var most: f64 = 0;
+    /// How far the corners measured so far lie from a triangle's plane: whether each within
+    /// the zone (`canonical.Tally` of their distances), and the most of the distances.
+    const Reach = struct {
+        tally: canonical.Tally = .{},
+        most: f64 = 0,
+
+        /// The corners of triangle `t` measured from the plane of triangle `into`.
+        fn add(self: *Reach, qh: *const Quickhull, t: u32, into: u32) void {
+            for (qh.cornersOf(t)) |c| {
+                const cmp = qh.heightCmp(into, qh.points[c]);
+                self.tally.add(.{ .measured = @abs(cmp.measured), .limit = cmp.limit, .band = cmp.band });
+                if (self.tally.apart) return;
+                self.most = @max(self.most, @abs(cmp.measured));
+            }
+        }
+    };
+
+    /// How far the corners of face of the hull `set` lie from the plane of triangle `into`,
+    /// its triangles measured round their cycle until one is apart.
+    fn within(self: *const Quickhull, set: u32, into: u32) Reach {
+        var reach: Reach = .{};
         var t = set;
         while (true) {
-            for (self.cornersOf(t)) |c| {
-                const cmp = self.heightCmp(into, self.points[c]);
-                tally.add(.{ .measured = @abs(cmp.measured), .limit = cmp.limit, .band = cmp.band });
-                if (tally.apart) return .{ .verdict = .apart, .most = most };
-                most = @max(most, @abs(cmp.measured));
-            }
+            reach.add(self, t, into);
             t = self.faces.items[t].next_in_plane;
-            if (t == set) return .{ .verdict = tally.verdict(), .most = most };
+            if (reach.tally.apart or t == set) return reach;
         }
     }
+
+    /// What `merge` keeps of each growing face of the hull. A face only grows, and the planes
+    /// it is asked against are triangles', which stay: so how far its corners lie from one is
+    /// how far those lay when last asked, and the new ones. Two faces made one keep what the
+    /// larger had measured. Every corner measured again for each neighbour each time a face had
+    /// grown, a drum whose ends are many triangles in one plane each took eight times as long
+    /// for twice the points, 0.4 s for 1,920 (the review of 2026-12-27).
+    const Merging = struct {
+        /// By a face's root triangle: its triangles (none kept under `KEEPS_MEASURES`), and how
+        /// far the first `count` of them reach from each plane asked.
+        grown: []Grown,
+        /// By a face's root triangle, the last asking that found it a neighbour.
+        found_in: []usize,
+        asking: usize = 0,
+
+        const Grown = struct {
+            size: usize = 1,
+            triangles: std.ArrayList(u32) = .empty,
+            measured: std.AutoHashMapUnmanaged(u32, Measured) = .empty,
+        };
+        const Measured = struct { reach: Reach = .{}, count: usize = 0 };
+
+        fn init(allocator: std.mem.Allocator, count: usize) error{OutOfMemory}!Merging {
+            const grown = try allocator.alloc(Grown, count);
+            errdefer allocator.free(grown);
+            const found_in = try allocator.alloc(usize, count);
+            @memset(grown, .{});
+            @memset(found_in, 0);
+            return .{ .grown = grown, .found_in = found_in };
+        }
+
+        fn deinit(self: *Merging, allocator: std.mem.Allocator) void {
+            for (self.grown) |*g| free(allocator, g);
+            allocator.free(self.grown);
+            allocator.free(self.found_in);
+        }
+
+        fn free(allocator: std.mem.Allocator, g: *Grown) void {
+            g.triangles.deinit(allocator);
+            g.measured.deinit(allocator);
+        }
+
+        /// `Quickhull.within`, but which corner at the band is told first: the triangles not
+        /// measured from `into` yet alone.
+        fn within(self: *Merging, qh: *const Quickhull, set: u32, into: u32) error{OutOfMemory}!Reach {
+            const g = &self.grown[set];
+            if (g.size < KEEPS_MEASURES) return qh.within(set, into);
+            const entry = try g.measured.getOrPutValue(qh.allocator, into, .{});
+            const m = entry.value_ptr;
+            while (!m.reach.tally.apart and m.count < g.triangles.items.len) : (m.count += 1) m.reach.add(qh, g.triangles.items[m.count], into);
+            return m.reach;
+        }
+
+        /// Face `set` about to be made part of face `into`: the larger's triangles, the
+        /// smaller's after them, and the larger's measures.
+        fn join(self: *Merging, qh: *const Quickhull, set: u32, into: u32) error{OutOfMemory}!void {
+            const a = &self.grown[set];
+            const b = &self.grown[into];
+            const size = a.size + b.size;
+            if (size >= KEEPS_MEASURES) {
+                try gather(qh, set, a);
+                try gather(qh, into, b);
+                if (a.size > b.size) std.mem.swap(Grown, a, b);
+                try b.triangles.appendSlice(qh.allocator, a.triangles.items);
+                free(qh.allocator, a);
+                a.* = .{};
+            }
+            b.size = size;
+        }
+
+        /// The triangles of the face rooted at `root`, kept in `g` where none are yet.
+        fn gather(qh: *const Quickhull, root: u32, g: *Grown) error{OutOfMemory}!void {
+            if (g.triangles.items.len > 0) return;
+            var t = root;
+            while (true) {
+                try g.triangles.append(qh.allocator, t);
+                t = qh.faces.items[t].next_in_plane;
+                if (t == root) return;
+            }
+        }
+    };
 
     /// Face of the hull `set` made part of face `into`, its triangles in `into`'s plane.
     fn join(self: *Quickhull, set: u32, into: u32) void {
@@ -347,6 +441,8 @@ pub const Quickhull = struct {
     fn merge(self: *Quickhull) error{OutOfMemory}!void {
         var near = std.ArrayList(u32).empty;
         defer near.deinit(self.allocator);
+        var merging = try Merging.init(self.allocator, self.faces.items.len);
+        defer merging.deinit(self.allocator);
         var merged = true;
         while (merged) {
             merged = false;
@@ -355,31 +451,37 @@ pub const Quickhull = struct {
                 const set: u32 = @intCast(i);
                 // The neighbouring faces of the hull, each once
                 near.clearRetainingCapacity();
+                merging.asking += 1;
                 var t = set;
                 while (true) {
+                    work.add(.hull_steps, 1);
                     var he = self.faces.items[t].first;
                     for (0..3) |_| {
                         const edge = self.half_edges.items[he];
                         he = edge.next;
                         const into = self.faces.items[self.half_edges.items[edge.opposite].face].plane;
-                        if (into != set and std.mem.indexOfScalar(u32, near.items, into) == null) try near.append(self.allocator, into);
+                        if (into == set or merging.found_in[into] == merging.asking) continue;
+                        merging.found_in[into] = merging.asking;
+                        try near.append(self.allocator, into);
                     }
                     t = self.faces.items[t].next_in_plane;
                     if (t == set) break;
                 }
                 var best: ?u32 = null;
                 var best_off: f64 = 0;
-                var at_band: ?canonical.Comparison = null;
+                // The first neighbour a corner lies the zone from to rounding
+                var at_band: ?u32 = null;
                 for (near.items) |into| {
-                    const w = self.within(set, into);
-                    const off = switch (w.verdict) {
-                        .same => w.most,
+                    const reach = try merging.within(self, set, into);
+                    switch (reach.tally.verdict()) {
+                        .same => {},
                         .apart => continue,
-                        .at_tolerance => |cmp| {
-                            if (at_band == null) at_band = cmp;
+                        .at_tolerance => {
+                            if (at_band == null) at_band = into;
                             continue;
                         },
-                    };
+                    }
+                    const off = reach.most;
                     if (best) |b| {
                         if (canonical.tieToRounding(self.tol, off, best_off)) {
                             if (into > b) continue;
@@ -389,9 +491,12 @@ pub const Quickhull = struct {
                     best_off = off;
                 }
                 if (best) |into| {
+                    try merging.join(self, set, into);
                     self.join(set, into);
                     merged = true;
-                } else if (at_band) |cmp| self.noteBand(cmp);
+                } else if (at_band) |into| {
+                    if (self.shaped_at_band == null) self.noteBand(self.within(set, into).tally.at.?);
+                }
             }
         }
     }

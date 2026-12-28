@@ -807,8 +807,13 @@ refused, and mirrored, its foot a rounding past the end, off it and the union ma
 ih, 2026-12-09); one decision, the edge's reach, read one way on both sides of the end.
 Two edges are read the same way: each reading to its nearest points, clamped to its ends
 (`incidence.segmentsNearest`: the least of the common perpendicular strictly inside both
-and each end against the other, each segment read from its middle and each end's foot
-from the other's end nearer it, `incidence.segmentFoot`, so neither the operands' order, an edge's direction nor a mirror rounds it; the lines' parameters taken
+and each end against the other, each point's foot read
+from the other's end nearer it, `incidence.segmentFoot`, so neither the operands' order, an edge's direction nor a mirror rounds it. The perpendicular is found across
+each segment in turn: how far the other is off its line, a short vector at each of the
+other's ends, is linear between them, and one division says where it is least. Solved for
+the two lines' parameters, each was rounded apart by ε over the lines' angle, and two
+segments 1e6 long 1e-7 rad apart measured 270 zones more than they are, find od,
+2026-12-27; the lines' parameters taken
 wherever both fell on the segments read two nearly parallel edges overlapping 9.1e-3
 apart, the symmetry audit's find D, 2026-12-10), so an edge passing beside another's end
 within the two edges' reach meets it there, in the end's strip, and is refused. The lines' crossing past either
@@ -867,9 +872,9 @@ by the coordinates' rounding over the turn's sine (the audit of 2026-12-07).
 A denominator is guarded by its own rounding, D27's band at its terms' size, never by a
 number under it: pave's `PARALLEL` (1e-20 on `|d|²|e|² − (d·e)²`) lay below that
 difference's rounding, so edges 1e-10 to 1.2e-7 rad apart had crossing parameters of
-rounding noise; `closestOnLines` now takes the cross product, whose square is the same
+rounding noise; `incidence.parallelLines` takes the cross product, whose square is the same
 denominator without the cancellation, and calls lines parallel when it is zero to its
-rounding (the audit of 2026-12-07). The source test reads the code with comments
+rounding (the audit of 2026-12-07), and no parameter is divided by it (find od). The source test reads the code with comments
 and strings blanked, so an epsilon in a function's body, a local constant's included,
 fails it (research/brepkit-booleans.md, idea 10).
 
@@ -891,7 +896,7 @@ where the other operand reached such a pair, and costing about 3% of a boolean).
 edges' distance there is their least over both segments: their common perpendicular
 where it meets both inside them, else an end of one against the other
 (`distance.segmentSegment`, the paves' one solve, `incidence.segmentsNearest`, each
-segment read from its middle, each end's foot by `incidence.segmentFoot`; OCCT's `Extrema_ExtCC` adds the trimmed curves' bounds to
+foot by `incidence.segmentFoot`; OCCT's `Extrema_ExtCC` adds the trimmed curves' bounds to
 the extrema of their lines). RTCD's solve with its clamp and recompute (§5.1.9) found a side's
 least only from the side it started on, and for two edges parallel to rounding (its
 denominator 0, the first's start taken) measured from whichever end the edge began at:
@@ -1351,7 +1356,13 @@ Elsewhere, the zone to rounding included, they are the arc of their mean bulge t
 vertices (`arcOfBulge`), which every piece's is within the zone of. Either is a line where
 it bows by no more than a circle of its radius rounds, wherever the sketch lies
 (`bowsPastRounding`): two pieces a zone long that bow by nothing were an arc of radius 1e9, all
-measured against it rounding by nearly the zone (find mb's lenses). Every band the overlay takes is the rounding of the
+measured against it rounding by nearly the zone (find mb's lenses). So is the arc of a mean
+bulge whose circle the scale guard would refuse where the line holds every piece (`asLine`): two sketches
+sharing a side 6 long, bowed half a zone one way and 0.4 of one the other, were refused
+`too_large_for_tolerance` for a circle neither had (find rh). A piece's own circle the guard
+has let in, and it is kept. Where the line holds every piece but one at the zone to rounding the
+arc stays, refused by its size only where it bounds the result: as the line it was refused
+`at_tolerance` inside a union too, which needs no circle. Every band the overlay takes is the rounding of the
 coordinates its points came from: a face flattened into its frame keeps its model
 coordinates' size (`Overlay.source_size`, `planar_faces.flatInto`, for the overlap rules'
 coplanar faces and the boolean's imprint), which its coordinates in the frame, small near
@@ -2640,8 +2651,8 @@ importing only those before it, which the layering test holds):**
   `2·xsect` is not split but refused, `TooSmallEdge` naming it; both lengths decided as
   every distance is, a foot at a strip's bound to rounding refused `at_tolerance`, D27, as
   it was a pave or the strip's refusal by the rounding a placement moved, 2026-11-18);
-  edge–edge by the closest points of the two lines (from their directions' cross
-  product, parallel only when it is zero to its rounding: `closestOnLines`), within `xsect`
+  edge–edge by the closest points of the two segments (parallel only when their
+  directions' cross product is zero to its rounding: `parallelLines`), within `xsect`
   and both edges' gaps (`edgesMeet`; by `xsect` alone a box's edge between corners with gaps of 3.5e-5, its
   face in another's plane by them, missed that face's edge crossing it, 2026-11-16; a
   crossing whose vertex would lie past the zone from both refused, `gap_too_large`, as a
@@ -3621,14 +3632,16 @@ its west, was in it) and the checker's hole rule (below) ask it too. `raycast.zi
 with every face's surface whose box the segment meets, in closed form for planes,
 cylinders, cones, spheres and tori (`math/poly.zig`: the roots of the implicit equation
 along the line, degree 1, 2 or 4, by derivative isolation and bisection, the parameter
-measured from the line's point nearest the centre, axis or apex so the coefficients
-don't cancel; a critical point within the zone of the surface is a tangency, marked so
+measured from a point of the line near the surface, its centre or its axis so the
+coefficients don't cancel: a cone from the line's point nearest its axis, not its apex, which a
+slight draft puts 5e6 away, 2026-12-27; a critical point within the zone of the surface is a tangency, marked so
 (`Meeting.tangent`) and never a crossing, whatever the cosine there, which is no zero on a
 torus or a cone: the equation's critical point is only near the ray's nearest point, and by the
 cosine a ray 0.9 zones outside a ring entered it and never left, find mm; a spindle
 torus's quartic is zero too on the tube carried on past the axis, no sheet of the surface, so
-its roots are the sign changes of the height over the own sheet between the quartic's critical
-points, `poly.signChanges`, however near the two sheets lie, find ml), by
+its roots, as a ring's and a cone's, are the sign changes of the height over the own sheet
+between the equation's critical points, `raycast.ProfileLine` and `poly.signChanges`, however
+near the two sheets lie, find ml), by
 Levenberg–Marquardt and then Newton on `S(u, v) = O + t·d` from a 16 × 16 grid of seeds for
 extrusion, revolution and NURBS surfaces (sampled: a grazing pair between seeds may be
 missed; a meeting Newton does not bring to rounding is a tangency too); kept when in the face or on its boundary. A meeting is on the boundary within
@@ -3691,10 +3704,13 @@ its far side sampled halfway from the run's first candidate to the segment's end
 the edge still, so in: an entry and no exit, find jg, 2026-12-11); a place
 that is one candidate strictly inside its face, not tangent, crosses by the sign of its
 normal (`raycast.Candidate.isClean`, the one decision of it, a point's classification
-asking the same); any other (edge, vertex, tangency) is decided by classifying the points halfway to its neighbours (the segment's ends the neighbours of
-the first and the last: along a tangent the segment stays within the zone of a curved
-face for √(2·r·zone), and a side 16 zones off was on the boundary, a touch counted as an
-exit, 2026-11-16), the difference being the crossing, no
+asking the same); any other (edge, vertex, tangency) is decided by classifying the points halfway to its neighbours, before the first and past the
+last the segment's own ends, also where the place reaches past them (`Sides.toEnd`: a step from
+a start a zone and a half off a cube's edge was in the cube; along a tangent the segment stays within the zone
+of a curved face for √(2·r·zone), and a side 16 zones off, or halfway to an end 3.5 zones off
+the wall, was on the boundary, a touch counted as an exit, 2026-11-16 and find or2; an end on
+the boundary itself leaves it to the normals of the place's faces where they agree), the
+difference being the crossing, no
 difference a touch reported as an entry and an exit at one distance (as the mesh engine
 reports a grazed corner), the entry first, but where both sides are strictly inside (the
 line two solids of the body touch along, crossed from one into the other) the exit first,
@@ -3729,7 +3745,12 @@ nearest, and each is polished on the exact faces by alternating projection (a fa
 nearest point is its surface's foot when that is in the face, else its edges' nearest),
 so the gap is the exact geometry's; within the zone it is 0. `faces.zig`: the planar faces
 facing a direction within `tol.angle`, farthest first, each with its exact area and area
-centroid by Green's theorem over its loops (Gauss–Legendre per edge) and its tag; the
+centroid and its tag (`spreadOf`: its loops' triangles from one corner, each by the exact
+cross product of the stored points, and what a curved edge adds beyond its chord by
+Gauss–Legendre; by Green's integral in the plane's frame, a face 1e5 long and 1e-3 wide
+had its centroid up to 6,500 zones off, find re; two nearly concentric arcs cancel
+still: a ring about 1e8 times longer than wide has it up to 2,992 zones off, what an ulp of
+its coordinates does to such a face); the
 driver merges the faces at the farthest plane into one handle, as the mesh engine does.
 The fuzz chains cast vertical and horizontal rays at every extruded solid: the running
 count of crossings stays 0 or 1 and ends 0, and at the ray's midpoint it is the
@@ -4099,8 +4120,10 @@ them from its end down, so an edge's two coedges walk one polygon and a slit, a 
 an edge there and back where two solids touch along a line, bounds no area but its sum's
 rounding: each coedge stepping from its own start, a slit 3.7e5 out read as a hole of 7e-15
 wound backwards, find fr, 2026-11-29); no two vertices within `zone` of each
-other; UV boxes inside the surface domain without wrap, past its ends by no more than twice
-the zone along the surface (`outsideDomain`, §5.4); every pcurve inside its face's UV
+other (at it to rounding `at_tolerance`, D27, as the length and width rules read theirs, find
+ri; a section's sheet reads these bands at its solid's size, `check.runFrom`); UV boxes inside
+the surface domain without wrap, past its ends by no more than twice the zone along the surface
+(`outsideDomain`, §5.4); every pcurve inside its face's UV
 box and joining the one before it (OpenGeometry's rules, below; of level 2 until find nd,
 2026-12-26: a leaning disc whose side's pcurves ran a turn past their box was made and
 measured 4.18879 for 3.14159, and level 1 is what a made solid is held to; asked last, of a
@@ -4405,6 +4428,13 @@ the table (`-Dupdate-snapshots`) and are the body reader's fuzz seeds too.
   commit of the change it excuses, so the review sees the kernel change judged against the
   old file first. The per-family summary lines (`edge matrix, <family>: …`, `  refused
   <code>: …`) print as before.
+- **Rounding oracle** (`rounding_oracle_test.zig`, the rounding audit of 2026-12-27): one table
+  of the functions that own a height, a distance, a centroid or a ray's hit, each with the
+  ulps of its points' size it may be off, drawn from a hundredth to a million long and down
+  to a billionth as wide or as lean, points and segments turned and mirrored too, and judged
+  from the stored numbers in `f128` (`test_exact.zig`, which their own tests read too). All but
+  a point's distance from a segment had been wrong by many zones on long thin shapes, by a
+  formula that cancels there: a new owner of such a number is a row more. 200 draws a cell with the tests, 20,000 in the nightly (`-Doracle-draws`).
 - **Mutation sweep of the band and tie sites** (`core/scripts/locus-mutants.py`, M4's
   closing check, 2026-12-07; brepkit's `cargo mutants` run per diff): every D27 band use
   and tie (a `Comparison` made, a verdict read, a paves' `Decider` call, `either`/`both`,
@@ -4720,7 +4750,10 @@ those within the zone, in the order along x: the same findings in the same order
 bookkeeping (17.2 times on a sphere's points): the next face from a priority queue in the
 scan's order, the removed faces' points placed again once each, and a round stitching
 only its new faces: the same hull, faces in the same order, and the same band decisions
-(`shaped_at_band`, `near`, `passedAtBand`), compared with the old on 65,800 point sets. And a ray's meeting
+(`shaped_at_band`, `near`, `passedAtBand`), compared with the old on 65,800 point sets. And its
+merge of a flat end's triangles (cubic: eight times as long for twice a drum's points): a
+growing face keeps how far its corners lay from each neighbour's plane and measures the new
+ones alone (`Quickhull.Merging`), the same to the last bit on 2,800 point sets. And a ray's meeting
 with a face of many holes, which walked the face's loops four times (its edges' distance,
 the crossing count, the chords and the slivers: 15.6 times for four times the holes): the
 face index keeps each face of many edges in trees (`FaceEdges.buildForRays`), the count

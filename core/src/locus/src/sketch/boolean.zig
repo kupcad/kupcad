@@ -186,6 +186,7 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
     const n_cycles = starts.items.len - 1;
 
     var b = try Builder.init(allocator, tol, .sheet, diag);
+    b.source_size = o.source_size;
     defer b.deinit();
     errdefer b.body.deinit();
     if (n_cycles == 0) return b.body;
@@ -787,7 +788,7 @@ fn arcSpecs(b: *Builder, pts: *const Points, piece: Piece, start: types.VertexIn
 fn circleRecord(b: *Builder, arc: overlay_mod.Arc, circles: *Circles) Error!geometry.CurveRef {
     const kept = try circles.getOrPut(b.allocator, .{ @bitCast(arc.c[0]), @bitCast(arc.c[1]), @bitCast(arc.r) });
     if (!kept.found_existing) {
-        const circle = curves.Circle{ .c = .{ arc.c[0], arc.c[1], 0 }, .x = vec.X3, .y = vec.Y3, .r = arc.r };
+        const circle = overlay_mod.flatCircle(arc.c, arc.r);
         try diagnostics.input.scale(b.diag, circle.coordinateReach(), b.body.tol);
         kept.value_ptr.* = b.body.geometry.addCircle(b.allocator, circle) catch |e| return b.fail(e);
     }

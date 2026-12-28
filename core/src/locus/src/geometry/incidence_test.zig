@@ -1,6 +1,7 @@
 const std = @import("std");
 const canonical = @import("canonical.zig");
 const incidence = @import("incidence.zig");
+const exact = @import("../test_exact.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const Decider = incidence.Decider;
 const Verdict = incidence.Verdict;
@@ -38,6 +39,13 @@ const PLANE_LONG = [_]f64{ 1, 1e2, 1e4, 1e5, 1e6 };
 const PLANE_WIDE = [_]f64{ 1e-4, 1e-2, 1, 1e2 };
 const PLANE_THIRD = [_]f64{ 1e-6, 0.3, 1 };
 const PLANE_CASES = 60;
+/// Two segments' lengths, the angles between them in radians, the least of their lines'
+/// distance (find od, `segmentsNearest`), and the draws of each.
+const SEGMENTS_LONG = [_]f64{ 1e-3, 1, 1e3, 1e4, 1e5, 1e6 };
+const SEGMENTS_LEAN = [_]f64{ 1e-13, 1e-11, 1e-9, 1e-7, 1e-5, 1e-3, 1 };
+const SEGMENTS_CASES = 40;
+/// What two segments' distance is good to, in ulps of their points' size.
+const SEGMENTS_ULPS = 4;
 /// The planes of the crossing test about find kr's: its own, and moved along the edge both
 /// ways, a quarter and a hair.
 const KR_SHIFTS = [_]f64{ 0, 0.25, -0.25, 1e-3, -1e-3 };
@@ -187,16 +195,6 @@ test "incidence: an edge's crossing of a plane is the same to the last bit which
     try std.testing.expect(vec.distance(tie, vec.lerp(KR_ENDS[0], KR_ENDS[1], 0.5)) <= 4 * std.math.floatEps(f64) * 4);
 }
 
-/// The height of `p` over the plane of `t`, exactly but for f128's rounding.
-fn heightExactly(t: [3]Vec3, p: Vec3) f128 {
-    var d: [3][3]f128 = undefined;
-    for ([_]Vec3{ t[1], t[2], p }, &d) |q, *v| for (v, q, t[0]) |*x, a, b| {
-        x.* = @as(f128, a) - b;
-    };
-    const n: [3]f128 = .{ d[0][1] * d[1][2] - d[0][2] * d[1][1], d[0][2] * d[1][0] - d[0][0] * d[1][2], d[0][0] * d[1][1] - d[0][1] * d[1][0] };
-    return (n[0] * d[2][0] + n[1] * d[2][1] + n[2] * d[2][2]) / @sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-}
-
 test "incidence: a point's height over a triangle's plane is good to a few ulps of its size however long and thin, to the last bit the same from any corner, negated run the other way (find D1)" {
     var prng = std.Random.DefaultPrng.init(0xd1);
     const random = prng.random();
@@ -210,7 +208,7 @@ test "incidence: a point's height over a triangle's plane is good to a few ulps 
         const plane = incidence.CornersPlane.through(t).?;
         const h = plane.height(p);
         const size = 2 * canonical.magnitude(&(t ++ [1]Vec3{p}));
-        const off: f64 = @floatCast(@abs(h - heightExactly(t, p)));
+        const off: f64 = @floatCast(@abs(h - exact.height(t, p)));
         if (!(off <= incidence.HEIGHT_ULPS * std.math.floatEps(f64) * size)) {
             std.debug.print("{any} {any}: {e} off, {e} ulps of the size\n", .{ t, p, off, off / (std.math.floatEps(f64) * size) });
             return error.TestUnexpectedResult;
@@ -221,4 +219,28 @@ test "incidence: a point's height over a triangle's plane is good to a few ulps 
     };
     // Corners on one line exactly have no plane
     try std.testing.expectEqual(null, incidence.CornersPlane.through(.{ .{ 0.1, 0.2, 0.3 }, .{ 0.4, 0.8, 1.2 }, .{ 0.2, 0.4, 0.6 } }));
+}
+
+test "incidence: two segments' distance is good to a few ulps of their size however long and nearly parallel, and is that of the two points named (find od)" {
+    var prng = std.Random.DefaultPrng.init(0x0d);
+    const random = prng.random();
+    for (SEGMENTS_LONG) |long| for (SEGMENTS_LONG) |other| for (SEGMENTS_LEAN) |lean| for (0..SEGMENTS_CASES) |_| {
+        const axis = vec.normalized(.{ random.floatNorm(f64), random.floatNorm(f64), random.floatNorm(f64) }).?;
+        const m = mat.Affine.rotate(axis, 3 * random.float(f64));
+        const x = random.float(f64);
+        const y = random.float(f64);
+        const gap = 4e-5 * random.float(f64);
+        var s = [4]Vec3{ .{ -x * long, 0, 0 }, .{ (1 - x) * long, 0, 0 }, .{ -y * other, -y * other * lean, gap }, .{ (1 - y) * other, (1 - y) * other * lean, gap } };
+        for (&s) |*p| p.* = m.point(p.*);
+        const near = incidence.segmentsNearest(s[0], s[1], s[2], s[3]);
+        const allowed = SEGMENTS_ULPS * std.math.floatEps(f64) * canonical.magnitude(&s);
+        const off: f64 = @floatCast(@abs(near.distance - exact.segments(s)));
+        if (!(off <= allowed)) {
+            std.debug.print("{any}: {e} off, {e} allowed\n", .{ s, off, allowed });
+            return error.TestUnexpectedResult;
+        }
+        try std.testing.expect((near.distance - vec.distance(near.p, near.q)) <= allowed);
+        const on = [_]f128{ exact.pointSegment(near.p, s[0], s[1]), exact.pointSegment(near.q, s[2], s[3]) };
+        for (on) |d| try std.testing.expect(d <= allowed);
+    };
 }

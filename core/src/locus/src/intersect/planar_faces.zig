@@ -1016,7 +1016,7 @@ fn keepsWithin(body: *const Body, f: types.FaceIndex, m: Mark, n: Mark, tol: Tol
         .m = m,
         .n = n,
         .length = vec.distance(m.p, n.p),
-        .decide = .{ .tol = tol, .scale = canonical.magnitude(&.{ m.p, n.p }) },
+        .decide = .{ .tol = tol, .scale = @max(canonical.magnitude(&.{ m.p, n.p }), try in_face.boundarySize(body, f, diag)) },
         .reach = incidence.reach(tol, 0),
         .diag = diag,
     };

@@ -7,8 +7,10 @@ const testing = std.testing;
 const vec = @import("../math/vec.zig");
 const geometry = @import("../geometry/types.zig");
 const curves = @import("../geometry/curves.zig");
+const canonical = @import("../geometry/canonical.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
-const Diagnostics = @import("../diagnostics.zig").Diagnostics;
+const diagnostics = @import("../diagnostics.zig");
+const Diagnostics = diagnostics.Diagnostics;
 const types = @import("types.zig");
 const Body = @import("body.zig").Body;
 const euler = @import("euler.zig");
@@ -41,6 +43,10 @@ const ORTHONORMAL_OFF: f64 = 1e-12;
 /// How far along x and along y the malformed corpus's `vertices_too_close` puts its second
 /// vertex from the corner at the origin: 1e-6 from it.
 const TOO_CLOSE_STEP: f64 = 1e-6 / std.math.sqrt2;
+/// Where a second vertex is put beside a square's corner `VERTEX_FAR` from the origin
+/// (`besideCorner`), in bands past the zone at that size.
+const VERTEX_FAR: f64 = 1e5;
+const VERTEX_SHARES = [_]f64{ -3, -0.8, 0, 0.8, 3 };
 /// The radius a pole's point circle is given in the malformed corpus's
 /// `degenerate_edge_not_point`: its edges' ends within `xsect` (2e-5) of the pole, twice it
 /// apart.
@@ -1660,5 +1666,38 @@ test "check: a lens hole within its limit is read by its arc's segment, wound ba
         var b = try lensSheet(LENS_SAGITTA, as_ellipse, flipped, &hole);
         defer b.deinit();
         try testing.expectEqual(@as(usize, @intFromBool(flipped)), try windingsOf(&b, hole));
+    };
+}
+
+test "check: a vertex the zone from another to rounding is refused at the tolerance, the body too small and no fault, however it is turned (find ri)" {
+    for (0..8) |k| for (VERTEX_SHARES) |share| {
+        errdefer std.debug.print("turned {d} eighths, {d} bands past the zone\n", .{ k, share });
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        const w = 0.8 * @as(f64, @floatFromInt(k));
+        const along: vec.Vec2 = .{ @cos(w), @sin(w) };
+        const across: vec.Vec2 = .{ -@sin(w), @cos(w) };
+        var corners = [4]vec.Vec2{ .{ VERTEX_FAR, 0 }, .{ VERTEX_FAR, 1 }, .{ VERTEX_FAR - 1, 1 }, .{ VERTEX_FAR - 1, 0 } };
+        for (&corners) |*q| {
+            const x, const y = q.*;
+            q.* = .{ x * along[0] + y * across[0], x * along[1] + y * across[1] };
+        }
+        var b = try @import("../construct/primitives.zig").polygon(testing.allocator, tol, &corners, &diag);
+        defer b.deinit();
+        const off = tol.zone + share * canonical.roundingAt(VERTEX_FAR);
+        const step = vec.scale2(vec.sub2(across, along), off / std.math.sqrt2);
+        const v = try b.addVertex(.{ .point = try b.geometry.addPoint(b.allocator, .{ corners[0][0] + step[0], corners[0][1] + step[1], 0 }) });
+        const f = types.FaceIndex.of(0);
+        b.loop(b.face(f).first_loop).next_in_face = try b.addLoop(.{ .face = f, .vertex = v });
+        var report = try check.run(testing.allocator, &b, .geometric);
+        defer report.deinit(testing.allocator);
+        if (share > 1) {
+            try testing.expect(report.ok());
+            continue;
+        }
+        const found = report.refusal().?;
+        try testing.expectEqual(if (share < -1) diagnostics.Code.vertices_too_close else .at_tolerance, found.code);
+        try testing.expectEqual(.vertex, found.entity.kind);
+        try testing.expectEqual(error.Degenerate, report.refusedAs(found));
     };
 }
