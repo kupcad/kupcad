@@ -2371,7 +2371,7 @@ test "Compiler: a tested file runs each test block in order, each isolated, and 
         vm.hooks.setZealousGc(gc_stress);
         const res = try runTested(&vm, TESTED_SCRIPT, null);
         try testing.expectEqual(.ok, res.status);
-        // A test's body is the file's own code: it sets the file's variables
+        // A test's body sets the file's variables, as any block at the top level does
         try testing.expectEqual(@as(f64, 2), res.top.asNumber());
 
         const tests = vm.report.tests.items;
@@ -2379,13 +2379,90 @@ test "Compiler: a tested file runs each test block in order, each isolated, and 
         try testing.expectEqualStrings("passes", tests[0].name);
         try testing.expectEqual(.passed, tests[0].status);
         try testing.expectEqual(.failed, tests[1].status);
-        try testing.expectEqualStrings("AssertionError: n: expected 2, got 1\n    from script:7:3:in 'script'", tests[1].failure.?);
+        try testing.expectEqualStrings("AssertionError: n: expected 2, got 1\n    from script:7:3:in 'script'\n    from script:6:1:in 'script'", tests[1].failure.?);
         try testing.expectEqual(.failed, tests[2].status);
-        try testing.expectEqualStrings("ArgumentError: boom\n    from script:10:3:in 'script'", tests[2].failure.?);
+        try testing.expectEqualStrings("ArgumentError: boom\n    from script:10:3:in 'script'\n    from script:9:1:in 'script'", tests[2].failure.?);
         // A failure stops its own test alone
         try testing.expectEqualStrings("after", tests[3].name);
         try testing.expectEqual(.passed, tests[3].status);
     }
+}
+
+test "Compiler: a test's body is a block: next and return leave it, and what it first sets is its own" {
+    // Its statements were compiled in place: `next` was an internal compiler error, `return`
+    // ended the file (the tests after it never ran), and a variable one test set the next saw.
+    const source =
+        \\n = 0
+        \\test("next leaves it") do
+        \\  n += 1
+        \\  next
+        \\  assert(false)
+        \\end
+        \\test("return leaves it") do
+        \\  n += 1
+        \\  return
+        \\  assert(false)
+        \\end
+        \\test("its own variable") do
+        \\  mine = 5
+        \\  n += mine
+        \\end
+        \\test("is no other test's") do
+        \\  assert_equal(defined?(mine), nil)
+        \\  n += 1
+        \\end
+        \\test("a loop and an iterating block inside break as anywhere") do
+        \\  i = 0
+        \\  while true
+        \\    i += 1
+        \\    break if i > 2
+        \\  end
+        \\  found = [1, 2, 3].each { |x| break x if x > 1 }
+        \\  assert_equal([i, found], [3, 2])
+        \\end
+        \\[n, defined?(mine)]
+    ;
+    for ([_]bool{ false, true }) |gc_stress| {
+        var vm = try VM.init(testing.allocator, testing.io);
+        defer vm.deinit();
+        try registry.registerStandardLibrary(&vm);
+        vm.hooks.setZealousGc(gc_stress);
+        const res = try runTested(&vm, source, null);
+        try testing.expectEqual(.ok, res.status);
+        const tests = vm.report.tests.items;
+        try testing.expectEqual(@as(usize, 5), tests.len);
+        for (tests) |t| {
+            errdefer std.debug.print("test {s}: {s}\n", .{ t.name, t.failure orelse "" });
+            try testing.expectEqual(.passed, t.status);
+        }
+        // The file's own `n` was set by each; `mine` never was the file's
+        const top = res.top.asArray().items.items;
+        try testing.expectEqual(@as(f64, 8), top[0].asNumber());
+        try testing.expect(top[1].isNil());
+    }
+}
+
+test "Compiler: a break straight in a test block is invalid-test, and a script's __begin is no part of one" {
+    var vm = try VM.init(testing.allocator, testing.io);
+    defer vm.deinit();
+    try registry.registerStandardLibrary(&vm);
+    {
+        var doc = try Document.parse(testing.allocator, "test(\"a\") do\n  break\nend");
+        defer doc.deinit();
+        var out_chunk = chunk.Chunk.init();
+        defer out_chunk.free(testing.allocator);
+        var comp = Compiler.forDocument(testing.allocator, &doc, &out_chunk, &vm);
+        defer comp.deinit();
+        comp.compile_tests = true;
+        try testing.expectError(error.InvalidTest, comp.compile(doc.tree.root));
+        try testing.expectEqualStrings("break leaves a loop or an iterating method's block, and a test block is neither: use next or return to leave the test", (comp.errorDiagnostic() orelse return error.MissingDiagnostic).message);
+    }
+    // The natives a test block calls are constants of its chunk, under no name: methods a
+    // script gives the names of this file's comments are its own, and change nothing
+    const res = try runTested(&vm, "def __begin(a, b) = false\ndef __pass = raise(\"mine\")\ndef __fail(e) = nil\ntest(\"runs\") do\n  assert(true)\nend\n1", null);
+    try testing.expectEqual(.ok, res.status);
+    try testing.expectEqual(@as(usize, 1), vm.report.tests.items.len);
+    try testing.expectEqual(.passed, vm.report.tests.items[0].status);
 }
 
 test "Compiler: a filter runs only the tests whose name holds its text, the rest skipped" {

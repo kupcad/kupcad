@@ -13,6 +13,8 @@ const Compiler = @import("compiler.zig").Compiler;
 
 /// What a test block looks like, for the error that one doesn't.
 pub const TEST_FORM_HELP = "a test takes its name as a string literal, `skip:` at most after it, and a block without parameters: test(\"name\") do ... end";
+/// The error of a `break` straight in a test block, which is given to no iterating method.
+pub const TEST_BREAK_HELP = "break leaves a loop or an iterating method's block, and a test block is neither: use next or return to leave the test";
 /// The error of a test block named nothing (`test("") do`), which its report can't tell apart.
 pub const TEST_NAME_HELP = "a test's name says what it checks, and this one is empty: test(\"the lid fits\") do ... end";
 

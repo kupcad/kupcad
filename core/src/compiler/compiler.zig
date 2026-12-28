@@ -211,6 +211,12 @@ pub const Compiler = struct {
     compile_tests: bool = false,
     /// What every test block of the file shares, made at the first (testSupport).
     test_support: ?TestSupport = null,
+    /// Set while a test block's body is about to be compiled: the next child compiler is its
+    /// body's (`is_test_body`).
+    test_body_next: bool = false,
+    /// This compiler compiles a test block's body, where a `break` out of no loop is an
+    /// error: the block is given to no method for it to leave.
+    is_test_body: bool = false,
     active_namespaces: usize = 0,
     has_export_module: bool = false,
     // Lexical Scope tracking
@@ -659,6 +665,7 @@ pub const Compiler = struct {
 
     fn compileBreakStmt(self: *Compiler, node: *const ast.Node) CompileError!void {
         const break_idx = self.tree.nodeIndex(node);
+        if (self.loops.items.len == 0 and self.is_test_body) return self.fail(error.InvalidTest, macros.TEST_BREAK_HELP, .{});
         // Out of a loop, the stack goes back to the loop's before the value it breaks with
         const pending = if (self.loops.items.len > 0) try self.emitPopsTo(self.loops.items[self.loops.items.len - 1].depth) else 0;
         if (break_idx != .none) {
@@ -2694,7 +2701,7 @@ pub const Compiler = struct {
     ///
     ///     if __begin("name", skip)    # false when its `skip:` or --filter leaves it out
     ///       begin
-    ///         <body>
+    ///         <the block>.call
     ///         __pass()
     ///       rescue => e
     ///         __fail(e)               # an assertion, any error, a kernel error
@@ -2703,8 +2710,8 @@ pub const Compiler = struct {
     ///
     /// with the natives (stdlib/manifest.zig's `test_block`) as constants of the chunk, so
     /// no script can name them, and the error in a hidden local while its native is pushed
-    /// under it. The body's statements are the file's own code: they see its variables and
-    /// defs, and set its variables as top-level code does.
+    /// under it. The body is the block it is written as: it sees the file's variables and defs
+    /// and sets them, a variable it first sets is its own, and `next` or `return` leaves it.
     fn compileTestBlock(self: *Compiler, stmt_idx: ast.NodeIndex) CompileError!bool {
         const node = self.tree.getNode(stmt_idx) orelse return false;
         if (!macros.isTestForm(self.tree, node)) return false;
@@ -2714,7 +2721,6 @@ pub const Compiler = struct {
         if (!self.compile_tests) return true;
 
         const support = try self.testSupport();
-        const body = self.tree.getNodes(self.tree.block(self.tree.getNode(macros.testBody(self.tree, node)).?).stmts);
         const entry_depth = self.current_stack_depth;
 
         try self.emitOpWithOperand(.op_constant, .op_constant_wide, support.begin);
@@ -2730,10 +2736,15 @@ pub const Compiler = struct {
 
         const rescue_jump = try self.emitJump(.op_setup_rescue);
         try self.unwind_stack.append(self.allocator, .rescue_handler);
-        for (body) |body_stmt| {
-            try self.compileNode(body_stmt);
-            try self.emitOp(.op_pop);
-        }
+        // The body as the block it is written as, called here: `next` and `return` leave the
+        // test, and a variable it first sets is its own. (Its statements were compiled in
+        // place: `next` was an internal error, `return` ended the file, and what one test set
+        // the next one saw.)
+        self.test_body_next = true;
+        defer self.test_body_next = false;
+        try self.compileBlockLiteral(macros.testBody(self.tree, node));
+        try self.emitInvoke("call", .{ .count = 0 });
+        try self.emitOp(.op_pop);
         _ = self.unwind_stack.pop();
         try self.emitOp(.op_pop_rescue);
         try self.emitOpWithOperand(.op_constant, .op_constant_wide, support.pass);
@@ -3013,7 +3024,10 @@ pub const Compiler = struct {
 
     /// The compiler of a function nested in this one, writing into `child_chunk`.
     fn childCompiler(self: *Compiler, child_chunk: *chunk.Chunk, func: *value.ObjFunction, is_method: bool) CompileError!Compiler {
+        const is_test_body = self.test_body_next;
+        self.test_body_next = false;
         return .{
+            .is_test_body = is_test_body,
             .allocator = self.allocator,
             .tree = self.tree,
             .script_globals = .empty,
