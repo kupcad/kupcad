@@ -369,3 +369,16 @@ test "Curve.project: a point finds its own place on a spline that swings, or the
         }
     }
 }
+
+test "Curve.project: a point finds its own place on a spline with corners (at a knot of the degree's multiplicity the tangent is the next span's, which led the search away)" {
+    // Arches of a parabola each, heights far apart, so the way on at a joint is not the way back
+    var points: [13]vec.Vec4 = undefined;
+    const heights = [points.len]f64{ 3, 28, 9, 25, 4, 30, 2, 17, 21, 5, 29, 11, 8 };
+    for (&points, heights, 0..) |*q, y, i| q.* = .{ @floatFromInt(i), y, 0, 1 };
+    const curve: nurbs.Curve = .{ .degree = 2, .knots = &.{ 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 6 }, .points = &points };
+    const places = 1200;
+    for (0..places + 1) |i| {
+        const on = curve.eval(6 * @as(f64, @floatFromInt(i)) / places);
+        try testing.expect(vec.distance(on, curve.eval(curve.project(on, 1e-9, 50))) <= 1e-9);
+    }
+}

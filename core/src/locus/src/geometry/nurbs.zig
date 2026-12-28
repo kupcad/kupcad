@@ -365,6 +365,9 @@ const Seen = struct {
         if (!(b > a)) return null;
         var out: [PROJECT_SAMPLES_PER_SPAN + 1]f64 = undefined;
         for (&out, 0..) |*t, s| t.* = a + (b - a) * @as(f64, @floatFromInt(s)) / @as(f64, @floatFromInt(PROJECT_SAMPLES_PER_SPAN));
+        // The last just inside the span: at the knot itself the tangent is the next span's, which
+        // at a corner of the curve leads away from this one
+        out[PROJECT_SAMPLES_PER_SPAN] = std.math.nextAfter(f64, b, a);
         return out;
     }
 
