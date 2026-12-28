@@ -56,7 +56,7 @@ pnpm dev:playground   # the core built to WebAssembly, the playground at http://
 pnpm dev:desktop     # kupcad built and bundled, the desktop app (Tauri, needs Rust) on examples/
 ```
 
-The [extension's README](packages/kupcad-vscode/README.md#development), the
+The [extension's DEVELOPMENT.md](packages/kupcad-vscode/DEVELOPMENT.md#development), the
 [playground's](packages/kupcad-playground/README.md#running-it) and the
 [desktop app's](packages/kupcad-desktop/README.md#running-it) say more; [packages/](packages/README.md) has the rest.
 The Ruby gem and the Python package test against the library `zig build lib` builds: their

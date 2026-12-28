@@ -48,7 +48,7 @@ pnpm dev:desktop                  # kupcad built and bundled, the desktop app on
 ```
 
 Trying the extension from a checkout (F5, or `pnpm dev:vscode`) is in its README,
-[Development](kupcad-vscode/README.md#development).
+[Development](kupcad-vscode/DEVELOPMENT.md#development).
 
 Each package has the same shape:
 
