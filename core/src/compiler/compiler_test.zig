@@ -2371,8 +2371,10 @@ test "Compiler: a tested file runs each test block in order, each isolated, and 
         vm.hooks.setZealousGc(gc_stress);
         const res = try runTested(&vm, TESTED_SCRIPT, null);
         try testing.expectEqual(.ok, res.status);
+        // The tests run after the file's top level: its value is what `n` was before them.
         // A test's body sets the file's variables, as any block at the top level does
-        try testing.expectEqual(@as(f64, 2), res.top.asNumber());
+        try testing.expectEqual(@as(f64, 0), res.top.asNumber());
+        try testing.expectEqual(@as(f64, 2), vm.globals.get("n").?.asNumber());
 
         const tests = vm.report.tests.items;
         try testing.expectEqual(@as(usize, 4), tests.len);
@@ -2436,9 +2438,8 @@ test "Compiler: a test's body is a block: next and return leave it, and what it 
             try testing.expectEqual(.passed, t.status);
         }
         // The file's own `n` was set by each; `mine` never was the file's
-        const top = res.top.asArray().items.items;
-        try testing.expectEqual(@as(f64, 8), top[0].asNumber());
-        try testing.expect(top[1].isNil());
+        try testing.expectEqual(@as(f64, 8), vm.globals.get("n").?.asNumber());
+        try testing.expect(vm.globals.get("mine") == null);
     }
 }
 
@@ -2465,13 +2466,45 @@ test "Compiler: a break straight in a test block is invalid-test, and a script's
     try testing.expectEqual(.passed, vm.report.tests.items[0].status);
 }
 
+test "Compiler: a file's tests run after its top level, in their order, wherever they stand" {
+    // Each ran where it stood: a test above the code it tests saw none of it.
+    const source =
+        \\seen = []
+        \\test("first") do
+        \\  seen.push([:first, later, helper])
+        \\end
+        \\later = 2
+        \\def helper = 3
+        \\test("second") do
+        \\  seen.push(:second)
+        \\end
+        \\seen.push(:top)
+        \\later
+    ;
+    var vm = try VM.init(testing.allocator, testing.io);
+    defer vm.deinit();
+    try registry.registerStandardLibrary(&vm);
+    const res = try runTested(&vm, source, null);
+    try testing.expectEqual(.ok, res.status);
+    for (vm.report.tests.items) |t| {
+        errdefer std.debug.print("test {s}: {s}\n", .{ t.name, t.failure orelse "" });
+        try testing.expectEqual(.passed, t.status);
+    }
+    // The file's value is its last other statement's, a test block after it or not
+    try testing.expectEqual(@as(f64, 2), res.top.asNumber());
+    var shown: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer shown.deinit();
+    try vm.globals.get("seen").?.stringify(true, &shown.writer);
+    try testing.expectEqualStrings("[:top, [:first, 2, 3], :second]", shown.written());
+}
+
 test "Compiler: a filter runs only the tests whose name holds its text, the rest skipped" {
     var vm = try VM.init(testing.allocator, testing.io);
     defer vm.deinit();
     try registry.registerStandardLibrary(&vm);
     const res = try runTested(&vm, TESTED_SCRIPT, "pass");
     try testing.expectEqual(.ok, res.status);
-    try testing.expectEqual(@as(f64, 1), res.top.asNumber());
+    try testing.expectEqual(@as(f64, 1), vm.globals.get("n").?.asNumber());
     const tests = vm.report.tests.items;
     try testing.expectEqual(@as(usize, 4), tests.len);
     try testing.expectEqualStrings("passes", tests[0].name);

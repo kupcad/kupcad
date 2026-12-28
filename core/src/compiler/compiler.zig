@@ -2302,24 +2302,37 @@ pub const Compiler = struct {
         }
 
         // A test block is a statement of the file's own body alone, where it is compiled as
-        // a test (compileTestBlock); anywhere else it is the error that says so
+        // a test (compileTestBlock); anywhere else it is the error that says so. The file's
+        // tests run after the rest of its top level, in their order, wherever they stand: a
+        // test sees what the file sets below it, and the file's value is its last other
+        // statement's. (Each ran where it stood, before the code after it.)
         const is_file_body = self.enclosing == null and node == self.tree.getNode(self.tree.root);
-        if (stmts.len == 0) {
+        var others: usize = 0;
+        for (stmts) |stmt_idx| {
+            if (!(is_file_body and self.isTestStatement(stmt_idx))) others += 1;
+        }
+        if (others == 0) {
             try self.emitOp(.op_nil);
         } else {
-            for (stmts, 0..) |stmt_idx, i| {
-                if (is_file_body and try self.compileTestBlock(stmt_idx)) {
-                    try self.emitOp(.op_nil); // its value as a statement: a test is no expression
-                } else {
-                    try self.compileNode(stmt_idx);
-                }
-
+            var compiled: usize = 0;
+            for (stmts) |stmt_idx| {
+                if (is_file_body and self.isTestStatement(stmt_idx)) continue;
+                try self.compileNode(stmt_idx);
+                compiled += 1;
                 // Unconditionally pop every statement except the last one!
-                if (i < stmts.len - 1) {
-                    try self.emitOp(.op_pop);
-                }
+                if (compiled < others) try self.emitOp(.op_pop);
             }
         }
+        // Each leaves the stack as it found it, the file's value on top
+        if (is_file_body) for (stmts) |stmt_idx| {
+            _ = try self.compileTestBlock(stmt_idx);
+        };
+    }
+
+    /// Whether the statement at `stmt_idx` is a test block, or an attempt at one.
+    fn isTestStatement(self: *Compiler, stmt_idx: ast.NodeIndex) bool {
+        const stmt = self.tree.getNode(stmt_idx) orelse return false;
+        return macros.isTestForm(self.tree, stmt);
     }
 
     /// Makes the namespace on top of the stack (a class, module or singleton target)
@@ -2696,8 +2709,8 @@ pub const Compiler = struct {
 
     /// Compiles the statement at `stmt_idx` as a test block, if it is one (`test("name") do
     /// ... end` at the file's top level; false for any other statement): to nothing unless
-    /// `compile_tests`, else to the calls that run its body under `kupcad test`, as if
-    /// written
+    /// `compile_tests`, else to the calls that run its body under `kupcad test`, after the
+    /// file's other statements, as if written there
     ///
     ///     if __begin("name", skip)    # false when its `skip:` or --filter leaves it out
     ///       begin
