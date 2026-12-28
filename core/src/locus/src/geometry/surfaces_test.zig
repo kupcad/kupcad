@@ -323,3 +323,17 @@ test "Frame.init: a reference direction nearly square to the axis is made square
     }
     try testing.expectEqual(vec.X3, Frame.init(vec.ZERO3, vec.X3, vec.Z3).x);
 }
+
+test "Extrusion: a spline swept askew projects every point of its surface to its own place, however high (its place is sought as seen along the direction)" {
+    const points = [_]vec.Vec4{ .{ 0, 0, 0, 1 }, .{ 1, 3, 0, 1 }, .{ 2, -3, 0, 1 }, .{ 3, 3, 0, 1 }, .{ 4, -3, 0, 1 }, .{ 5, 0, 0, 1 } };
+    const curve: nurbs.Curve = .{ .degree = 3, .knots = &.{ 0, 0, 0, 0, 1, 2, 3, 3, 3, 3 }, .points = &points };
+    for ([_]Vec3{ vec.Z3, .{ 0.6, 0, 0.8 }, .{ -0.8, 0, 0.6 } }) |d| {
+        const side: surfaces.Extrusion = .{ .curve = .{ .nurbs = curve }, .d = d };
+        for ([_]f64{ -20, -1, 0, 1, 5, 20 }) |height| for (0..31) |i| {
+            const t = @as(f64, @floatFromInt(i)) / 10;
+            const p = side.eval(t, height);
+            const uv = side.project(p, 1e-9, 50);
+            try testing.expect(vec.distance(side.eval(uv[0], uv[1]), p) <= 1e-8);
+        };
+    }
+}

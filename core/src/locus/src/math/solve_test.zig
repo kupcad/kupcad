@@ -71,6 +71,21 @@ test "solve.projectToCurve: a start beside the farthest point goes to the neares
     };
 }
 
+test "solve.projectToCurve: no step goes farther from the target (a quarter turn from the nearest point Newton's own went past it)" {
+    const circle = Circle{ .r = 5 };
+    const domain = solve.CurveDomain{ .range = .{ 0, 2 * std.math.pi }, .periodic = true };
+    for ([_]f64{ 1.2, 1.4, 1.5, 4.8, 5 }) |start| for ([_]f64{ 5.001, 10, 1e4 }) |out| {
+        const target: Vec3 = .{ out, 0, 0 };
+        var before = vec.distance(circle.sample(start).p, target);
+        for (1..20) |steps| {
+            const r = solve.projectToCurve(circle, Circle.sample, target, start, domain, 1e-9, 1e-9, @intCast(steps));
+            // To the rounding of a place `out` from the origin
+            try testing.expect(r.distance <= before + 1e-11);
+            before = r.distance;
+        }
+    };
+}
+
 const Sphere = struct {
     r: f64,
     fn sample(self: Sphere, u: f64, v: f64) solve.SurfaceSample {
