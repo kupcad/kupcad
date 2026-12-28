@@ -501,7 +501,10 @@ The parametric contract every kind implements: `domain()`, `periodic()`, `eval(t
 seed) → param` (closed form for lines, circles, planes, cylinders, cones, spheres, tori;
 an ellipse's nearest point by Eberly's bracketed root, which Newton from the point's angle
 missed, stopping at the major axis's end seen from inside, the audit of 2026-11-22; Newton
-with the NURBS Book's four stopping tests, §6.1, for the rest, seeded by a coarse sample), `bounds(interval) → AABB` (convex hull per span for NURBS, P3.5), and
+with the NURBS Book's four stopping tests, §6.1, for the rest, seeded by a coarse sample,
+no step of it farther from the point, and for a spline from every span whose control points
+come nearer than the place found; a point of a linear extrusion of a spline is sought as seen
+along `d`), `bounds(interval) → AABB` (convex hull per span for NURBS, P3.5), and
 `toNurbs()` for STEP fallback and parity tests (A7.1 circles, ch. 8 extrusion, A8.1
 revolution).
 

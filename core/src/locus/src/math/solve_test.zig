@@ -3,6 +3,7 @@ const testing = std.testing;
 const vec = @import("vec.zig");
 const mat = @import("mat.zig");
 const solve = @import("solve.zig");
+const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 
 test "solve.newtonScalar: the square root of two, and a flat function is singular" {
@@ -60,6 +61,16 @@ test "solve.projectToCurve: the nearest point of a circle, wrapping around its s
     try testing.expectApproxEqAbs(@as(f64, 5), c.distance, 1e-12);
 }
 
+test "solve.projectToCurve: a start beside the farthest point goes to the nearest one (Newton's own step went to the farthest)" {
+    const circle = Circle{ .r = 5 };
+    const domain = solve.CurveDomain{ .range = .{ 0, 2 * std.math.pi }, .periodic = true };
+    for ([_]f64{ 1.6, 2.5, 3, 3.1, 3.2, 4, 4.7 }) |start| for ([_]f64{ 5, 5.001, 10, 1e4 }) |out| {
+        const r = solve.projectToCurve(circle, Circle.sample, .{ out, 0, 0 }, start, domain, 1e-9, 1e-9, 50);
+        try testing.expectEqual(solve.Outcome.converged, r.outcome);
+        try testing.expectApproxEqAbs(out - 5, r.distance, 1e-8);
+    };
+}
+
 const Sphere = struct {
     r: f64,
     fn sample(self: Sphere, u: f64, v: f64) solve.SurfaceSample {
@@ -90,6 +101,21 @@ test "solve.projectToSurface: the nearest point of a sphere" {
     try testing.expectApproxEqAbs(std.math.pi / 4.0, r.uv[0], 1e-9);
     try testing.expectApproxEqAbs(std.math.atan(@as(f64, 1.0 / @sqrt(2.0))), r.uv[1], 1e-9);
     try testing.expectApproxEqAbs(@sqrt(27.0) - 2.0, r.distance, 1e-9);
+}
+
+test "solve.projectToSurface: no step goes farther from the target (beside the farthest point Newton's own went to it)" {
+    const sphere = Sphere{ .r = 5 };
+    const domain = solve.SurfaceDomain{ .u = .{ .range = .{ 0, 2 * std.math.pi }, .periodic = true }, .v = .{ .range = .{ -std.math.pi / 2.0, std.math.pi / 2.0 } } };
+    for ([_]Vec2{ .{ 0.5, 0.2 }, .{ 1.4, 0.1 }, .{ 2, 1 }, .{ 3, 0.1 }, .{ 3.2, -0.3 }, .{ 4.5, -1.2 } }) |start| for ([_]f64{ 5, 5.001, 10, 1e4 }) |out| {
+        const target: Vec3 = .{ out, 0, 0 };
+        const before = vec.distance(sphere.sample(start[0], start[1]).p, target);
+        for ([_]u32{ 1, 2, 5, 50 }) |steps| {
+            const r = solve.projectToSurface(sphere, Sphere.sample, target, start, domain, 1e-9, 1e-9, steps);
+            try testing.expect(r.distance <= before);
+            // From this side of the sphere, the nearest point
+            if (start[0] < 1.5 and steps == 50) try testing.expectApproxEqAbs(out - 5, r.distance, 1e-8);
+        }
+    };
 }
 
 test "solve.levenbergMarquardt: where a circle meets a line, and a circle fitted to points" {

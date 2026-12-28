@@ -4034,11 +4034,11 @@ test "revolve: an ellipse's or a spline's arc ending part of the zone beside the
     };
 }
 
-test "extrude and revolve: a profile's spline is swept whole however many spans it has (253 and more overflowed a counter of the degree's type)" {
+test "extrude and revolve: a profile's spline is swept whole however many spans it has (253 and more overflowed a counter of the degree's type, 500 were refused edge_off_surface, a point of the spline not finding its place on it)" {
     const mat = @import("../math/mat.zig");
     const test_bodies = @import("test_bodies.zig");
     const turn: f64 = 1;
-    for ([_]usize{ 252, 253, 300 }) |spans| {
+    for ([_]usize{ 252, 253, 300, 500 }) |spans| {
         var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
         var profile = try test_bodies.longSplineSheet(talloc.allocator(), tol, spans, &diag);
@@ -4058,4 +4058,18 @@ test "extrude and revolve: a profile's spline is swept whole however many spans 
             };
         }
     }
+}
+
+test "revolve: a cubic whose last leg is short and level ends at its pole (its projection ran away from its end, refused edge_off_surface)" {
+    for ([_]f64{ 1, 4.6, 74 }) |size| for ([_]f64{ 0.01, 1, 100, 1e4 }) |leg| for ([_]f64{ -0.95, 0, 0.95 }) |short| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const x = short * tol.zone;
+        const points = [_]vec.Vec4{ .{ size, 0, 0, 1 }, .{ 1.3 * size, size / 2, 0, 1 }, .{ x + leg * tol.zone, size, 0, 1 }, .{ x, size, 0, 1 } };
+        var profile = try arcSheet(.{ .nurbs = .{ .degree = 3, .knots = &.{ 0, 0, 0, 0, 1, 1, 1, 1 }, .points = &points } }, 0, 1, vec.ZERO3, &diag);
+        defer profile.deinit();
+        var solid = try sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Y3, geometry.TWO_PI, .{}, &diag);
+        defer solid.deinit();
+        try expectValid(&solid);
+    };
 }
