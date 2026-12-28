@@ -164,6 +164,7 @@ test {
     _ = @import("topology/body_test.zig");
     _ = @import("topology/euler_test.zig");
     _ = @import("topology/check_test.zig");
+    _ = @import("topology/cover_test.zig");
     _ = @import("topology/condition_test.zig");
     _ = @import("io/body_json_test.zig");
     _ = @import("construct/primitives_test.zig");

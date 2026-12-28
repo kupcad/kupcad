@@ -842,15 +842,12 @@ const Checker = struct {
             } else if (!e.flags.seam) {
                 const len = if (smooth.run(b, @intCast(i))) |piece_of| switch (piece_of) {
                     .open => |span| chordLength(curve, span.from, span.to),
-                    // A whole circle has no ends to be too near each other: it is as long as
-                    // each half of it, the farthest along it two of its points lie, whatever
-                    // pieces it is in. By its whole turn, a hole 1.2 zones across was long
-                    // enough, which no other rule names
-                    .whole => |whole| switch (curve) {
-                        // An ellipse's along its longer axis, wherever its pieces start
-                        .ellipse => |oval| 2 * @max(oval.a, oval.b),
-                        .line, .circle, .nurbs => chordLength(curve, whole.from, (whole.from + whole.to) / 2),
-                    },
+                    // A whole circle or ellipse has no ends to be too near each other: it is as
+                    // long as each half of it, the farthest along it two of its points lie,
+                    // whatever pieces it is in, so by the half from its parameter's 0 and not
+                    // from where its pieces start (D7). By its whole turn, a hole 1.2 zones
+                    // across was long enough, which no other rule names
+                    .whole => chordLength(curve, 0, std.math.pi),
                 } else chordLength(curve, e.t0, e.t1);
                 switch (lengthVerdict(len, extent, tol)) {
                     .same => try self.add(.edge_too_short, .of(.edge, i), len, shortest(tol)),
@@ -940,8 +937,9 @@ const Checker = struct {
     /// moved to: about an axis named 1e6 along, or moved that far and back, a body of 0.01
     /// keeps an ulp of 1e6, 1e-10. Over bodies of every curve so built, moved and cut, the
     /// most was 5.1e-10, 1.4e6 out, against 1.4e-7 here at a zone of 1e-5. A miss is only
-    /// carried, never multiplied: a map that stretches puts the ends at their vertices again
-    /// (`transform`). The length rule above and the other bands here are read at the body's size,
+    /// carried, never multiplied: a map that stretches puts the ends at their vertices again,
+    /// a spline's by its end control point where it has no point there
+    /// (`transform`, `cover.splineEndsAtVertices`). The length rule above and the other bands here are read at the body's size,
     /// for what they compare was computed there; nothing tells where these ends were.
     fn endsAtVertices(self: *Checker) Error!void {
         const b = self.body;

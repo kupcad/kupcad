@@ -719,3 +719,44 @@ test "transform: a hull moved far out, turned there and brought back is stretche
         try testing.expectApproxEqRel(factor * volume, (try mass.mass(&out, .{}, &diag)).volume, 1e-7);
     };
 }
+
+test "transform: a prism on a spline, moved far out, turned there and brought back, is stretched, the spline's own ends put on its corners (vertex_off_curve: no parameter lies past a spline's end)" {
+    // Weighted alike, so that its ends are rounded apart from the corners at each move
+    var curve: [4]vec.Vec4 = undefined;
+    for (&curve, [_]Vec3{ .{ 3, 0, 0 }, .{ 3.5, 2, 0 }, .{ 3.7, 4, 0 }, .{ 3.2, 6, 0 } }) |*q, p| q.* = vec.weighted(p, 0.7);
+    const knots = [_]f64{ 0, 0, 0, 0, 1, 1, 1, 1 };
+    for ([_]f64{ 1e5, 1e6, 4e6 }) |far| for ([_]f64{ 10, 1000 }) |factor| for (0..3) |axis| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("{e} out, {d} times along {d}: {f}\n", .{ far, factor, axis, diag });
+        var b = try primitives.Builder.init(testing.allocator, tol, .sheet, &diag);
+        defer b.deinit();
+        const p = vec.project4(curve[0]);
+        const q = vec.project4(curve[3]);
+        const spline = try b.body.geometry.addNurbsCurve(testing.allocator, .{ .degree = 3, .knots = &knots, .points = &curve });
+        const back = try b.line(q, p);
+        const line = b.body.geometry.curve(back).line;
+        const ends = [2]types.VertexIndex{ try b.vertex(p), try b.vertex(q) };
+        const edges = [_]sew.EdgeSpec{
+            .{ .start = ends[0], .end = ends[1], .curve = spline, .t0 = 0, .t1 = 1, .forward = true },
+            .{ .start = ends[1], .end = ends[0], .curve = back, .t0 = @min(line.project(p), line.project(q)), .t1 = @max(line.project(p), line.project(q)), .forward = line.project(q) < line.project(p) },
+        };
+        const plane = try b.plane(geometry.Frame.world, &.{});
+        var sheet = try b.finish(&.{.{ .surface = plane, .loops = &.{.{ .edges = &edges }}, .uv_box = .{ .min = .{ 0, -1 }, .max = .{ 6, 7 } } }}, .sheet);
+        defer sheet.deinit();
+        var solid = try sweep.extrude(testing.allocator, &sheet, .{ 0, 0, 2 }, .{}, &diag);
+        defer solid.deinit();
+        const volume = (try mass.mass(&solid, .{}, &diag)).volume;
+        const away: Vec3 = .{ far, -0.7 * far, 0.3 * far };
+        for ([_]Affine{ .translate(away), .rotateAbout(away, vec.normalized(.{ 0.6, 0, 0.8 }).?, 1.1), .translate(vec.neg(away)) }) |move| {
+            const moved = try transform.transform(testing.allocator, &solid, &move, .{}, &diag);
+            solid.deinit();
+            solid = moved;
+        }
+        var by: Vec3 = @splat(1);
+        by[axis] = factor;
+        var out = try transform.transform(testing.allocator, &solid, &Affine.scaleBy(by), .{}, &diag);
+        defer out.deinit();
+        try testing.expectApproxEqRel(factor * volume, (try mass.mass(&out, .{}, &diag)).volume, 1e-7);
+    };
+}

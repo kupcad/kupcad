@@ -1607,7 +1607,8 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   Where the solid's vertex is not the profile's (put on the axis, or taken for another within
   the zone), the copy's range ends at the solid's (`cover.endsAtVertices`, which a stretch under
   a general map asks too, for it multiplies what the ends miss their vertices by), and a
-  free-form curve that ends there has its end's control point put on it (`endPointsAt`). An
+  free-form curve that ends at its own end, or would end past it, has that end's control point put
+  on the vertex, whichever side of it the end lies (`cover.splineEndsAtVertices`, for both). An
   ellipse's edges share their copy's record as a circle's do, so the vertex one is split at, at
   its seam, is smooth and the short piece beside it no edge too short (`topology/smooth.zig`).
   An arc about a centre off the axis is split before the sweep at the point of its circle

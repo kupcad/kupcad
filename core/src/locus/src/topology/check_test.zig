@@ -862,6 +862,40 @@ test "checker: an edge that stops along its curve short of its vertex, or runs p
     }
 }
 
+test "checker: a whole ellipse is as long as a whole circle of its size, wherever the two halves it is in meet" {
+    const primitives = @import("../construct/primitives.zig");
+    const sew = @import("../construct/sew.zig");
+    // Of radius 1, its half so many times the shortest edge at the zone
+    for ([_]f64{ 0.5, 0.95, 1.05, 1.5 }) |share| for ([_]bool{ false, true }) |oval| for ([_]f64{ 1, 0.5 }) |b_over_a| for ([_]f64{ 0, 0.7, 2 }) |from| {
+        if (!oval and b_over_a != 1) continue;
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var b = try primitives.Builder.init(testing.allocator, tol, .sheet, &diag);
+        defer b.deinit();
+        const g = &b.body.geometry;
+        const curve = if (oval) try g.addEllipse(testing.allocator, .{ .c = vec.ZERO3, .x = vec.X3, .y = vec.Y3, .a = 1, .b = b_over_a }) else try g.addCircle(testing.allocator, .{ .c = vec.ZERO3, .x = vec.X3, .y = vec.Y3, .r = 1 });
+        const half = from + std.math.pi;
+        const ends = [2]types.VertexIndex{ try b.vertex(g.curve(curve).eval(from)), try b.vertex(g.curve(curve).eval(half)) };
+        const edges = [_]sew.EdgeSpec{
+            .{ .start = ends[0], .end = ends[1], .curve = curve, .t0 = from, .t1 = half, .forward = true },
+            .{ .start = ends[1], .end = ends[0], .curve = curve, .t0 = half, .t1 = from + 2 * std.math.pi, .forward = true },
+        };
+        const plane = try b.plane(geometry.Frame.world, &.{});
+        var sheet = try b.finish(&.{.{ .surface = plane, .loops = &.{.{ .edges = &edges }}, .uv_box = .{ .min = .{ -1, -1 }, .max = .{ 1, 1 } } }}, .sheet);
+        defer sheet.deinit();
+        const long = check.chordLength(g.curve(curve), 0, std.math.pi);
+        sheet.tol = Tolerance.fromZone(long / (2 * share));
+        var report = try check.run(testing.allocator, &sheet, .geometric);
+        defer report.deinit(testing.allocator);
+        errdefer std.debug.print("share {d}, an ellipse {}, {d}, from {d}\n", .{ share, oval, b_over_a, from });
+        const short = for (report.findings.items) |found| {
+            if (found.code == .edge_too_short) break true;
+        } else false;
+        try testing.expectEqual(share < 1, short);
+        if (b_over_a == 1) try testing.expectEqual(check.chordLength(g.curve(curve), 0, std.math.pi), long);
+    };
+}
+
 test "malformed corpus: each file is its case's body and verdict, as the table makes them" {
     const update = @import("test_paths").update_snapshots;
     if (update and builtin.cpu.arch == .wasm32) return error.SkipZigTest;
