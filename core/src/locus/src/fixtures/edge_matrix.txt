@@ -508,8 +508,8 @@ c9cf4faaef35	m	m m m
 59d448807f59	m	m m m
 0235f317fcc4	m	u:below_feature_size u:below_feature_size m
 88fc3b9e28a3	m	u:below_feature_size u:below_feature_size m
-37312f1617f7	m	u:below_feature_size u:below_feature_size u:below_feature_size
-afc397b06835	m	u:below_feature_size u:below_feature_size u:below_feature_size
+37312f1617f7	u:pinched
+afc397b06835	u:pinched
 df68e81d9261	m	m m m
 8834e34e4b67	m	m m m
 64a8ce789439	m	m m m
@@ -848,8 +848,8 @@ d6c83620c93f	m	m m m
 981cdd5a94c3	m	m m m
 6ca5c9d507c0	m	u:below_feature_size u:below_feature_size m
 345a8c2d8b30	m	u:below_feature_size u:below_feature_size m
-5651fb74e0ec	m	u:below_feature_size u:below_feature_size u:below_feature_size
-a2d20fd2480f	m	u:below_feature_size u:below_feature_size u:below_feature_size
+5651fb74e0ec	u:pinched
+a2d20fd2480f	u:pinched
 7314131f5623	m	m m m
 84af3e72c1c2	m	m m m
 e9f07a2e81e6	m	m m m
@@ -14451,7 +14451,7 @@ c5228be95341	m	u:below_feature_size u:below_feature_size m
 c8891262c362	m	u:below_feature_size u:below_feature_size m
 59847733d537	u:at_tolerance
 cfc11c1120a4	m	u:below_feature_size u:below_feature_size m
-47d8cb3c59b5	m	u:below_feature_size u:below_feature_size u:below_feature_size
+47d8cb3c59b5	u:pinched
 6c607b1e59e3	u:below_feature_size
 41d18e4a7433	m	m m m
 c906879a9ca1	m	m m m
@@ -14507,7 +14507,7 @@ c69d8968ae96	u:at_tolerance
 2cdb383d2ac9	m	u:below_feature_size u:below_feature_size m
 6954d42996a1	u:at_tolerance
 ed539c17afc5	m	u:below_feature_size u:below_feature_size m
-854705b235f8	m	u:below_feature_size u:below_feature_size u:below_feature_size
+854705b235f8	u:pinched
 8f7ee5a6ca16	u:below_feature_size
 37c6b1288443	m	m m m
 ca519af7143b	m	m m m
@@ -14566,7 +14566,7 @@ b474ac217814	u:at_tolerance
 efe27790ea1f	m	u:below_feature_size u:below_feature_size m
 9821dab92b2a	u:at_tolerance
 8c6b0c752eff	m	u:below_feature_size u:below_feature_size m
-94e5819bbdb2	m	u:below_feature_size u:below_feature_size u:below_feature_size
+94e5819bbdb2	u:pinched
 2270086c1088	u:below_feature_size
 19121d4b9112	m	m m m
 77c3595cec5b	m	m m m
@@ -14630,7 +14630,7 @@ aec796d71bb8	m	u:below_feature_size u:below_feature_size m
 289ad6253882	m	u:below_feature_size u:below_feature_size m
 a93d3a969fc5	u:at_tolerance
 08efc945f426	m	m m m
-7719cb7d10ec	m	u:below_feature_size u:below_feature_size u:below_feature_size
+7719cb7d10ec	u:pinched
 55bc60e0d092	u:below_feature_size
 fe163a8105d2	m	m m m
 a017ddf4ac34	m	m m m
@@ -14694,7 +14694,7 @@ dba5503e5ed7	m	u:below_feature_size u:below_feature_size m
 55baa72f07d8	m	u:below_feature_size u:below_feature_size m
 547c22509b79	u:at_tolerance
 3d0258a39e1b	m	m m m
-8ca98b10c4b9	m	u:below_feature_size u:below_feature_size u:below_feature_size
+8ca98b10c4b9	u:pinched
 869d68a1c62a	u:below_feature_size
 e51cdd56f8c0	m	m m m
 e26ec4deae55	m	m m m
@@ -15075,7 +15075,7 @@ fb237681cd8d	m	u:below_feature_size u:below_feature_size m
 3c03f4a23124	m	u:below_feature_size u:below_feature_size m
 48e3e6a2a7ea	u:at_tolerance
 8f14560f02a7	m	u:below_feature_size u:below_feature_size m
-1702950da124	m	u:below_feature_size u:below_feature_size u:below_feature_size
+1702950da124	u:pinched
 e1726a5d710e	u:below_feature_size
 9517551edee4	m	m m m
 6005fe3dfc1b	m	m m m
@@ -15131,7 +15131,7 @@ bbe35577cd1b	m	u:below_feature_size u:below_feature_size m
 38ff09023464	m	u:below_feature_size u:below_feature_size m
 c31462835265	u:at_tolerance
 fe4a7c1c1d21	m	u:below_feature_size u:below_feature_size m
-4d895fc893cb	m	u:below_feature_size u:below_feature_size u:below_feature_size
+4d895fc893cb	u:pinched
 e7843bd0af12	u:below_feature_size
 4d329c4f04cc	m	m m m
 e80462840720	m	m m m
@@ -15190,7 +15190,7 @@ c64e9406b426	m	u:below_feature_size u:below_feature_size m
 068f22924a2b	m	u:below_feature_size u:below_feature_size m
 af89c9b82b02	u:at_tolerance
 fa0e6c9ecfe9	m	u:below_feature_size u:below_feature_size m
-08275188ba45	m	u:below_feature_size u:below_feature_size u:below_feature_size
+08275188ba45	u:pinched
 0dcf112d554d	u:below_feature_size
 941e1f25a0ef	m	m m m
 2b8846bf66d6	m	m m m
@@ -15254,7 +15254,7 @@ bb359c077e99	m	u:below_feature_size u:below_feature_size m
 fc2bb9bfb68c	m	u:below_feature_size u:below_feature_size m
 6d37c166ac43	u:at_tolerance
 78002b4d0d0a	m	m m m
-0e9960738726	m	u:below_feature_size u:below_feature_size u:below_feature_size
+0e9960738726	u:pinched
 933c9d9f19ac	u:below_feature_size
 6fd9f4603bbd	m	m m m
 374ebf53eb7e	m	m m m
@@ -15318,7 +15318,7 @@ aaacdd30de97	m	u:below_feature_size u:below_feature_size m
 536879d30266	m	u:below_feature_size u:below_feature_size m
 af94434c3897	u:at_tolerance
 bfc71cac7aa5	m	m m m
-210ab4c3d136	m	u:below_feature_size u:below_feature_size u:below_feature_size
+210ab4c3d136	u:pinched
 3a14603d994e	u:below_feature_size
 ed21d848457d	m	m m m
 28d9c9354938	m	m m m
@@ -15699,7 +15699,7 @@ e7c3adcef410	m	u:below_feature_size u:below_feature_size m
 1b95528fe9ff	m	u:below_feature_size u:below_feature_size m
 18a31180a8e1	u:at_tolerance
 2b519ca89ee0	m	u:below_feature_size u:below_feature_size m
-267c61f5ebcc	m	u:below_feature_size u:below_feature_size u:below_feature_size
+267c61f5ebcc	u:pinched
 c2751ca22991	u:below_feature_size
 78e1102fe87e	m	m m m
 8e52dbeeb33b	m	m m m
@@ -15755,7 +15755,7 @@ c1e0df8437ed	u:at_tolerance
 a772f2c6875b	m	u:below_feature_size u:below_feature_size m
 14f0c78101ea	u:at_tolerance
 ee9c485b32c0	m	u:below_feature_size u:below_feature_size m
-0638b3587627	m	u:below_feature_size u:below_feature_size u:below_feature_size
+0638b3587627	u:pinched
 542392720908	u:below_feature_size
 74e9d5ec40c0	m	m m m
 8f919957c82c	m	m m m
@@ -15814,7 +15814,7 @@ c80a88a10139	m	u:below_feature_size u:below_feature_size m
 32dcc35ff666	m	u:below_feature_size u:below_feature_size m
 59fcb8ba829f	u:at_tolerance
 e2298f93bb30	m	u:below_feature_size u:below_feature_size m
-4dd9091011f0	m	u:below_feature_size u:below_feature_size u:below_feature_size
+4dd9091011f0	u:pinched
 8b3083fde728	u:below_feature_size
 09697548f85e	m	m m m
 7600abf8a9ce	m	m m m
@@ -15878,7 +15878,7 @@ febec1a263b8	m	u:below_feature_size u:below_feature_size m
 472c973b8785	m	u:below_feature_size u:below_feature_size m
 cdf5e88889fe	u:at_tolerance
 22d9115f9d8a	m	m m m
-b288bc7f5724	m	u:below_feature_size u:below_feature_size u:below_feature_size
+b288bc7f5724	u:pinched
 395fe70fac1c	u:below_feature_size
 de59325afe57	m	m m m
 021bb0010020	m	m m m
@@ -15910,7 +15910,7 @@ eeae1c349816	m	m m m
 ae831a36723c	m	m m m
 1f70cd29351d	u:at_tolerance
 0c56c30e9c3f	m	m m m
-be855cc95220	m	u:below_feature_size u:below_feature_size u:below_feature_size
+be855cc95220	u:pinched
 3fa53f553c8b	u:at_tolerance
 6886e12a3271	m	m m m
 90e0017afe67	m	m m m
@@ -15942,7 +15942,7 @@ a4d1b6f4bddc	m	u:below_feature_size u:below_feature_size m
 9333eea7da1a	m	u:below_feature_size u:below_feature_size m
 f081f4d03c5e	u:at_tolerance
 c1c1e80f0203	m	m m m
-c5f8201e3525	m	u:below_feature_size u:below_feature_size u:below_feature_size
+c5f8201e3525	u:pinched
 a1acbc438a7f	u:below_feature_size
 10b8df97423c	m	m m m
 43fd85c2b639	m	m m m
@@ -15974,7 +15974,7 @@ dddbf39683ed	m	m m m
 815400e9c9c5	m	m m m
 b8e5a61d7f1b	u:at_tolerance
 4de8e6032ae7	m	m m m
-1886c26191b8	m	u:below_feature_size u:below_feature_size u:below_feature_size
+1886c26191b8	u:pinched
 428827392ba6	u:at_tolerance
 69e919e2d15f	m	m m m
 2e27cb9fc68f	m	m m m
@@ -16323,7 +16323,7 @@ d032ea75ead3	m	u:below_feature_size u:below_feature_size m
 dfb092f00bd2	m	u:below_feature_size u:below_feature_size m
 3226e8a9caa0	u:at_tolerance
 926718264130	m	u:below_feature_size u:below_feature_size m
-5f915e5218c7	m	u:below_feature_size u:below_feature_size u:below_feature_size
+5f915e5218c7	u:pinched
 50e5b3acada8	u:below_feature_size
 b207fef06ec8	m	m m m
 4c4592ba76ef	m	m m m
@@ -16379,7 +16379,7 @@ bc003bac7934	m	u:below_feature_size u:below_feature_size m
 f1d1c0f672b0	m	u:below_feature_size u:below_feature_size m
 00a842c9ca90	u:at_tolerance
 d643b6b35a20	m	u:below_feature_size u:below_feature_size m
-a5e7aa6463af	m	u:below_feature_size u:below_feature_size u:below_feature_size
+a5e7aa6463af	u:pinched
 477d73bb7800	u:below_feature_size
 508a7a2a2d85	m	m m m
 329f18646749	m	m m m
@@ -16438,7 +16438,7 @@ eb847aa5b000	m	u:below_feature_size u:below_feature_size m
 8699567823df	m	u:below_feature_size u:below_feature_size m
 5659a0a4c20c	u:at_tolerance
 e9d25a3e68e1	m	u:below_feature_size u:below_feature_size m
-400e305d8281	m	u:below_feature_size u:below_feature_size u:below_feature_size
+400e305d8281	u:pinched
 cd68a1dc8d55	u:below_feature_size
 b2cea733b3e1	m	m m m
 b820b93b83f3	m	m m m
@@ -16502,7 +16502,7 @@ a4ad0c62da29	m	u:below_feature_size u:below_feature_size m
 51d0d735a14e	m	u:below_feature_size u:below_feature_size m
 be1a8f723034	u:at_tolerance
 1cc185c70207	m	m m m
-9d0fee3a9a33	m	u:below_feature_size u:below_feature_size u:below_feature_size
+9d0fee3a9a33	u:pinched
 13b579e0d382	u:below_feature_size
 d3e1f5aed56d	m	m m m
 5bbf62d79b6d	m	m m m
@@ -16566,7 +16566,7 @@ c0c326bd3f86	m	u:below_feature_size u:below_feature_size m
 e481a198d25e	m	u:below_feature_size u:below_feature_size m
 3fab279a7936	u:at_tolerance
 f3e85fd41f57	m	m m m
-f2ef62b4426b	m	u:below_feature_size u:below_feature_size u:below_feature_size
+f2ef62b4426b	u:pinched
 36a82a2b3c4d	u:below_feature_size
 6f7a8b0fbedf	m	m m m
 5b781a87a055	m	m m m
@@ -16947,7 +16947,7 @@ bb4af3f9d677	m	u:below_feature_size u:below_feature_size m
 795e9292f80a	m	u:below_feature_size u:below_feature_size m
 eb56e7c4c44b	u:at_tolerance
 93be39b68f81	m	u:below_feature_size u:below_feature_size m
-66b768605e8c	m	u:below_feature_size u:below_feature_size u:below_feature_size
+66b768605e8c	u:pinched
 d6734e1f8e8c	u:below_feature_size
 3a229cb211c9	m	m m m
 43412d888d54	m	m m m
@@ -17003,7 +17003,7 @@ a63776c4e114	m	u:below_feature_size u:below_feature_size m
 2c89ca101b86	m	u:below_feature_size u:below_feature_size m
 b54befb0ae56	u:at_tolerance
 4640704101e5	m	u:below_feature_size u:below_feature_size m
-b28eb943ccbf	m	u:below_feature_size u:below_feature_size u:below_feature_size
+b28eb943ccbf	u:pinched
 752d5e272f23	u:below_feature_size
 ea6e848d3b7f	m	m m m
 991246db4eb7	m	m m m
@@ -17062,7 +17062,7 @@ a2e8a6115e97	m	u:below_feature_size u:below_feature_size m
 f7c7d2964fb2	m	u:below_feature_size u:below_feature_size m
 dddd118d041c	u:at_tolerance
 49f10106f2b8	m	u:below_feature_size u:below_feature_size m
-46f552b4e18a	m	u:below_feature_size u:below_feature_size u:below_feature_size
+46f552b4e18a	u:pinched
 23cf01304a47	u:below_feature_size
 85f45cb87b20	m	m m m
 569a1e4083ce	m	m m m
@@ -17126,7 +17126,7 @@ d43675d2db61	m	u:below_feature_size u:below_feature_size u:below_feature_size
 e0f40b8b67ca	m	u:below_feature_size u:below_feature_size m
 cb1f36e6a2de	u:at_tolerance
 8c2f2b0515a8	m	m m m
-7f0dbed0ab75	m	u:below_feature_size u:below_feature_size u:below_feature_size
+7f0dbed0ab75	u:pinched
 9af172d63e78	u:below_feature_size
 475d9c9a1d8f	m	m m m
 611d56dac7fd	m	m m m

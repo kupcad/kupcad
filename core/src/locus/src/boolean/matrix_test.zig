@@ -298,8 +298,8 @@ const FAST_SLOPE_LIFTS = [_]f64{ 5e-5, 1e-4 };
 /// the section of the slab's bottom with the front, which ends on the step at the low
 /// top's corner (a vertex the block had), joined on the low top's line (the nearest the
 /// faces, D28), h off the run's far end.
-const OFF_END_PLAN = [2]f64{ 4, 8 };
-const OFF_END_LOW = 1;
+pub const OFF_END_PLAN = [2]f64{ 4, 8 };
+pub const OFF_END_LOW = 1;
 const OFF_END_HIGH = 2;
 /// The short piece of a run (gl's model edge: 2e-3).
 const OFF_END_SHORT = 2e-3;
@@ -309,7 +309,7 @@ const OFF_END_SHORT = 2e-3;
 /// block's own (its edge a model's line, known everywhere) or the bottom of a cut from a
 /// box (its edge a section's, known between its ends: along the low part alone).
 const OffEndStep = struct { name: []const u8, at: f64, to: [2]f64, cut: bool, off_plane: bool = false };
-const OFF_END_STEPS = [_]OffEndStep{
+pub const OFF_END_STEPS = [_]OffEndStep{
     .{ .name = "a model's line, its piece 3.5 long", .at = 3.5, .to = .{ 3.5, OFF_END_PLAN[1] }, .cut = false },
     .{ .name = "a model's line, its piece 2e-3 long", .at = OFF_END_SHORT, .to = .{ OFF_END_PLAN[0], 4 }, .cut = false },
     .{ .name = "a model's line off the top's plane", .at = 0.5, .to = .{ 0.5, OFF_END_PLAN[1] }, .cut = false, .off_plane = true },
@@ -319,20 +319,20 @@ const OFF_END_STEPS = [_]OffEndStep{
 /// The slab's bottom under the low top (over it when negative), in intersection tolerances
 /// and `OFF_END_BAND`s: none, below the rounding band, the zone's half, near the tolerance,
 /// and the tolerance less and more than the band, either way.
-const OFF_END_HEIGHTS = [_][2]f64{ .{ 0, 0 }, .{ 0, 0.01 }, .{ 0.25, 0 }, .{ 0.9, 0 }, .{ 1, -1 }, .{ 1, 1 }, .{ -0.25, 0 }, .{ -0.9, 0 }, .{ -1, 1 }, .{ -1, -1 } };
+pub const OFF_END_HEIGHTS = [_][2]f64{ .{ 0, 0 }, .{ 0, 0.01 }, .{ 0.25, 0 }, .{ 0.9, 0 }, .{ 1, -1 }, .{ 1, 1 }, .{ -0.25, 0 }, .{ -0.9, 0 }, .{ -1, 1 }, .{ -1, -1 } };
 const FAST_OFF_END_HEIGHTS = [_][2]f64{.{ 0.9, 0 }};
 /// Ten times the rounding band (D27) at the block's size.
-const OFF_END_BAND = 1e-12;
+pub const OFF_END_BAND = 1e-12;
 /// How far along the edge from its end off the line the second operand meets it, in
 /// intersection tolerances and lengths: in the end's strip (gm's), and clear of it.
-const OFF_END_ALONG = [_][2]f64{ .{ 1.5, 0 }, .{ 0, 0.5 } };
+pub const OFF_END_ALONG = [_][2]f64{ .{ 1.5, 0 }, .{ 0, 0.5 } };
 const FAST_OFF_END_ALONG = OFF_END_ALONG[0..1];
 /// Where the meeting point lies across the edge, from the segment toward the line, in
 /// intersection tolerances and the line's height over the segment there: past the
 /// segment's reach, at it and within it on the far side from the line, on the segment, on
 /// the line, within the line's reach, at it and past it beyond the line.
 const OffEndAt = struct { name: []const u8, xsects: f64, height: f64, bands: f64 = 0 };
-const OFF_END_ATS = [_]OffEndAt{
+pub const OFF_END_ATS = [_]OffEndAt{
     .{ .name = "past the segment", .xsects = -1.5, .height = 0 },
     .{ .name = "at the segment's reach", .xsects = -1, .height = 0 },
     .{ .name = "within the segment's reach", .xsects = -0.5, .height = 0 },
@@ -349,7 +349,7 @@ const FAST_OFF_END_ATS = [_]OffEndAt{ OFF_END_ATS[2], OFF_END_ATS[5] };
 /// `across` to it, offset along the bisector of the faces (the ridge's distances to the
 /// edge's line and the segment's line those offsets, their common perpendicular).
 const OffEndMeet = struct { name: []const u8, toward: Vec3 = vec.ZERO3, across: ?f64 = null };
-const OFF_END_MEETS = [_]OffEndMeet{
+pub const OFF_END_MEETS = [_]OffEndMeet{
     .{ .name = "a corner from the bisector", .toward = .{ 0, -std.math.sqrt1_2, std.math.sqrt1_2 } },
     .{ .name = "a corner from above", .toward = .{ 0, 0, 1 } },
     .{ .name = "a ridge across", .across = std.math.pi / 2.0 },
@@ -607,13 +607,13 @@ const TIED_RENUMBERED_SEEDS = [_]u64{ 1, 0x5eed };
 /// within the tolerance, the point's gap and the edge's) part between the reach and the
 /// reach and the edge's gap; and the paves' edge trees reach a pair at its limit and D27's
 /// band past it (`pave.Filler.buildTrees`).
-const GAP_BOX: Vec3 = .{ 4, 4, 2 };
-const GAP_ALONG = 2;
+pub const GAP_BOX: Vec3 = .{ 4, 4, 2 };
+pub const GAP_ALONG = 2;
 /// The edge's ends' gaps in zones, its start's (x = 0) and its end's: none, a quarter and
 /// half at both, a quarter and half at the far end alone (the corner at the start, where
 /// the box's upright and side edges meet it, ungapped).
 const GapEnds = struct { name: []const u8, gaps: [2]f64 };
-const GAP_ENDS = [_]GapEnds{
+pub const GAP_ENDS = [_]GapEnds{
     .{ .name = "no gaps", .gaps = .{ 0, 0 } },
     .{ .name = "a quarter zone at both ends", .gaps = .{ 0.25, 0.25 } },
     .{ .name = "half a zone at both ends", .gaps = .{ 0.5, 0.5 } },
@@ -622,14 +622,14 @@ const GAP_ENDS = [_]GapEnds{
 };
 const FAST_GAP_ENDS = GAP_ENDS[4..5];
 /// Ten times the rounding band (D27) at the solids' size (4: 5.7e-14), and a third of it.
-const GAP_BAND = 1e-12;
+pub const GAP_BAND = 1e-12;
 const GAP_IN_BAND = 2e-14;
 /// Where the meeting point lies across the edge in the top's plane, inside the top when
 /// positive, in intersection tolerances, the edge's gap and `GAP_BAND`s: the reach and the
 /// edge's reach (the reach and its gap) each at it and a band either side, half the reach,
 /// on the edge, and past the edge's reach, inside and outside.
 const GapAcross = struct { xsects: f64, gaps: f64 = 0, bands: f64 = 0 };
-const GAP_ACROSS = [_]GapAcross{
+pub const GAP_ACROSS = [_]GapAcross{
     .{ .xsects = 1.5, .gaps = 1 },   .{ .xsects = 1, .gaps = 1, .bands = 1 },   .{ .xsects = 1, .gaps = 1 },   .{ .xsects = 1, .gaps = 1, .bands = -1 },
     .{ .xsects = 1, .bands = 1 },    .{ .xsects = 1 },                          .{ .xsects = 1, .bands = -1 }, .{ .xsects = 0.5 },
     .{ .xsects = 0 },                .{ .xsects = -0.5 },                       .{ .xsects = -1, .bands = 1 }, .{ .xsects = -1 },
@@ -642,7 +642,7 @@ const FAST_GAP_ACROSS = [_]GapAcross{ .{ .xsects = 1, .gaps = 1, .bands = -1 }, 
 /// 0.3 rad to it, its body along that bisector (`offEndMeeting`); or a box's front, its
 /// upright edges through the top's plane at the point's distance across, 1 either side of
 /// it along the edge.
-const GapMeet = enum { corner_above, corner_bisector, ridge_across, ridge_turned, side };
+pub const GapMeet = enum { corner_above, corner_bisector, ridge_across, ridge_turned, side };
 const FAST_GAP_MEETS = [_]GapMeet{ .corner_above, .side };
 /// The ways across the edge a corner lies at the edge's reach (the second family), from the
 /// edge's line, and the way its tetrahedron's body goes from it, away from the edge and
@@ -677,6 +677,8 @@ const GAP_CROSSED = [_]GapCrossed{
 /// The size of the solid that meets the box: how far from the meeting point its body
 /// reaches, and how wide a tetrahedron's face opens about the crossing.
 const GAP_DEPTH = 1;
+/// The angle of `GapMeet.ridge_turned`'s ridge to the edge.
+pub const GAP_RIDGE_ANGLE = 0.3;
 const GAP_SPREAD = 0.5;
 
 fn pick(full: []const f64, fast: []const f64) []const f64 {
@@ -2072,15 +2074,36 @@ fn offEndPrism(config: OffEndStep, low: bool, exact: bool, z0: f64, z1: f64) !Bo
 /// top, in intersection tolerances and `OFF_END_BAND`s): each of `meets` meeting the edge
 /// at each of `alongs` from its far end (its foot on the line or the segment there,
 /// `feet`), at each of `ats` across it, under the matrix's oracles (`run`); every case
-/// counted not built when the first step is refused, and the cases of `OFF_END_LEFT_OUT`
-/// left out.
+/// counted not built when the first step is refused.
 fn offEndRun(tally: *Tally, config: OffEndStep, height: [2]f64, feet: OffEndFeet, alongs: []const [2]f64, meets: []const OffEndMeet, ats: []const OffEndAt) !void {
+    const Runner = struct {
+        tally: *Tally,
+
+        pub fn notBuilt(self: @This(), label: []const u8, cases: usize) !void {
+            try self.tally.notBuilt(label, cases);
+        }
+
+        pub fn case(self: @This(), label: []const u8, first: *const Body, place: OffEndPlace) !void {
+            try run(self.tally, label, helpers.moved(first, vec.ZERO3), offEndMeeting(place.meet, place.point, place.inward), false);
+        }
+    };
+    try offEndCases(Runner{ .tally = tally }, config, height, feet, alongs, meets, ats);
+}
+
+/// Where a case of `offEndCases` has the second operand meet the edge: at `point`, `into`
+/// the unit way from the edge there and `inward` back along it from its far end `end`.
+pub const OffEndPlace = struct { meet: OffEndMeet, point: Vec3, into: Vec3, inward: Vec3, end: Vec3 };
+
+/// The cases `offEndRun` runs, each handed to `reader` with its name, its first step's
+/// result and its place, those of `OFF_END_LEFT_OUT` left out; one call of its `notBuilt`
+/// for them all when the first step is refused.
+pub fn offEndCases(reader: anytype, config: OffEndStep, height: [2]f64, feet: OffEndFeet, alongs: []const [2]f64, meets: []const OffEndMeet, ats: []const OffEndAt) !void {
     const x = xsectOf(1);
     const h = height[0] * x + height[1] * OFF_END_BAND;
     var first = offEndFirst(config, h) catch |err| {
         if (err == error.OutOfMemory) return err;
         var name: [160]u8 = undefined;
-        return tally.notBuilt(try std.fmt.bufPrint(&name, "{s}, {e} off its end: the first step's result not built", .{ config.name, h }), alongs.len * meets.len * ats.len);
+        return reader.notBuilt(try std.fmt.bufPrint(&name, "{s}, {e} off its end: the first step's result not built", .{ config.name, h }), alongs.len * meets.len * ats.len);
     };
     defer first.deinit();
     // The run's far end, under the low top's line by h, and the way back along it
@@ -2110,7 +2133,7 @@ fn offEndRun(tally: *Tally, config: OffEndStep, height: [2]f64, feet: OffEndFeet
             };
             var name: [260]u8 = undefined;
             const label = try std.fmt.bufPrint(&name, "{s}, {e} off its end; {s} {d} along (the {t}'s foot), {s}: {d:.3} tolerances from the segment, {d:.3} from the line", .{ config.name, h, meet.name, a, feet, at.name, @abs(s) / x, @abs(s - @abs(toward)) / x });
-            try run(tally, label, helpers.moved(&first, vec.ZERO3), offEndMeeting(meet, vec.add(foot, across), inward), false);
+            try reader.case(label, &first, .{ .meet = meet, .point = vec.add(foot, across), .into = vec.scale(way, sign * std.math.sign(s)), .inward = inward, .end = end });
         }
     };
 }
@@ -2123,16 +2146,36 @@ fn offEndLeftOut(config: OffEndStep, height: [2]f64, along: [2]f64, meet: OffEnd
     return false;
 }
 
+/// The directions of the wedge meeting the edge at `angle` (`offEndMeeting`): its ridge's,
+/// its body's from the ridge, and the way it opens either side.
+pub const OffEndWedge = struct {
+    ridge: Vec3,
+    bisector: Vec3,
+    open: Vec3,
+
+    pub fn of(angle: f64, inward: Vec3) OffEndWedge {
+        const bisector: Vec3 = .{ 0, -std.math.sqrt1_2, std.math.sqrt1_2 };
+        const tangent: Vec3 = .{ 0, std.math.sqrt1_2, std.math.sqrt1_2 };
+        const ridge = vec.add(vec.scale(inward, @cos(angle)), vec.scale(tangent, @sin(angle)));
+        return .{ .ridge = ridge, .bisector = bisector, .open = vec.normalized(vec.cross(bisector, ridge)).? };
+    }
+
+    /// The unit normal of the wedge's face on side `side` (1 or -1) of its ridge.
+    pub fn normal(self: *const OffEndWedge, side: f64) Vec3 {
+        return vec.normalized(vec.cross(self.ridge, vec.addScaled(vec.scale(self.bisector, OFF_END_DEPTH), self.open, side * OFF_END_SPREAD))).?;
+    }
+};
+
 /// The second operand meeting the edge at `point`: a tetrahedron, its corner there, its
 /// body away from the edge along `meet.toward`; or a wedge, its ridge through there at
 /// `meet.across` to the edge (along `inward`) and its body along the bisector of the
 /// block's front and top, outside both.
-fn offEndMeeting(meet: OffEndMeet, point: Vec3, inward: Vec3) !Body {
+pub fn offEndMeeting(meet: OffEndMeet, point: Vec3, inward: Vec3) !Body {
     if (meet.across) |angle| {
-        const bisector: Vec3 = .{ 0, -std.math.sqrt1_2, std.math.sqrt1_2 };
-        const tangent: Vec3 = .{ 0, std.math.sqrt1_2, std.math.sqrt1_2 };
-        const ridge = vec.add(vec.scale(inward, @cos(angle)), vec.scale(tangent, @sin(angle)));
-        const open = vec.normalized(vec.cross(bisector, ridge)).?;
+        const wedge: OffEndWedge = .of(angle, inward);
+        const bisector = wedge.bisector;
+        const ridge = wedge.ridge;
+        const open = wedge.open;
         var points: [6]Vec3 = undefined;
         for ([_]f64{ -1, 1 }, 0..) |end, i| {
             const on = vec.addScaled(point, ridge, end * OFF_END_DEPTH);
@@ -2591,7 +2634,7 @@ test "edge matrix: a corner or a crossing at a gapped edge's reach to rounding, 
 
 /// The gapped-edge families' box (`GAP_BOX`), its front's top edge's ends carrying
 /// `ends`' gaps in place; refused when the checker does not pass it.
-fn gapEdgeBox(ends: GapEnds) !Body {
+pub fn gapEdgeBox(ends: GapEnds) !Body {
     var body = try helpers.boxAt(Tolerance.fromZone(ZONE), vec.ZERO3, GAP_BOX);
     errdefer body.deinit();
     for (body.vertices.items) |*v| {
@@ -2606,12 +2649,12 @@ fn gapEdgeBox(ends: GapEnds) !Body {
 }
 
 /// What meets the gapped edge at `point` (`GapMeet`).
-fn gapMeeting(meet: GapMeet, point: Vec3) !Body {
+pub fn gapMeeting(meet: GapMeet, point: Vec3) !Body {
     return switch (meet) {
         .corner_above => offEndMeeting(.{ .name = "", .toward = vec.Z3 }, point, vec.X3),
         .corner_bisector => offEndMeeting(.{ .name = "", .toward = .{ 0, -std.math.sqrt1_2, std.math.sqrt1_2 } }, point, vec.X3),
         .ridge_across => offEndMeeting(.{ .name = "", .across = std.math.pi / 2.0 }, point, vec.X3),
-        .ridge_turned => offEndMeeting(.{ .name = "", .across = 0.3 }, point, vec.X3),
+        .ridge_turned => offEndMeeting(.{ .name = "", .across = GAP_RIDGE_ANGLE }, point, vec.X3),
         .side => helpers.boxAt(Tolerance.fromZone(ZONE), .{ point[0] - GAP_DEPTH, point[1], point[2] - GAP_DEPTH }, .{ point[0] + GAP_DEPTH, point[1] + 2 * GAP_DEPTH, point[2] + GAP_DEPTH }),
     };
 }

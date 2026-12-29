@@ -2854,7 +2854,7 @@ test "revolve: a corner of the profile near a seam of its arc is made at every t
     };
 }
 
-test "revolve: a disc's vertices nearest the axis, where seams alone meet once turned, are no features beside a block's corner, as a disc without them there (find mg)" {
+test "revolve: a disc's vertices nearest the axis, where seams alone meet once turned, are no features beside a block's corner: the disc is as near it wherever its circle is split (find mg)" {
     talloc.begin();
     defer talloc.end();
     // Turned fully the disc is a torus, every edge of it a seam and no vertex on a run of
@@ -2890,7 +2890,13 @@ test "revolve: a disc's vertices nearest the axis, where seams alone meet once t
         try test_helpers.expectValidAt(&solid, .global);
         diag.clear();
         try overlap.check(talloc.allocator(), &solid, .{}, &diag);
-        try testing.expectEqual(@as(usize, 0), warned(&diag, .features_near));
+        // By its side, the generator of the two, not by a vertex (te)
+        try testing.expectEqual(@as(usize, 1), warned(&diag, .features_near));
+        const near = for (diag.findings.items) |item| {
+            if (item.code == .features_near) break item;
+        } else unreachable;
+        try testing.expectEqual(.edge, near.entity.kind);
+        try testing.expectApproxEqAbs(MG_CROWN_GAP, near.measured, 1e-14);
     }
 }
 
@@ -3087,7 +3093,7 @@ test "revolve: a disc is made at every turn, whatever its radius, wherever its c
     };
 }
 
-test "extrude: a disc is swept up and leaning whatever its radius, wherever its circle is split, in every frame, its area times its height for a volume (finds nd and mz together: the one tested the extrusion of large discs, the other small ones' turns)" {
+test "extrude: a disc is swept up and leaning whatever its radius, wherever its circle is split, in every frame, its area times its height for a volume, and refused where the lean makes it thinner than two zones (finds nd and mz together: the one tested the extrusion of large discs, the other small ones' turns; te)" {
     talloc.begin();
     defer talloc.end();
     const mat = @import("../math/mat.zig");
@@ -3103,6 +3109,14 @@ test "extrude: a disc is swept up and leaning whatever its radius, wherever its 
             const frame: mat.Affine = offAxisFrame(k).map;
             var moved = try @import("transform.zig").transform(talloc.allocator(), &profile, &frame, .{}, &diag);
             defer moved.deinit();
+            // Seen along the lean the disc is as thick as its diameter by the lean's sine
+            const lean = direction[2] / vec.length(direction);
+            if (2 * r * @abs(lean) < tol.xsect) {
+                try testing.expectError(error.Degenerate, sweep.extrude(talloc.allocator(), &moved, frame.vector(direction), .{}, &diag));
+                try testing.expectEqual(check.Rule.pinched, diag.first().?.code);
+                diag.clear();
+                continue;
+            }
             var solid = try sweep.extrude(talloc.allocator(), &moved, frame.vector(direction), .{}, &diag);
             defer solid.deinit();
             try test_helpers.expectValidAt(&solid, .global);
@@ -3523,16 +3537,16 @@ test "extrude: a notch's tip by a pin hole, extruded leaning over the hole, is a
         defer solid.deinit();
         var index = try FaceIndex.build(talloc.allocator(), &solid, &diag);
         defer index.deinit(talloc.allocator());
-        // The edge leans at 45 degrees over the hole at one cap, whichever its lean
+        // The edge leans at 45 degrees over the hole at one cap, whichever its lean; the small
+        // hole, seen along the lean, is narrower itself (te)
         const near = try overlap.nearest(talloc.allocator(), &solid, &index, tol, 0, &diag) orelse return error.TestNoNearPair;
-        try testing.expectApproxEqAbs(apart / @sqrt(2.0), near.distance, 1e-15 * height + 1e-14);
+        try testing.expectApproxEqAbs(@min(apart, 2 * r) / @sqrt(2.0), near.distance, 1e-15 * height + 1e-14);
     };
 }
 
-test "revolve: a round ring cavity a little over the floor has one outcome wherever its circle is split: a vertex where seams alone meet is no corner (my's review: no test held it)" {
+test "revolve: a round ring cavity a little over the floor is refused wherever its circle is split: a vertex where seams alone meet is no corner (my's review: no test held it)" {
     const overlap = @import("../query/overlap.zig");
     const fine = Tolerance.fromZone(MH_FINE_ZONE);
-    var first: ?bool = null;
     // Split at the lowest point of the ring, where a latitude's seam crosses a generator's, and beside it
     for ([_]f64{ 0, std.math.pi / 2.0 }) |split| for ([_]f64{ 2 * std.math.pi, -4 }) |angle| {
         var diag = Diagnostics.init(talloc.allocator());
@@ -3553,8 +3567,7 @@ test "revolve: a round ring cavity a little over the floor has one outcome where
             error.OutOfMemory => return err,
             else => false,
         };
-        if (first) |f| try testing.expectEqual(f, made);
-        first = made;
+        try testing.expect(!made);
     };
 }
 

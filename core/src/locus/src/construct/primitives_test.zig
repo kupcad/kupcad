@@ -415,14 +415,17 @@ test "hull: faces by the interner's plane records, points by its point records: 
     // Item 4 of the research review (Leo, 2026-11-14: decide once). A tetrahedron whose
     // opposite edges are 1.5e-5 apart: its upper faces, 1.5e-5 apart at their far corners,
     // were one face by the hull's own coplanarity test and two plane records by the
-    // interner's, and the fans did not sew
+    // interner's, and the fans did not sew. They sew, and the solid, thinner than the
+    // intersection tolerance in its middle, is refused for that alone (find nu); past it, made
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var flat = try hull.hull(talloc.allocator(), tol, &.{ .{ -1, 0, 0 }, .{ 1, 0, 0 }, .{ 0, -1, 1.5e-5 }, .{ 0, 1, 1.5e-5 } }, &diag);
+    try testing.expectError(error.Degenerate, hull.hull(talloc.allocator(), tol, &.{ .{ -1, 0, 0 }, .{ 1, 0, 0 }, .{ 0, -1, 1.5e-5 }, .{ 0, 1, 1.5e-5 } }, &diag));
+    try testing.expectEqual(.pinched, diag.first().?.code);
+    var flat = try hull.hull(talloc.allocator(), tol, &.{ .{ -1, 0, 0 }, .{ 1, 0, 0 }, .{ 0, -1, 2.1e-5 }, .{ 0, 1, 2.1e-5 } }, &diag);
     defer flat.deinit();
     try expectValid(&flat);
     try testing.expectEqual(@as(usize, 4), flat.counts().faces);
-    try testing.expectApproxEqAbs(@as(f64, 1e-5), (try mass.mass(&flat, .{}, &diag)).volume, 1e-15);
+    try testing.expectApproxEqAbs(@as(f64, 1.4e-5), (try mass.mass(&flat, .{}, &diag)).volume, 1e-15);
     // A cube's corners, a point 1e-7 over its top's middle, another a corner's 1e-7 off, and
     // its edges' middles: within the zone, the top's plane and the corner's point; on its
     // edges, the lines of their neighbours. The cube, its eight corners and six faces

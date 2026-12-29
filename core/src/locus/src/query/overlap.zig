@@ -34,6 +34,7 @@
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
+const predicates = @import("../math/predicates.zig");
 const signed_area = @import("../math/area.zig");
 const trig = @import("../math/trig.zig");
 const geometry = @import("../geometry/types.zig");
@@ -86,6 +87,13 @@ const GENERATOR_LEAN: f64 = 0.5;
 /// How far past its ends a whole circle's arc is read (`arcPlaces`), in radians: any amount will
 /// do that leaves a turn and twice it with at most `curve_surface.MAX_TURNS` turns of its height.
 const PAST_SPLIT: f64 = 1;
+/// The most vertices a rim of a plane between two whole circles has (`radials`): a circle a
+/// sweep makes is split in two.
+const RIM_VERTICES = 4;
+/// How many steps a turn is searched in for the places two leaning round sides are parallel at
+/// (`Leaning.apart`): a whole number to a quarter, since the nearest place of all is the one place
+/// in its quarter; the few others, two of them in one step, are as far as each other to no matter.
+const LEANING_STEPS = 64;
 /// How far off the line of the corners they share, in intersection tolerances, a corner of two
 /// faces makes them `foldsBack`'s: with every one within half the tolerance of one line, a
 /// point of the chain between two of them and the point beside it of their chord lie within
@@ -95,11 +103,19 @@ const FOLD_REACH: f64 = 0.5;
 /// each other: the measured value how far off one line their corners lie.
 const FOLDED_LABEL = "a face of the solid made and one folded back over it, the corners they share this far off one line,";
 
+/// What a pair of features of one solid is refused as by its distance (`Parted`).
+pub const PARTED_LABEL = "two features of one solid that do not meet, this far apart,";
+
+/// What two triangles passing through each other are refused as (`refuseCrossing`): the
+/// measured value the second of them.
+const CROSSING_LABEL = "a triangle passing through another,";
+
 /// No solid: a shell taken away, or a void inside no outer shell.
 pub const NO_SOLID: u32 = std.math.maxInt(u32);
 
 /// Fails with `faces_intersect` or `shell_overlaps` (`error.NotValid`) when `body` overlaps
-/// itself, with `pinched` (`error.Degenerate`) when a solid touches itself; a sheet with
+/// itself, with `pinched` (`error.Degenerate`) when a solid touches itself, by the rules or by
+/// two of its features nearer than the intersection tolerance (`Parted`); a sheet with
 /// `faces_overlap` (`sketch/overlap.zig`).
 pub fn check(allocator: std.mem.Allocator, body: *const Body, options: diagnostics.Options, diag: *Diagnostics) Error!void {
     if (body.kind == .sheet) return sketch_overlap.check(allocator, body, diag);
@@ -108,7 +124,14 @@ pub fn check(allocator: std.mem.Allocator, body: *const Body, options: diagnosti
     var index = try index_mod.FaceIndex.build(allocator, body, diag);
     defer index.deinit(allocator);
     try rules(allocator, body, &index, false, options, diag);
-    if (try nearest(allocator, body, &index, tol, 0, diag)) |near| try diag.warn(.{ .code = .features_near, .entity = near.a, .measured = near.distance, .threshold = near.limit });
+    // The pairs too near by their distance, as `refuseNear` refuses them of a body made; at the
+    // limit to rounding the body stands, made in a frame that read it past it
+    const decide: incidence.Decider = .{ .tol = tol, .scale = checker.extentOf(body) };
+    var parted: Parted = .{ .allocator = allocator, .body = body, .decide = decide, .options = options, .diag = diag };
+    defer parted.deinit();
+    const near = try nearestOf(allocator, body, &index, tol, 0, &parted, diag);
+    if (parted.best) |pair| if (decide.within(pair.distance, pair.limit) == .same) try parted.refuse();
+    if (near) |pair| try diag.warn(.{ .code = .features_near, .entity = pair.a, .measured = pair.distance, .threshold = pair.limit });
 }
 
 /// `check`'s rules on a solid body whose faces `index` holds: its faces met pairwise
@@ -179,17 +202,28 @@ pub fn nearRules(allocator: std.mem.Allocator, body: *const Body, index: *const 
 /// wherever features come nearer than the minimum feature size (`refuseNear`). One entry
 /// for every producer, so that what any of them makes is valid by one rule: the sweeps had
 /// it (bv, 2752b855), the hull, polyhedron and transform did not, and made a tetrahedron
-/// whose sides lay in its base's plane (audit of 2026-11-22). It refuses only what the
-/// overlap rules find, faces meeting within about the intersection tolerance; a valid
-/// body's features may still come nearer than a boolean's minimum feature size, twice the
-/// tolerance and the gaps, and the boolean then refuses it as an operand, naming the
-/// feature (`pipeline.featureSize`). Two limits, kept on purpose (Leo, 2026-12-22): a
-/// body is valid on its own, and a boolean needs room for its reach about each feature;
-/// one limit, the boolean's, at every producer refused 12.2% of the STEP corpus and
-/// dropped the edge matrix's first-step made rate from 61% to 33% (measured before find
-/// kz's fix of `nearest`). The nearest pair it found, or null. Planar faces and straight
-/// edges, as the rules are until M5.
+/// whose sides lay in its base's plane (audit of 2026-11-22). It refuses what the
+/// overlap rules find, faces meeting within about the intersection tolerance, and two
+/// features of one solid nearer than it (`Parted`); a valid body's features may still come
+/// nearer than a boolean's minimum feature size, twice the tolerance and the gaps, and the
+/// boolean then refuses it as an operand, naming the feature (`pipeline.featureSize`). Two
+/// limits, kept on purpose (Leo, 2026-12-22): a body is valid on its own, and a boolean needs
+/// room for its reach about each feature; one limit, the boolean's, at every producer refused
+/// 12.2% of the STEP corpus and dropped the edge matrix's first-step made rate from 61% to 33%
+/// (measured before find kz's fix of `nearest`). The nearest pair it found, or null. Planar
+/// faces and straight edges, as the rules are until M5.
 pub fn refuseMade(allocator: std.mem.Allocator, body: *const Body, label: []const u8, options: diagnostics.Options, diag: *Diagnostics) Error!?Near {
+    return refuseMadeOf(allocator, body, false, label, options, diag);
+}
+
+/// `refuseMade` of a solid whose every face is a triangle as its caller gave it: its faces
+/// passing through each other away from any near feature are refused too (`refuseCrossing`),
+/// which no other maker can make.
+pub fn refuseMadeOfTriangles(allocator: std.mem.Allocator, body: *const Body, label: []const u8, options: diagnostics.Options, diag: *Diagnostics) Error!?Near {
+    return refuseMadeOf(allocator, body, true, label, options, diag);
+}
+
+fn refuseMadeOf(allocator: std.mem.Allocator, body: *const Body, triangles: bool, label: []const u8, options: diagnostics.Options, diag: *Diagnostics) Error!?Near {
     if (body.kind != .solid or body.isEmpty()) return null;
     {
         var solids = try Solids.init(allocator, body, options, diag);
@@ -199,8 +233,125 @@ pub fn refuseMade(allocator: std.mem.Allocator, body: *const Body, label: []cons
     var index = try index_mod.FaceIndex.build(allocator, body, diag);
     defer index.deinit(allocator);
     const near = try refuseNear(allocator, body, &index, label, options, diag);
+    if (triangles) try refuseCrossing(allocator, body, &index, options, diag);
     try warnTouching(allocator, body, diag);
     return near;
+}
+
+/// Fails (`faces_intersect`, `error.NotValid`) where two faces of `body`, each a triangle, pass
+/// through each other. A sign first, cheap enough for every pair of triangles whose boxes meet
+/// (`crossTriangles`), then the faces' own rule on the pairs it gives (`PairRule`), each asked
+/// and the refusals gathered, so that no order decides. After `refuseNear`, whose signs are the
+/// features near each other: triangles that pass through each other with none near are all it
+/// leaves. A box whose top's middle was pulled down through its bottom was made, the rules
+/// calling it `faces_intersect` and nobody asking them, and its union with a box through the
+/// crossing passed every rule with a volume no reading of the mesh has (the audit of thin
+/// features of 2026-12-27, D3). OCCT leaves this to its caller
+/// (`BOPAlgo_ArgumentAnalyzer`); here the boolean takes a solid of its own tolerance as valid
+/// (`pipeline.validAt`), so its maker must know. The rules on every pair cost 7 to 18 times the
+/// build.
+fn refuseCrossing(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, options: diagnostics.Options, diag: *Diagnostics) Error!void {
+    const Collect = struct {
+        allocator: std.mem.Allocator,
+        triangles: []const Triangle,
+        band: f64,
+        out: std.ArrayList([2]u32) = .empty,
+        failed: bool = false,
+
+        pub fn visit(self: *@This(), i: u32, j: u32) bool {
+            if (!crossTriangles(&self.triangles[i], &self.triangles[j], self.band)) return true;
+            self.out.append(self.allocator, .{ @min(i, j), @max(i, j) }) catch {
+                self.failed = true;
+                return false;
+            };
+            return true;
+        }
+    };
+    const triangles = try allocator.alloc(Triangle, index.faces.len);
+    defer allocator.free(triangles);
+    for (index.faces, triangles) |f, *t| {
+        const plane = planar_faces.planeOf(planar_faces.frameOf(body, f) orelse return corrupt(diag));
+        t.* = .{ .n = plane.n, .d = plane.d };
+        var loops = traverse.Loops.init(body, f);
+        const loop = (loops.next() catch return corrupt(diag)) orelse return corrupt(diag);
+        var it = traverse.Coedges.init(body, loop);
+        for (&t.corners, &t.p) |*v, *p| {
+            v.* = body.coedgeStart((it.next() catch return corrupt(diag)) orelse return corrupt(diag));
+            p.* = body.point(v.*);
+        }
+    }
+    const decide: incidence.Decider = .{ .tol = options.tolerance orelse body.tol, .scale = checker.extentOf(body) };
+    var pairs: Collect = .{ .allocator = allocator, .triangles = triangles, .band = decide.band() };
+    defer pairs.out.deinit(allocator);
+    index.bvh.selfPairs(&pairs, Collect.visit);
+    if (pairs.failed) return error.OutOfMemory;
+    if (pairs.out.items.len == 0) return;
+    var solids = try Solids.init(allocator, body, options, diag);
+    defer solids.deinit(allocator);
+    var smooth = try Smooth.init(allocator, body);
+    defer smooth.deinit(allocator);
+    var rule: PairRule = .{ .allocator = allocator, .body = body, .solids = &solids, .smooth = &smooth, .near = false, .tol = decide.tol, .diag = diag };
+    defer rule.deinit();
+    for (pairs.out.items) |pair| {
+        try options.checkCancel();
+        const f = index.faces[pair[0]];
+        const g = index.faces[pair[1]];
+        try rule.ask(f, g, error.NotValid, .{ .code = .faces_intersect, .entity = .of(.face, @backingInt(f)), .label = CROSSING_LABEL, .measured = @floatFromInt(@backingInt(g)) });
+    }
+    return rule.refusals.settle(diag);
+}
+
+/// A triangular face as `crossTriangles` reads it: its corners, their points and its plane.
+const Triangle = struct {
+    corners: [3]types.VertexIndex = undefined,
+    p: [3]Vec3 = undefined,
+    n: Vec3,
+    d: f64,
+
+    /// Whether `other`'s corners lie clearly on both sides of the plane.
+    fn parts(self: *const Triangle, other: *const Triangle, band: f64) bool {
+        var over = false;
+        var under = false;
+        for (other.p) |p| {
+            const h = vec.dot(self.n, p) - self.d;
+            over = over or h > band;
+            under = under or h < -band;
+        }
+        return over and under;
+    }
+
+    /// Whether an edge of `other` passes through the triangle, its boundary included, from one
+    /// side of its plane to the other: signs of exact turns.
+    fn pierced(self: *const Triangle, other: *const Triangle) bool {
+        const p = &self.p;
+        var h: [3]f64 = undefined;
+        for (other.p, &h) |q, *out| out.* = predicates.orient3d(p[0], p[1], p[2], q);
+        for (0..3) |k| {
+            const l = (k + 1) % 3;
+            if (!((h[k] > 0 and h[l] < 0) or (h[k] < 0 and h[l] > 0))) continue;
+            const u = other.p[k];
+            const v = other.p[l];
+            const turns = [3]f64{ predicates.orient3d(u, v, p[0], p[1]), predicates.orient3d(u, v, p[1], p[2]), predicates.orient3d(u, v, p[2], p[0]) };
+            if ((turns[0] >= 0 and turns[1] >= 0 and turns[2] >= 0) or (turns[0] <= 0 and turns[1] <= 0 and turns[2] <= 0)) return true;
+        }
+        return false;
+    }
+};
+
+/// Whether triangles `a` and `b`, sharing one corner at most, may pass through each other: each
+/// has corners clearly, by `band`, on both sides of the other's plane, and an edge of one passes
+/// through the other. Two that share an edge meet along it or lie in one plane. The two meet
+/// along a segment whose ends are such places, or a shared corner and one; where both are not,
+/// a corner lies on the other triangle to rounding, and where a corner is on the plane to
+/// rounding and its edge passes through the triangle, that edge and the triangle's boundary come
+/// as near: features near each other, which `refuseNear` has seen.
+fn crossTriangles(a: *const Triangle, b: *const Triangle, band: f64) bool {
+    var shared: u32 = 0;
+    for (a.corners) |v| {
+        for (b.corners) |w| shared += @intFromBool(v == w);
+    }
+    if (shared > 1 or !a.parts(b, band) or !b.parts(a, band)) return false;
+    return a.pierced(b) or b.pierced(a);
 }
 
 /// A warning (`solids_touch`) for each place the body's solids touch along a line or a
@@ -235,6 +386,9 @@ pub fn warnTouching(allocator: std.mem.Allocator, body: *const Body, diag: *Diag
 /// the rules on it refused it (`at_tolerance`), and in place too, the corners of no gap
 /// and the mouth 4e-5 and a rounding wide (the locus session on 35e1aa5e, hb).
 ///
+/// Where the rules find nothing, two features of one solid nearer than the intersection
+/// tolerance are refused by that distance alone (`Parted`).
+///
 /// With no two features near, the faces' own rule on each pair of faces folded back over
 /// each other alone (`foldsBack`, `refuseFolded`): what it finds there is refused alike, null
 /// when it finds nothing. The one place it is asked, of the finished body, whose faces are those
@@ -242,11 +396,14 @@ pub fn warnTouching(allocator: std.mem.Allocator, body: *const Body, diag: *Diag
 /// whether the paves put them in one plane or the operand had them on one plane record.
 pub fn refuseNear(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, label: []const u8, options: diagnostics.Options, diag: *Diagnostics) Error!?Near {
     const tol = options.tolerance orelse body.tol;
-    if (try nearest(allocator, body, index, tol, nearBand(body, tol), diag)) |near| {
+    const decide: incidence.Decider = .{ .tol = tol, .scale = checker.extentOf(body) };
+    var parted: Parted = .{ .allocator = allocator, .body = body, .decide = decide, .options = options, .diag = diag };
+    defer parted.deinit();
+    if (try nearestOf(allocator, body, index, tol, nearBand(body, tol), &parted, diag)) |near| {
         try nearRules(allocator, body, index, near, label, options, diag);
+        try parted.refuse();
         return near;
     }
-    const decide: incidence.Decider = .{ .tol = tol, .scale = checker.extentOf(body) };
     var folds: std.ArrayList(Fold) = .empty;
     defer folds.deinit(allocator);
     try foldsBack(allocator, body, index, decide, &folds, diag);
@@ -312,19 +469,22 @@ pub fn mayRefuseMade(body: *const Body, apart: f64, options: diagnostics.Options
 /// lesser first, and how far off the line of the two farthest apart the corners they share lie.
 pub const Fold = struct { faces: [2]u32, off: f64 };
 
-/// The pairs of planar faces of `body`, whose faces `index` holds, that may lie back over each
-/// other where they share corners, features no nearer than the minimum feature size, appended to
-/// `folds`: two faces facing opposite ways, parallel within the angular tolerance or at it to
-/// rounding, that share corners off one line. Being within the tolerance is not transitive (Segal and Séquin 1988,
-/// R1): each corner lies on both faces, so between corners off one line each lies within the
-/// tolerance of the other over the region the corners span, where the two are one face to
-/// the rules (`planar_faces.meet` asks every pair of the points such faces share), and
-/// `nearest` measures no pair of features there, each corner being both faces' own. A
-/// plate's top and the 8e-5 chamfer along its end, both in a box's bottom's plane by the
-/// tolerance, became one face its bottom, 0.0085 rad off it, met along two lines 4.7e-3 out
-/// of one (the solids fuzzer on 4f718eec, nt); a wedge's top, two triangles on one plane
-/// record, joined by a union with a box far away; a hull's top taking the chamfer beside it
-/// (nx).
+/// The pairs of planar faces of `body`, whose faces `index` holds, that may lie back over
+/// each other where they share corners, features no nearer than the minimum feature size,
+/// appended to `folds`: two faces facing opposite ways that share corners off one line,
+/// whatever the angle between them: three such corners put each in the other's plane within
+/// the tolerance, and over a face a few zones wide that is a wide angle (a hinge 2.5
+/// tolerances wide, 1.1 in 1, was made with its faces through each other while the angle
+/// was asked, find ol). Being within the tolerance is not transitive (Segal and Séquin
+/// 1988, R1): each corner lies on both faces, so between corners off one line each lies
+/// within the tolerance of the other over the region the corners span, where the two are
+/// one face to the rules (`planar_faces.meet` asks every pair of the points such faces
+/// share), and `nearest` measures no pair of features there, each corner being both faces'
+/// own. A plate's top and the 8e-5 chamfer along its end, both in a box's bottom's plane by
+/// the tolerance, became one face its bottom, 0.0085 rad off it, met along two lines 4.7e-3
+/// out of one (the solids fuzzer on 4f718eec, nt); a wedge's top, two triangles on one
+/// plane record, joined by a union with a box far away; a hull's top taking the chamfer
+/// beside it (nx).
 ///
 /// A sign, not the finding: what lies on what is the rules' (a corner a little off the line
 /// is on the boundary of both, by its gap farther than the tolerance alone), so all that is
@@ -332,8 +492,8 @@ pub const Fold = struct { faces: [2]u32, off: f64 };
 /// corners within half the tolerance of one line (`FOLD_REACH`, half since a chain may
 /// pass either side of it), so is every chord between them of the chain. Of that kind of pair
 /// alone: two faces that pass through each other from corners on one line, or from one, or from
-/// none, away from any near feature, are none of its and nobody's, as no maker looks for them
-/// (docs/architecture.md §7.1, a polyhedron's triangles crossing). Two facing one way are no
+/// none, away from any near feature, are none of its: a polyhedron's alone can be so, which
+/// looks for them itself (`refuseCrossing`). Two facing one way are no
 /// pair: a solid has a face of the other way between them. Planar faces with straight edges, as
 /// the rules are until M5.
 ///
@@ -363,7 +523,7 @@ pub fn foldsBack(allocator: std.mem.Allocator, body: *const Body, index: *const 
                 work.add(.fold_pairs, 1);
                 if (j <= i or asked[j] == i) continue;
                 asked[j] = @intCast(i);
-                if (vec.dot(outward[i], outward[j]) >= 0 or planar_faces.parallelPlanes(outward[i], outward[j], decide.tol) == .apart) continue;
+                if (vec.dot(outward[i], outward[j]) >= 0) continue;
                 shared.clearRetainingCapacity();
                 const other = corners.of(j);
                 const fewer, const more = if (own.len < other.len) .{ own, other } else .{ other, own };
@@ -490,17 +650,25 @@ pub const Near = struct { distance: f64, limit: f64, a: diagnostics.EntityRef, b
 /// faces bounded by lines and circles, apart, are nearest at one of those), or a curved edge
 /// and a planar face whose corners both its ends are (`CurvedNear`). Null when none is. A
 /// circle's arc is an edge of the pairs, a run across smooth vertices whole (`arcItem`): a
-/// vertex against it, and it against another edge (`edgesApart`). `band`: how far past its limit a pair still
+/// vertex against it, and it against another edge (`edgesApart`). Two round faces no two edges say
+/// the distance of are read by their generators (`turnedNear`) or along their sweep
+/// (`leaningNear`). `band`: how far past its limit a pair still
 /// counts (D27's, for a caller that refuses a pair at its limit to rounding; the rules'
 /// rounding at both reaches for one that runs them, `refuseNear`; 0 for a plain report).
-/// Planar faces, lines and circles otherwise (curved faces, ellipses and free-form edges
+/// Planar faces, lines and circles otherwise (other curved faces, ellipses and free-form edges
 /// M5's). Of the pairs within reach, the one whose distance
 /// lies farthest inside its limit (`closer`): the pair the minimum feature size is decided
 /// by (`pipeline.featureSize`), so it is the same whatever the features' numbering.
 pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, tol: Tolerance, band: f64, diag: *Diagnostics) Error!?Near {
+    return nearestOf(allocator, body, index, tol, band, null, diag);
+}
+
+/// `nearest`, each pair it measures asked of `parted` too, when given: one search for the pair
+/// the rules run for and for the pairs that are refused by their distance alone.
+fn nearestOf(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, tol: Tolerance, band: f64, parted: ?*Parted, diag: *Diagnostics) Error!?Near {
     if (body.kind != .solid) return null;
     const reach = nearReach(tol);
-    var best: ?Near = null;
+    var found: Found = .{ .band = band, .parted = parted };
     // A seam edge, a smooth vertex and one where seams alone meet are no features
     // (`topology/smooth.zig`)
     var smooth = try Smooth.init(allocator, body);
@@ -540,19 +708,7 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
     }
     var tree = try bvh_mod.Bvh.build(allocator, boxes.items);
     defer tree.deinit(allocator);
-    const Collect = struct {
-        allocator: std.mem.Allocator,
-        out: std.ArrayList(u32) = .empty,
-        failed: bool = false,
-        fn visit(c: *@This(), item: u32) bool {
-            c.out.append(c.allocator, item) catch {
-                c.failed = true;
-                return false;
-            };
-            return true;
-        }
-    };
-    var near: Collect = .{ .allocator = allocator };
+    var near: Collected = .{ .allocator = allocator };
     defer near.out.deinit(allocator);
     // The faces a vertex is asked against, each's corners and edges found once
     var largest_gap: f64 = 0;
@@ -573,12 +729,12 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
         const within = reach + v.gap;
         // A vertex and an edge it does not end
         near.out.clearRetainingCapacity();
-        tree.query(geometry.Box3.ofPoint(p).inflated(reach / 2 + v.gap + band), &near, Collect.visit);
+        tree.query(geometry.Box3.ofPoint(p).inflated(reach / 2 + v.gap + band), &near, Collected.visit);
         if (near.failed) return error.OutOfMemory;
         for (near.out.items) |item| {
             const e = ends.items[item];
             if (e[0] == vertex or e[1] == vertex) continue;
-            try vertexNear(body, &best, arcs.items[item], edges.items[item], e, p, reach, v.gap, band, .of(.vertex, vi));
+            try vertexNear(body, &found, .{ .edge = edges.items[item], .ends = e, .arc = arcs.items[item] }, vertex, reach);
         }
         // A vertex and a face it is not on, the faces whose boxes are within its reach of
         // the plane's reading or the boundary's: a straight edge's segment reaches the
@@ -588,7 +744,7 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
         // the boundary's reading; the gates only filter, `closer` decides each reading
         // against its own limit
         near.out.clearRetainingCapacity();
-        index.bvh.query(geometry.Box3.ofPoint(p).inflated(within + largest_gap + band), &near, Collect.visit);
+        index.bvh.query(geometry.Box3.ofPoint(p).inflated(within + largest_gap + band), &near, Collected.visit);
         if (near.failed) return error.OutOfMemory;
         for (near.out.items) |item| {
             const f = index.faces[item];
@@ -614,48 +770,19 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
                 const uv = in_face.uvOf(body, f, foot);
                 const place = if (asked.edges) |*i| try i.classify(body, foot, uv, diag) else try in_face.classify(body, f, foot, uv, 0, diag);
                 if (place == .inside) {
-                    try closer(&best, @abs(h), within, band, pair[0], pair[1]);
+                    try found.pair(@abs(h), within, .{ .vertex = vertex }, .{ .face = f });
                     continue;
                 }
             }
             // Its foot off the face's inside, or the plane past reach, the face's boundary
-            try boundaryNear(allocator, body, &best, asked, f, p, reach, v.gap, band, pair, &boundary, diag);
+            try boundaryNear(allocator, body, &found.best, asked, f, p, reach, v.gap, band, pair, &boundary, diag);
         }
     }
-    // An arc and a face it shares no corner with, at the arc's places nearest the plane
-    // (`arcPlaces`) and its middle, which stands for the whole of a level one, where their feet
-    // are inside: a level arc whose foot is in the face in part only crosses the face's
-    // boundary, an edge of the pairs as near. Asked by its vertices alone, a whole circle was
-    // asked nothing, none of its vertices being a feature: a full turn's faces bounded by whole
-    // circles, one over the other nearer than the tolerance, had no pair, and the solid was made
-    // that its own check, or the same profile turned part way, refused (finds na and nc)
-    for (arcs.items, ends.items, edges.items) |item, e, edge| {
-        const arc = item orelse continue;
-        const within = reach + incidence.edgeGap(body.vertex(e[0]).gap, body.vertex(e[1]).gap);
-        near.out.clearRetainingCapacity();
-        index.bvh.query(arc.circle.bounds(arc.from, arc.to).inflated(within + band), &near, Collect.visit);
-        if (near.failed) return error.OutOfMemory;
-        for (near.out.items) |i| {
-            const f = index.faces[i];
-            if (bounds(body, edge, f)) continue;
-            const frame = planar_faces.frameOf(body, f) orelse continue;
-            const plane = planar_faces.planeOf(frame);
-            var places = try arcPlaces(arc, smooth.at(e[0]), plane, diag);
-            places.add(arc.circle.eval((arc.from + arc.to) / 2));
-            for (places.slice()) |p| {
-                const h = plane.height(p);
-                if (!(@abs(h) < within + band)) continue;
-                const asked = try faces.of(f, diag);
-                if (faces.hasCorner(asked, e[0]) or faces.hasCorner(asked, e[1])) break;
-                const foot = vec.addScaled(p, plane.n, -h);
-                const uv = in_face.uvOf(body, f, foot);
-                const place = if (asked.edges) |*trees| try trees.classify(body, foot, uv, diag) else try in_face.classify(body, f, foot, uv, 0, diag);
-                if (place == .inside) try closer(&best, @abs(h), within, band, .of(.edge, @backingInt(edge)), .of(.face, @backingInt(f)));
-            }
-        }
+    for (arcs.items, ends.items, edges.items) |arc, e, edge| {
+        if (arc != null) try arcNearFaces(allocator, body, index, &smooth, &faces, .{ .edge = edge, .ends = e, .arc = arc }, &found, reach, diag);
     }
     // A curved edge and a planar face whose corners both its ends are
-    const curved: CurvedNear = .{ .body = body, .best = &best, .tol = tol, .reach = reach, .band = band, .diag = diag };
+    const curved: CurvedNear = .{ .body = body, .best = &found.best, .tol = tol, .reach = reach, .band = band, .diag = diag };
     try curvedBetweenCorners(allocator, body, index, &smooth, &faces, tol, &curved, diag);
     // Two edges sharing no vertex
     const Pairs = struct {
@@ -685,12 +812,755 @@ pub fn nearest(allocator: std.mem.Allocator, body: *const Body, index: *const in
     for (pairs.out.items) |pair| {
         const x = ends.items[pair[0]];
         const y = ends.items[pair[1]];
-        const d = edgesApart(body, arcs.items[pair[0]], x, arcs.items[pair[1]], y);
+        const one: Item = .{ .edge = edges.items[pair[0]], .ends = x, .arc = arcs.items[pair[0]] };
+        const other: Item = .{ .edge = edges.items[pair[1]], .ends = y, .arc = arcs.items[pair[1]] };
         const gaps = incidence.edgeGap(body.vertex(x[0]).gap, body.vertex(x[1]).gap) + incidence.edgeGap(body.vertex(y[0]).gap, body.vertex(y[1]).gap);
-        try closer(&best, d, reach + gaps, band, .of(.edge, @backingInt(edges.items[pair[0]])), .of(.edge, @backingInt(edges.items[pair[1]])));
+        try found.pair(edgesApart(body, one, other), reach + gaps, .{ .edge = one }, .{ .edge = other });
     }
-    return best;
+    // Round faces no two edges say the distance of
+    if (body.kind == .solid) try roundWidths(body, &smooth, &found, reach);
+    try turnedNear(allocator, body, index, &smooth, &faces, &found, reach, diag);
+    try leaningNear(allocator, body, &smooth, &found, reach);
+    return found.best;
 }
+
+/// An arc, `item`, and each planar face it shares no corner with, to `found`: at the arc's
+/// places nearest the plane (`arcPlaces`) and its middle, which stands for the whole of a level
+/// one, where their feet are inside: a level arc whose foot is in the face in part only crosses
+/// the face's boundary, an edge of the pairs as near. Asked by its vertices alone, a whole circle
+/// was asked nothing, none of its vertices being a feature: a full turn's faces bounded by whole
+/// circles, one over the other nearer than the tolerance, had no pair, and the solid was made
+/// that its own check, or the same profile turned part way, refused (finds na and nc).
+fn arcNearFaces(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, smooth: *const Smooth, faces: *FacesAsked, item: Item, found: *Found, reach: f64, diag: *Diagnostics) Error!void {
+    const arc = item.arc.?;
+    const within = reach + item.gap(body);
+    // A generator ends at a smooth vertex of a rim
+    const closed = !body.edge(item.edge).flags.seam and smooth.at(item.ends[0]);
+    var near: Collected = .{ .allocator = allocator };
+    defer near.out.deinit(allocator);
+    index.bvh.query(arc.circle.bounds(arc.from, arc.to).inflated(within + found.band), &near, Collected.visit);
+    if (near.failed) return error.OutOfMemory;
+    for (near.out.items) |i| {
+        const f = index.faces[i];
+        if (bounds(body, item.edge, f)) continue;
+        const frame = planar_faces.frameOf(body, f) orelse continue;
+        const plane = planar_faces.planeOf(frame);
+        var places = try arcPlaces(arc, closed, plane, diag);
+        places.add(arc.circle.eval((arc.from + arc.to) / 2));
+        for (places.slice()) |p| {
+            const h = plane.height(p);
+            if (!(@abs(h) < within + found.band)) continue;
+            const asked = try faces.of(f, diag);
+            if (faces.hasCorner(asked, item.ends[0]) or faces.hasCorner(asked, item.ends[1])) break;
+            const foot = vec.addScaled(p, plane.n, -h);
+            const uv = in_face.uvOf(body, f, foot);
+            const place = if (asked.edges) |*trees| try trees.classify(body, foot, uv, diag) else try in_face.classify(body, f, foot, uv, 0, diag);
+            if (place == .inside) try found.pair(@abs(h), within, .{ .edge = item }, .{ .face = f });
+        }
+    }
+}
+
+/// The items a tree's search found.
+const Collected = struct {
+    allocator: std.mem.Allocator,
+    out: std.ArrayList(u32) = .empty,
+    failed: bool = false,
+
+    fn visit(c: *Collected, item: u32) bool {
+        c.out.append(c.allocator, item) catch {
+            c.failed = true;
+            return false;
+        };
+        return true;
+    }
+};
+
+/// The pairs of faces of `body` turned about one axis, to `found`, by their generators in one
+/// half plane of it: two such faces are as far apart as their generators are in any half plane
+/// both reach, so the seams, which lie where the parameterization puts them, say it wherever
+/// they are (D7). A part turn has the same pairs on its caps; a full turn has them nowhere: a
+/// rim is an edge, but a wall beside another's rim or bulge had no pair, and rings 0.5 to 1.99
+/// zones thick were made (the audit of thin features of 2026-12-27, D4). A generator's arc and a
+/// plane square to the axis are asked as an edge's is. Two full turns of one sweep are split at
+/// the same angles; two whose seams lie in different half planes are not asked (none is made
+/// until M5's booleans). Lines and circles: a turned ellipse or spline is M5's, as its edges are.
+fn turnedNear(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, smooth: *const Smooth, faces: *FacesAsked, found: *Found, reach: f64, diag: *Diagnostics) Error!void {
+    var items: std.ArrayList(Item) = .empty;
+    defer items.deinit(allocator);
+    var sides: std.ArrayList(HalfPlane) = .empty;
+    defer sides.deinit(allocator);
+    var boxes: std.ArrayList(geometry.Box3) = .empty;
+    defer boxes.deinit(allocator);
+    for (body.edges.items, 0..) |*e, i| {
+        const axis = turnedAxis(body, e) orelse continue;
+        const item: Item = .{ .edge = .of(i), .ends = .{ e.start, e.end }, .arc = if (e.curve.kind == .circle) .{ .circle = body.geometry.curve(e.curve).circle, .from = e.t0, .to = e.t1 } else null };
+        const side = HalfPlane.of(axis, item.middle(body)) orelse continue;
+        try items.append(allocator, item);
+        try sides.append(allocator, side);
+    }
+    if (items.items.len == 0) return;
+    try uniteTurned(allocator, body, smooth, &items, &sides);
+    // The vertices the maker put on the axis: a face turned there sweeps an edge of no length
+    var on_axis: std.DynamicBitSetUnmanaged = try .initEmpty(allocator, body.vertices.items.len);
+    defer on_axis.deinit(allocator);
+    for (body.edges.items) |*e| {
+        if (!e.flags.tombstone and e.flags.degenerate) on_axis.set(@backingInt(e.start));
+    }
+    for (items.items, sides.items) |item, side| {
+        const ends_there = on_axis.isSet(@backingInt(item.ends[0])) or on_axis.isSet(@backingInt(item.ends[1]));
+        if (generatorWidth(body, item, side, ends_there)) |d| try found.pairBy(.none, d, reach + 2 * item.gap(body), .{ .edge = item }, .{ .edge = item });
+    }
+    for (items.items) |item| {
+        var box: geometry.Box3 = if (item.arc) |arc| arc.circle.bounds(arc.from, arc.to) else .empty;
+        for (item.ends) |v| box.grow(body.point(v));
+        try boxes.append(allocator, box.inflated((reach + found.band) / 2 + item.gap(body)));
+    }
+    for (items.items) |item| {
+        if (item.arc != null) try arcNearFaces(allocator, body, index, smooth, faces, item, found, reach, diag);
+    }
+    var joints: std.ArrayList(Item) = .empty;
+    defer joints.deinit(allocator);
+    if (found.parted) |parted| {
+        try joints.appendSlice(allocator, items.items);
+        try radials(allocator, body, index, sides.items, items.items, &joints, diag);
+        parted.turned = .{ .items = joints.items };
+    }
+    defer if (found.parted) |parted| parted.forgetTurned();
+    var tree = try bvh_mod.Bvh.build(allocator, boxes.items);
+    defer tree.deinit(allocator);
+    var pairs: ItemPairs = .{ .allocator = allocator };
+    defer pairs.out.deinit(allocator);
+    tree.selfPairs(&pairs, ItemPairs.visit);
+    if (pairs.failed) return error.OutOfMemory;
+    std.sort.pdq([2]u32, pairs.out.items, {}, lessPair);
+    for (pairs.out.items) |pair| {
+        const one = items.items[pair[0]];
+        const other = items.items[pair[1]];
+        // Two of one surface are one line of the profile, split at different angles, or its
+        // pieces, whose rims are edges
+        if (turnedSurface(body, one).eql(turnedSurface(body, other)) or !sides.items[pair[0]].same(sides.items[pair[1]], body.tol)) continue;
+        if (one.meets(other)) {
+            // Joined at one end: the other end of each, a corner of the profile
+            for ([_]Item{ one, other }, [_]Item{ other, one }) |from, to| for (from.ends) |v| {
+                if (v == to.ends[0] or v == to.ends[1]) continue;
+                const edge: Feature = .{ .edge = to };
+                try found.pairBy(.turned, edge.from(body, body.point(v)), reach + body.vertex(v).gap + to.gap(body), .{ .vertex = v }, edge);
+            };
+            continue;
+        }
+        try found.pairBy(.turned, edgesApart(body, one, other), reach + one.gap(body) + other.gap(body), .{ .edge = one }, .{ .edge = other });
+    }
+}
+
+/// How wide the round solids and holes of `body` are at their edges, to `found`: a whole circle
+/// has places its diameter apart, and no two edges say so. A round hole 1.9 zones across was
+/// made where a square one is refused (find oy). A round side swept leaning is narrower still
+/// (`leaningNear`), and one with no edge where it is narrowest is `generatorWidth`'s.
+fn roundWidths(body: *const Body, smooth: *const Smooth, found: *Found, reach: f64) Error!void {
+    for (body.edges.items, 0..) |*e, i| {
+        if (e.flags.tombstone or e.flags.degenerate or e.flags.seam or e.coedge == .none or e.curve.kind != .circle) continue;
+        const circle = body.geometry.curve(e.curve).circle;
+        if (!(2 * circle.r < reach + 2 * incidence.edgeGap(body.vertex(e.start).gap, body.vertex(e.end).gap) + found.band)) continue;
+        const item: Item = switch (smooth.run(body, @intCast(i)).?) {
+            // Its ends are nearer each other than its diameter
+            .open => continue,
+            .whole => |whole| if (whole.first != i) continue else .{ .edge = .of(i), .ends = .{ e.start, e.start }, .arc = .{ .circle = circle, .from = whole.from, .to = whole.to } },
+        };
+        try found.pairBy(.none, 2 * circle.r, reach + 2 * item.gap(body), .{ .edge = item }, .{ .edge = item });
+    }
+}
+
+/// How wide a turned solid or hole is where generator `item`, in half plane `side` of its axis,
+/// says so and no edge need lie: a sphere from pole to pole, a torus's tube whole, and a torus's
+/// hole where the generator holds the tube's place nearest the axis; null for any other. Faces
+/// that go round a hole by less than a half turn end as near each other there or nearer. A
+/// torus with a hole or a tube, and a sphere, 1.01 to 1.99 zones across were made (the audit of
+/// thin features of 2026-12-27, D6). A generator with an end on the axis (`on_axis`) goes round no
+/// hole: it closes in a spike there, tangent to the axis or nearly, its circle's nearest place
+/// a rounding or the turn's own zone off it (the review of 2026-12-29).
+fn generatorWidth(body: *const Body, item: Item, side: HalfPlane, on_axis: bool) ?f64 {
+    const arc = item.arc orelse return null;
+    switch (body.geometry.surface(turnedSurface(body, item))) {
+        .sphere => |s| return if (canonical.tieToRounding(body.tol, vec.distance(body.point(item.ends[0]), body.point(item.ends[1])), 2 * s.r)) 2 * s.r else null,
+        .torus => |t| {
+            const tube: ?f64 = if (item.ends[0] == item.ends[1]) 2 * t.minor else null;
+            const inner = t.major - t.minor;
+            if (on_axis or !(inner > 0 and 2 * inner < tube orelse std.math.inf(f64))) return tube;
+            const place = vec.addScaled(t.frame.origin, side.out, inner);
+            return if (canonical.tieToRounding(body.tol, vec.distance(arc.nearest(place), place), 0)) 2 * inner else tube;
+        },
+        .plane, .cylinder, .cone, .extrusion, .revolution, .nurbs => return null,
+    }
+}
+
+/// The surface generator `item` lies on, one record on both its sides (`smooth.isSeam`).
+fn turnedSurface(body: *const Body, item: Item) geometry.SurfaceRef {
+    return body.face(body.loop(body.coedge(body.edge(item.edge).coedge).loop).face).surface;
+}
+
+/// The pieces of one generator among `items`, joined at vertices where seams alone meet
+/// (`Smooth.on_seams`), made one item each, their half planes in `sides`: where a latitude
+/// splits a turned face decides nothing, so no piece has an end there. In pieces, the two sides
+/// of a turned crescent's cusp met at no vertex and were refused at its tip.
+fn uniteTurned(allocator: std.mem.Allocator, body: *const Body, smooth: *const Smooth, items: *std.ArrayList(Item), sides: *std.ArrayList(HalfPlane)) Error!void {
+    var at: std.AutoHashMapUnmanaged(types.VertexIndex, std.ArrayList(u32)) = .empty;
+    defer {
+        var lists = at.valueIterator();
+        while (lists.next()) |list| list.deinit(allocator);
+        at.deinit(allocator);
+    }
+    for (items.items, 0..) |item, i| for (item.ends) |v| {
+        // A smooth vertex of a rim lies on an edge between two surfaces: no piece goes on there
+        if (smooth.at(v) or !smooth.decidesNothing(v)) continue;
+        const entry = try at.getOrPutValue(allocator, v, .empty);
+        try entry.value_ptr.append(allocator, @intCast(i));
+    };
+    if (at.count() == 0) return;
+    const gone = try allocator.alloc(bool, items.items.len);
+    defer allocator.free(gone);
+    @memset(gone, false);
+    for (items.items, 0..) |*item, i| {
+        if (gone[i]) continue;
+        // On from either end until a real vertex, or its own other end
+        for (0..2) |end| while (item.ends[0] != item.ends[1]) {
+            const about = at.get(item.ends[end]) orelse break;
+            const next = for (about.items) |j| {
+                if (j != i and !gone[j] and turnedSurface(body, item.*).eql(turnedSurface(body, items.items[j])) and sides.items[i].same(sides.items[j], body.tol)) break j;
+            } else break;
+            const piece = items.items[next];
+            gone[next] = true;
+            item.ends[end] = if (piece.ends[0] == item.ends[end]) piece.ends[1] else piece.ends[0];
+            if (item.arc) |*arc| {
+                const span = piece.arc.?.to - piece.arc.?.from;
+                if (end == 0) arc.from -= span else arc.to += span;
+            }
+        };
+    }
+    var kept: usize = 0;
+    for (gone, 0..) |one, i| {
+        if (one) continue;
+        items.items[kept] = items.items[i];
+        sides.items[kept] = sides.items[i];
+        kept += 1;
+    }
+    items.shrinkRetainingCapacity(kept);
+    sides.shrinkRetainingCapacity(kept);
+}
+
+/// The pairs of a tree of `Item`s whose boxes meet.
+const ItemPairs = struct {
+    allocator: std.mem.Allocator,
+    out: std.ArrayList([2]u32) = .empty,
+    failed: bool = false,
+
+    fn visit(c: *ItemPairs, i: u32, j: u32) bool {
+        c.out.append(c.allocator, .{ i, j }) catch {
+            c.failed = true;
+            return false;
+        };
+        return true;
+    }
+};
+
+/// A half plane of an axis: the axis, and the way out from it.
+const HalfPlane = struct {
+    axis: curves.Line,
+    out: Vec3,
+    foot: Vec3,
+
+    /// The one `p` lies in; null for a point of the axis.
+    fn of(axis: curves.Line, p: Vec3) ?HalfPlane {
+        const foot = vec.addScaled(axis.o, axis.d, vec.dot(vec.sub(p, axis.o), axis.d));
+        return .{ .axis = axis, .out = vec.normalized(vec.sub(p, foot)) orelse return null, .foot = foot };
+    }
+
+    fn same(self: HalfPlane, other: HalfPlane, tol: Tolerance) bool {
+        return vec.dot(self.out, other.out) > 0 and vec.length(vec.cross(self.out, other.out)) <= tol.angleSine() and
+            canonical.verdict(&canonical.holdsPiece(self.axis, other.axis.d, self.foot, other.foot, @max(vec.length(self.foot), vec.length(other.foot)), tol)) != .apart;
+    }
+};
+
+/// The axis the face of edge `e` is turned about when `e` is a seam along a line or a circle
+/// the face is swept from, else null: a cylinder's or a cone's line, a sphere's or a torus's
+/// circle (`generatorAxis`).
+fn turnedAxis(body: *const Body, e: *const types.Edge) ?curves.Line {
+    if (e.flags.tombstone or e.flags.degenerate or !e.flags.seam or e.coedge == .none) return null;
+    const frame = switch (body.geometry.surface(body.face(body.loop(body.coedge(e.coedge).loop).face).surface)) {
+        inline .cylinder, .cone => |s| if (e.curve.kind == .line) s.frame else return null,
+        inline .sphere, .torus => |s| if (generatorAxis(body, e) != null) s.frame else return null,
+        .plane, .extrusion, .revolution, .nurbs => return null,
+    };
+    return .{ .o = frame.origin, .d = frame.z };
+}
+
+/// Appends to `out` the pieces, in the half planes the `turned` items lie in (`sides`), of the
+/// planar faces between two whole circles about an axis: the profile's lines square to it, whose
+/// sweeps have no seam. They join two generators as any edge of the profile does
+/// (`Parted.joined`): a sharp corner whose one side is 3.5 zones of such a line was refused turned
+/// whole and made turned in part without them.
+fn radials(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, sides: []const HalfPlane, turned: []const Item, out: *std.ArrayList(Item), diag: *Diagnostics) Error!void {
+    // The half plane each vertex of a generator lies in
+    const half = try allocator.alloc(u32, body.vertices.items.len);
+    defer allocator.free(half);
+    @memset(half, std.math.maxInt(u32));
+    for (turned, 0..) |item, i| for (item.ends) |v| {
+        half[@backingInt(v)] = @intCast(i);
+    };
+    for (index.faces) |f| {
+        if (body.face(f).surface.kind != .plane) continue;
+        // Its two loops' vertices, a whole circle's two or a few
+        var rims: [2][RIM_VERTICES]types.VertexIndex = undefined;
+        var sizes: [2]usize = .{ 0, 0 };
+        var n: usize = 0;
+        var loops = traverse.Loops.init(body, f);
+        const ring = while (loops.next() catch return corrupt(diag)) |l| : (n += 1) {
+            if (n == rims.len) break false;
+            var it = traverse.Coedges.init(body, l);
+            while (it.next() catch return corrupt(diag)) |c| {
+                if (sizes[n] == RIM_VERTICES or body.edge(body.coedge(c).edge).curve.kind != .circle) break;
+                rims[n][sizes[n]] = body.coedgeStart(c);
+                sizes[n] += 1;
+            } else continue;
+            break false;
+        } else n == rims.len;
+        if (!ring) continue;
+        for (rims[0][0..sizes[0]]) |v| for (rims[1][0..sizes[1]]) |w| {
+            const a = half[@backingInt(v)];
+            const b = half[@backingInt(w)];
+            if (a == std.math.maxInt(u32) or b == std.math.maxInt(u32) or !sides[a].same(sides[b], body.tol)) continue;
+            try out.append(allocator, .{ .edge = turned[a].edge, .ends = .{ v, w }, .arc = null });
+        };
+    }
+}
+
+/// The pairs of round sides of `body` swept leaning from the plane their arcs lie in, to
+/// `found`: by their distance across the sweep, which no two edges have. Seen along the sweep, a
+/// circle is an ellipse, as wide as itself across the lean and `rise` of that along it, the sine
+/// of the angle between the sweep and the plane. So two arcs a distance apart in their caps are
+/// `rise` of it apart in the solid, and a round bar is `rise` of its circle's diameter thick
+/// (the audit of thin features of 2026-12-27, D4). Asked where each lies inside both arcs: at an
+/// arc's end its upright edge is a feature of its own. The two places are within reach across the
+/// sweep, so within the sweep's height of each other along it: a sweep is no lower than the
+/// minimum feature size.
+fn leaningNear(allocator: std.mem.Allocator, body: *const Body, smooth: *const Smooth, found: *Found, reach: f64) Error!void {
+    var items: std.ArrayList(Leaning) = .empty;
+    defer items.deinit(allocator);
+    var boxes: std.ArrayList(geometry.Box3) = .empty;
+    defer boxes.deinit(allocator);
+    for (body.edges.items, 0..) |*e, i| {
+        if (e.flags.tombstone or e.flags.degenerate or e.flags.seam or e.coedge == .none or e.curve.kind != .circle) continue;
+        const along = sweptAlong(body, e) orelse continue;
+        const circle = body.geometry.curve(e.curve).circle;
+        const arc: distance.Arc, const ends: [2]types.VertexIndex = switch (smooth.run(body, @intCast(i)).?) {
+            .open => |span| if (smooth.at(e.start)) continue else .{ .{ .circle = circle, .from = span.from, .to = span.to }, .{ span.start, span.end } },
+            .whole => |whole| if (whole.first != i) continue else .{ .{ .circle = circle, .from = whole.from, .to = whole.to }, .{ e.start, e.start } },
+        };
+        const item: Item = .{ .edge = .of(i), .ends = ends, .arc = arc };
+        const rise = @abs(vec.dot(along, circle.normal()));
+        if (!(rise > 0)) continue;
+        try items.append(allocator, .{ .item = item, .along = along, .whole = ends[0] == ends[1] });
+        try boxes.append(allocator, arc.circle.bounds(arc.from, arc.to).inflated(((reach + found.band) / 2 + item.gap(body)) / rise));
+    }
+    if (items.items.len == 0) return;
+    // The two sides of one arc
+    for (items.items) |one| {
+        // No nearer than its circle is wide along the lean, which most are past any limit by
+        const circle = one.item.arc.?.circle;
+        const within = reach + 2 * one.item.gap(body);
+        if (2 * circle.r * @abs(vec.dot(one.along, circle.normal())) > within + 2 * found.band) continue;
+        if (one.apart(one, body.tol)) |d| try found.pairBy(.none, d, within, .{ .edge = one.item }, .{ .edge = one.item });
+    }
+    var tree = try bvh_mod.Bvh.build(allocator, boxes.items);
+    defer tree.deinit(allocator);
+    var pairs: ItemPairs = .{ .allocator = allocator };
+    defer pairs.out.deinit(allocator);
+    tree.selfPairs(&pairs, ItemPairs.visit);
+    if (pairs.failed) return error.OutOfMemory;
+    std.sort.pdq([2]u32, pairs.out.items, {}, lessPair);
+    for (pairs.out.items) |pair| {
+        const one = items.items[pair[0]];
+        const other = items.items[pair[1]];
+        if (one.item.meets(other.item)) continue;
+        if (one.apart(other, body.tol)) |d| try found.pairBy(.none, d, reach + one.item.gap(body) + other.item.gap(body), .{ .edge = one.item }, .{ .edge = other.item });
+    }
+}
+
+/// The way edge `e`'s arc is swept into one of its faces askew (`surfaces.Extrusion`); null when
+/// neither is such a face.
+fn sweptAlong(body: *const Body, e: *const types.Edge) ?Vec3 {
+    for ([_]types.CoedgeIndex{ e.coedge, body.coedge(e.coedge).partner }) |c| {
+        if (c == .none) continue;
+        switch (body.geometry.surface(body.face(body.loop(body.coedge(c).loop).face).surface)) {
+            .extrusion => |s| return vec.normalized(s.d),
+            .plane, .cylinder, .cone, .sphere, .torus, .revolution, .nurbs => {},
+        }
+    }
+    return null;
+}
+
+/// An arc on a round side swept leaning from its plane (`leaningNear`).
+const Leaning = struct {
+    item: Item,
+    /// The sweep, a unit vector.
+    along: Vec3,
+    whole: bool,
+
+    /// The least distance across the sweep of a place of each inside both arcs where the two
+    /// sides are parallel; null when there is none, or the two are not of one sweep's cap.
+    ///
+    /// Seen along the sweep the two circles are ellipses of one shape, so they are parallel at
+    /// one angle or at two half a turn apart: with `e(t)` the ellipse of radius 1, `c` the way
+    /// from the first centre to the other and `r` the other's radius less the first's, or less
+    /// than nothing by both, the places are `c + r·e(t)` apart, square to `e′(t)` where the
+    /// distance is least: a sine and a cosine of `t` and of `2t`, with four roots at most.
+    fn apart(self: Leaning, other: Leaning, tol: Tolerance) ?f64 {
+        const a = self.item.arc.?;
+        const b = other.item.arc.?;
+        const n = a.circle.normal();
+        const between = vec.sub(b.circle.c, a.circle.c);
+        if (vec.length(vec.cross(n, b.circle.normal())) > tol.angleSine() or vec.length(vec.cross(self.along, other.along)) > tol.angleSine() or @abs(vec.dot(between, n)) > tol.xsect) return null;
+        const u = vec.normalized(vec.addScaled(self.along, n, -vec.dot(self.along, n))) orelse return null;
+        const v = vec.cross(n, u);
+        const rise = @abs(vec.dot(self.along, n));
+        const c: Vec2 = .{ vec.dot(between, v), rise * vec.dot(between, u) };
+        var least: ?f64 = null;
+        for ([_]f64{ -(a.circle.r + b.circle.r), b.circle.r - a.circle.r }) |r| {
+            const facing = r == -(a.circle.r + b.circle.r);
+            if (!facing and self.item.edge == other.item.edge) continue;
+            const Turned = struct {
+                c: Vec2,
+                r: f64,
+                rise: f64,
+
+                fn at(q: @This(), t: f64) Vec2 {
+                    return .{ q.c[0] + q.r * @cos(t), q.c[1] + q.r * q.rise * @sin(t) };
+                }
+
+                fn slope(q: @This(), t: f64) f64 {
+                    const p = q.at(t);
+                    return p[1] * q.rise * @cos(t) - p[0] * @sin(t);
+                }
+            };
+            const q: Turned = .{ .c = c, .r = r, .rise = rise };
+            var before = q.slope(0);
+            for (0..LEANING_STEPS) |k| {
+                var lo = geometry.TWO_PI * @as(f64, @floatFromInt(k)) / LEANING_STEPS;
+                var hi = geometry.TWO_PI * @as(f64, @floatFromInt(k + 1)) / LEANING_STEPS;
+                const from = before;
+                const to = q.slope(hi);
+                before = to;
+                if (from != 0 and !((from < 0) != (to < 0))) continue;
+                if (from == 0) hi = lo;
+                while (true) {
+                    const t = middleOf(lo, hi);
+                    if (t <= lo or t >= hi) break;
+                    if ((q.slope(t) < 0) == (from < 0)) lo = t else hi = t;
+                }
+                const way = vec.add(vec.scale(v, @cos(lo)), vec.scale(u, @sin(lo)));
+                const across = if (facing) vec.neg(way) else way;
+                if (!self.holds(way) or !other.holds(across)) continue;
+                const p = q.at(lo);
+                const d = std.math.hypot(p[0], p[1]);
+                if (least == null or d < least.?) least = d;
+            }
+        }
+        return least;
+    }
+
+    /// Whether the arc holds its circle's place out along `way`.
+    fn holds(self: Leaning, way: Vec3) bool {
+        const arc = self.item.arc.?;
+        return self.whole or arc.holds(arc.circle.project(vec.addScaled(arc.circle.c, way, arc.circle.r)));
+    }
+};
+
+fn middleOf(a: f64, b: f64) f64 {
+    return a + (b - a) / 2;
+}
+
+/// What a search for near features found so far (`nearestOf`): the pair farthest inside its
+/// limit (`closer`), and the pairs refused by their distance, when they are asked for.
+const Found = struct {
+    best: ?Near = null,
+    band: f64,
+    parted: ?*Parted,
+
+    /// Features `a` and `b`, `d` apart, which the minimum feature size keeps `within`.
+    fn pair(self: *Found, d: f64, within: f64, a: Feature, b: Feature) Error!void {
+        return self.pairBy(.edges, d, within, a, b);
+    }
+
+    /// `pair`, `by` what may join the two (`Parted.joined`).
+    fn pairBy(self: *Found, by: Parted.By, d: f64, within: f64, a: Feature, b: Feature) Error!void {
+        try closer(&self.best, d, within, self.band, a.entity(), b.entity());
+        if (self.parted) |parted| try parted.ask(by, d, a, b);
+    }
+};
+
+/// A straight edge or an arc as `nearest` takes it: its first edge, its two ends, and the arc
+/// (`arcItem`), null for a straight one.
+const Item = struct {
+    edge: types.EdgeIndex,
+    ends: [2]types.VertexIndex,
+    arc: ?distance.Arc,
+
+    fn gap(self: Item, body: *const Body) f64 {
+        return incidence.edgeGap(body.vertex(self.ends[0]).gap, body.vertex(self.ends[1]).gap);
+    }
+
+    /// Whether the two share a vertex.
+    fn meets(self: Item, other: Item) bool {
+        return self.ends[0] == other.ends[0] or self.ends[0] == other.ends[1] or self.ends[1] == other.ends[0] or self.ends[1] == other.ends[1];
+    }
+
+    fn middle(self: Item, body: *const Body) Vec3 {
+        return if (self.arc) |arc| arc.circle.eval((arc.from + arc.to) / 2) else vec.lerp(body.point(self.ends[0]), body.point(self.ends[1]), 0.5);
+    }
+};
+
+/// One of a near pair's two features.
+const Feature = union(enum) {
+    vertex: types.VertexIndex,
+    edge: Item,
+    face: types.FaceIndex,
+
+    fn entity(self: Feature) diagnostics.EntityRef {
+        return switch (self) {
+            .vertex => |v| .of(.vertex, @backingInt(v)),
+            .edge => |e| .of(.edge, @backingInt(e.edge)),
+            .face => |f| .of(.face, @backingInt(f)),
+        };
+    }
+
+    /// The vertices the feature ends at, a vertex itself; a face's corners are asked of it.
+    fn ends(self: *const Feature) []const types.VertexIndex {
+        return switch (self.*) {
+            .vertex => |*v| v[0..1],
+            .edge => |*e| &e.ends,
+            .face => &.{},
+        };
+    }
+
+    /// An edge's end other than `v`, null for any other feature.
+    fn otherEnd(self: Feature, v: types.VertexIndex) ?types.VertexIndex {
+        return switch (self) {
+            .edge => |e| if (e.ends[0] == v) e.ends[1] else e.ends[0],
+            .vertex, .face => null,
+        };
+    }
+
+    /// How far `p` lies from the feature: from a face's plane, a corner of which `p` is joined
+    /// to (`Parted.joined`).
+    fn from(self: Feature, body: *const Body, p: Vec3) f64 {
+        return switch (self) {
+            .vertex => |v| vec.distance(body.point(v), p),
+            .edge => |e| if (e.arc) |arc| vec.distance(arc.nearest(p), p) else incidence.segmentDistance(body.point(e.ends[0]), body.point(e.ends[1]), p),
+            .face => |f| @abs(planar_faces.planeOf(planar_faces.frameOf(body, f).?).height(p)),
+        };
+    }
+};
+
+/// The nearest pair of features of one solid that do not meet and are nearer than the
+/// intersection tolerance (or that to rounding): the solid touches itself there (`pinched`),
+/// whichever features they are, by the distance `nearest` measures. That distance alone, with
+/// no gap: a gap widens what is read as touching, which is the faces' rule's, and a boolean's
+/// result whose parts are 2.5 zones apart, a vertex of each half a zone off its edge, is no
+/// thinner for it (21 sound results of 6,095 were refused with the gaps).
+///
+/// The faces' rule alone (`pairIn`) passes a touch that lies on the boundaries of both faces,
+/// since faces that share an edge or a corner meet so, and never asked whether these two do:
+/// two corners, a corner and an edge, or two edges of one solid 0.5 to 2 zones apart were made
+/// by every maker, and the boolean refused the same shapes (find nu, the audit of thin
+/// features of 2026-12-27, D2; with arcs D4).
+///
+/// Two solids may touch at a point or along their edges, so features of two are no pair here;
+/// an edge lying over the other's face is the faces' rule's (`planar_faces.meet`). Nor are two
+/// features one edge joins that are near each other where it joins them (`joined`): the two
+/// sides of a sharp corner, whose faces the fold and the sliver rules read.
+const Parted = struct {
+    allocator: std.mem.Allocator,
+    body: *const Body,
+    smooth: ?Smooth = null,
+    solids: ?Solids = null,
+    decide: incidence.Decider,
+    options: diagnostics.Options,
+    diag: *Diagnostics,
+    best: ?Near = null,
+    /// The edges about each vertex, found on first asking: a body has few pairs so near, most
+    /// none.
+    edges: Joints = .{},
+    /// The generators of faces turned about an axis and the lines square to it between them
+    /// (`turnedNear`, `radials`), which join two generators as the profile's edges do on a part
+    /// turn's cap.
+    turned: Joints = .{},
+
+    /// What may join two features: an edge, a generator in their half plane, or nothing, for two
+    /// round sides asked only inside their arcs (`leaningNear`).
+    const By = enum { edges, turned, none };
+
+    fn deinit(self: *Parted) void {
+        if (self.smooth) |*s| s.deinit(self.allocator);
+        if (self.solids) |*s| s.deinit(self.allocator);
+        self.edges.deinit(self.allocator);
+        self.turned.deinit(self.allocator);
+    }
+
+    fn forgetTurned(self: *Parted) void {
+        self.turned.deinit(self.allocator);
+        self.turned = .{};
+    }
+
+    /// Features `a` and `b`, `d` apart.
+    fn ask(self: *Parted, by: By, d: f64, a: Feature, b: Feature) Error!void {
+        const limit = self.decide.tol.xsect;
+        if (self.decide.within(d, limit) == .apart) return;
+        if (self.best) |kept| if (!(d < kept.distance)) return;
+        try self.prepare();
+        if (!self.oneSolid(a, b) or try self.joined(by, a, b, limit)) return;
+        self.best = .{ .distance = d, .limit = limit, .a = a.entity(), .b = b.entity() };
+    }
+
+    fn prepare(self: *Parted) Error!void {
+        if (self.solids != null) return;
+        const b = self.body;
+        self.solids = try Solids.init(self.allocator, b, self.options, self.diag);
+        self.smooth = try Smooth.init(self.allocator, b);
+        var items: std.ArrayList(Item) = .empty;
+        defer items.deinit(self.allocator);
+        for (b.edges.items, 0..) |e, i| {
+            if (e.flags.tombstone or e.flags.degenerate or e.flags.seam or e.coedge == .none) continue;
+            if (e.curve.kind == .circle) {
+                const arc = arcItem(b, &self.smooth.?, @intCast(i)) orelse continue;
+                try items.append(self.allocator, .{ .edge = .of(i), .ends = .{ arc.start, arc.end }, .arc = arc.arc });
+            } else try items.append(self.allocator, .{ .edge = .of(i), .ends = .{ e.start, e.end }, .arc = null });
+        }
+        try self.edges.find(self.allocator, items.items, b.vertices.items.len);
+    }
+
+    fn at(self: *const Parted, v: types.VertexIndex) []const Joint {
+        return self.edges.at(v);
+    }
+
+    /// Whether the two are of one solid: a vertex two solids touch at is of both.
+    fn oneSolid(self: *const Parted, a: Feature, b: Feature) bool {
+        const one = switch (a) {
+            .vertex => |v| for (self.at(v)) |joint| {
+                if (self.holds(edgeShell(self.body, @backingInt(joint.item.edge)), b)) break true;
+            } else false,
+            .edge => |e| self.holds(edgeShell(self.body, @backingInt(e.edge)), b),
+            .face => |f| self.holds(self.body.face(f).shell, b),
+        };
+        return one;
+    }
+
+    fn holds(self: *const Parted, shell: types.ShellIndex, b: Feature) bool {
+        return switch (b) {
+            .vertex => |v| for (self.at(v)) |joint| {
+                if (self.solids.?.same(shell, edgeShell(self.body, @backingInt(joint.item.edge)))) break true;
+            } else false,
+            .edge => |e| self.solids.?.same(shell, edgeShell(self.body, @backingInt(e.edge))),
+            .face => |f| self.solids.?.same(shell, self.body.face(f).shell),
+        };
+    }
+
+    /// Whether one edge joins the two and they are near each other all along it, each place of
+    /// it within `limit` of one of them: its ends and, an arc leaving a chord, its middle. A
+    /// chord across a disc joins the arc to its own far end nowhere near it, and a wall
+    /// between the two is one as between any others, and so is one whose sides are as near each other
+    /// at their other ends: a slanting wall cut off square was let through as a blunt corner.
+    fn joined(self: *Parted, by: By, a: Feature, b: Feature, limit: f64) Error!bool {
+        const body = self.body;
+        const joints = switch (by) {
+            .edges => &self.edges,
+            .turned => turned: {
+                if (self.turned.starts.len == 0) try self.turned.find(self.allocator, self.turned.items, body.vertices.items.len);
+                break :turned &self.turned;
+            },
+            .none => return false,
+        };
+        for (a.ends()) |near| for (joints.at(near)) |joint| {
+            const meets = switch (b) {
+                .vertex, .edge => std.mem.indexOfScalar(types.VertexIndex, b.ends(), joint.far) != null,
+                .face => |f| try self.isCorner(f, joint.far),
+            };
+            if (!meets) continue;
+            const middle = joint.item.middle(body);
+            const ends_near = self.decide.within(@min(b.from(body, body.point(near)), a.from(body, body.point(joint.far))), limit) != .apart;
+            if (!ends_near or self.decide.within(@min(a.from(body, middle), b.from(body, middle)), limit) == .apart) continue;
+            // Near each other at their other ends too, they are the sides of a thin wall, whatever
+            // way it is cut off here, but where one of them only crosses the tip the other
+            // starts from
+            if (a.otherEnd(near)) |v| if (self.decide.within(b.from(body, body.point(v)), limit) != .apart and !isTip(joints, joint.far, v)) continue;
+            if (b.otherEnd(joint.far)) |v| if (self.decide.within(a.from(body, body.point(v)), limit) != .apart and !isTip(joints, near, v)) continue;
+            return true;
+        };
+        return false;
+    }
+
+    /// Whether `tip`, which an edge joins to one end of a feature, has an edge to its other end
+    /// `beyond` too: the feature crosses the sharp corner there. A cone's rim 1.5 zones about the
+    /// axis its apex is on is one, and so is a thin triangle a flat is cut in, however long: a
+    /// sound box was refused by where such a cut's corners lay, while the feature had to be the
+    /// triangle's shortest side (the review of 2026-12-29).
+    fn isTip(joints: *const Joints, tip: types.VertexIndex, beyond: types.VertexIndex) bool {
+        for (joints.at(beyond)) |joint| if (joint.far == tip) return true;
+        return false;
+    }
+
+    /// Whether `v` is a corner of face `f`: one of the faces about it.
+    fn isCorner(self: *const Parted, f: types.FaceIndex, v: types.VertexIndex) Error!bool {
+        for (self.at(v)) |joint| {
+            if (bounds(self.body, joint.item.edge, f)) return true;
+        }
+        return false;
+    }
+
+    /// What was found, refused: `pinched`, at the limit to rounding `at_tolerance` (D27).
+    fn refuse(self: *const Parted) Error!void {
+        const near = self.best orelse return;
+        return switch (self.decide.within(near.distance, near.limit)) {
+            .apart => {},
+            .same => self.diag.fail(error.Degenerate, .{ .code = .pinched, .entity = near.a, .label = PARTED_LABEL, .measured = near.distance, .threshold = near.limit }),
+            .at_tolerance => |c| self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = near.a, .label = PARTED_LABEL, .measured = c.measured, .threshold = c.limit }),
+        };
+    }
+};
+
+/// The edges about each vertex, from `starts[v]` to `starts[v + 1]`.
+const Joints = struct {
+    /// What `find` is to be asked of, for a table found on first asking.
+    items: []const Item = &.{},
+    starts: []u32 = &.{},
+    about: []Joint = &.{},
+
+    fn deinit(self: *Joints, allocator: std.mem.Allocator) void {
+        allocator.free(self.starts);
+        allocator.free(self.about);
+    }
+
+    fn find(self: *Joints, allocator: std.mem.Allocator, items: []const Item, vertices: usize) Error!void {
+        self.starts = try allocator.alloc(u32, vertices + 1);
+        @memset(self.starts, 0);
+        for (items) |item| for (item.ends) |v| {
+            self.starts[@backingInt(v) + 1] += 1;
+        };
+        for (self.starts[1..], self.starts[0..vertices]) |*to, from| to.* += from;
+        self.about = try allocator.alloc(Joint, 2 * items.len);
+        const filled = try allocator.dupe(u32, self.starts);
+        defer allocator.free(filled);
+        for (items) |item| for (item.ends, 0..) |v, k| {
+            self.about[filled[@backingInt(v)]] = .{ .item = item, .far = item.ends[1 - k] };
+            filled[@backingInt(v)] += 1;
+        };
+    }
+
+    fn at(self: *const Joints, v: types.VertexIndex) []const Joint {
+        return self.about[self.starts[@backingInt(v)]..self.starts[@backingInt(v) + 1]];
+    }
+};
+
+/// An edge (an arc's run) ending at a vertex, and its other end.
+const Joint = struct { item: Item, far: types.VertexIndex };
 
 /// A circle's arc as `nearest` takes it: the run across smooth vertices edge `i` is a piece
 /// of, between its real vertices, asked from its first edge (null from the others); a piece
@@ -750,8 +1620,8 @@ const Places = struct {
     }
 };
 
-/// A vertex at `p` with gap `gap` and one of `nearest`'s edges it does not end, `edge`,
-/// straight between its `ends` or a circle's arc, to `best` (`closer`) when near: a straight
+/// Vertex `v` and one of `nearest`'s edges it does not end, `item`, straight between its ends
+/// or a circle's arc, to `found` (`Found.pair`) when near: a straight
 /// edge as `straightNear` reads it, an arc by its nearest point within the reach and its
 /// ends' larger gap. Read by the edge's curve over its range alone, while the tree boxed it
 /// by its vertices, find go's union, its edge's line ending 5e-6 from its vertex with both
@@ -760,14 +1630,17 @@ const Places = struct {
 /// read by the segment alone, a corner 3.5e-5 from an edge's line and past the limit of its
 /// segment was no pair, where the paves put it within a boolean's reach of both (Leo,
 /// 2026-12-22: the paves' reading, one owner).
-fn vertexNear(body: *const Body, best: *?Near, arc: ?distance.Arc, edge: types.EdgeIndex, ends: [2]types.VertexIndex, p: Vec3, reach: f64, gap: f64, band: f64, a: diagnostics.EntityRef) Error!void {
-    const b: diagnostics.EntityRef = .of(.edge, @backingInt(edge));
-    if (arc) |c| return closer(best, vec.distance(c.nearest(p), p), (reach + gap) + incidence.edgeGap(body.vertex(ends[0]).gap, body.vertex(ends[1]).gap), band, a, b);
-    return straightNear(body, best, edge, p, reach, gap, band, .{ a, b });
+fn vertexNear(body: *const Body, found: *Found, item: Item, v: types.VertexIndex, reach: f64) Error!void {
+    const p = body.point(v);
+    const gap = body.vertex(v).gap;
+    if (item.arc) |c| return found.pair(vec.distance(c.nearest(p), p), (reach + gap) + incidence.edgeGap(body.vertex(item.ends[0]).gap, body.vertex(item.ends[1]).gap), .{ .vertex = v }, .{ .edge = item });
+    const chord, const line = straightNear(body, item.edge, p, reach, gap);
+    try found.pair(chord.distance, chord.limit, .{ .vertex = v }, .{ .edge = item });
+    try closer(&found.best, line.distance, line.limit, found.band, .of(.vertex, @backingInt(v)), .of(.edge, @backingInt(item.edge)));
 }
 
-/// A vertex at `p` with gap `gap` and straight edge `edge`, the pair `pair`, to `best`
-/// (`closer`) when near, as the paves read a point on a straight edge
+/// The readings of a vertex at `p` with gap `gap` and straight edge `edge`, as the paves read
+/// a point on a straight edge
 /// (`incidence.edgeLimits`, the rule of `Decider.onEdgeOrLine`): the segment between its
 /// vertices' points within the reach and both gaps, or its line between their feet within
 /// the reach and the vertex's gap, either reading holding (`canonical.either`). Each
@@ -775,14 +1648,19 @@ fn vertexNear(body: *const Body, best: *?Near, arc: ?distance.Arc, edge: types.E
 /// the pair's verdict (`pipeline.featureSize`'s `within`, one band at the body's size) is
 /// the two readings' `either`. The one reading of a vertex near a straight edge in
 /// `nearest`, the vertex–edge pairs' and a face's boundary's (`boundaryNear`).
-fn straightNear(body: *const Body, best: *?Near, edge: types.EdgeIndex, p: Vec3, reach: f64, gap: f64, band: f64, pair: [2]diagnostics.EntityRef) Error!void {
+fn straightNear(body: *const Body, edge: types.EdgeIndex, p: Vec3, reach: f64, gap: f64) [2]Reading {
     const e = body.edge(edge);
     const p0 = body.point(e.start);
     const p1 = body.point(e.end);
     const limits = incidence.edgeLimits(reach, gap, incidence.edgeGap(body.vertex(e.start).gap, body.vertex(e.end).gap));
-    try closer(best, incidence.segmentDistance(p0, p1, p), limits.chord, band, pair[0], pair[1]);
-    try closer(best, incidence.lineDistance(body.geometry.curve(e.curve).line, p0, p1, p), limits.line, band, pair[0], pair[1]);
+    return .{
+        .{ .distance = incidence.segmentDistance(p0, p1, p), .limit = limits.chord },
+        .{ .distance = incidence.lineDistance(body.geometry.curve(e.curve).line, p0, p1, p), .limit = limits.line },
+    };
 }
+
+/// One reading of how near two features are, and the least distance it keeps them.
+const Reading = struct { distance: f64, limit: f64 };
 
 /// A vertex at `p` with gap `gap` and planar face `f` (`asked`), its foot off the face's
 /// inside or its plane past reach (the foot then anywhere), the pair `pair`, to `best`
@@ -810,7 +1688,9 @@ fn boundaryNear(allocator: std.mem.Allocator, body: *const Body, best: *?Near, a
         }
     }
     for (edges.items) |e| {
-        if (body.edge(e).curve.kind == .line and !body.edge(e).flags.degenerate) try straightNear(body, best, e, p, reach, gap, band, pair) else try closer(best, in_face.boundaryEdgeDistance(body, e, p), within, band, pair[0], pair[1]);
+        if (body.edge(e).curve.kind == .line and !body.edge(e).flags.degenerate) {
+            for (straightNear(body, e, p, reach, gap)) |reading| try closer(best, reading.distance, reading.limit, band, pair[0], pair[1]);
+        } else try closer(best, in_face.boundaryEdgeDistance(body, e, p), within, band, pair[0], pair[1]);
     }
 }
 
@@ -824,12 +1704,14 @@ fn boundaryNear(allocator: std.mem.Allocator, body: *const Body, best: *?Near, a
 /// part way was refused below the feature size (the audit of curved edges, 2026-12-11).
 /// Without the arcs askew, a part turn of a disc a few zones wide beside its axis, its two
 /// caps' whole circles as near each other, had none either (find nc).
-fn edgesApart(body: *const Body, a: ?distance.Arc, x: [2]types.VertexIndex, b: ?distance.Arc, y: [2]types.VertexIndex) f64 {
-    if (a) |arc_a| {
-        if (b) |arc_b| return distance.arcArc(arc_a, arc_b);
+fn edgesApart(body: *const Body, a: Item, b: Item) f64 {
+    const x = a.ends;
+    const y = b.ends;
+    if (a.arc) |arc_a| {
+        if (b.arc) |arc_b| return distance.arcArc(arc_a, arc_b);
         return distance.arcSegment(arc_a, body.point(y[0]), body.point(y[1]));
     }
-    if (b) |arc_b| return distance.arcSegment(arc_b, body.point(x[0]), body.point(x[1]));
+    if (b.arc) |arc_b| return distance.arcSegment(arc_b, body.point(x[0]), body.point(x[1]));
     return distance.segmentSegment(body.point(x[0]), body.point(x[1]), body.point(y[0]), body.point(y[1])).distance;
 }
 
@@ -1449,7 +2331,7 @@ fn lessPair(_: void, x: [2]u32, y: [2]u32) bool {
 /// Which solid each shell of a body belongs to (ISO 10303-42: a solid is an outer shell and
 /// the voids inside it; solids may touch each other, its own shells may not): an outer shell
 /// its own; a void the innermost outer shell around a point strictly inside one of its
-/// faces (`pointInside`: a void's vertex may lie on the shell around it, a void touching
+/// faces and off every outer shell (`pointInside`: a void's vertex may lie on the shell around it, a void touching
 /// it, and classifies nothing there; research/manifold-parity.md's octahedral void, every
 /// vertex on the outer shell).
 pub const Solids = struct {
@@ -1487,16 +2369,31 @@ pub const Solids = struct {
         }
         for (voids.items) |v| {
             try options.checkCancel();
-            const p = try shellPoint(allocator, body, v, diag) orelse continue;
-            // Innermost: of the outer shells around it, the one inside the others
+            // Innermost: of the outer shells around it, the one inside the others. By a point of
+            // its own clear of every outer shell's faces, whichever face gives one: the middle of
+            // the first face of a ring's cavity was its lowest point, half a zone over the floor,
+            // on the floor, and the cavity was in no solid and made so near it (te)
             var best: ?usize = null;
-            for (outers.items, indexes, 0..) |o, *index, k| {
-                if (try point_in_body.classify(allocator, body, index, p, options, diag) != .inside) continue;
-                if (best) |b| {
-                    const q = try shellPoint(allocator, body, o, diag) orelse continue;
-                    if (try point_in_body.classify(allocator, body, &indexes[b], q, options, diag) != .inside) continue;
+            var faces = traverse.Faces.init(body, v);
+            points: while (faces.next() catch return corrupt(diag)) |f| {
+                const p = try pointInside(allocator, body, f, diag) orelse continue;
+                best = null;
+                for (outers.items, indexes, 0..) |o, *index, k| {
+                    switch (try point_in_body.classify(allocator, body, index, p, options, diag)) {
+                        .inside => {},
+                        .outside => continue,
+                        .boundary => {
+                            best = null;
+                            continue :points;
+                        },
+                    }
+                    if (best) |b| {
+                        const q = try shellPoint(allocator, body, o, diag) orelse continue;
+                        if (try point_in_body.classify(allocator, body, &indexes[b], q, options, diag) != .inside) continue;
+                    }
+                    best = k;
                 }
-                best = k;
+                break;
             }
             if (best) |b| owner[@backingInt(v)] = @backingInt(outers.items[b]);
         }

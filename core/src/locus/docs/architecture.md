@@ -1688,8 +1688,9 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   the profile along the axis for the touch (`touchesBetween`). A vertex that splits one line or
   circle decides nothing: a run of edges along the axis is asked of the two curves the outline
   comes to the axis and leaves it by, their pieces joined, and where they carry on over all of
-  it (`carriedOn`) the profile touches the axis at a point. A line's pieces are told by their
-  vertices, on the straight way from its far end to the rounding at the size of the profile's vertices, never
+  it (`carriedOn`) the profile touches the axis at a point. A line's pieces are told by
+  their vertices, on the straight way from its far end to the rounding at the size of the
+  profile's vertices, never
   by the zone nor by the sheet's curve record, which two lines share within the zone by which
   was asked first: a flank at 1 in 1000 holds the first hundredth of a line along the axis
   within the zone, and a sound cone standing on that line was refused `pinched` (find mh's third
@@ -1727,12 +1728,12 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   its corners, `faces_intersect` from a sweep that asked only for a pinch); a sheet whose
   swept features keep the minimum, or come nearer where the rules find no fault, is swept
   as it is. So there are two limits, kept on purpose (Leo, 2026-12-22): every producer's
-  closing rule (`overlap.refuseMade`, `refuseNear`) refuses only what the overlap rules
-  find, faces meeting within about the intersection tolerance, so what a builder makes is
-  valid; a boolean's precondition on its operands (`pipeline.featureSize`) refuses
-  features within `2·xsect` and the gaps, so a valid body, a boolean's own result among
-  them, may still be refused as an operand below the minimum feature size, naming the
-  feature. A body is valid on its own; a boolean needs room for its reach about each
+  closing rule (`overlap.refuseMade`, `refuseNear`) refuses what the overlap rules
+  find, faces meeting within about the intersection tolerance, and any two features of one
+  solid nearer than it, so what a builder makes is valid; a boolean's precondition on its
+  operands (`pipeline.featureSize`) refuses features within `2·xsect` and the gaps, so a
+  valid body, a boolean's own result among them, may still be refused as an operand below
+  the minimum feature size, naming the feature. A body is valid on its own; a boolean needs room for its reach about each
   feature. One limit, the boolean's at every producer, was measured (2026-12-22, before
   find kz's fix of `overlap.nearest`): it refused 12.2% of the STEP corpus and dropped the
   edge matrix's first-step made rate from 61% to 33%.
@@ -1797,8 +1798,9 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   whose sides lay in its base's plane, a transform squashed one so). `refuseNear` runs the
   rules on two signs: a pair of features nearer than the minimum (`nearest`), and a face
   folded back over one it shares corners with (`foldsBack`; finds nt and nx, 2026-12-27):
-  two planar faces facing opposite ways, parallel within the angular tolerance or at it to
-  rounding, sharing corners off one line. Each corner is on both faces, so over the region the
+  two planar faces facing opposite ways and sharing corners off one line, whatever the angle
+  between them (over a hinge a few zones wide three corners within the tolerance of both planes
+  leave a wide one, find ol). Each corner is on both faces, so over the region the
   corners span the two lie within the tolerance of each other (being within it is not
   transitive, Segal and Séquin's R1), and `nearest` measures nothing there, every corner
   being both faces' own. A plate's top and a chamfer 8e-5 wide along its end lay the
@@ -1810,9 +1812,33 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   such a body by a union with a box anywhere, no face of it in a coplanar group, and the
   hull gives a top and the chamfer beside it one face the same way. A first rule in the boolean's
   provenance, asked of the coplanar groups' planes, saw neither, and refused sound bodies
-  too. The sign hands out its pairs of faces, and the faces' own rule, asked of those pairs
-  alone (`refuseFolded`), decides, every pair asked and the refusals gathered, so no order
-  does. It says something of its two faces and of no other: every rule run on every pair, as a
+  too. After the rules, the distance `nearest` measured decides by itself (`overlap.Parted`):
+  two features of one solid that do not meet, `xsect` apart or nearer, are the solid touching
+  itself (`pinched`; at that distance to rounding `at_tolerance`), and `overlap.check` says the
+  same of any body. The faces' rule passes a touch on the boundaries of both faces, as faces
+  that share an edge or a corner have it, and never asked whether these two do: two corners, a
+  corner and an edge, two edges, and a round wall whose rims alone the pairs hold were made half
+  a zone apart by every maker, while the boolean refused the same shapes (find nu, the audit of
+  thin features, 2026-12-27). Not of two solids, which may touch at a point or along their
+  edges; not of two features one edge joins that are near each other where it joins them and not
+  at their other ends, the sides of a sharp corner, nor of one across the tip the other starts
+  from, a cone's rim about its axis (`Parted.isTip`); and with no gap, which widens what is read as
+  touching and makes no body thinner. Two round sides whose edges do not
+  say how near they are have a reading of their own there, `nearest`'s like every other, so a
+  boolean's operand and every maker read it alike. Faces turned about one axis are as far
+  apart as their generators in one half plane of it (`overlap.turnedNear`), which a part turn
+  has on its caps and a full turn nowhere: its seams are asked, whose place says nothing,
+  since every half plane says the same (D7), the pieces a latitude splits one into as one
+  (`uniteTurned`). Arcs swept leaning are, seen along the sweep, ellipses of one shape,
+  parallel at one angle or half a turn apart, so the distance of two, or of a round bar's two
+  sides, is a point's from such an ellipse (`overlap.leaningNear`). A round solid or hole is
+  its diameter wide, which its whole circles (`overlap.roundWidths`) or, where none lies, its
+  generators say (`overlap.generatorWidth`: a sphere, a torus's tube and hole, unless the
+  generator ends on the axis, a spike's tip); the primitives' own rules pass one by when what
+  they were given is wide enough (`Builder.across`). Turned ellipses and splines are M5's. The
+  sign hands out its pairs of faces, and the faces' own rule, asked of those pairs alone
+  (`refuseFolded`), decides, every pair asked and the refusals gathered, so no order does. It
+  says something of its two faces and of no other: every rule run on every pair, as a
   near pair of features has it, found nothing more on any chain of the review's probes, cost a small
   sound wedge joined to a plate of 400 holes clear of it 28 s for 0.3, and passed on what the
   other rules refuse of the plate by itself (the review of nt and nx, 2026-12-27). As the
@@ -1846,10 +1872,15 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   1.2 zones beyond it had the hull's corner at whichever was listed first (the audit of
   order and direction, 2026-12-10). Triangles of a
   polyhedron crossing far from any near feature (a box whose top's fan dips through its
-  bottom) pass: the ungated rules cost 18 times the build of a 2,000-triangle sphere, and
-  OCCT's makers too leave self-interference to the caller's argument check
-  (`BOPAlgo_ArgumentAnalyzer`); the boolean meets one operand with the other, never with
-  itself. A made solid whose solids touch along a line or a curve
+  bottom) are the polyhedron's alone to look for, since no other maker takes its faces from its
+  caller: `overlap.refuseCrossing`, a sign by exact turns on each pair of triangles whose boxes
+  meet, the faces' rule on the pairs it gives, `faces_intersect`. The boolean meets one operand
+  with the other, never with itself, and takes a solid of its own tolerance as valid: with such
+  an operand its union was a body every rule passed and no reading of the mesh had the volume of.
+  The rules on every pair cost 18 times the build of a 2,000-triangle sphere, the sign about a
+  tenth of it. OCCT's makers leave self-interference to the caller's argument check
+  (`BOPAlgo_ArgumentAnalyzer`), and so does the reader of a stored body here
+  (`body_json.load`), which the tests and the traces of broken bodies read. A made solid whose solids touch along a line or a curve
   warns so (`overlap.warnTouching`, two edges along one curve between one pair of
   vertices), as the boolean's result does. The checker's size findings on what a builder
   or `transform` made (two vertices within the zone, an edge no longer than twice it, a
@@ -4267,7 +4298,10 @@ anything else settled at once, not halved down to the band: a gap 1.03 long at a
 triangle's edge's reach to rounding all along, 1e3 out, was 1e10 parts, a hang, find hc,
 2026-12-04), the crossings at one place along the faces' line not ordered
 across it, every pair of a place and each of its crossings with each of the next place's
-asked, as the paves ask their merged vertices (`planar_faces.Along.places`: ordered across
+asked, a place with none in both faces passed over where the gap lies in both all along it
+(`planar_faces.holdsPast`), as the paves ask their merged vertices, and an edge lying over the
+other face within `xsect` crosses its boundary where it passes over it (`planar_faces.passings`:
+a ridge 1.99 zones over a flat of two triangles was made, over one refused) (`planar_faces.Along.places`: ordered across
 by the outward normals summed, which a mirror turns over while the line need not, a hull's
 apex beside a box's corner 8.7e-5 across the line was joined along the hull's edge in
 place and straight past it mirrored, a gap inside both faces, find fo, 2026-11-29; at one

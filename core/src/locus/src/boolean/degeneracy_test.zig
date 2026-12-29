@@ -2749,10 +2749,15 @@ test "degeneracy: a face between a flat tetrahedron's opposite edges is refused:
     // The third probe: a valid tetrahedron whose opposite edges are 1.5e-5 apart (every
     // pair of its faces shares an edge, so the overlap rules see only boundary contacts),
     // and a box whose top lies between them; both edges are imprinted on the box's top and
-    // cross in its plane where no merged vertex is (`imprint_unmatched`)
+    // cross in its plane where no merged vertex is (`imprint_unmatched`). At its own zone it
+    // is no solid now (find nu: thinner than its tolerance), so it is made at half of it, and
+    // stands for one from outside
     const h = 0.75 * tol.xsect;
-    var tetra = try tetrahedron(.{ -1, 0, 0 }, .{ 1, 0, 0 }, .{ 0, -1, h }, .{ 0, 1, h });
+    var made = Diagnostics.init(talloc.allocator());
+    defer made.deinit();
+    var tetra = try @import("../construct/hull.zig").hull(talloc.allocator(), Tolerance.fromZone(tol.zone / 2), &.{ .{ -1, 0, 0 }, .{ 1, 0, 0 }, .{ 0, -1, h }, .{ 0, 1, h } }, &made);
     defer tetra.deinit();
+    tetra.tol = tol;
     var b = try box(.{ -20, -20, -5 }, .{ 20, 20, h / 2 });
     defer b.deinit();
     try expectRefused(&tetra, &b, .below_feature_size);

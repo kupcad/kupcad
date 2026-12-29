@@ -30,6 +30,7 @@ const euler = @import("../topology/euler.zig");
 const simplify = @import("../boolean/simplify.zig");
 const hull = @import("../construct/hull.zig");
 const test_moves = @import("../test_moves.zig");
+const talloc = @import("../test_alloc.zig");
 const test_renumber = @import("../test_renumber.zig");
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
@@ -41,6 +42,14 @@ const fine = Tolerance.fromZone(1e-7);
 /// How far a curved face's corner is held from a planar face of its solid: between the zone
 /// and the intersection tolerance.
 const CORNER_OVER: f64 = 1.5e-5;
+/// Far out for a sheet drawn at `fine`, whose zone allows no more.
+const OUT: Vec3 = .{ 3e4, -3e4, 3e4 };
+/// How far apart two features of a solid are, in zones, and whether that is too near: under the
+/// intersection tolerance, at it to rounding, or past it.
+const APART = [_]struct { zones: f64, code: enum { refused, at_tolerance, made } }{
+    .{ .zones = 0.5, .code = .refused },    .{ .zones = 1.5, .code = .refused }, .{ .zones = 1.99, .code = .refused },
+    .{ .zones = 2, .code = .at_tolerance }, .{ .zones = 2.01, .code = .made },   .{ .zones = 3, .code = .made },
+};
 /// The fold's wedge (`stripWedge`): its length, and the bottom's angle to its top where
 /// nothing hangs on it, at the angular tolerance to rounding and past it.
 const WEDGE_LENGTH: f64 = 2;
@@ -58,7 +67,8 @@ const WEDGE_CASES = [_]struct { offs: [2]f64, slope: f64 = WEDGE_SLOPE, folds: b
     .{ .offs = .{ 3, 3 }, .folds = true },
     .{ .offs = .{ 3, 0 }, .slope = 1e-4, .folds = true },
     .{ .offs = .{ 3, 0 }, .slope = WEDGE_SLOPE_AT, .folds = true },
-    .{ .offs = .{ 3, 0 }, .slope = 0.0142, .folds = false },
+    // Off the angular tolerance, corners this far off the hinge show it all the same (find ol)
+    .{ .offs = .{ 3, 0 }, .slope = 0.0142, .folds = true },
 };
 const WEDGE_SEEDS = [_]u64{ 1, 2, 3 };
 /// A wedge's hinge corners off its line, one out and one in, that put the middle of the chord
@@ -476,21 +486,33 @@ test "overlap: two faces of one solid back to back in one plane over a region ar
     _ = try expectOverlap(&nested, .faces_intersect, .face);
 }
 
-test "overlap: features nearer than twice the tolerance that do not meet are warned of; a box has none" {
+test "overlap: features nearer than twice the tolerance that do not meet are warned of, nearer than the tolerance refused; a box has none" {
     // research/consistent-tolerances.md, T3: the minimum feature size a boolean reaching
     // both needs is twice its reach; valid bodies may come nearer, and say so. A flat
-    // tetrahedron's opposite edges 1.5e-5 apart, a plate 3e-5 thick
+    // tetrahedron's opposite edges 3e-5 apart, a plate 3e-5 thick
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
     // Wound outward: the lower edge's faces face down, the upper's up
-    var tetra = try primitives.polyhedron(testing.allocator, tol, &.{ .{ -1, 0, 0 }, .{ 1, 0, 0 }, .{ 0, -1, 1.5e-5 }, .{ 0, 1, 1.5e-5 } }, &.{ .{ 0, 1, 2 }, .{ 0, 3, 1 }, .{ 2, 1, 3 }, .{ 0, 2, 3 } }, &diag);
+    const Tetra = struct {
+        fn of(at: Tolerance, height: f64, d: *Diagnostics) !Body {
+            return primitives.polyhedron(testing.allocator, at, &.{ .{ -1, 0, 0 }, .{ 1, 0, 0 }, .{ 0, -1, height }, .{ 0, 1, height } }, &.{ .{ 0, 1, 2 }, .{ 0, 3, 1 }, .{ 2, 1, 3 }, .{ 0, 2, 3 } }, d);
+        }
+    };
+    // The two edges 1.5e-5 apart, all four of its edges joining them: that thin in its middle
+    try testing.expectError(error.Degenerate, Tetra.of(tol, 1.5e-5, &diag));
+    try testing.expectEqual(diagnostics.Code.pinched, diag.first().?.code);
+    var flat = try Tetra.of(fine, 1.5e-5, &diag);
+    defer flat.deinit();
+    try testing.expectEqual(diagnostics.Code.pinched, try codeAt(&flat, &diag));
+    diag.clear();
+    var tetra = try Tetra.of(tol, 3e-5, &diag);
     defer tetra.deinit();
     try overlap.check(testing.allocator, &tetra, .{}, &diag);
     try testing.expectEqual(@as(usize, 1), diag.warnings());
     const w = diag.findings.items[0];
     try testing.expectEqual(diagnostics.Code.features_near, w.code);
     try testing.expectEqual(diagnostics.EntityKind.edge, w.entity.kind);
-    try testing.expectApproxEqAbs(@as(f64, 1.5e-5), w.measured, 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 3e-5), w.measured, 1e-12);
     diag.clear();
     var plate = try boxes(testing.allocator, &.{.{ .lo = .{ 0, 0, 0 }, .hi = .{ 10, 10, 3e-5 } }});
     defer plate.deinit();
@@ -541,8 +563,11 @@ test "overlap: a narrow side face folded within the zone of its neighbour's edge
     // sound; every pair of a place asked (`planar_faces.meet`, as the paves ask them since
     // dv; fo), the far edge is asked too. Refused `pinched` in every order, turned and
     // mirrored; covering a region together, the narrow and the long face would be
-    // `below_feature_size` (`faces_intersect`, which the rules name before a pinch)
-    for (FOLDS) |outline| for ([_]bool{ false, true }) |narrow_first| for (0..QUARTER_TURNS) |quarter| for ([_]bool{ false, true }) |mirrored| {
+    // `below_feature_size` (`faces_intersect`, which the rules name before a pinch). The first
+    // outline, the nightly's, is at the limit elsewhere too: the long side passes the edge at the
+    // fold's far end exactly two zones off, square to the face past the fold, which is told
+    // first since an edge over a face is asked where it passes over the face's boundary (ti)
+    for (FOLDS, [_]diagnostics.Code{ .at_tolerance, .pinched }) |outline, code| for ([_]bool{ false, true }) |narrow_first| for (0..QUARTER_TURNS) |quarter| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("narrow side first {}, {d} quarter turns, mirrored {}\n", .{ narrow_first, quarter, mirrored });
         var diag = Diagnostics.init(testing.allocator);
         defer diag.deinit();
@@ -550,7 +575,7 @@ test "overlap: a narrow side face folded within the zone of its neighbour's edge
         var sheet = try primitives.polygon(testing.allocator, tol, &points, &diag);
         defer sheet.deinit();
         try testing.expectError(error.Degenerate, sweep.extrude(testing.allocator, &sheet, .{ 0, 0, FOLD_HEIGHT }, .{}, &diag));
-        try testing.expectEqual(diagnostics.Code.pinched, diag.first().?.code);
+        try testing.expectEqual(code, diag.first().?.code);
     };
 }
 
@@ -1159,6 +1184,13 @@ fn codeAt(body: *const Body, diag: *Diagnostics) !?diagnostics.Code {
     return null;
 }
 
+/// What the faces' rules say of `body`, asked before the distance of its features: null where they
+/// find nothing and `codeAt` is null or that distance's alone.
+fn ruleAt(body: *const Body, diag: *Diagnostics) !?diagnostics.Code {
+    const code = try codeAt(body, diag) orelse return null;
+    return if (std.mem.eql(u8, diag.first().?.label, overlap.PARTED_LABEL)) null else code;
+}
+
 test "overlap: a cavity's apex within the tolerance of a face of its solid is pinched, over the floor and under the roof alike, and another solid's stays apart (find my)" {
     const a = testing.allocator;
     const w = CORNER_OVER;
@@ -1204,7 +1236,10 @@ test "overlap: a curved face's vertex alone in its loop, within the tolerance of
     var diag = Diagnostics.init(a);
     defer diag.deinit();
     errdefer std.debug.print("{f}\n", .{diag});
-    // A drilled block, the hole's side close over the bottom, and a vertex put on the side there
+    // A round block with a ring for a cavity, its side close over the bottom, and a vertex put on
+    // the side there. No edge of the ring is near the bottom (a bore's rims are at both its ends,
+    // features of their own); its side is refused by its distance there, whatever the rules say
+    // (te), and they are asked first
     const c: vec.Vec2 = .{ 2, 1 + CORNER_OVER };
     const bore: primitives.OutlineArc = .{ .c = c, .r = 1, .ccw = true };
     const left: vec.Vec2 = .{ c[0] - 1, c[1] };
@@ -1214,16 +1249,16 @@ test "overlap: a curved face's vertex alone in its loop, within the tolerance of
         &.{ .{ .a = right, .b = left, .arc = bore }, .{ .a = left, .b = right, .arc = bore } },
     }, &diag);
     defer sheet.deinit();
-    var solid = try sweep.extrude(a, &sheet, .{ 0, 0, 4 }, .{}, &diag);
+    var solid = try sweep.revolve(a, &sheet, vec.ZERO3, vec.Y3, 2 * std.math.pi, .{}, &diag);
     defer solid.deinit();
-    try testing.expectEqual(null, try codeAt(&solid, &diag));
-    const low: Vec3 = .{ 2, CORNER_OVER, 2 };
+    try testing.expectEqual(null, try ruleAt(&solid, &diag));
+    const low: Vec3 = .{ 0, CORNER_OVER, 2 };
     const side = for (0..solid.faces.items.len) |i| {
         const f: types.FaceIndex = @fromBackingInt(@intCast(i));
         if (solid.geometry.surface(solid.face(f).surface) != .plane and try in_face.classify(&solid, f, low, in_face.uvOf(&solid, f, low), 0, &diag) == .inside) break f;
     } else return error.TestUnexpectedResult;
     _ = try euler.mvh(&solid, side, try solid.geometry.addPoint(a, low));
-    try testing.expectEqual(diagnostics.Code.pinched, try codeAt(&solid, &diag));
+    try testing.expectEqual(diagnostics.Code.pinched, try ruleAt(&solid, &diag));
 }
 
 test "overlap: where a round cavity's seam meets its rim says nothing of a face near by: the rules read a rim the same there as between, and leaning over the face it touches it at its lowest point (finds my and nc)" {
@@ -1257,7 +1292,7 @@ test "overlap: a cavity's apex within the tolerance of a face is pinched in the 
     }
 }
 
-test "overlap: a curved face's vertex whose foot is the tolerance from a planar face's edge is at the tolerance inside the face, and on its boundary or outside it alike no pinch (finds my, lc and le)" {
+test "overlap: a curved face's vertex whose foot is the tolerance from a planar face's edge is at the tolerance inside the face, and on its boundary or outside it alike no pinch by the rules (finds my, lc and le)" {
     const a = testing.allocator;
     // Under a ledge beside a wall going up: past the ledge's edge the vertex is still in the solid
     const near = tol.zone / 5;
@@ -1282,17 +1317,19 @@ test "overlap: a curved face's vertex whose foot is the tolerance from a planar 
         for (&outer, 0..) |*e, i| e.* = .{ .a = corners[i], .b = corners[(i + 1) % corners.len] };
         var sheet = try primitives.outlines(a, fine, &.{ &outer, &.{ .{ .a = right, .b = left, .arc = bore }, .{ .a = left, .b = right, .arc = bore } } }, &diag);
         defer sheet.deinit();
-        var drawn = try sweep.extrude(a, &sheet, .{ 0, 0, 4 }, .{}, &diag);
+        // Turned, a ring for a cavity: no edge of it is near the ledge
+        var drawn = try sweep.revolve(a, &sheet, vec.ZERO3, vec.Y3, 2 * std.math.pi, .{}, &diag);
         defer drawn.deinit();
         var solid = try transform.transform(a, &drawn, &map, .{}, &diag);
         defer solid.deinit();
-        // The bore's crown, a vertex alone on one of its two halves
+        // The ring's crown, a vertex alone on one of its faces
+        const crown = map.point(.{ 0, 3 - CORNER_OVER, c[0] });
         const side = for (0..solid.faces.items.len) |i| {
             const f: types.FaceIndex = @fromBackingInt(@intCast(i));
-            if (solid.geometry.surface(solid.face(f).surface) != .plane) break f;
+            if (solid.geometry.surface(solid.face(f).surface) != .plane and try in_face.classify(&solid, f, crown, in_face.uvOf(&solid, f, crown), 0, &diag) == .inside) break f;
         } else return error.TestUnexpectedResult;
-        _ = try euler.mvh(&solid, side, try solid.geometry.addPoint(a, map.point(.{ c[0], 3 - CORNER_OVER, 2 })));
-        try testing.expectEqual(case.code, try codeAt(&solid, &diag));
+        _ = try euler.mvh(&solid, side, try solid.geometry.addPoint(a, crown));
+        try testing.expectEqual(case.code, try ruleAt(&solid, &diag));
     };
 }
 
@@ -1581,7 +1618,7 @@ fn refusalOf(body: *const Body) !?diagnostics.Finding {
     return null;
 }
 
-test "overlap: a wedge's one top and one bottom sharing corners off one line, at most the angular tolerance apart, are folded back for the rules to read, in every frame and numbering, and what they find lying on each other among them (finds nt and nx)" {
+test "overlap: a wedge's one top and one bottom sharing corners off one line, whatever the angle between them, are folded back for the rules to read, in every frame and numbering, and what they find lying on each other among them (finds nt and nx)" {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
     for (WEDGE_CASES) |case| {
@@ -1609,6 +1646,100 @@ test "overlap: a wedge's one top and one bottom sharing corners off one line, at
             overlap.check(testing.allocator, &moved, .{}, &scratch) catch try testing.expect(case.folds);
         }
     }
+}
+
+/// The corners of a box with its top at 0 and of a prism whose ridge lies `d` over it, from
+/// `from` to `to`, its sides `rise` up and `out` across, the second leaning over the first where
+/// that is negative; and the two solids' triangles, one polyhedron.
+fn ridgeOverBox(d: f64, from: vec.Vec2, to: vec.Vec2, rise: [2]f64, out: [2]f64) [14]Vec3 {
+    const s = 0.75;
+    const way = vec.normalized(Vec3{ to[0] - from[0], to[1] - from[1], 0 }).?;
+    const across: Vec3 = .{ -way[1], way[0], 0 };
+    const p: Vec3 = .{ from[0], from[1], d };
+    const q: Vec3 = .{ to[0], to[1], d };
+    return .{
+        .{ -s, -s, -1 },                                               .{ s, -s, -1 },                                                .{ s, s, -1 },                                                  .{ -s, s, -1 },
+        .{ -s, -s, 0 },                                                .{ s, -s, 0 },                                                 .{ s, s, 0 },                                                   .{ -s, s, 0 },
+        p,                                                             q,                                                             vec.add(p, vec.addScaled(.{ 0, 0, rise[0] }, across, -out[0])), vec.add(q, vec.addScaled(.{ 0, 0, rise[0] }, across, -out[0])),
+        vec.add(q, vec.addScaled(.{ 0, 0, rise[1] }, across, out[1])), vec.add(p, vec.addScaled(.{ 0, 0, rise[1] }, across, out[1])),
+    };
+}
+const RIDGE_BOX = [_][3]u32{
+    .{ 0, 2, 1 },  .{ 0, 3, 2 },   .{ 4, 5, 6 },  .{ 4, 6, 7 },   .{ 0, 1, 5 },    .{ 0, 5, 4 },    .{ 1, 2, 6 },   .{ 1, 6, 5 },   .{ 2, 3, 7 }, .{ 2, 7, 6 }, .{ 3, 0, 4 }, .{ 3, 4, 7 },
+    .{ 8, 9, 11 }, .{ 8, 11, 10 }, .{ 8, 12, 9 }, .{ 8, 13, 12 }, .{ 10, 12, 13 }, .{ 10, 11, 12 }, .{ 8, 10, 13 }, .{ 9, 12, 11 },
+};
+
+test "overlap: one solid's ridge over another's flat is refused under two zones wherever it passes from one of the flat's triangles to the next or over its edge, and made past them (audit F's row 22; ti)" {
+    talloc.begin();
+    defer talloc.end();
+    const Place = struct { from: vec.Vec2, to: vec.Vec2, rise: [2]f64 = .{ 0.6, 0.6 }, out: [2]f64 = .{ 0.5, 0.5 } };
+    const places = [_]Place{
+        // Over the flat's diagonal, beside it, and out over the flat's edge
+        .{ .from = .{ -0.4, 0 }, .to = .{ 0.35, 0 } },
+        .{ .from = .{ -0.4, 0.4 }, .to = .{ 0.2, 0.4 } },
+        .{ .from = .{ -0.2, 0.1 }, .to = .{ 1.3, -0.2 } },
+        // Sides so level that each lies in the flat's plane for some way
+        .{ .from = .{ -0.4, 0 }, .to = .{ 0.35, 0 }, .rise = .{ 0.04, 0.04 } },
+        // The second side leaning over the first: its plane meets the flat's beside the ridge
+        .{ .from = .{ 0.3, -0.2 }, .to = .{ 1.1, 0.3 }, .rise = .{ 0.1, 0.3 }, .out = .{ 0.3, -0.1 } },
+        .{ .from = .{ 0.7263, -0.0229 }, .to = .{ 0.8314, -0.2148 }, .rise = .{ 0.0863, 0.4085 }, .out = .{ 0.3, -0.09 } },
+        .{ .from = .{ 0.0055, 0.8434 }, .to = .{ 0.1114, 0.3397 }, .rise = .{ 0.0813, 0.2332 }, .out = .{ 0.3, -0.09 } },
+        .{ .from = .{ 0.4635, -0.8591 }, .to = .{ 0.3312, -0.7285 }, .rise = .{ 0.0342, 0.2241 }, .out = .{ 0.3, -0.09 } },
+    };
+    for (places, 0..) |place, i| for ([_]f64{ 0.5, 1.2, 1.5, 1.99, 2, 2.01, 3 }) |zones| for ([_]bool{ false, true }) |ridge_first| for (test_moves.MOVES) |move| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("place {d}, {d} zones, the ridge's faces first {}, {s}: {f}\n", .{ i, zones, ridge_first, move.name, diag });
+        var points = ridgeOverBox(zones * tol.zone, place.from, place.to, place.rise, place.out);
+        for (&points) |*p| p.* = move.affine.point(p.*);
+        var triangles = RIDGE_BOX;
+        if (ridge_first) std.mem.reverse([3]u32, &triangles);
+        if (move.affine.determinant() < 0) for (&triangles) |*t| std.mem.swap(u32, &t[1], &t[2]);
+        if (primitives.polyhedron(talloc.allocator(), tol, &points, &triangles, &diag)) |made| {
+            var solid = made;
+            defer solid.deinit();
+            try testing.expect(zones > 2);
+        } else |_| {
+            try testing.expect(zones <= 2);
+            try testing.expectEqual(if (zones == 2) check.Rule.at_tolerance else .below_feature_size, diag.first().?.code);
+        }
+    };
+}
+
+/// Hinges a few zones wide whose faces open out past the angular tolerance: how far apart the
+/// hinge's corners lie in zones, the slope in units of that tolerance, and whether they are
+/// made.
+const HINGES = [_]struct { zones: f64, slope: f64, made: bool }{
+    .{ .zones = 5, .slope = 0.5, .made = false },
+    .{ .zones = 5, .slope = 1.1, .made = false },
+    .{ .zones = 5, .slope = 2, .made = false },
+    .{ .zones = 5, .slope = 8, .made = false },
+    .{ .zones = 5, .slope = 20, .made = true },
+    .{ .zones = 10, .slope = 2, .made = false },
+    .{ .zones = 10, .slope = 5, .made = true },
+};
+
+test "overlap: a hinge a few zones wide opening out past the angular tolerance is refused by its maker while its two faces lie through each other at the corners they share (find ol)" {
+    // Three corners of the top and the bottom within the zone of both planes, off one line
+    for (HINGES) |case| for (test_moves.MOVES) |move| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("{any}, {s}: {f}\n", .{ case, move.name, diag });
+        const h = case.zones * tol.zone;
+        const k = WEDGE_SLOPE_AT * case.slope;
+        const p: vec.Vec2 = .{ tol.angleSine() * h * 0.5, -h };
+        const q: vec.Vec2 = .{ p[0] + h * @cos(std.math.pi / 6.0), p[1] - h * @sin(std.math.pi / 6.0) };
+        var points = [_]Vec3{ .{ 0, 0, 0 }, .{ p[0], p[1], -k * p[1] }, .{ q[0], q[1], -k * q[1] }, .{ 1, 0.3, 0 }, .{ 1, 1, 0 }, .{ 0.6, 1, 0 }, .{ 1, 0.3, -0.3 * k }, .{ 1, 1, -k }, .{ 0.6, 1, -k } };
+        for (&points) |*x| x.* = move.affine.point(x.*);
+        if (hull.hull(testing.allocator, tol, &points, &diag)) |made| {
+            var solid = made;
+            defer solid.deinit();
+            try testing.expect(case.made);
+        } else |_| {
+            try testing.expect(!case.made);
+            try testing.expectEqual(check.Rule.below_feature_size, diag.first().?.code);
+        }
+    };
 }
 
 test "overlap: a top and the face going on from it, falling 0.0085 rad from a chain of corners off one line, are not folded back: they face one way (find nt's control)" {
@@ -1760,10 +1891,7 @@ test "overlap: of several pairs of faces folded back, one on each other and one 
     }
 }
 
-test "overlap: a face passing through two folded back soundly, away from any near feature, is no more the made solid's to find than through two that are not folded (architecture.md §7.1's limit)" {
-    // Whoever gives the crossing triangles, no maker looks for it, and the rules on the body
-    // find it. With every rule run on the sign, the fold beside it had it refused, and the same
-    // wedge a third of a tolerance straighter had it made: a refusal by coincidence
+test "overlap: a polyhedron's triangles passing through others away from any near feature are refused by it, the faces they pass through folded back soundly or not (tc)" {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
     for (THROUGH_CASES) |case| {
@@ -1773,26 +1901,233 @@ test "overlap: a face passing through two folded back soundly, away from any nea
         var triangles: std.ArrayList([3]u32) = .empty;
         defer triangles.deinit(testing.allocator);
         try addStripWedge(testing.allocator, tol, &WEDGE_AT, &case.offs, WEDGE_SLOPE, 0, &points, &triangles);
-        for (0..2) |k| {
-            const through = k == 1;
-            if (through) {
-                const first: u32 = @intCast(points.items.len);
-                try points.appendSlice(testing.allocator, &THROUGH_CORNERS);
-                for (THROUGH_TRIANGLES) |t| try triangles.append(testing.allocator, .{ first + t[0], first + t[1], first + t[2] });
-            }
-            var body = try primitives.polyhedron(testing.allocator, tol, points.items, triangles.items, &diag);
-            defer body.deinit();
-            var log: simplify.Log = .{};
-            defer log.deinit(testing.allocator);
-            try simplify.run(&body, &diag, &log);
-            try testing.expectEqual(case.folds, try foldsBack(&body, &diag));
-            try testing.expectEqual(null, try refusalOf(&body));
-            var of_body = Diagnostics.init(testing.allocator);
-            defer of_body.deinit();
-            const found = overlap.check(testing.allocator, &body, .{}, &of_body);
-            if (through) try testing.expectError(error.NotValid, found) else try found;
+        var body = try primitives.polyhedron(testing.allocator, tol, points.items, triangles.items, &diag);
+        defer body.deinit();
+        var log: simplify.Log = .{};
+        defer log.deinit(testing.allocator);
+        try simplify.run(&body, &diag, &log);
+        try testing.expectEqual(case.folds, try foldsBack(&body, &diag));
+        try testing.expectEqual(null, try refusalOf(&body));
+        const first: u32 = @intCast(points.items.len);
+        try points.appendSlice(testing.allocator, &THROUGH_CORNERS);
+        for (THROUGH_TRIANGLES) |t| try triangles.append(testing.allocator, .{ first + t[0], first + t[1], first + t[2] });
+        try testing.expectError(error.NotValid, primitives.polyhedron(testing.allocator, tol, points.items, triangles.items, &diag));
+        try testing.expectEqual(diagnostics.Code.faces_intersect, diag.first().?.code);
+        diag.clear();
+    }
+}
+
+/// The round solids and holes of the test below, `w` across at their narrowest.
+const Round = enum {
+    sphere,
+    tube,
+    ring_hole,
+    hole,
+    split_hole,
+    turned_hole,
+
+    fn make(self: Round, w: f64, diag: *Diagnostics) !Body {
+        const allocator = talloc.allocator();
+        const square = [_]vec.Vec2{ .{ -1, -1 }, .{ 1, -1 }, .{ 1, 1 }, .{ -1, 1 } };
+        var plate: [4]primitives.OutlineEdge = undefined;
+        for (&plate, 0..) |*e, i| e.* = .{ .a = square[i], .b = square[(i + 1) % 4] };
+        const r = w / 2;
+        switch (self) {
+            .sphere => return primitives.sphere(allocator, tol, r, diag),
+            .tube => return primitives.torus(allocator, tol, 5, r, diag),
+            .ring_hole => return primitives.torus(allocator, tol, 5, 5 - r, diag),
+            .hole, .split_hole => {
+                const turn: f64 = if (self == .split_hole) 0.7 else 0;
+                const a: vec.Vec2 = .{ 0.2 + r * @cos(turn), r * @sin(turn) };
+                const b: vec.Vec2 = .{ 0.2 - r * @cos(turn), -r * @sin(turn) };
+                const arc: primitives.OutlineArc = .{ .c = .{ 0.2, 0 }, .r = r, .ccw = true };
+                const round = [_]primitives.OutlineEdge{ .{ .a = a, .b = b, .arc = arc }, .{ .a = b, .b = a, .arc = arc } };
+                var sheet = try primitives.outlines(allocator, tol, &.{ &plate, &round }, diag);
+                defer sheet.deinit();
+                return sweep.extrude(allocator, &sheet, .{ 0, 0, 1 }, .{}, diag);
+            },
+            // Made at a finer tolerance, under which the profile stays off the axis
+            .turned_hole => {
+                const c: vec.Vec2 = .{ 1 + r, 0 };
+                const arc: primitives.OutlineArc = .{ .c = c, .r = 1, .ccw = true };
+                var sheet = try primitives.outlines(allocator, fine, &.{&.{ .{ .a = .{ 2 + r, 0 }, .b = .{ r, 0 }, .arc = arc }, .{ .a = .{ r, 0 }, .b = .{ 2 + r, 0 }, .arc = arc } }}, diag);
+                defer sheet.deinit();
+                var body = try sweep.revolve(allocator, &sheet, vec.ZERO3, vec.Y3, 2 * std.math.pi, .{}, diag);
+                errdefer body.deinit();
+                body.tol = tol;
+                _ = try overlap.refuseMade(allocator, &body, "the ring", .{}, diag);
+                return body;
+            },
         }
     }
+};
+
+test "overlap: a round solid and a round hole are kept the tolerance across by their diameter, a ring by its tube's and its hole's, wherever their circles are split (finds oy, td)" {
+    talloc.begin();
+    defer talloc.end();
+    for (std.enums.values(Round)) |round| for ([_]f64{ 1.5, 1.9, 1.99, 2, 2.01, 3 }) |zones| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{t}, {d} zones: {f}\n", .{ round, zones, diag });
+        if (round.make(zones * tol.zone, &diag)) |made| {
+            var solid = made;
+            defer solid.deinit();
+            try testing.expect(zones > 2);
+            diag.clear();
+            // Warned of as near while within twice the limit
+            try overlap.check(talloc.allocator(), &solid, .{}, &diag);
+            try testing.expectEqual(1, diag.warnings());
+            const near = diag.findings.items[0];
+            try testing.expectEqual(diagnostics.Code.features_near, near.code);
+            try testing.expectApproxEqAbs(zones * tol.zone, near.measured, 1e-12);
+        } else |_| {
+            try testing.expect(zones <= 2);
+            try testing.expectEqual(if (zones == 2) diagnostics.Code.at_tolerance else .pinched, diag.first().?.code);
+        }
+    };
+}
+
+/// A box 2 by 2 by 1 whose top is a fan about its last point.
+const FAN_TRIANGLES = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 3, 2 }, .{ 0, 1, 5 }, .{ 0, 5, 4 }, .{ 1, 2, 6 }, .{ 1, 6, 5 }, .{ 2, 3, 7 }, .{ 2, 7, 6 }, .{ 3, 0, 4 }, .{ 3, 4, 7 }, .{ 4, 5, 8 }, .{ 5, 6, 8 }, .{ 6, 7, 8 }, .{ 7, 4, 8 } };
+const FAN_POINTS = [_]Vec3{ .{ 0, 0, 0 }, .{ 2, 0, 0 }, .{ 2, 2, 0 }, .{ 0, 2, 0 }, .{ 0, 0, 1 }, .{ 2, 0, 1 }, .{ 2, 2, 1 }, .{ 0, 2, 1 } };
+/// Where that point is put, and whether the mesh is made or what it is refused as: over the
+/// bottom, just over it and past two zones off, through it, through a side (whose fan shares
+/// corners with it), out over the top's edge leaning past a side and clear of it.
+const FAN_MIDDLES = [_]struct { at: Vec3, code: ?diagnostics.Code }{
+    .{ .at = .{ 1, 1.1, 0.5 }, .code = null },
+    .{ .at = .{ 1, 1.1, 2.1e-5 }, .code = null },
+    .{ .at = .{ 1, 1.1, 1.9e-5 }, .code = .pinched },
+    .{ .at = .{ 1, 1.1, -0.5 }, .code = .faces_intersect },
+    .{ .at = .{ 1, 1.1, -1e-3 }, .code = .faces_intersect },
+    .{ .at = .{ 2.7, 0.9, 0.4 }, .code = .faces_intersect },
+    .{ .at = .{ 2.7, 0.9, 1.4 }, .code = null },
+};
+
+test "overlap: a box whose top's middle is pulled about is made while its fan stays clear of the other faces and refused where it passes through one, in every move and listing (tc)" {
+    talloc.begin();
+    defer talloc.end();
+    for (FAN_MIDDLES) |case| for (test_moves.MOVES) |move| for ([_]bool{ false, true }) |backwards| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{any}, {s}, listed backwards {}: {f}\n", .{ case, move.name, backwards, diag });
+        var points = FAN_POINTS ++ [_]Vec3{case.at};
+        for (&points) |*p| p.* = move.affine.point(p.*);
+        var triangles = FAN_TRIANGLES;
+        if (backwards) std.mem.reverse([3]u32, &triangles);
+        if (move.affine.determinant() < 0) for (&triangles) |*t| std.mem.swap(u32, &t[1], &t[2]);
+        try expectPolyhedron(&points, &triangles, case.code, &diag);
+    };
+    // A tetrahedron with one face a fan pulled through another, which every triangle of the fan
+    // shares a corner with
+    for ([_]f64{ 0.3, -0.3 }) |height| for (test_moves.MOVES) |move| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("the fan's middle at {d}, {s}: {f}\n", .{ height, move.name, diag });
+        var points = [_]Vec3{ .{ 0, 0, 0 }, .{ 2, 0, 0 }, .{ 0, 2, 0 }, .{ 0, 0, 2 }, .{ 0.4, 0.4, height } };
+        for (&points) |*p| p.* = move.affine.point(p.*);
+        var triangles = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 0, 3, 2 }, .{ 4, 1, 2 }, .{ 4, 2, 3 }, .{ 4, 3, 1 } };
+        if (move.affine.determinant() < 0) for (&triangles) |*t| std.mem.swap(u32, &t[1], &t[2]);
+        try expectPolyhedron(&points, &triangles, if (height > 0) null else .faces_intersect, &diag);
+    };
+}
+
+/// The polyhedron made, or refused as `code`, not valid where its faces pass through each other.
+fn expectPolyhedron(points: []const Vec3, triangles: []const [3]u32, code: ?diagnostics.Code, diag: *Diagnostics) !void {
+    if (primitives.polyhedron(talloc.allocator(), tol, points, triangles, diag)) |made| {
+        var solid = made;
+        defer solid.deinit();
+        try testing.expectEqual(null, code);
+    } else |err| {
+        try testing.expectEqual(code, diag.first().?.code);
+        if (code.? == .faces_intersect) try testing.expectEqual(error.NotValid, err);
+    }
+}
+
+/// Whether a solid whose features are as near as `apart` says was made or refused as it is to be.
+fn expectApart(apart: @TypeOf(APART[0]), made: diagnostics.Error!Body, diag: *const Diagnostics) !void {
+    if (made) |solid| {
+        var body = solid;
+        defer body.deinit();
+        try testing.expectEqual(.made, apart.code);
+    } else |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        const code = diag.first().?.code;
+        try testing.expect(if (apart.code == .at_tolerance) code == .at_tolerance else apart.code == .refused and code != .at_tolerance);
+    }
+}
+
+fn arcOf(c: vec.Vec2, r: f64, from: f64, to: f64) primitives.OutlineEdge {
+    return .{ .a = .{ c[0] + r * @cos(from), c[1] + r * @sin(from) }, .b = .{ c[0] + r * @cos(to), c[1] + r * @sin(to) }, .arc = .{ .c = c, .r = r, .ccw = true } };
+}
+
+fn lines(comptime n: usize, corners: [n]vec.Vec2) [n]primitives.OutlineEdge {
+    var out: [n]primitives.OutlineEdge = undefined;
+    for (&out, 0..) |*e, i| e.* = .{ .a = corners[i], .b = corners[(i + 1) % n] };
+    return out;
+}
+
+test "overlap: two features of one solid that do not meet are kept the tolerance apart by their distance, whatever they are: corners, ends and round sides, extruded and turned (find nu, ta)" {
+    talloc.begin();
+    defer talloc.end();
+    const a = talloc.allocator();
+    const pi = std.math.pi;
+    // Turned whole, no cap has the pair as edges: the generators do (te)
+    const disc: vec.Vec2 = .{ 3, 2 };
+    const plate = lines(4, .{ .{ 1, 0 }, .{ 5, 0 }, .{ 5, 4 }, .{ 1, 4 } });
+    for (APART) |apart| {
+        const w = apart.zones * tol.zone;
+        const tip = lines(4, .{ .{ 3, 2 }, .{ 2.5, 2.5 }, .{ 2, 2 }, .{ 2.5, 1.5 } });
+        // The other's tip beside it, the end of its flat, and round holes by the plate's side and
+        // by each other: every pair on the boundaries of both its faces
+        const facing = lines(4, .{ .{ 3 + w, 2 }, .{ 3.5, 1.5 }, .{ 4, 2 }, .{ 3.5, 2.5 } });
+        const end = lines(4, .{ .{ 3 + w, 2 }, .{ 4, 2 }, .{ 4, 2.5 }, .{ 3 + w, 2.5 } });
+        const low = [2]primitives.OutlineEdge{ arcOf(.{ 3, 0.5 + w }, 0.5, 0, pi), arcOf(.{ 3, 0.5 + w }, 0.5, pi, 2 * pi) };
+        const beside = [2]primitives.OutlineEdge{ arcOf(.{ 4 + w, 2 }, 0.5, 0, pi), arcOf(.{ 4 + w, 2 }, 0.5, pi, 2 * pi) };
+        const middle = [2]primitives.OutlineEdge{ arcOf(disc, 0.5, 0, pi), arcOf(disc, 0.5, pi, 2 * pi) };
+        // A disc slit from its rim to `w` short of the other side: one edge joins the slit's end to
+        // the rim, whose far side it all but reaches
+        const last = arcOf(disc, 1, 0, 2 * pi - 0.2);
+        const slit = [3]primitives.OutlineEdge{ last, .{ .a = last.b, .b = .{ 2 + w, 2 } }, .{ .a = .{ 2 + w, 2 }, .b = last.a } };
+        // Walls upright and slanting, a hole's lowest place where its circle is not split, and a hole
+        // over a flat end no wider than it
+        const thin = lines(4, .{ .{ 3, 0 }, .{ 3 + w, 0 }, .{ 3 + w, 3 }, .{ 3, 3 } });
+        const slope = w / 0.6;
+        const slanting = lines(4, .{ .{ 3, 0 }, .{ 3 + slope, 0 }, .{ 7 + slope, 3 }, .{ 7, 3 } });
+        const over = [2]primitives.OutlineEdge{ arcOf(.{ 3, 0.5 + w }, 0.5, pi / 2.0, 1.5 * pi), arcOf(.{ 3, 0.5 + w }, 0.5, 1.5 * pi, 2.5 * pi) };
+        const cases = [_][]const []const primitives.OutlineEdge{ &.{ &plate, &tip, &facing }, &.{ &plate, &tip, &end }, &.{ &plate, &low }, &.{ &plate, &middle, &beside }, &.{&slit}, &.{&slanting}, &.{ &plate, &over }, &.{&thin} };
+        for (cases, 0..) |contours, k| for (test_moves.movesAt(OUT), 0..) |placed, m| for ([_]?f64{ null, 1.1, 2 * pi }) |turned| {
+            const move = placed.affine;
+            var diag = Diagnostics.init(a);
+            defer diag.deinit();
+            errdefer std.debug.print("{d} zones, case {d}, move {d}, turned {?d}: {f}\n", .{ apart.zones, k, m, turned, diag });
+            var drawn = try primitives.outlines(a, fine, contours, &diag);
+            defer drawn.deinit();
+            var sheet = try transform.transform(a, &drawn, &move, .{}, &diag);
+            defer sheet.deinit();
+            const at: diagnostics.Options = .{ .tolerance = tol };
+            const made = if (turned) |angle| sweep.revolve(a, &sheet, move.point(vec.ZERO3), move.vector(if (placed.mirrored) vec.neg(vec.Y3) else vec.Y3), angle, at, &diag) else sweep.extrude(a, &sheet, move.vector(.{ 0, 0, 1 }), at, &diag);
+            try expectApart(apart, made, &diag);
+        };
+    }
+}
+
+test "overlap: two edges of one polyhedron crossing over each other are kept the tolerance apart, joined by its every other edge or by none (ta)" {
+    talloc.begin();
+    defer talloc.end();
+    const a = talloc.allocator();
+    for (APART) |apart| for (test_moves.MOVES, 0..) |move, m| for ([_]bool{ false, true }) |turned| {
+        const w = apart.zones * tol.zone;
+        // A flat tetrahedron's two long edges, its lower one listed first or last
+        var points = [4]Vec3{ .{ -1, 0, 0 }, .{ 1, 0.1, 0 }, .{ 0, -1, w }, .{ 0.2, 1, w } };
+        for (&points) |*p| p.* = move.affine.point(p.*);
+        var triangles = [4][3]u32{ .{ 0, 1, 2 }, .{ 0, 3, 1 }, .{ 2, 1, 3 }, .{ 0, 2, 3 } };
+        if (turned) std.mem.reverse([3]u32, &triangles);
+        if (move.mirrored) for (&triangles) |*t| std.mem.swap(u32, &t[0], &t[1]);
+        var diag = Diagnostics.init(a);
+        defer diag.deinit();
+        errdefer std.debug.print("{d} zones, move {d}: {f}\n", .{ apart.zones, m, diag });
+        try expectApart(apart, primitives.polyhedron(a, tol, &points, &triangles, &diag), &diag);
+    };
 }
 
 test "overlap: a circle nearly a round face's own is cut where the two cross, a middle inside the face and one outside, on any radius" {
@@ -1824,5 +2159,252 @@ test "overlap: a circle nearly a round face's own is cut where the two cross, a 
             if (off > 0) out += 1;
         }
         try testing.expectEqual(1, out);
+    };
+}
+
+test "overlap: a wall between two whole turned faces is kept the tolerance thick by its maker and by the check, by its generators wherever they are split (te)" {
+    talloc.begin();
+    defer talloc.end();
+    const a = talloc.allocator();
+    const pi = std.math.pi;
+    // A ring's rind, and a ring hole by a tube's wall: no rim of one is near the other
+    for (APART) |apart| for (0..2) |k| for (test_moves.movesAt(OUT)) |placed| {
+        const w = apart.zones * tol.zone;
+        var diag = Diagnostics.init(a);
+        defer diag.deinit();
+        errdefer std.debug.print("{d} zones, case {d}: {f}\n", .{ apart.zones, k, diag });
+        const outer: [2]primitives.OutlineEdge = .{ arcOf(.{ 5, 2 }, 1, 0.3, 0.3 + pi), arcOf(.{ 5, 2 }, 1, 0.3 + pi, 0.3 + 2 * pi) };
+        const off = 0.1 - w;
+        const inner: [2]primitives.OutlineEdge = .{ arcOf(.{ 5 + off, 2 }, 0.9, 0.3, 0.3 + pi), arcOf(.{ 5 + off, 2 }, 0.9, 0.3 + pi, 0.3 + 2 * pi) };
+        const bulge = lines(4, .{ .{ 6.5, 0 }, .{ 8, 0 }, .{ 8, 4 }, .{ 6.5, 4 } });
+        const beside: [2]primitives.OutlineEdge = .{ arcOf(.{ 7, 2 }, 0.5 - w, 0.3, 0.3 + pi), arcOf(.{ 7, 2 }, 0.5 - w, 0.3 + pi, 0.3 + 2 * pi) };
+        const contours: []const []const primitives.OutlineEdge = switch (k) {
+            0 => &.{ &outer, &inner },
+            else => &.{ &bulge, &beside },
+        };
+        // Made at a tolerance it is far from, then moved and checked at the one it is near; and at that one
+        var drawn = try primitives.outlines(a, fine, contours, &diag);
+        defer drawn.deinit();
+        try expectApart(apart, sweep.revolve(a, &drawn, vec.ZERO3, vec.Y3, 2 * pi, .{ .tolerance = tol }, &diag), &diag);
+        diag.clear();
+        var ring = try sweep.revolve(a, &drawn, vec.ZERO3, vec.Y3, 2 * pi, .{ .tolerance = fine }, &diag);
+        defer ring.deinit();
+        var moved = try transform.transform(a, &ring, &placed.affine, .{ .tolerance = fine }, &diag);
+        defer moved.deinit();
+        if (overlap.check(a, &moved, .{ .tolerance = tol }, &diag)) try testing.expect(apart.code != .refused) else |err| {
+            try testing.expectEqual(error.Degenerate, err);
+            try testing.expectEqual(.refused, apart.code);
+        }
+    };
+}
+
+test "overlap: round sides swept leaning are kept the tolerance apart as seen along the sweep: a bar, a hole, and two sides bulging toward each other or one within the other (te)" {
+    talloc.begin();
+    defer talloc.end();
+    const a = talloc.allocator();
+    const pi = std.math.pi;
+    for (APART) |apart| for ([_]f64{ 0.2, 0.5, 0.9 }) |rise| for (0..4) |k| for (test_moves.movesAt(OUT), 0..) |placed, m| {
+        const w = apart.zones * tol.zone;
+        var diag = Diagnostics.init(a);
+        defer diag.deinit();
+        errdefer std.debug.print("{d} zones, rise {d}, case {d}, move {d}: {f}\n", .{ apart.zones, rise, k, m, diag });
+        // The lean is along y, so what is `w` thick there is `w / rise` in the drawing
+        const d = w / rise;
+        const c: vec.Vec2 = .{ 2, 2 };
+        const bar = [2]primitives.OutlineEdge{ arcOf(c, d / 2, 0.4, 0.4 + pi), arcOf(c, d / 2, 0.4 + pi, 0.4 + 2 * pi) };
+        const plate = lines(4, .{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 4 }, .{ 0, 4 } });
+        const below = [2]primitives.OutlineEdge{ arcOf(.{ 2, 1.5 - d / 2 }, 0.5, 0.4, 0.4 + pi), arcOf(.{ 2, 1.5 - d / 2 }, 0.5, 0.4 + pi, 0.4 + 2 * pi) };
+        const above = [2]primitives.OutlineEdge{ arcOf(.{ 2, 2.5 + d / 2 }, 0.5, 0.4, 0.4 + pi), arcOf(.{ 2, 2.5 + d / 2 }, 0.5, 0.4 + pi, 0.4 + 2 * pi) };
+        const outer = [2]primitives.OutlineEdge{ arcOf(c, 1, 0.4, 0.4 + pi), arcOf(c, 1, 0.4 + pi, 0.4 + 2 * pi) };
+        const inner = [2]primitives.OutlineEdge{ arcOf(.{ 2, 2.5 - d }, 0.5, 0.4, 0.4 + pi), arcOf(.{ 2, 2.5 - d }, 0.5, 0.4 + pi, 0.4 + 2 * pi) };
+        const contours: []const []const primitives.OutlineEdge = switch (k) {
+            0 => &.{&bar},
+            1 => &.{ &plate, &bar },
+            2 => &.{ &plate, &below, &above },
+            else => &.{ &outer, &inner },
+        };
+        var drawn = try primitives.outlines(a, fine, contours, &diag);
+        defer drawn.deinit();
+        var sheet = try transform.transform(a, &drawn, &placed.affine, .{}, &diag);
+        defer sheet.deinit();
+        try expectApart(apart, sweep.extrude(a, &sheet, placed.affine.vector(.{ 0, @sqrt(1 - rise * rise) / rise, 1 }), .{ .tolerance = tol }, &diag), &diag);
+    };
+}
+
+/// One of the two sides of the test below facing each other, from (-1, -1) to (1, -1), its place
+/// nearest the other at the origin: a flat, a tip, a flat's end, or a bulge.
+const Facing = enum {
+    line,
+    corner,
+    end,
+    arc,
+
+    /// The pairs of them, each once.
+    const PAIRS = [_][2]Facing{ .{ .line, .line }, .{ .line, .corner }, .{ .line, .arc }, .{ .corner, .corner }, .{ .corner, .arc }, .{ .end, .line }, .{ .end, .corner }, .{ .end, .arc }, .{ .arc, .arc } };
+
+    fn points(self: Facing) []const vec.Vec2 {
+        const s = @sqrt(0.5);
+        return switch (self) {
+            .line => &.{ .{ -1, -1 }, .{ -0.5, 0 }, .{ 0.4, 0 }, .{ 1, -1 } },
+            .corner => &.{ .{ -1, -1 }, .{ 0, 0 }, .{ 1, -1 } },
+            .end => &.{ .{ -1, -1 }, .{ -0.5, 0 }, .{ 0, 0 }, .{ 1, -1 } },
+            .arc => &.{ .{ -1, -1 }, .{ -s, s - 1 }, .{ s, s - 1 }, .{ 1, -1 } },
+        };
+    }
+
+    /// The outline of a block whose two facing sides, `lower` and `upper`, are `apart`, the
+    /// material between them or, with `gap`, round them, turned by `turn` and put at (4, 0.25).
+    fn outline(lower: Facing, upper: Facing, gap: bool, apart: f64, turn: f64, out: *[16]primitives.OutlineEdge) []const primitives.OutlineEdge {
+        var at: [16]vec.Vec2 = undefined;
+        var n: usize = 0;
+        for (lower.points()) |p| {
+            at[n] = p;
+            n += 1;
+        }
+        if (gap) for ([_]vec.Vec2{ .{ 1, -2 }, .{ -2, -2 }, .{ -2, 2 }, .{ 1, 2 } }) |p| {
+            at[n] = p;
+            n += 1;
+        };
+        const above = n;
+        const up = upper.points();
+        for (0..up.len) |i| {
+            const p = up[up.len - 1 - i];
+            at[n] = .{ p[0], apart - p[1] };
+            n += 1;
+        }
+        const c = @cos(turn);
+        const s = @sin(turn);
+        const place = struct {
+            fn of(p: vec.Vec2, cos: f64, sin: f64) vec.Vec2 {
+                return .{ 4 + cos * p[0] - sin * p[1], 0.25 + sin * p[0] + cos * p[1] };
+            }
+        }.of;
+        for (0..n) |i| out[i] = .{ .a = place(at[i], c, s), .b = place(at[(i + 1) % n], c, s) };
+        // The bulges' middle pieces, circles of radius 1 whose tops are the places nearest
+        if (lower == .arc) out[1].arc = .{ .c = place(.{ 0, -1 }, c, s), .r = 1, .ccw = false };
+        if (upper == .arc) out[above + 1].arc = .{ .c = place(.{ 0, apart + 1 }, c, s), .r = 1, .ccw = false };
+        return out[0..n];
+    }
+};
+
+test "overlap: two sides facing each other, whatever they are, across a wall or a gap, are refused under two zones and made past them however they are swept, in every frame (audit F's table; th)" {
+    talloc.begin();
+    defer talloc.end();
+    // The distance is the outline's own, drawn, so that no measure of the kernel's is asked. The
+    // sheet is made at a tolerance under which none of it is small
+    const drawn = Tolerance.fromZone(1e-8);
+    const spot = mat.Affine.translate(.{ -11.7, 5.9, 3.1 }).compose(&mat.Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, 2.1));
+    const places = [_]struct { turn: f64, move: mat.Affine }{ .{ .turn = 0, .move = .identity }, .{ .turn = std.math.pi / 6.0, .move = .identity }, .{ .turn = 3.5, .move = spot } };
+    for (Facing.PAIRS) |pair| for ([_]bool{ false, true }) |gap| for ([_]enum { square, leaning, whole, part }{ .square, .leaning, .whole, .part }) |way| {
+        for ([_]f64{ 1.01, 1.99, 2, 2.01 }) |zones| for (places, 0..) |place, k| {
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            errdefer std.debug.print("{t} and {t}, gap {}, {t}, {d} zones, place {d}: {f}\n", .{ pair[0], pair[1], gap, way, zones, k, diag });
+            var edges: [16]primitives.OutlineEdge = undefined;
+            // Leaning 60 degrees across the sides brings them to half their distance
+            const apart = zones * tol.zone * @as(f64, if (way == .leaning) 2 else 1);
+            var flat = try primitives.outlines(talloc.allocator(), drawn, &.{Facing.outline(pair[0], pair[1], gap, apart, place.turn, &edges)}, &diag);
+            defer flat.deinit();
+            var sheet = try transform.transform(talloc.allocator(), &flat, &place.move, .{}, &diag);
+            defer sheet.deinit();
+            const across = 2 * @sqrt(0.75);
+            const result = switch (way) {
+                .square => sweep.extrude(talloc.allocator(), &sheet, place.move.vector(vec.Z3), .{ .tolerance = tol }, &diag),
+                .leaning => sweep.extrude(talloc.allocator(), &sheet, place.move.vector(.{ -@sin(place.turn) * across, @cos(place.turn) * across, 1 }), .{ .tolerance = tol }, &diag),
+                .whole, .part => sweep.revolve(talloc.allocator(), &sheet, place.move.point(vec.ZERO3), place.move.vector(vec.Y3), if (way == .whole) 2 * std.math.pi else 3.1, .{ .tolerance = tol }, &diag),
+            };
+            if (result) |made| {
+                var solid = made;
+                defer solid.deinit();
+                try testing.expect(zones > 2);
+            } else |_| {
+                try testing.expect(zones <= 2);
+                if (zones == 2) try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
+            }
+        };
+    };
+}
+
+test "overlap: a spike whose round flank meets the axis along it, or by less than the zone, is made in every frame, turned whole and in part, from either side; a ring as near the axis is not (the review of m5-thin, D1)" {
+    // The flank is a torus whose circle's nearest place is the axis itself, no hole: its
+    // end is on the axis, where the turn puts it from within the zone of it
+    talloc.begin();
+    defer talloc.end();
+    for ([_]f64{ 0.3, 1, 50 }) |r| for ([_]f64{ 0, 0.2, 0.6, 0.9 }) |zones| for ([_]f64{ 1, -1 }) |up| for ([_]f64{ 1.1, 4.4, 2 * std.math.pi }) |angle| for (test_moves.MOVES) |move| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("radius {d}, {d} zones off, up {d}, turned {d}, {s}: {f}\n", .{ r, zones, up, angle, move.name, diag });
+        const x = zones * tol.zone;
+        const tip: vec.Vec2 = .{ x, up };
+        const rim: vec.Vec2 = .{ r + x, up * (1 - r) };
+        const foot: vec.Vec2 = .{ r + x, -up * r };
+        const base: vec.Vec2 = .{ x, -up * r };
+        const flank: primitives.OutlineEdge = .{ .a = tip, .b = rim, .arc = .{ .c = .{ r + x, up }, .r = r, .ccw = up > 0 } };
+        var flat = try primitives.outlines(talloc.allocator(), tol, &.{&.{ flank, .{ .a = rim, .b = foot }, .{ .a = foot, .b = base }, .{ .a = base, .b = tip } }}, &diag);
+        defer flat.deinit();
+        var sheet = try transform.transform(talloc.allocator(), &flat, &move.affine, .{}, &diag);
+        defer sheet.deinit();
+        // The sheet's side of the axis is the one it turns from: mirrored, the other
+        const axis = vec.scale(move.affine.vector(vec.Y3), if (move.affine.determinant() < 0) -1 else 1);
+        var solid = try sweep.revolve(talloc.allocator(), &sheet, move.affine.point(vec.ZERO3), axis, angle, .{}, &diag);
+        defer solid.deinit();
+        try overlap.check(talloc.allocator(), &solid, .{}, &diag);
+    };
+    // No end on the axis: a hole, whose width is asked however near it is
+    for ([_]f64{ 0.2, 0.6, 0.9 }) |zones| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("a ring's hole {d} zones across: {f}\n", .{ 2 * zones, diag });
+        if (primitives.torus(talloc.allocator(), tol, 1 + zones * tol.zone, 1, &diag)) |made| {
+            var ring = made;
+            ring.deinit();
+            return error.TestExpectedError;
+        } else |_| {}
+        try testing.expectEqual(diagnostics.Code.pinched, diag.first().?.code);
+    }
+}
+
+test "overlap: a box is made whatever thin triangles its flat top is cut in, a cut's two corners under a zone from another cut, in every frame (the review of m5-thin, D2)" {
+    talloc.begin();
+    defer talloc.end();
+    const sides = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 3, 2 }, .{ 0, 1, 5 }, .{ 0, 5, 4 }, .{ 1, 2, 6 }, .{ 1, 6, 5 }, .{ 2, 3, 7 }, .{ 2, 7, 6 }, .{ 3, 0, 4 }, .{ 3, 4, 7 }, .{ 4, 6, 7 }, .{ 4, 5, 8 }, .{ 8, 5, 9 }, .{ 9, 5, 6 } };
+    // The thin quadrilateral 4, 8, 9, 6 beside the top's diagonal, cut either way
+    const cuts = [_][2][3]u32{ .{ .{ 4, 8, 6 }, .{ 8, 9, 6 } }, .{ .{ 4, 8, 9 }, .{ 4, 9, 6 } } };
+    for ([_]f64{ 0.3, 0.7 }) |zones| for ([_][2]f64{ .{ 0.1, 0.5 }, .{ 0.4, 0.6 }, .{ 0.3, 0.9 }, .{ 0.3, 0.301 } }) |along| for (cuts) |cut| for (test_moves.MOVES) |move| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("{d} zones, {any}, {any}, {s}: {f}\n", .{ zones, along, cut, move.name, diag });
+        const off = zones * tol.zone / @sqrt(2.0);
+        var points = [_]Vec3{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 1, 1, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 0.6 }, .{ 1, 0, 0.6 }, .{ 1, 1, 0.6 }, .{ 0, 1, 0.6 }, .{ along[0] + off, along[0] - off, 0.6 }, .{ along[1] + off, along[1] - off, 0.6 } };
+        for (&points) |*p| p.* = move.affine.point(p.*);
+        var triangles = sides ++ cut;
+        if (move.affine.determinant() < 0) for (&triangles) |*t| std.mem.swap(u32, &t[1], &t[2]);
+        try expectPolyhedron(&points, &triangles, null, &diag);
+    };
+}
+
+test "overlap: a sharp corner of a profile whose one side is a few zones long, its end nearer the other side than two, is made turned whole as turned in part, whichever way it points (the review of m5-thin, D3)" {
+    // The short side joins the two near features: a turned face's generator on a whole turn, or
+    // the line square to the axis between two whole circles, which has no seam
+    talloc.begin();
+    defer talloc.end();
+    const drawn = Tolerance.fromZone(1e-8);
+    for ([_]f64{ 2.2, 3.5 }) |zones| for ([_]f64{ 0.3, 0.5 }) |tip| for ([_]f64{ 1, -1 }) |up| for (0..12) |k| for ([_]f64{ 1.1, 2 * std.math.pi }) |angle| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("{d} zones, {d} rad, up {d}, {d} twelfths round, turned {d}: {f}\n", .{ zones, tip, up, k, angle, diag });
+        const short = zones * tol.zone;
+        const end: vec.Vec2 = .{ short * @cos(tip), short * @sin(tip) };
+        const corners = [_]vec.Vec2{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ end[0], 1 }, end };
+        // The short side square to the axis in some of them, along it in others
+        const round = @as(f64, @floatFromInt(k)) * std.math.pi / 6.0 - up * tip;
+        var at: [corners.len]vec.Vec2 = undefined;
+        for (corners, 0..) |q, i| at[if (up > 0) i else corners.len - 1 - i] = .{ 5 + q[0] * @cos(round) - up * q[1] * @sin(round), q[0] * @sin(round) + up * q[1] * @cos(round) };
+        var edges: [corners.len]primitives.OutlineEdge = undefined;
+        for (&edges, 0..) |*e, i| e.* = .{ .a = at[i], .b = at[(i + 1) % at.len] };
+        var sheet = try primitives.outlines(talloc.allocator(), drawn, &.{&edges}, &diag);
+        defer sheet.deinit();
+        var solid = try sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, angle, .{ .tolerance = tol }, &diag);
+        defer solid.deinit();
     };
 }

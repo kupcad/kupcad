@@ -1836,8 +1836,11 @@ test "slice: a torus whose inner circle's radius is under the zone is cut in its
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (NARROW_GAPS) |gap| {
-        var ring = try primitives.torus(talloc.allocator(), tol, 1 + gap, 1, &diag);
+        // A hole that narrow is refused by its maker (td): made at a tolerance it is no feature
+        // too small for, then read at the slice's
+        var ring = try primitives.torus(talloc.allocator(), @TypeOf(tol).fromZone(tol.zone / 10), 1 + gap, 1, &diag);
         defer ring.deinit();
+        ring.tol = tol;
         for (CROWN_MOVES, 0..) |move, m| {
             var moved = try turned(&ring, move);
             defer moved.deinit();

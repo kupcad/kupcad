@@ -174,12 +174,20 @@ pub const Builder = struct {
     /// edges are as short as it is thin, which the checker refuses, and for the sphere and the
     /// torus, which have no planar face and no edge but seams: nothing the rules read (M5).
     made: ?[]const u8 = null,
+    /// Whether every face is a triangle the caller gave, which may pass through another anywhere
+    /// (`overlap.refuseMadeOfTriangles`): a polyhedron's alone.
+    triangles: bool = false,
     /// The least distance between features of the solid that do not meet, where the
     /// construction knows it: past what the made-solid rules read they are not run
     /// (`overlap.mayRefuseMade`, which says of what solids). A cylinder's and a cone's two ends
     /// are the height apart, and nothing else of theirs is apart at all: a circle, a cap or an
     /// apex at one end is no nearer any of the other's, whatever the radii.
     apart: ?f64 = null,
+    /// How narrow a primitive with round faces is across them, where its construction knows it:
+    /// a cylinder's diameter, a cone's at its smaller end (an apex narrows to a point as any
+    /// corner does), a sphere's, a torus's tube's or its hole's. The made solid's rules read it
+    /// as they read `apart` (`overlap.roundWidths`).
+    across: ?f64 = null,
     /// The size of the coordinates the body's points were computed from, where the
     /// construction's own are smaller (`check.runFrom`).
     source_size: f64 = 0,
@@ -514,8 +522,13 @@ pub const Builder = struct {
     /// (`overlap.refuseMade`).
     fn finished(self: *Builder) Error!Body {
         if (self.body.kind == .solid) if (self.made) |label| {
-            if (self.apart) |apart| if (!overlap.mayRefuseMade(&self.body, apart, self.options)) return self.body;
-            _ = try overlap.refuseMade(self.allocator, &self.body, label, self.options, self.diag);
+            if (self.apart orelse self.across) |known| {
+                if (!overlap.mayRefuseMade(&self.body, @min(known, self.across orelse known), self.options)) return self.body;
+            }
+            _ = try if (self.triangles)
+                overlap.refuseMadeOfTriangles(self.allocator, &self.body, label, self.options, self.diag)
+            else
+                overlap.refuseMade(self.allocator, &self.body, label, self.options, self.diag);
         };
         return self.body;
     }
@@ -532,6 +545,8 @@ pub const Builder = struct {
     /// rules read: under the zone they share records, and an edge is off its face by the height.
     fn covered(self: *Builder) Error!void {
         if (self.body.kind != .solid or self.made == null) return;
+        // A sphere's and a torus's edges lie on their faces, circles of the same numbers
+        if (self.apart == null and self.across != null) return;
         if (self.apart) |apart| {
             const extent = check.extentOf(&self.body);
             const lift = canonical.roundingAt(extent * (1 + extent / apart));
@@ -638,6 +653,7 @@ pub fn cylinder(allocator: std.mem.Allocator, tol: Tolerance, r: f64, height: f6
     errdefer b.body.deinit();
     b.made = "faces of the cylinder, within its features nearer than the minimum feature size,";
     b.apart = height;
+    b.across = 2 * r;
     const z0: f64 = if (center) -height / 2.0 else 0;
     const z1 = z0 + height;
     try refuseShortCircle(.{ aboutAxis(z0, r), aboutAxis(z1, r) }, tol, diag);
@@ -704,6 +720,8 @@ pub fn sphere(allocator: std.mem.Allocator, tol: Tolerance, r: f64, diag: *Diagn
     var b = try Builder.init(allocator, tol, .solid, diag);
     defer b.deinit();
     errdefer b.body.deinit();
+    b.made = "faces of the sphere, within its features nearer than the minimum feature size,";
+    b.across = 2 * r;
     const g = &b.body.geometry;
     const south = try b.vertex(.{ 0, 0, -r });
     const north = try b.vertex(.{ 0, 0, r });
@@ -758,6 +776,7 @@ pub fn cone(allocator: std.mem.Allocator, tol: Tolerance, r1: f64, r2: f64, heig
     errdefer b.body.deinit();
     b.made = "faces of the cone, within its features nearer than the minimum feature size,";
     b.apart = height;
+    b.across = 2 * if (r1 == 0) r2 else if (r2 == 0) r1 else @min(r1, r2);
     const z0: f64 = if (center) -height / 2.0 else 0;
     const z1 = z0 + height;
     try refuseShortCircle(.{ aboutAxis(z0, r1), aboutAxis(z1, r2) }, tol, diag);
@@ -835,6 +854,8 @@ pub fn torus(allocator: std.mem.Allocator, tol: Tolerance, major: f64, minor: f6
     var b = try Builder.init(allocator, tol, .solid, diag);
     defer b.deinit();
     errdefer b.body.deinit();
+    b.made = "faces of the torus, within its features nearer than the minimum feature size,";
+    b.across = 2 * @min(minor, major - minor);
     const g = &b.body.geometry;
     const surface = b.interner.torus(allocator, g, .{ .frame = Frame.world, .major = major, .minor = minor }) catch |e| return b.fail(e);
     // The vertices at (u, v) in {0, π}²; the circles along u at v = 0 (outer) and v = π
@@ -978,8 +999,8 @@ pub fn outlines(allocator: std.mem.Allocator, tol: Tolerance, contours: []const 
 /// A solid from triangles over `points` (each triangle's corners counter-clockwise seen
 /// from outside), coplanar triangles sharing one plane record, a triangle facing against
 /// the record's normal taking the opposite sense (two parts touching across a plane): a
-/// closed triangulated polyhedron. Triangles that don't close a shell are
-/// `error.NotValid`.
+/// closed triangulated polyhedron. Triangles that don't close a shell, or that pass through
+/// each other (`faces_intersect`), are `error.NotValid`.
 pub fn polyhedron(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, triangles: []const [3]u32, diag: *Diagnostics) Error!Body {
     try diagnostics.input.nonEmpty(diag, "points", points.len);
     try diagnostics.input.nonEmpty(diag, "triangles", triangles.len);
@@ -991,6 +1012,7 @@ pub fn polyhedron(allocator: std.mem.Allocator, tol: Tolerance, points: []const 
     defer b.deinit();
     errdefer b.body.deinit();
     b.made = "the triangles' faces, within their features nearer than the minimum feature size,";
+    b.triangles = true;
     // Every point record becomes one vertex: points the interner welds (a corner listed
     // twice, as an indexed mesh with duplicated vertices has it) are one vertex, as the
     // hull maps them; the hull's unused points are the caller's to drop
@@ -1056,9 +1078,5 @@ pub fn polyhedron(allocator: std.mem.Allocator, tol: Tolerance, points: []const 
         }
         specs[f] = .{ .surface = facing.surface, .same_sense = facing.same_sense, .loops = &loops[f], .uv_box = uv, .off = facing.off };
     }
-    // Its triangles may still pass through each other far from any feature, which no rule
-    // gated on near features sees: the caller's to check, as OCCT's makers leave it to the
-    // argument check (`BOPAlgo_ArgumentAnalyzer`); the ungated overlap rules cost 18 times
-    // the build on a 2,000-triangle sphere (2026-11-22)
     return b.finish(specs, .outer);
 }

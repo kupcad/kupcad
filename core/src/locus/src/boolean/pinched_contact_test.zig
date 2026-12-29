@@ -38,7 +38,9 @@
 //! - a plate joined to a thin wall: a vertex of two fans at the middle of the common
 //!   perpendicular of the hull's edge and the wall's front bottom edge (568 of the
 //!   difference's 685 refusals, run alone), or on the hull's top ridge where it meets the
-//!   wall's outer face, the ridge along the wall's top (the other 117).
+//!   wall's outer face, the ridge along the wall's top (the other 117);
+//! - a ridge by a chain's edge or by a gapped edge (te, 2026-12-29): two opposite edges of
+//!   the tip the wedge cuts off the block, one on its top and one on its front.
 //!
 //! The cases are the outcome file's, found by their names' keys; each family checks that
 //! it found every case of its section refused `pinched`, so a case renamed cannot drop
@@ -64,7 +66,7 @@ const Diagnostics = diagnostics.Diagnostics;
 const TWIN_ZONES = 3;
 /// The outcome file's sections whose cases refused `pinched` this file checks; a case of
 /// any other section refused so fails `edge matrix pinched: every section`.
-const COVERED = [_][]const u8{ "face along a thin plate", "face at a hollow box's wall", "box at an edge off its top's plane", "ridge in a face, shallow to it", "solids touching along a line", "plate joined to a thin wall" };
+const COVERED = [_][]const u8{ "face along a thin plate", "face at a hollow box's wall", "box at an edge off its top's plane", "ridge in a face, shallow to it", "solids touching along a line", "plate joined to a thin wall", "edge joined on a line off its end", "a corner, a ridge or a side by a gapped edge, across it" };
 /// The box of "face along a thin plate" in x and y (from 1 to 3, turned about x through
 /// y = 2) and the plate's side (0 to 4 in x and y).
 const PLATE_BOX = struct {
@@ -421,6 +423,148 @@ fn wallCrossing(along: f64, up: f64, mirrored: bool) struct { over: f64 } {
     var normal = vec.normalized(vec.cross(vec.X3, dir)).?;
     if (normal[2] < 0) normal = vec.neg(normal);
     return .{ .over = vec.dot(vec.sub(ends[0], .{ 0, y, z }), normal) };
+}
+
+/// The tip a wedge cuts off a block at its front top edge (`tipOf`): how far apart its two
+/// opposite edges are, one the block's top's on a side of the wedge and one its front's on
+/// the other side, and how far past the block's end the ridge leaves the front (negative
+/// before it).
+const Tip = struct { apart: f64, past: f64 };
+
+/// The tip of the wedge whose ridge passes `point` at `angle` to the edge from `corner` to
+/// `end`, `inward` back along it: the edge on the front y = 0, under or over the top
+/// z = `top` by its ends' offsets, the block's end face at `end`'s x. The wedge's faces cross
+/// the edge, the ridge crosses the top and the front, and those four places are the tip's
+/// corners. Past the end the edge ends in its corner, and the ridge and the wedge's face leave
+/// by the end face, one vertex at their middle where within the tolerance `xsect` of each
+/// other.
+fn tipOf(point: Vec3, angle: f64, inward: Vec3, corner: Vec3, end: Vec3, top: f64, xsect: f64) Tip {
+    const wedge: matrix.OffEndWedge = .of(angle, inward);
+    const along = vec.sub(end, corner);
+    const over = through(point, wedge.ridge, vec.Z3, top);
+    const front = through(point, wedge.ridge, vec.Y3, 0);
+    var apart = std.math.inf(f64);
+    for ([_]f64{ 1, -1 }) |side| {
+        const near = wedge.normal(side);
+        const far = wedge.normal(-side);
+        var a = through(corner, along, near, vec.dot(near, point));
+        var b = through(corner, along, far, vec.dot(far, point));
+        var c = front;
+        if (front[0] > end[0]) {
+            const ridge = through(point, wedge.ridge, vec.X3, end[0]);
+            const face = if (b[0] < end[0]) through(b, vec.sub(front, b), vec.X3, end[0]) else end;
+            c = if (vec.distance(ridge, face) <= xsect) vec.scale(vec.add(ridge, face), 0.5) else face;
+        }
+        // Both past the end: the edge meets neither face, and the two are one corner
+        if (a[0] > end[0] and b[0] > end[0]) continue;
+        if (a[0] > end[0]) a = end;
+        if (b[0] > end[0]) b = end;
+        apart = @min(apart, segmentsApart(.{ over, a }, .{ b, c }));
+    }
+    return .{ .apart = apart, .past = front[0] - end[0] };
+}
+
+/// The least distance of two segments: their lines' where the nearest places of both lie
+/// inside them, else an end's of one from the other.
+fn segmentsApart(one: [2]Vec3, other: [2]Vec3) f64 {
+    var least = std.math.inf(f64);
+    for ([_][2][2]Vec3{ .{ one, other }, .{ other, one } }) |pair| for (pair[0]) |p| {
+        const d = vec.sub(pair[1][1], pair[1][0]);
+        const t = std.math.clamp(vec.dot(vec.sub(p, pair[1][0]), d) / vec.dot(d, d), 0, 1);
+        least = @min(least, vec.distance(p, vec.addScaled(pair[1][0], d, t)));
+    };
+    const u = vec.sub(one[1], one[0]);
+    const v = vec.sub(other[1], other[0]);
+    const w = vec.sub(other[0], one[0]);
+    const n = vec.cross(u, v);
+    const square = vec.dot(n, n);
+    const s = vec.dot(vec.cross(w, v), n) / square;
+    const t = vec.dot(vec.cross(w, u), n) / square;
+    return if (s >= 0 and s <= 1 and t >= 0 and t <= 1) @min(least, @abs(vec.dot(w, n)) / @sqrt(square)) else least;
+}
+
+/// Where the line through `p` along `d` meets the plane of normal `n` at `offset`.
+fn through(p: Vec3, d: Vec3, n: Vec3, offset: f64) Vec3 {
+    return vec.addScaled(p, d, (offset - vec.dot(n, p)) / vec.dot(n, d));
+}
+
+test "edge matrix pinched: a ridge by a chain's edge joined on a line off its end, the tip it cuts off the edge" {
+    // The wedge's ridge 1.5 tolerances into the block at 0.3 rad to its edge: the
+    // intersection is the tip between the wedge's faces and the block's top and front, a
+    // tetrahedron whose two opposite edges on those lie nearer than the tolerance, by the
+    // edge's far end, where the end face cuts it off, or half along an edge off the top's
+    // plane (1.983 and 1.979 zones; on it 2.02, made). The twin: the ridge deeper until they
+    // are the tolerance and `TWIN_ZONES` zones apart, and back from the end until the tip is
+    // as clear of it
+    if (!matrix.FULL or matrix.BLESS) return error.SkipZigTest;
+    talloc.begin();
+    defer talloc.end();
+    var family: Family = try .init("edge joined on a line off its end", matrix.REACH);
+    const Reader = struct {
+        family: *Family,
+        top: f64,
+
+        pub fn notBuilt(_: @This(), _: []const u8, _: usize) !void {}
+
+        pub fn case(self: @This(), label: []const u8, first: *const Body, place: matrix.OffEndPlace) !void {
+            if (!try self.family.pinched(label)) return;
+            const angle = place.meet.across orelse return self.family.expect(label, false, "a ridge");
+            const x = matrix.xsectOf(1);
+            const corner: Vec3 = .{ 0, 0, matrix.OFF_END_LOW };
+            try self.family.contact(label, tipOf(place.point, angle, place.inward, corner, place.end, self.top, x).apart, x);
+            const point = clearTip(place.point, place.into, angle, place.inward, corner, place.end, self.top);
+            try self.family.twin(label, helpers.moved(first, vec.ZERO3), matrix.offEndMeeting(place.meet, point, place.inward));
+        }
+    };
+    for (matrix.OFF_END_STEPS) |config| for (matrix.OFF_END_HEIGHTS) |height| {
+        const h = height[0] * matrix.xsectOf(1) + height[1] * matrix.OFF_END_BAND;
+        const top = matrix.OFF_END_LOW - (if (config.off_plane) h else 0);
+        try matrix.offEndCases(Reader{ .family = &family, .top = top }, config, height, .line, &matrix.OFF_END_ALONG, &matrix.OFF_END_MEETS, &matrix.OFF_END_ATS);
+    };
+    try family.finish();
+}
+
+/// The place of a wedge's ridge `into` the block and back from its end from `point`, until its
+/// tip (`tipOf`) is the tolerance and `TWIN_ZONES` zones across, and as far from the end.
+fn clearTip(point: Vec3, into: Vec3, angle: f64, inward: Vec3, corner: Vec3, end: Vec3, top: f64) Vec3 {
+    const x = matrix.xsectOf(1);
+    const clear = x + TWIN_ZONES * matrix.ZONE;
+    // Clear of the end the tip grows as its depth does; the edge's offset from the top is
+    // under the tolerance, so a tolerance past the depth that makes it so is enough
+    const inside = vec.addScaled(point, inward, 1);
+    const unit = tipOf(vec.addScaled(inside, into, 1e-2), angle, inward, corner, end, top, x).apart / 1e-2;
+    const deep = vec.addScaled(point, into, clear / unit + x);
+    const past = tipOf(deep, angle, inward, corner, end, top, x).past;
+    return if (past > -clear) vec.addScaled(deep, inward, past + clear) else deep;
+}
+
+test "edge matrix pinched: a ridge by a gapped edge, the tip it cuts off the edge" {
+    // The same tip off a box's front top edge whose ends carry gaps, the ridge at 0.3 rad
+    // through the top 3.25 zones in: its two opposite edges 1.5475 zones apart
+    if (!matrix.FULL or matrix.BLESS) return error.SkipZigTest;
+    talloc.begin();
+    defer talloc.end();
+    var family: Family = try .init("a corner, a ridge or a side by a gapped edge, across it", matrix.REACH);
+    const x = matrix.xsectOf(1);
+    const corner: Vec3 = .{ 0, 0, matrix.GAP_BOX[2] };
+    const end: Vec3 = .{ matrix.GAP_BOX[0], 0, matrix.GAP_BOX[2] };
+    for (matrix.GAP_ENDS) |ends| for (std.enums.values(matrix.GapMeet)) |meet| for (matrix.GAP_ACROSS) |across| for (matrix.BOTH) |swapped| {
+        const s = across.xsects * x + across.gaps * @max(ends.gaps[0], ends.gaps[1]) * matrix.ZONE + across.bands * matrix.GAP_BAND;
+        var name: [200]u8 = undefined;
+        const label = try std.fmt.bufPrint(&name, "{s}, {t} {e} across the edge ({d} tolerances, {d} gaps, {d} bands){s}", .{ ends.name, meet, s, across.xsects, across.gaps, across.bands, if (swapped) ", the meeting solid first" else "" });
+        if (!try family.pinched(label)) continue;
+        if (meet != .ridge_turned) {
+            try family.expect(label, false, "a ridge at an angle to the edge");
+            continue;
+        }
+        const point: Vec3 = .{ matrix.GAP_ALONG, s, matrix.GAP_BOX[2] };
+        try family.contact(label, tipOf(point, matrix.GAP_RIDGE_ANGLE, vec.X3, corner, end, matrix.GAP_BOX[2], x).apart, x);
+        const inside: Vec3 = .{ 0, std.math.sqrt1_2, -std.math.sqrt1_2 };
+        const box = matrix.gapEdgeBox(ends);
+        const wedge = matrix.gapMeeting(meet, clearTip(point, inside, matrix.GAP_RIDGE_ANGLE, vec.X3, corner, end, matrix.GAP_BOX[2]));
+        try if (swapped) family.twin(label, wedge, box) else family.twin(label, box, wedge);
+    };
+    try family.finish();
 }
 
 test "edge matrix pinched: every section's cases refused pinched are checked here" {

@@ -278,9 +278,18 @@ test "planar faces: a gap along a long edge near the origin, at the tolerance of
         defer a.deinit();
         var b = try helpers.tetrahedron(turn.point(.{ 0, -1, 0 }), turn.point(wall[0]), turn.point(wall[1]), turn.point(wall[2]));
         defer b.deinit();
-        var got = try pieces(&a, try faceWith(&a, &floor, &turn), &b, try faceWith(&b, &wall, &turn), &diag);
+        var got = pieces(&a, try faceWith(&a, &floor, &turn), &b, try faceWith(&b, &wall, &turn), &diag) catch {
+            // At the tolerance to the rounding of the place itself, the floor's edge passes over
+            // the wall's sides there (`passings`): said so (D27)
+            try testing.expectEqual(0, share);
+            try testing.expectEqual(.at_tolerance, diag.first().?.code);
+            continue;
+        };
         defer got.deinit(talloc.allocator());
-        try testing.expectEqual(@as(usize, 1), got.items.len);
-        try testing.expect(vec.distance(got.items[0].a, got.items[0].b) > 0.5);
+        // The floor's edge passes over the wall's two sides as well, each place a mark of its own
+        // beside the wall's (`passings`): a piece from each to each
+        var long: usize = 0;
+        for (got.items) |piece| long += @intFromBool(vec.distance(piece.a, piece.b) > 0.5);
+        try testing.expect(long > 0);
     };
 }

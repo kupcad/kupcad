@@ -29,6 +29,7 @@ const incidence = @import("../geometry/incidence.zig");
 const canonical = @import("../geometry/canonical.zig");
 const overlay_mod = @import("../sketch/overlay.zig");
 const Smooth = @import("../topology/smooth.zig").Smooth;
+const bbox = @import("../topology/bbox.zig");
 const Body = body_mod.Body;
 const Frame = geometry.Frame;
 const Plane = curve_surface.Plane;
@@ -577,6 +578,9 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
     const in_a = try crossings(allocator, b, smooth_b, fb, 1, a, fa, frame_a, tol, &marks, diag);
     if (in_b or in_a) return .{ .coplanar = .{ .first = in_a, .second = in_b } };
     if (marks.items.len == 0) return .apart;
+    // And where an edge of each, lying over the other within reach, passes over its boundary
+    try passings(allocator, a, fa, 0, b, fb, frame_b, tol, &marks, diag);
+    try passings(allocator, b, fb, 1, a, fa, frame_a, tol, &marks, diag);
     const along = lineDirection(vec.normalized(vec.cross(frame_a.z, frame_b.z)) orelse return .apart);
 
     // In the exact order along the line, a mark within the zone of the one before it being
@@ -650,35 +654,45 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
     };
 
     // A piece is a gap between crossings, each end in both faces and the gap in both by its
-    // middle, or along a face's boundary where it keeps within reach of it all along (`gapIn`),
-    // as the paves cut a section (`boolean/pave.zig`'s face–face): a gap's middle
+    // middle, or along a face's boundary where it keeps within reach of it all along
+    // (`gapIn`), as the paves cut a section (`boolean/pave.zig`'s face–face): a gap's middle
     // can be within the zone of a face whose end of it is twice that outside, and a piece
     // reaching that end put a point of one face's boundary on the other face (the overlap
-    // rules' find in the solids fuzzer, 2026-11-13: a box's corner the intersection
-    // tolerance and a rounding from a triangle's corner); a crossing in both with no such
-    // gap is a piece of its own, a point. The gaps are each pair of a place's marks and each
-    // of its marks with each of the next place's, as the paves ask them. A run of gaps was
-    // one piece, judged by its ends and its middle as one straight segment, while a
-    // crossing in the band where planes at a shallow angle stay within the tolerance of
-    // each other lies off their line: a notch's apex 6e-5 under a plate's edge, the plate
-    // turned 0.3 rad, in both faces, the run's middle over the notch in neither (the
-    // edge-case matrix, 2026-11-16). A gap's middle is a point that is no vertex, placed
-    // with no gap, as the paves place it: the ends' gaps reach the curve both lie on, not
-    // another edge one of them ends (a slit's mouth 9e-5 along the line, its sides at 26.6°
-    // to it, its middle 2.01e-5 from them, was on the slit's face by the ends' gaps of
-    // 2.5e-6 and in the other face: the faces "touched", a pinch; the 10K session on
-    // b1053969). A gap between the two ends of one of a face's own straight edges is that
-    // edge, on the face's boundary by record (`placeAt`), as the paves' own block of a face
-    // is (`boolean/pave.zig`'s `ownBlock`; OCCT's `BOPDS_FaceInfo::PaveBlocksOn`): measured,
-    // the edge's line the tolerance off the chord, it was at the boundary to rounding moved
-    // far (fw)
+    // rules' find in the solids fuzzer, 2026-11-13: a box's corner the intersection tolerance
+    // and a rounding from a triangle's corner); a crossing in both with no such gap is a piece
+    // of its own, a point. The gaps are each pair of a place's marks and each of its marks
+    // with each of the next's that has one in both faces, as the paves ask them. A mark in one
+    // face alone ends no gap: where the gap leaves a face it crosses that face's boundary, a
+    // mark in both (`passings` for an edge over the face), while a mark of the two planes' own
+    // line need not be on the gap, which lies within the tolerance of both faces and off that
+    // line. A leaning wall's edge 1.5 zones over a floor crossed the floor's plane 1.5 zones
+    // and more beside the floor's edge, the mark there outside the wall, and hid the gap: one
+    // leaning by less was refused and by more made (the audit of thin features of 2026-12-27,
+    // D1). A run of gaps was one piece, judged by its ends and its middle as one straight
+    // segment, while a crossing in the band where planes at a shallow angle stay within the
+    // tolerance of each other lies off their line: a notch's apex 6e-5 under a plate's edge,
+    // the plate turned 0.3 rad, in both faces, the run's middle over the notch in neither (the
+    // edge-case matrix, 2026-11-16). A gap's middle is a point that is no vertex, placed with
+    // no gap, as the paves place it: the ends' gaps reach the curve both lie on, not another
+    // edge one of them ends (a slit's mouth 9e-5 along the line, its sides at 26.6° to it, its
+    // middle 2.01e-5 from them, was on the slit's face by the ends' gaps of 2.5e-6 and in the
+    // other face: the faces "touched", a pinch; the 10K session on b1053969). A gap between the
+    // two ends of one of a face's own straight edges is that edge, on the face's boundary by
+    // record (`placeAt`), as the paves' own block of a face is (`boolean/pave.zig`'s
+    // `ownBlock`; OCCT's `BOPDS_FaceInfo::PaveBlocksOn`): measured, the edge's line the
+    // tolerance off the chord, it was at the boundary to rounding moved far (fw)
     const first = pieces.items.len;
     const joined = try allocator.alloc(bool, points.len);
     defer allocator.free(joined);
     @memset(joined, false);
     for (0..places) |k| {
-        const next_end = if (k + 1 < places) starts.items[k + 2] else starts.items[k + 1];
-        for (starts.items[k]..starts.items[k + 1]) |i| {
+        const own_end = starts.items[k + 1];
+        if (!anyInBoth(points[starts.items[k]..own_end])) continue;
+        const next: usize = for (k + 1..places) |l| {
+            if (anyInBoth(points[starts.items[l]..starts.items[l + 1]])) break l;
+        } else k;
+        const next_end = starts.items[next + 1];
+        for (starts.items[k]..own_end) |i| {
             if (!points[i].in_both) continue;
             for (i + 1..next_end) |j| {
                 if (!points[j].in_both) continue;
@@ -695,6 +709,11 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
         if (m.in_both and !piece) try pieces.append(allocator, .{ .a = m.p, .b = m.p, .gap_a = m.gap, .gap_b = m.gap, .vertex_a = m.vertex, .vertex_b = m.vertex });
     }
     return if (pieces.items.len > first) .crossing else .apart;
+}
+
+fn anyInBoth(marks: []const Mark) bool {
+    for (marks) |m| if (m.in_both) return true;
+    return false;
 }
 
 fn markPoint(_: void, m: Mark) Vec3 {
@@ -815,6 +834,95 @@ fn crossings(allocator: std.mem.Allocator, body: *const Body, smooth: *const Smo
         }
     }
     return any and every_in;
+}
+
+/// Appends to `marks` where face `f`'s straight edges, lying over face `g` of `other` (whose
+/// plane is `frame`'s) within the intersection tolerance of its plane (`onPlaneOf`), pass over
+/// `g`'s boundary: the edge's own point there, a vertex of the edge within the zone of it that
+/// vertex in slot `side`. `crossings` marks such an edge at its ends alone, and its line is not
+/// the two planes' own: a ridge 1.99 zones over a flat of two triangles, its ends over one each,
+/// had no mark where it passes from one to the other, so neither held a gap of it and the two
+/// solids were made, where the same ridge over one triangle was refused (audit F's row 22).
+///
+/// An edge of `g` is none, nor one that leaves a corner of `g`: its reach about the corner is the
+/// corner's own narrowing, and the faces of two solids of a union that touch at a corner or along
+/// an edge a hair open were refused for it. `g`'s edges are read by the wall
+/// the edge stands in, square to `g`; only those whose boxes the lying edges' box meets.
+fn passings(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, side: u1, other: *const Body, g: types.FaceIndex, frame: Frame, tol: Tolerance, marks: *std.ArrayList(Mark), diag: *Diagnostics) Error!void {
+    const plane = planeOf(frame);
+    var over: std.ArrayList(types.EdgeIndex) = .empty;
+    defer over.deinit(allocator);
+    var box: geometry.Box3 = .empty;
+    var loops = traverse.Loops.init(body, f);
+    while (loops.next() catch return corrupt(diag)) |l| {
+        var it = traverse.Coedges.init(body, l);
+        while (it.next() catch return corrupt(diag)) |c| {
+            const index = body.coedge(c).edge;
+            const edge = body.edge(index);
+            if (edge.flags.degenerate or edge.curve.kind != .line or (body == other and edgeBounds(body, edge, g))) continue;
+            const p0 = body.point(edge.start);
+            const p1 = body.point(edge.end);
+            const h0 = plane.height(p0);
+            const h1 = plane.height(p1);
+            // Its nearest place to the plane: past reach by twice the limit, no place of it is asked
+            const low = if ((h0 < 0) != (h1 < 0)) 0 else @min(@abs(h0), @abs(h1));
+            if (low > 2 * tol.xsect) continue;
+            if (vec.length(vec.sub(vec.sub(p1, p0), vec.scale(plane.n, h1 - h0))) <= tol.xsect) continue;
+            if (try (VertexOf{ .body = body, .v = edge.start }).bounds(other, g, diag) or try (VertexOf{ .body = body, .v = edge.end }).bounds(other, g, diag)) continue;
+            try over.append(allocator, index);
+            box.grow(p0);
+            box.grow(p1);
+        }
+    }
+    if (over.items.len == 0) return;
+    box = box.inflated(2 * tol.xsect);
+    loops = traverse.Loops.init(other, g);
+    while (loops.next() catch return corrupt(diag)) |l| {
+        var it = traverse.Coedges.init(other, l);
+        while (it.next() catch return corrupt(diag)) |c| {
+            const index = other.coedge(c).edge;
+            const bound = other.edge(index);
+            if (bound.flags.degenerate or !bbox.edgeBounds(other, index).overlaps(box)) continue;
+            for (over.items) |e| {
+                const edge = body.edge(e);
+                const p0 = body.point(edge.start);
+                const dir = vec.sub(body.point(edge.end), p0);
+                const n = vec.normalized(vec.cross(dir, plane.n)) orelse continue;
+                const wall: Plane = .{ .n = n, .d = vec.dot(n, p0) };
+                const q0 = other.point(bound.start);
+                const q1 = other.point(bound.end);
+                var crossed: [2]Vec3 = undefined;
+                var count: usize = 0;
+                if (bound.curve.kind == .line) {
+                    const s0 = wall.height(q0);
+                    const s1 = wall.height(q1);
+                    if ((s0 <= 0) == (s1 <= 0)) continue;
+                    crossed[0] = incidence.planeCrossing(q0, s0, q1, s1);
+                    count = 1;
+                } else {
+                    const curve = other.geometry.curve(bound.curve);
+                    const roots = try curve_surface.curvePlane(curve, bound.t0, bound.t1, wall, 0, .{ false, false }, diag);
+                    if (roots.lies_in) continue;
+                    for (roots.params()) |t| {
+                        crossed[count] = curve.eval(t);
+                        count += 1;
+                    }
+                }
+                for (crossed[0..count]) |q| {
+                    // The place of the edge straight over it
+                    const level = vec.sub(dir, vec.scale(plane.n, vec.dot(dir, plane.n)));
+                    const t = vec.dot(vec.sub(q, p0), level) / vec.dot(level, level);
+                    if (!(t >= 0 and t <= 1)) continue;
+                    var mark: Mark = .{ .p = vec.lerp(p0, body.point(edge.end), t), .gap = 0 };
+                    if (!try onPlaneOf(other, g, frame, mark.p, 0, tol, diag)) continue;
+                    for ([_]types.VertexIndex{ edge.start, edge.end }) |v| {
+                        if (tol.samePoint(mark.p, body.point(v))) mark = .{ .p = body.point(v), .gap = body.vertex(v).gap, .vertex = .one(side, .{ .body = body, .v = v }) };
+                    }
+                    try marks.append(allocator, mark);
+                }
+            }
+        }
+    }
 }
 
 /// The run of arcs across smooth vertices edge `i` is a piece of (`Smooth.run`) where
