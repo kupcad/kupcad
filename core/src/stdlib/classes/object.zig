@@ -4,7 +4,8 @@
 const std = @import("std");
 const value = @import("../../core/value.zig");
 const identifier = @import("../../core/identifier.zig");
-const VM = @import("../../vm/vm.zig").VM;
+const vm_mod = @import("../../vm/vm.zig");
+const VM = vm_mod.VM;
 const Text = @import("../../vm/text.zig").Text;
 const kernel = @import("../../kernel/kernel.zig");
 const common = @import("common.zig");
@@ -17,18 +18,22 @@ fn objectIsA(vm: *VM, receiver: value.Value, class: *value.ObjClass) !value.Valu
     return value.Value.initBool(VM.isSubclassOf(own, class));
 }
 
-/// Object#respond_to?(Symbol|String) -> true if the receiver has that method (or, for an
-/// instance, that field)
-fn objectRespondTo(vm: *VM, receiver: value.Value, name_val: value.Value) !value.Value {
-    const query_name = try arguments.requireName(vm, name_val, "respond_to?", "the method name");
+/// Object#respond_to?(Symbol|String, include_private: false) -> true if the receiver has
+/// that method (or, for an instance, that field) for a caller outside it to call: a private
+/// method only with `include_private: true`, for an object asking about itself before a
+/// `self.` call. It answered true for a private one, whose call from outside then raised.
+fn objectRespondTo(vm: *VM, receiver: value.Value, given: []const value.Value) !value.Value {
+    const parsed = try arguments.parseKwargs(struct { include_private: bool = false }, vm, given, "respond_to?");
+    if (parsed.positional.len != 1) return vm.fail(.ArgumentError, "respond_to? takes the method name, got {d} arguments", .{parsed.positional.len});
+    const query_name = try arguments.requireName(vm, parsed.positional[0], "respond_to?", "the method name");
     const query_val = try vm.allocateString(query_name);
 
     if (receiver.isClass()) {
-        if (vm.findClassMethodWithPrivacy(receiver.asClass(), query_val).method != null) return value.Value.initBool(true);
+        if (callable(vm.findClassMethodWithPrivacy(receiver.asClass(), query_val), parsed.opts.include_private)) return value.Value.initBool(true);
         return value.Value.initBool(std.mem.eql(u8, query_name, "new"));
     }
     if (classOrObject(vm, receiver)) |c| {
-        if (vm.findMethodWithPrivacy(c, query_val, null).method != null) return value.Value.initBool(true);
+        if (callable(vm.findMethodWithPrivacy(c, query_val, null), parsed.opts.include_private)) return value.Value.initBool(true);
     }
     if (receiver.isInstance()) {
         const field_name = if (identifier.kindOf(query_name) == .instance_var) query_name[1..] else query_name;
@@ -36,6 +41,11 @@ fn objectRespondTo(vm: *VM, receiver: value.Value, name_val: value.Value) !value
         return value.Value.initBool(receiver.asInstance().class.instance_layout.contains(field_val));
     }
     return value.Value.initBool(false);
+}
+
+/// Whether `found` is a method, and one the asker may call: any, or a public one.
+fn callable(found: vm_mod.MethodLookupResult, include_private: bool) bool {
+    return found.method != null and (include_private or !found.is_private);
 }
 
 /// The class whose methods `receiver` answers: its own, or Object's for a value without one.

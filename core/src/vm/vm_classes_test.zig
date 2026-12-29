@@ -2131,3 +2131,16 @@ test "VM: a private method is private however it is reached, not only when calle
         .{ .src = safe ++ "r = s.method(:grow).call", .expected = .{ .num = 4 } },
     });
 }
+
+test "VM: respond_to? answers for a caller outside, and for the object itself when asked to" {
+    // It answered true for a private method, whose call from outside then raised
+    const safe = "class Safe\n  private def secret() 1 end\n  private def self.key() 2 end\n  def open() 3 end\n" ++
+        "  def hook?() self.respond_to?(:secret, include_private: true) end\nend\ns = Safe.new\n";
+    try support.expectScripts(&.{
+        .{ .src = safe ++ "r = [s.respond_to?(:secret), s.respond_to?(:open), Safe.respond_to?(:key), Safe.respond_to?(:new)].inspect", .expected = .{ .str = "[false, true, false, true]" } },
+        .{ .src = safe ++ "r = [s.respond_to?(:secret, include_private: true), Safe.respond_to?(:key, include_private: true), s.respond_to?(:open, include_private: true), s.respond_to?(:none, include_private: true)].inspect", .expected = .{ .str = "[true, true, true, false]" } },
+        .{ .src = safe ++ "r = [s.hook?, s.respond_to?(:secret, include_private: false), s.respond_to?(\"open\")].inspect", .expected = .{ .str = "[true, false, true]" } },
+        .{ .src = safe ++ "r = begin\n s.respond_to?(:open, true)\nrescue ArgumentError => e\n e.message\nend", .expected = .{ .str = "respond_to? takes the method name, got 2 arguments" } },
+        .{ .src = safe ++ "r = begin\n s.respond_to?(:open, hidden: true)\nrescue ArgumentError => e\n e.message\nend", .expected = .{ .str = "respond_to? does not take a keyword 'hidden' (it accepts: include_private)" } },
+    });
+}
