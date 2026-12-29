@@ -161,6 +161,32 @@ test "Map: a block that deletes entries is given the others, each once" {
     });
 }
 
+test "Map: a walk in place gives each entry once, whatever its block deletes, adds or leaves early" {
+    // Enough entries that the deleted ones are dropped (ObjMap.MIN_DELETED_DROPPED): walked
+    // in place, that moved the entries still to come
+    const m = "h = {}\n(1..40).each { |i| h[i] = i * 10 }\n";
+    try expectScripts(&.{
+        .{ .src = m ++ "seen = []\nh.each { |k, v| seen.push(k)\nh.delete(k) }\nr = [seen == (1..40).to_a, h.length].inspect", .expected = .{ .str = "[true, 0]" } },
+        .{ .src = m ++ "r = h.map { |k, v| (k + 1..40).each { |x| h.delete(x) }\nk }", .expected = .{ .nums = &.{1} } },
+        // A walk inside a walk, each deleting: neither loses its place
+        .{ .src = m ++ "seen = []\nh.each { |k, v| h.each { |x, y| h.delete(x) if x > k and x % 2 == 0 }\nseen.push(k) }\nr = [seen == [1] + (3..39).step(2).to_a, h.length].inspect", .expected = .{ .str = "[true, 20]" } },
+        // Left early, by a break or a raise, the Map is as any other afterwards
+        .{ .src = m ++ "a = h.each { |k, v| break k if k == 3 }\nb = begin\n h.find { |k, v| raise \"stop\" }\nrescue => e\n e.message\nend\n(1..39).each { |i| h.delete(i) }\nh[41] = 1\nr = [a, b, h.keys, h.find { |k, v| true }].inspect", .expected = .{ .str = "[3, \"stop\", [40, 41], [40, 400]]" } },
+        // The entry given is held while the method still uses it: its key deleted and collected
+        .{ .src = "h = {}\n(1..40).each { |i| h[[i, \"k#{i}\"]] = [i] }\nkept = h.filter { |k, v| h.delete(k)\nGC.collect\nk[0] % 20 == 0 }\nr = [kept, h.length].inspect", .expected = .{ .str = "[{[20, \"k20\"] => [20], [40, \"k40\"] => [40]}, 0]" }, .gc_stress = true },
+        // A queue: the first entry taken and deleted, over and over, others put meanwhile
+        .{ .src = m ++ "out = []\nwhile h.length > 0\n k, v = h.find { |k, v| true }\n h.delete(k)\n h[k + 100] = 0 if k < 4\n out.push(k)\nend\nr = out == (1..40).to_a + [101, 102, 103]", .expected = .{ .boolean = true } },
+    });
+}
+
+test "String: length and [] count characters, by byte or not" {
+    try expectScripts(&.{
+        .{ .src = "s = \"bracket\"\nr = [s.length, s[0], s[-1], s[2..4], s[5..20], s[7..9], s[9..10]].inspect", .expected = .{ .str = "[7, \"b\", \"t\", \"ack\", \"et\", \"\", nil]" } },
+        .{ .src = "s = \"⌀12 é\"\nr = [s.length, s[0], s[-1], s[1..2], s[3..20], s[5..9], s.index(\"é\"), s.rjust(7, \"·\")].inspect", .expected = .{ .str = "[5, \"⌀\", \"é\", \"12\", \" é\", \"\", 4, \"··⌀12 é\"]" } },
+        .{ .src = "s = \"⌀12\"\nr = begin\n s[3]\nrescue IndexError => e\n e.message\nend", .expected = .{ .str = "String index 3 is out of bounds (size 3)" } },
+    });
+}
+
 test "Map: a deleted entry is gone from all that reads the Map, the rest in their order" {
     const m = "m = { a: 1, b: 2, c: 3, d: 4 }\nm.delete(:b)\n";
     try expectScripts(&.{

@@ -405,6 +405,8 @@ pub const GC = struct {
         const ptr = try self.allocateObject(vm, value.ObjMap, &self.maps, .map);
         ptr.table = .empty;
         ptr.deleted = 0;
+        ptr.walks = 0;
+        ptr.first = 0;
         return ptr;
     }
 
@@ -542,7 +544,7 @@ pub const GC = struct {
     pub fn internStatic(self: *GC, vm: *VM, chars: []const u8) !*value.ObjString {
         if (vm.strings.get(chars)) |existing| return existing;
         const ptr = try self.builtins.allocator().create(value.ObjString);
-        ptr.* = .{ .obj = .{ .obj_type = .string, .is_marked = true }, .chars = chars };
+        ptr.* = .{ .obj = .{ .obj_type = .string, .is_marked = true }, .chars = chars, .length = value.ObjString.countChars(chars) };
         try vm.strings.put(self.allocator, chars, ptr);
         return ptr;
     }
@@ -593,6 +595,7 @@ pub const GC = struct {
             return err;
         };
         ptr.chars = chars;
+        ptr.length = value.ObjString.countChars(chars);
         const slot = vm.strings.getOrPutAssumeCapacityAdapted(chars, known);
         slot.key_ptr.* = chars;
         slot.value_ptr.* = ptr;

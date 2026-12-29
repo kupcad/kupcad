@@ -134,6 +134,7 @@ fn objectDup(vm: *VM, receiver: value.Value) !value.Value {
         defer _ = vm.pop();
         copy.table = try receiver.asMap().table.clone(vm.gc.trackingAllocator());
         copy.deleted = receiver.asMap().deleted;
+        copy.first = receiver.asMap().first;
         return value.Value.initObj(&copy.obj);
     }
     if (receiver.isInstance()) {

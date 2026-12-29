@@ -3649,19 +3649,19 @@ pub const VM = struct {
         const is_string = target.isString();
         const kind = if (is_string) "String" else "Array";
         const chars = if (is_string) target.asString().chars else "";
-        const len = if (is_string) std.unicode.utf8CountCodepoints(chars) catch chars.len else target.asArray().items.items.len;
+        const len = if (is_string) target.asString().length else target.asArray().items.items.len;
 
         const result: value.Value = if (index.isNumber()) blk: {
             const i = self.resolveArrayIndex(len, index) catch return self.indexError(kind, index, len);
             if (!is_string) break :blk target.asArray().items.items[i];
-            const span = charSpan(chars, i, 1);
+            const span = target.asString().span(i, 1);
             break :blk self.allocateString(chars[span.start..span.end]) catch |err| return self.allocationFailed(err);
         } else if (index.isRange()) blk: {
             const range = index.asRange();
             if (range.step != 1.0) return self.raiseError(.ArgumentError, "a stepped Range can't index {s} {s}", .{ if (is_string) "a" else "an", kind });
             const span = rangeSpan(range, len) orelse break :blk value.Value.initNil();
             if (is_string) {
-                const bytes = charSpan(chars, span.start, span.end - span.start);
+                const bytes = target.asString().span(span.start, span.end - span.start);
                 break :blk self.allocateString(chars[bytes.start..bytes.end]) catch |err| return self.allocationFailed(err);
             }
             // `index` stays on the stack, keeping the Range rooted while the Array is built
@@ -3696,21 +3696,6 @@ pub const VM = struct {
         if (!std.math.isFinite(first) or first < 0 or first > size) return null;
         const stop = std.math.clamp(if (range.is_exclusive) last else last + 1, first, size);
         return .{ .start = @intFromFloat(first), .end = @intFromFloat(stop) };
-    }
-
-    /// Byte offsets of `count` characters of UTF-8 `chars` starting at character `first`
-    /// (byte offsets themselves for invalid UTF-8, as `length` then counts bytes).
-    fn charSpan(chars: []const u8, first: usize, count: usize) Span {
-        const view = std.unicode.Utf8View.init(chars) catch return .{ .start = first, .end = first + count };
-        var it = view.iterator();
-        var start: usize = chars.len;
-        var i: usize = 0;
-        while (i <= first + count) : (i += 1) {
-            if (i == first) start = it.i;
-            if (i == first + count) return .{ .start = start, .end = it.i };
-            _ = it.nextCodepointSlice() orelse return .{ .start = start, .end = chars.len };
-        }
-        unreachable;
     }
 
     /// The element of an Array of `arr_len` that the number `index_val` names (negative from

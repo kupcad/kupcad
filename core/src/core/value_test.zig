@@ -274,3 +274,86 @@ test "flooredMod: whole numbers, taken in integers, give what the float remainde
     try testing.expectEqual(@as(f64, -2), value.flooredMod(7, -3));
     try testing.expectEqual(@as(f64, 1.5), value.flooredMod(7.5, 3));
 }
+
+test "Value: a Map walked by position keeps its deleted entries in place until the last walk ends" {
+    const allocator = testing.allocator;
+    var map: value.ObjMap = .{ .obj = undefined, .table = .empty };
+    defer map.table.deinit(allocator);
+    for (0..40) |i| try map.table.put(allocator, .initNumber(@floatFromInt(i)), .initNil());
+
+    const outer = map.beginWalk();
+    try testing.expectEqual(value.ObjMap.Positions{ .start = 0, .end = 40 }, outer);
+    const inner = map.beginWalk();
+    // Dropping them moved the entries the walk had yet to reach
+    for (5..40) |i| _ = map.delete(allocator, .initNumber(@floatFromInt(i)));
+    try testing.expectEqual(40, map.table.count());
+    try testing.expectEqual(@as(f64, 4), map.table.keys()[4].asNumber());
+    try testing.expect(map.table.keys()[inner.end - 1].isDeleted());
+    // One put meanwhile is past the walk's end
+    try map.table.put(allocator, .initNumber(99), .initNil());
+    try testing.expectEqual(outer.end, map.table.getIndex(.initNumber(99)).?);
+
+    map.endWalk(allocator);
+    try testing.expectEqual(41, map.table.count());
+    map.endWalk(allocator);
+    try testing.expectEqual(6, map.table.count());
+    try testing.expectEqual(0, map.deleted);
+    try testing.expectEqual(6, map.count());
+}
+
+test "Value: a Map's walk starts at its first live entry, however many were deleted before it" {
+    const allocator = testing.allocator;
+    var map: value.ObjMap = .{ .obj = undefined, .table = .empty };
+    defer map.table.deinit(allocator);
+    for (0..100) |i| try map.table.put(allocator, .initNumber(@floatFromInt(i)), .initNil());
+
+    // One deleted further on, then those before it: the first live is past them all. A
+    // queue's take passed every entry deleted before, so emptying it took its size squared.
+    _ = map.delete(allocator, .initNumber(3));
+    try testing.expectEqual(0, map.first);
+    for (0..3) |i| {
+        _ = map.delete(allocator, .initNumber(@floatFromInt(i)));
+        if (i < 2) try testing.expectEqual(i + 1, map.first);
+    }
+    try testing.expectEqual(4, map.first);
+    try testing.expectEqual(4, map.beginWalk().start);
+    map.endWalk(allocator);
+    var entries = map.entries();
+    try testing.expectEqual(4, entries.at);
+    try testing.expectEqual(@as(f64, 4), entries.next().?.key.asNumber());
+
+    // At every take the first live entry is where the walk starts, the table made again or not
+    for (4..100) |i| {
+        try testing.expect(!map.table.keys()[map.first].isDeleted());
+        try testing.expectEqual(@as(f64, @floatFromInt(i)), map.table.keys()[map.first].asNumber());
+        _ = map.delete(allocator, .initNumber(@floatFromInt(i)));
+    }
+    try testing.expectEqual(0, map.count());
+    try testing.expectEqual(map.table.count(), map.first);
+}
+
+test "Value: a String's characters are counted once, and found at once when each is a byte" {
+    const cases = [_]struct { chars: []const u8, length: usize, first: usize, count: usize, expected: []const u8 }{
+        .{ .chars = "bracket", .length = 7, .first = 2, .count = 3, .expected = "ack" },
+        .{ .chars = "bracket", .length = 7, .first = 6, .count = 1, .expected = "t" },
+        .{ .chars = "bracket", .length = 7, .first = 5, .count = 9, .expected = "et" },
+        .{ .chars = "bracket", .length = 7, .first = 7, .count = 1, .expected = "" },
+        .{ .chars = "bracket", .length = 7, .first = 9, .count = 1, .expected = "" },
+        .{ .chars = "", .length = 0, .first = 0, .count = 1, .expected = "" },
+        // By character where one is several bytes
+        .{ .chars = "⌀12 é", .length = 5, .first = 0, .count = 1, .expected = "⌀" },
+        .{ .chars = "⌀12 é", .length = 5, .first = 1, .count = 2, .expected = "12" },
+        .{ .chars = "⌀12 é", .length = 5, .first = 4, .count = 1, .expected = "é" },
+        .{ .chars = "⌀12 é", .length = 5, .first = 3, .count = 9, .expected = " é" },
+        .{ .chars = "⌀12 é", .length = 5, .first = 5, .count = 1, .expected = "" },
+        // By byte where it isn't UTF-8, as its length counts
+        .{ .chars = "a\xffb\xc3", .length = 4, .first = 1, .count = 2, .expected = "\xffb" },
+        .{ .chars = "a\xffb\xc3", .length = 4, .first = 3, .count = 5, .expected = "\xc3" },
+    };
+    for (cases) |case| {
+        try testing.expectEqual(case.length, value.ObjString.countChars(case.chars));
+        const str: value.ObjString = .{ .obj = undefined, .chars = case.chars, .length = value.ObjString.countChars(case.chars) };
+        const span = str.span(case.first, case.count);
+        try testing.expectEqualStrings(case.expected, case.chars[span.start..span.end]);
+    }
+}

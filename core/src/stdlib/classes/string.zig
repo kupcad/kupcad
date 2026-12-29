@@ -23,8 +23,7 @@ pub fn stringNew(vm: *VM, class: value.Value, text: ?*value.ObjString) !value.Va
 /// String#length / String#size
 pub fn stringLength(vm: *VM, str: *value.ObjString) !value.Value {
     _ = vm;
-    const len = std.unicode.utf8CountCodepoints(str.chars) catch str.chars.len;
-    return value.Value.initNumber(@floatFromInt(len));
+    return value.Value.initNumber(@floatFromInt(str.length));
 }
 
 /// String#upcase
@@ -127,7 +126,7 @@ fn justify(vm: *VM, str: *value.ObjString, width_num: f64, pad_obj: ?*value.ObjS
     const pad = if (pad_obj) |p| p.chars else " ";
     if (pad.len == 0) return vm.fail(.ArgumentError, method ++ ": the padding is empty", .{});
     const pad_view = std.unicode.Utf8View.init(pad) catch return vm.fail(.ValueError, method ++ ": the padding isn't valid UTF-8", .{});
-    const len = std.unicode.utf8CountCodepoints(str.chars) catch str.chars.len;
+    const len = str.length;
     const width = @trunc(width_num);
     if (width <= @as(f64, @floatFromInt(len))) return value.Value.initObj(&str.obj);
     if (width - @as(f64, @floatFromInt(len)) > @as(f64, @floatFromInt(limits.MAX_STRING_PAD))) {
@@ -174,7 +173,7 @@ pub fn stringSub(vm: *VM, str: *value.ObjString, target_obj: *value.ObjString, r
 /// after `start` (from the end when negative), nil when there is none.
 pub fn stringIndex(vm: *VM, str: *value.ObjString, target_obj: *value.ObjString, start_opt: ?f64) !value.Value {
     const view = try utf8View(vm, str, "index");
-    const len = std.unicode.utf8CountCodepoints(str.chars) catch unreachable;
+    const len = str.length;
     var start_num = start_opt orelse 0;
     if (!std.math.isFinite(start_num) or @trunc(start_num) != start_num) {
         return vm.fail(.ArgumentError, "index: the start is a whole number, got {f}", .{value.fmtNumber(start_num)});

@@ -139,6 +139,37 @@ pub const Obj = struct {
 pub const ObjString = struct {
     obj: Obj,
     chars: []const u8,
+    /// How many characters `chars` is (its bytes, when it isn't valid UTF-8), counted once
+    /// when the string is made: `length` and `s[i]` counted the whole text at every call,
+    /// so a loop over a long string's characters took a time its length squared.
+    length: usize,
+
+    pub const Span = struct { start: usize, end: usize };
+
+    /// How many characters `chars` is: what `length` holds for a string of it.
+    pub fn countChars(chars: []const u8) usize {
+        return std.unicode.utf8CountCodepoints(chars) catch chars.len;
+    }
+
+    /// Whether each of its characters is one byte (ASCII text, or bytes that aren't UTF-8),
+    /// so the character at `i` is the byte at `i`.
+    fn isByteIndexed(self: *const ObjString) bool {
+        return self.length == self.chars.len;
+    }
+
+    /// The bytes of `count` characters starting at character `first`, cut at its end. At
+    /// once when each character is a byte; otherwise found by walking the characters before.
+    pub fn span(self: *const ObjString, first: usize, count: usize) Span {
+        const from = @min(first, self.length);
+        const to = from + @min(count, self.length - from);
+        if (self.isByteIndexed()) return .{ .start = from, .end = to };
+        // Not byte-indexed, so its count succeeded: it is valid UTF-8
+        var it = std.unicode.Utf8View.initUnchecked(self.chars).iterator();
+        for (0..from) |_| _ = it.nextCodepointSlice();
+        const start = it.i;
+        for (from..to) |_| _ = it.nextCodepointSlice();
+        return .{ .start = start, .end = it.i };
+    }
 };
 
 pub const ObjSymbol = struct {
@@ -338,6 +369,13 @@ pub const ObjMap = struct {
     table: ValueMap,
     /// How many of `table`'s entries are deleted.
     deleted: usize = 0,
+    /// Where its first entry that isn't deleted is (every one before is deleted): a walk
+    /// starts there. Taking a Map's first entry and deleting it, as a queue does, passed
+    /// every entry deleted before at each take.
+    first: usize = 0,
+    /// How many walks by position are under way (`beginWalk`): the deleted stay in their
+    /// places until the last ends, as dropping them moves the entries a walk has yet to reach.
+    walks: u32 = 0,
 
     /// Its deleted entries are dropped once they are this many and outnumber the live ones.
     pub const MIN_DELETED_DROPPED = 8;
@@ -349,7 +387,7 @@ pub const ObjMap = struct {
 
     /// Its entries, in insertion order.
     pub fn entries(self: *const ObjMap) Entries {
-        return .{ .table = &self.table, .count = self.count() };
+        return .{ .table = &self.table, .count = self.count(), .at = self.first };
     }
 
     /// Deletes `key`'s entry, giving its value; null when it has none.
@@ -359,10 +397,34 @@ pub const ObjMap = struct {
         self.table.setKey(index, Value.deletedKey(index));
         self.table.values()[index] = Value.initNil();
         self.deleted += 1;
-        // Once they outnumber the live ones: so many deletes pay for the rebuild. Without
-        // the memory now, later.
-        if (self.deleted >= MIN_DELETED_DROPPED and self.deleted * 2 > self.table.count()) self.dropDeleted(allocator) catch {};
+        if (index == self.first) {
+            const keys = self.table.keys();
+            while (self.first < keys.len and keys[self.first].isDeleted()) self.first += 1;
+        }
+        if (self.walks == 0) self.dropDeletedIfMany(allocator);
         return held;
+    }
+
+    /// The positions a walk by position goes over: from `start` up to `end`.
+    pub const Positions = struct { start: usize, end: usize };
+
+    /// Begins a walk of its entries by position, giving the positions of those there now:
+    /// until `endWalk`, an entry keeps its position (one deleted stays as a deleted one),
+    /// and one put is past them. Each `beginWalk` has one `endWalk`.
+    pub fn beginWalk(self: *ObjMap) Positions {
+        self.walks += 1;
+        return .{ .start = self.first, .end = self.table.count() };
+    }
+
+    pub fn endWalk(self: *ObjMap, allocator: std.mem.Allocator) void {
+        self.walks -= 1;
+        if (self.walks == 0) self.dropDeletedIfMany(allocator);
+    }
+
+    /// Drops the deleted once they outnumber the live ones: so many deletes pay for the
+    /// rebuild. Without the memory now, later.
+    fn dropDeletedIfMany(self: *ObjMap, allocator: std.mem.Allocator) void {
+        if (self.deleted >= MIN_DELETED_DROPPED and self.deleted * 2 > self.table.count()) self.dropDeleted(allocator) catch {};
     }
 
     fn dropDeleted(self: *ObjMap, allocator: std.mem.Allocator) !void {
@@ -373,6 +435,7 @@ pub const ObjMap = struct {
         self.table.deinit(allocator);
         self.table = live;
         self.deleted = 0;
+        self.first = 0;
     }
 };
 
@@ -380,8 +443,8 @@ pub const Entry = struct { key: Value, value: Value };
 
 /// A Map's or a JsonObject's entries as scripts see them, in insertion order: a Map's deleted
 /// ones left out. A walk reads the table as it goes: it meets an entry put meanwhile, but a
-/// delete meanwhile may make the table again, so a walk that runs a script's block walks a
-/// copy of the keys instead (classes/map.zig's Walk).
+/// delete meanwhile may make the table again, so a walk that runs a script's block walks by
+/// position between `ObjMap.beginWalk` and `endWalk` instead (classes/map.zig's Walk).
 pub const Entries = struct {
     table: *const ValueMap,
     /// How many there are.

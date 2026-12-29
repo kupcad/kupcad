@@ -46,29 +46,45 @@ pub fn mapDelete(vm: *VM, map: *value.ObjMap, key: value.Value) !value.Value {
     return map.delete(vm.gc.trackingAllocator(), key) orelse value.Value.initNil();
 }
 
-/// The entries a block is given, one at a time, by the iterators: the keys there when the
-/// walk began (a copy, rooted in the caller's scope), each with its value when its turn
-/// comes. One the block deletes before its turn isn't given, and one it adds isn't either:
-/// walked by position, deleting the entry given moved the next into its place, which the
-/// walk then passed, and a block adding entries walked on until memory ran out.
+/// The entries a block is given, one at a time, by the iterators: those there when the walk
+/// began, each as it is when its turn comes. One the block deletes before its turn isn't
+/// given, and one it adds isn't either (a block adding entries walked on until memory ran
+/// out). Walked by position, in place (ObjMap.beginWalk): a copy of the keys cost the whole
+/// Map before the first entry, so `find` and an `each` that breaks took as long as a full
+/// walk. The entry given is rooted in the caller's scope until the next: the block may
+/// delete it and collect, and the method goes on using its key and value.
 const Walk = struct {
+    vm: *VM,
     map: *value.ObjMap,
-    keys: *value.ObjArray,
-    at: usize = 0,
+    /// The position past the last entry there when the walk began.
+    end: usize,
+    at: usize,
+    /// Where on the VM's stack the entry given is kept: its key, then its value.
+    held: usize,
 
+    /// A walk of `map`, to be ended with `deinit` before `scope` is.
     fn init(vm: *VM, scope: HandleScope, map: *value.ObjMap) !Walk {
-        const keys = try scope.array();
-        try keys.items.ensureTotalCapacity(vm.gc.trackingAllocator(), map.count());
-        var entries = map.entries();
-        while (entries.next()) |entry| keys.items.appendAssumeCapacity(entry.key);
-        return .{ .map = map, .keys = keys };
+        std.debug.assert(vm.stack_top >= scope.saved_top);
+        const held = vm.stack_top;
+        vm.push(value.Value.initNil());
+        vm.push(value.Value.initNil());
+        const positions = map.beginWalk();
+        return .{ .vm = vm, .map = map, .at = positions.start, .end = positions.end, .held = held };
+    }
+
+    fn deinit(self: *const Walk) void {
+        self.map.endWalk(self.vm.gc.trackingAllocator());
     }
 
     fn next(self: *Walk) ?struct { value.Value, value.Value } {
-        while (self.at < self.keys.items.items.len) {
-            const key = self.keys.items.items[self.at];
+        while (self.at < self.end) {
+            const key = self.map.table.keys()[self.at];
+            const val = self.map.table.values()[self.at];
             self.at += 1;
-            if (self.map.table.get(key)) |val| return .{ key, val };
+            if (key.isDeleted()) continue;
+            self.vm.stack[self.held] = key;
+            self.vm.stack[self.held + 1] = val;
+            return .{ key, val };
         }
         return null;
     }
@@ -79,6 +95,7 @@ pub fn mapEach(vm: *VM, map: *value.ObjMap, closure: *value.ObjClosure) !value.V
     var scope = HandleScope.init(vm);
     defer scope.deinit();
     var walk = try Walk.init(vm, scope, map);
+    defer walk.deinit();
     while (walk.next()) |entry| {
         var step = HandleScope.init(vm);
         defer step.deinit();
@@ -132,6 +149,7 @@ pub fn mapMap(vm: *VM, map: *value.ObjMap, block_opt: ?*value.ObjClosure) !value
     const closure = block_opt.?;
 
     var walk = try Walk.init(vm, scope, map);
+    defer walk.deinit();
     while (walk.next()) |entry| {
         var step = HandleScope.init(vm);
         defer step.deinit();
@@ -312,6 +330,7 @@ fn keepEntries(vm: *VM, map: *value.ObjMap, closure: *value.ObjClosure, truthy: 
     defer scope.deinit();
     const kept = try scope.map();
     var walk = try Walk.init(vm, scope, map);
+    defer walk.deinit();
     while (walk.next()) |entry| {
         const key, const val = entry;
         var step = HandleScope.init(vm);
@@ -332,6 +351,7 @@ pub fn mapTransformValues(vm: *VM, map: *value.ObjMap, closure: *value.ObjClosur
     defer scope.deinit();
     const out = try scope.map();
     var walk = try Walk.init(vm, scope, map);
+    defer walk.deinit();
     while (walk.next()) |entry| {
         const key, const val = entry;
         var step = HandleScope.init(vm);
@@ -362,6 +382,7 @@ pub fn mapCount(vm: *VM, map: *value.ObjMap, block: ?*value.ObjClosure) !value.V
     var scope = HandleScope.init(vm);
     defer scope.deinit();
     var walk = try Walk.init(vm, scope, map);
+    defer walk.deinit();
     var count: usize = 0;
     while (walk.next()) |entry| {
         var step = HandleScope.init(vm);
@@ -389,6 +410,7 @@ fn quantified(vm: *VM, map: *value.ObjMap, block: ?*value.ObjClosure, comptime q
     var scope = HandleScope.init(vm);
     defer scope.deinit();
     var walk = try Walk.init(vm, scope, map);
+    defer walk.deinit();
     while (walk.next()) |entry| {
         var step = HandleScope.init(vm);
         defer step.deinit();
@@ -422,6 +444,7 @@ pub fn mapFind(vm: *VM, map: *value.ObjMap, closure: *value.ObjClosure) !value.V
     var scope = HandleScope.init(vm);
     defer scope.deinit();
     var walk = try Walk.init(vm, scope, map);
+    defer walk.deinit();
     while (walk.next()) |entry| {
         var step = HandleScope.init(vm);
         defer step.deinit();
@@ -439,6 +462,7 @@ fn keyedEntries(vm: *VM, scope: HandleScope, map: *value.ObjMap, closure: *value
     const items = try scope.array();
     const keys = try scope.array();
     var walk = try Walk.init(vm, scope, map);
+    defer walk.deinit();
     while (walk.next()) |entry| {
         try items.items.append(vm.gc.trackingAllocator(), try pairOf(vm, entry[0], entry[1]));
         try keys.items.ensureUnusedCapacity(vm.gc.trackingAllocator(), 1);
@@ -479,6 +503,7 @@ pub fn mapSum(vm: *VM, map: *value.ObjMap, closure: *value.ObjClosure) !value.Va
     defer scope.deinit();
     const results = try scope.array();
     var walk = try Walk.init(vm, scope, map);
+    defer walk.deinit();
     while (walk.next()) |entry| {
         try results.items.ensureUnusedCapacity(vm.gc.trackingAllocator(), 1);
         switch (try callBlock(vm, closure, &.{ entry[0], entry[1] })) {
@@ -496,6 +521,7 @@ pub fn mapGroupBy(vm: *VM, map: *value.ObjMap, closure: *value.ObjClosure) !valu
     defer scope.deinit();
     const groups = try scope.map();
     var walk = try Walk.init(vm, scope, map);
+    defer walk.deinit();
     while (walk.next()) |entry| {
         var step = HandleScope.init(vm);
         defer step.deinit();
@@ -547,6 +573,7 @@ pub fn mapTransformKeys(vm: *VM, map: *value.ObjMap, closure: *value.ObjClosure)
     defer scope.deinit();
     const out = try scope.map();
     var walk = try Walk.init(vm, scope, map);
+    defer walk.deinit();
     while (walk.next()) |entry| {
         const key, const val = entry;
         var step = HandleScope.init(vm);
