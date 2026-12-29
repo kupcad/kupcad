@@ -43,6 +43,22 @@ pub fn splineSheet(allocator: std.mem.Allocator, tol: Tolerance, diag: *Diagnost
     return b.finish(&.{.{ .surface = plane, .loops = &.{.{ .edges = &edges }}, .uv_box = .{ .min = .{ 0, 0 }, .max = .{ 2, 3 } } }}, .sheet);
 }
 
+/// A sheet on z = 0 between the parabola y = (x − `apart`)², a quadratic spline over the half
+/// width `half` either side of its lowest point, and the level line between its ends.
+pub fn parabolaSheet(allocator: std.mem.Allocator, tol: Tolerance, half: f64, apart: f64, diag: *Diagnostics) !Body {
+    var b = try primitives.Builder.init(allocator, tol, .sheet, diag);
+    defer b.deinit();
+    errdefer b.body.deinit();
+    const top = half * half;
+    const left = try b.vertex(.{ apart - half, top, 0 });
+    const right = try b.vertex(.{ apart + half, top, 0 });
+    const points = [3]vec.Vec4{ .{ apart - half, top, 0, 1 }, .{ apart, -top, 0, 1 }, .{ apart + half, top, 0, 1 } };
+    const curve = try b.body.geometry.addNurbsCurve(allocator, .{ .degree = 2, .knots = &.{ 0, 0, 0, 1, 1, 1 }, .points = &points });
+    const edges = [2]sew.EdgeSpec{ .{ .start = left, .end = right, .curve = curve, .t0 = 0, .t1 = 1 }, try b.straight(right, left) };
+    const plane = try b.plane(geometry.Frame.world, &.{});
+    return b.finish(&.{.{ .surface = plane, .loops = &.{.{ .edges = &edges }}, .uv_box = .{ .min = .{ apart - half, 0 }, .max = .{ apart + half, top } } }}, .sheet);
+}
+
 /// A sheet on z = 0: the square [0, 2] × [0, 3] whose right side bulges out as half an
 /// ellipse about (2, 1.5), 1.5 along y and 0.8 along x (area 6 + 0.6π).
 pub fn ellipseSheet(allocator: std.mem.Allocator, tol: Tolerance, diag: *Diagnostics) !Body {

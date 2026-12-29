@@ -51,6 +51,14 @@ const RINGS = [_][2]f64{ .{ 1e5, 1e-3 }, .{ 1e4, 1e-3 }, .{ 1e5, 1 }, .{ 100, 0.
 const WALL_RAYS = 40;
 const ON_WALL: f64 = 1e-3;
 const BY_WALL: f64 = 3;
+/// Find pp's parabolas y = x² (`test_bodies.parabolaSheet`), by half width, extruded or turned
+/// whole about an axis two widths beside their middle: how far points of the wall lie from its
+/// ends, in shares of the half width, how far beside it points are asked, in zones, and how far
+/// off the square to it, in radians, rays through them run.
+const PARABOLAS = [_]f64{ 0.5, 2, 20 };
+const PARABOLA_FROM_END = [_]f64{ 1e-3, 3e-3, 0.01, 0.03, 0.1, 0.3, 1 };
+const PARABOLA_BESIDE = [_]f64{ 5, 50, 793 };
+const PARABOLA_LEANS = [_]f64{ -0.9, -0.3, 0, 0.5 };
 /// How far off the wall a segment that touches it starts or ends (find or2), in zones: within
 /// four of the zone halfway to the touch is on the boundary.
 const TOUCH_STARTS = [_]f64{ 1.2, 2, 3.5, 5, 100 };
@@ -1950,5 +1958,48 @@ test "containment and ray cast: a point past the zone from an edge or a corner i
             for (hits) |hit| depth += hit.crossing;
             if (off > 1) try testing.expectEqual(1, depth);
         };
+    };
+}
+
+test "containment and ray cast: a ray square through a free-form wall near its end meets it, and points beside it there are on their side, extruded and turned, every way (find pp: the solver left the wall's box and never came back)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for (PARABOLAS) |half| for ([_]bool{ false, true }) |turned| {
+        const apart: f64 = if (turned) 2 * half else 0;
+        var sheet = try test_bodies.parabolaSheet(testing.allocator, tol, half, apart, &diag);
+        defer sheet.deinit();
+        var made = if (turned)
+            try sweep.revolve(testing.allocator, &sheet, vec.ZERO3, vec.Y3, 2 * PI, .{}, &diag)
+        else
+            try sweep.extrude(testing.allocator, &sheet, .{ 0, 0, 2 * half }, .{}, &diag);
+        defer made.deinit();
+        for (test_moves.MOVES) |move| {
+            var solid = try Indexed.of(try transform.transform(testing.allocator, &made, &move.affine, .{}, &diag));
+            defer solid.deinit();
+            for (PARABOLA_FROM_END, 0..) |share, i| for ([_]f64{ -1, 1 }) |side| {
+                const x = side * half * (1 - share);
+                // Into the solid, square to the wall in the sheet's plane
+                const into = vec.normalized(Vec3{ -2 * x, 1, 0 }).?;
+                const wall: Vec3 = .{ x + apart, x * x, if (turned) 0 else half };
+                errdefer std.debug.print("half {d}, turned {}, {s}, {d} of it from an end, side {d}\n", .{ half, turned, move.name, share, side });
+                for (PARABOLA_BESIDE) |zones| for ([_]f64{ -1, 1 }) |way| {
+                    const p = vec.addScaled(wall, into, way * zones * tol.zone);
+                    // In by the parabola and the lid, where it is clear of both
+                    const over = p[1] - (p[0] - apart) * (p[0] - apart);
+                    if (@abs(half * half - p[1]) < 3 * tol.zone or @abs(p[0] - apart) >= half) continue;
+                    const want: point_in_body.Place = if (over > 0 and p[1] < half * half) .inside else .outside;
+                    try testing.expectEqual(want, try solid.place(move.affine.point(p)));
+                };
+                // Through the wall there: from out of it to within it, by whatever lies past
+                const lean = PARABOLA_LEANS[i % PARABOLA_LEANS.len];
+                const dir = vec.normalized(vec.addScaled(into, vec.Z3, @tan(lean))).?;
+                const back = 0.01 * half * share;
+                const hits = try solid.cast(move.affine.point(vec.addScaled(wall, dir, -back)), move.affine.point(vec.addScaled(wall, dir, back)));
+                defer testing.allocator.free(hits);
+                try testing.expectEqual(1, hits.len);
+                try testing.expectEqual(1, hits[0].crossing);
+                try testing.expectApproxEqAbs(back, hits[0].t, tol.zone);
+            };
+        }
     };
 }

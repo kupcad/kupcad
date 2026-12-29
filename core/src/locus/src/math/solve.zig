@@ -259,6 +259,12 @@ pub const LeastSquares = struct {
 /// compile time, small) by Levenberg–Marquardt with a numerical Jacobian. `residuals(ctx,
 /// x, out)` writes the `m` residuals at `x`. Converged when every residual is within
 /// `eps_residual`, or a step changes `x` by less than `eps_step` in every unknown.
+///
+/// Every unknown is held to its `bounds` (infinite ones for a free unknown): nothing is asked of
+/// `residuals` outside them, where a clamped curve or surface stands still and has no slope to
+/// come back by. A step past a bound ends at it, and an unknown at its bound that the slope
+/// pushes further out is left out of the step, so the others' is their own and not the one that
+/// goes with a move that isn't made. `x` starts within the bounds.
 /// Costs about `(n + 2) · steps` residual evaluations.
 pub fn levenbergMarquardt(
     comptime n: usize,
@@ -266,6 +272,7 @@ pub fn levenbergMarquardt(
     ctx: anytype,
     comptime residuals: fn (ctx: @TypeOf(ctx), x: *const [n]f64, out: *[m]f64) void,
     x: *[n]f64,
+    bounds: *const [n][2]f64,
     eps_residual: f64,
     eps_step: f64,
     max_steps: u32,
@@ -280,11 +287,12 @@ pub fn levenbergMarquardt(
     var lambda: f64 = 1e-3;
     var step: u32 = 0;
     while (step < max_steps) : (step += 1) {
-        // The Jacobian by forward differences
+        // The Jacobian by forward differences, backward at an upper bound
         var jac: [m][n]f64 = undefined;
         for (0..n) |j| {
-            const h = @max(1e-7, 1e-7 * @abs(x[j]));
             const saved = x[j];
+            const size = @max(1e-7, 1e-7 * @abs(saved));
+            const h = if (saved + size > bounds[j][1] and saved - size >= bounds[j][0]) -size else size;
             x[j] = saved + h;
             var r_h: [m]f64 = undefined;
             residuals(ctx, x, &r_h);
@@ -305,6 +313,8 @@ pub fn levenbergMarquardt(
             for (0..m) |i| s += jac[i][a] * r[i];
             jtr[a] = s;
         }
+        var held: [n]bool = undefined;
+        for (0..n) |k| held[k] = (x[k] >= bounds[k][1] and jtr[k] < 0) or (x[k] <= bounds[k][0] and jtr[k] > 0);
         var improved = false;
         // Try the step; a worse one raises the damping and tries again, bounded
         var tries: u8 = 0;
@@ -313,6 +323,14 @@ pub fn levenbergMarquardt(
             for (0..n) |k| a[k][k] += lambda * @max(jtj[k][k], 1e-12);
             var delta: [n]f64 = undefined;
             for (0..n) |k| delta[k] = -jtr[k];
+            for (0..n) |k| if (held[k]) {
+                for (0..n) |i| {
+                    a[k][i] = 0;
+                    a[i][k] = 0;
+                }
+                a[k][k] = 1;
+                delta[k] = 0;
+            };
             if (!solveLinear(n, &a, &delta)) {
                 lambda *= 10.0;
                 continue;
@@ -320,8 +338,8 @@ pub fn levenbergMarquardt(
             var x_new: [n]f64 = undefined;
             var largest_step: f64 = 0;
             for (0..n) |k| {
-                x_new[k] = x[k] + delta[k];
-                largest_step = @max(largest_step, @abs(delta[k]));
+                x_new[k] = std.math.clamp(x[k] + delta[k], bounds[k][0], bounds[k][1]);
+                largest_step = @max(largest_step, @abs(x_new[k] - x[k]));
             }
             var r_new: [m]f64 = undefined;
             residuals(ctx, &x_new, &r_new);

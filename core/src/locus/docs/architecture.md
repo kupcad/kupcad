@@ -3665,8 +3665,12 @@ its roots, as a ring's and a cone's, are the sign changes of the height over the
 between the equation's critical points, `raycast.ProfileLine` and `poly.signChanges`, however
 near the two sheets lie, find ml), by
 Levenberg–Marquardt and then Newton on `S(u, v) = O + t·d` from a 16 × 16 grid of seeds for
-extrusion, revolution and NURBS surfaces (sampled: a grazing pair between seeds may be
-missed; a meeting Newton does not bring to rounding is a tangency too); kept when in the face or on its boundary. A meeting is on the boundary within
+extrusion, revolution and NURBS surfaces, each step held to the face's UV box (past the end of
+a clamped curve the surface stands still, and a step that left it never came back: near a
+spline wall's end a third of the square crossings were missed, find pp, 2026-12-29;
+`solve.levenbergMarquardt`'s bounds). It is sampled: of two crossings near each other on a sharply bent
+wall every seed may end at one, and a grazing pair between seeds may be
+missed; a meeting Newton does not bring to rounding is a tangency too. A meeting is kept when in the face or on its boundary. A meeting is on the boundary within
 the zone of an edge, and in an edge's sliver (`in_face.meeting`, `inSliver`): an edge a
 boolean kept on its source's line (D28) lies off the surface of one of its faces by its
 lift, up to the reach, and the two surfaces' own line runs the lift over the sine of the

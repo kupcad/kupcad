@@ -966,7 +966,7 @@ fn analytic(surface: surfaces.Surface, origin: Vec3, dir: Vec3, lo: f64, hi: f64
 /// The line's meetings with a free-form surface over the face's UV box: from the centre of
 /// every cell of a `FREE_FORM_GRID` square grid whose box (its corners' and centre's,
 /// grown by `CELL_BULGE`) the segment meets, Newton (Levenberg–Marquardt) on
-/// `S(u, v) − (O + t·d) = 0`; a root is kept when its residual is within `approx`, its
+/// `S(u, v) − (O + t·d) = 0`, held to the UV box; a root is kept when its residual is within `approx`, its
 /// parameters in the box and `t` in range, once (within the zone). One `polish` does not
 /// bring to rounding is a tangency (`Meeting.tangent`): the line's nearest approach within
 /// `approx` of the surface, or two roots so near each other that Newton's steps crawl.
@@ -987,6 +987,7 @@ fn freeFormRoots(allocator: std.mem.Allocator, body: *const Body, surface: surfa
         }
     };
     const ctx: Ctx = .{ .surface = surface, .origin = origin, .dir = dir };
+    const bounds = [3][2]f64{ .{ box.min[0], box.max[0] }, .{ box.min[1], box.max[1] }, .{ -std.math.inf(f64), std.math.inf(f64) } };
     const computed_at = surface.computedAt();
     for (0..FREE_FORM_GRID) |i| {
         for (0..FREE_FORM_GRID) |j| {
@@ -997,7 +998,7 @@ fn freeFormRoots(allocator: std.mem.Allocator, body: *const Body, surface: surfa
             for ([_]f64{ 0, 1 }) |a| for ([_]f64{ 0, 1 }) |b| cell.grow(surface.eval(cell_u + a * du, cell_v + b * dv));
             if (!bvh_mod.segmentMeetsBox(cell.inflated(CELL_BULGE * cell.extent() + tol.zone), origin, dir, lo, hi)) continue;
             var x: [3]f64 = .{ cell_u + du / 2, cell_v + dv / 2, vec.dot(vec.sub(centre, origin), dir) };
-            const result = solve.levenbergMarquardt(3, 3, ctx, Ctx.residuals, &x, tol.approx / 4, 0, in_face.NEWTON_STEPS);
+            const result = solve.levenbergMarquardt(3, 3, ctx, Ctx.residuals, &x, &bounds, tol.approx / 4, 0, in_face.NEWTON_STEPS);
             if (!(result.max_residual <= tol.approx)) continue;
             polish(surface, origin, dir, &x);
             const slack_u = (box.max[0] - box.min[0]) * PARAMETER_SLACK;

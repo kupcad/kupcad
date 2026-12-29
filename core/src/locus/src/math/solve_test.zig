@@ -6,6 +6,9 @@ const solve = @import("solve.zig");
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 
+/// An unknown of the solver held by no bound.
+const FREE = [2]f64{ -std.math.inf(f64), std.math.inf(f64) };
+
 test "solve.newtonScalar: the square root of two, and a flat function is singular" {
     const Sqrt = struct {
         fn f(_: void, t: f64) solve.Scalar {
@@ -142,7 +145,7 @@ test "solve.levenbergMarquardt: where a circle meets a line, and a circle fitted
         }
     };
     var xy = [2]f64{ 1.0, 0.5 };
-    const r = solve.levenbergMarquardt(2, 2, Meet{ .radius = 5 }, Meet.residuals, &xy, 1e-10, 1e-14, 100);
+    const r = solve.levenbergMarquardt(2, 2, Meet{ .radius = 5 }, Meet.residuals, &xy, &@splat(FREE), 1e-10, 1e-14, 100);
     try testing.expectEqual(solve.Outcome.converged, r.outcome);
     try testing.expectApproxEqAbs(5.0 / @sqrt(2.0), xy[0], 1e-7);
     try testing.expectApproxEqAbs(5.0 / @sqrt(2.0), xy[1], 1e-7);
@@ -159,11 +162,43 @@ test "solve.levenbergMarquardt: where a circle meets a line, and a circle fitted
         }
     };
     var guess = [3]f64{ 0, 0, 1 };
-    const f = solve.levenbergMarquardt(3, 6, {}, Fit.residuals, &guess, 1e-9, 1e-12, 200);
+    const f = solve.levenbergMarquardt(3, 6, {}, Fit.residuals, &guess, &@splat(FREE), 1e-9, 1e-12, 200);
     try testing.expectEqual(solve.Outcome.converged, f.outcome);
     try testing.expectApproxEqAbs(@as(f64, 3), guess[0], 1e-6);
     try testing.expectApproxEqAbs(@as(f64, -2), guess[1], 1e-6);
     try testing.expectApproxEqAbs(@as(f64, 4), guess[2], 1e-6);
+}
+
+test "solve.levenbergMarquardt: a step past a bound ends at it and comes back, and nothing is asked outside" {
+    // Two unknowns within [0, 1] and at least 0, the functions still past the first's bounds as a
+    // clamped curve is; `asked_outside` when they are asked there
+    const Held = struct {
+        what: enum { overshoot, along_bound },
+        asked_outside: *bool,
+        fn residuals(self: @This(), x: *const [2]f64, out: *[2]f64) void {
+            if (x[0] < 0 or x[0] > 1 or x[1] < 0) self.asked_outside.* = true;
+            const u = std.math.clamp(x[0], 0, 1);
+            out.* = switch (self.what) {
+                // Newton's first step from 0.1 is to 4.5, where the slope is gone
+                .overshoot => .{ u * u - 0.9, x[1] - u },
+                // The least squares at u = 1 are at v = 2.2; the free ones, clamped, at v = 2
+                .along_bound => .{ u + 2 * x[1] - 6, u - x[1] },
+            };
+        }
+    };
+    const bounds = [2][2]f64{ .{ 0, 1 }, .{ 0, FREE[1] } };
+    var outside = false;
+    for ([_]f64{ 0.1, 0.5, 1 }) |start| {
+        var x = [2]f64{ start, 0.3 };
+        const met = solve.levenbergMarquardt(2, 2, Held{ .what = .overshoot, .asked_outside = &outside }, Held.residuals, &x, &bounds, 1e-10, 0, 100);
+        try testing.expectEqual(solve.Outcome.converged, met.outcome);
+        try testing.expectApproxEqAbs(@sqrt(0.9), x[0], 1e-9);
+        x = .{ start, 0.3 };
+        _ = solve.levenbergMarquardt(2, 2, Held{ .what = .along_bound, .asked_outside = &outside }, Held.residuals, &x, &bounds, 1e-10, 0, 100);
+        try testing.expectApproxEqAbs(1, x[0], 1e-6);
+        try testing.expectApproxEqAbs(2.2, x[1], 1e-6);
+    }
+    try testing.expect(!outside);
 }
 
 test "solve.jacobiSymmetric3: known eigenvalues, ordered, with orthonormal vectors" {
