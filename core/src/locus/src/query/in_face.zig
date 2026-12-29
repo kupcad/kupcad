@@ -68,8 +68,7 @@ pub fn classify(body: *const Body, f: types.FaceIndex, p: Vec3, uv: Vec2, within
 pub fn meeting(body: *const Body, f: types.FaceIndex, p: Vec3, uv: Vec2, diag: *Diagnostics) Error!Place {
     const place = try classify(body, f, p, uv, body.tol.zone, diag);
     if (place == .boundary) return .boundary;
-    if (try betweenLineAndChord(body, f, p, diag)) return .boundary;
-    return if (try inSliver(body, f, p, place, diag)) .boundary else place;
+    return if (try betweenLineAndChord(body, f, p, diag) or try inSliver(body, f, p, place, diag)) .boundary else place;
 }
 
 /// `meeting`, each rule asked of the face's edges in trees (`index`, built for the rays:
@@ -78,14 +77,19 @@ pub fn meetingIn(allocator: std.mem.Allocator, body: *const Body, f: types.FaceI
     const i = index orelse return meeting(body, f, p, uv, diag);
     const place = try classifyIn(body, f, p, uv, body.tol.zone, i, diag);
     if (place == .boundary) return .boundary;
-    if (i.regions == null) {
-        if (try betweenLineAndChord(body, f, p, diag)) return .boundary;
-        return if (try inSliver(body, f, p, place, diag)) .boundary else place;
-    }
+    return if (try runsPastLoops(allocator, body, f, p, place, index, diag)) .boundary else place;
+}
+
+/// Whether `p`, a point of face `f`'s surface that its loops take for `place`, is on its boundary
+/// all the same: in an edge's sliver (`inSliver`) or between an edge's line and the chord of its
+/// vertices (`betweenLineAndChord`). Asked of a ray's meeting (`meetingIn`) and of the ray between
+/// its meetings (`point_in_body.rayOnBoundary`) alike.
+pub fn runsPastLoops(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, p: Vec3, place: Place, index: ?*const face_edges.FaceEdges, diag: *Diagnostics) Error!bool {
+    const of_trees = if (index) |i| i.regions != null else false;
+    if (!of_trees) return try betweenLineAndChord(body, f, p, diag) or try inSliver(body, f, p, place, diag);
     var scratch: std.ArrayList(u32) = .empty;
     defer scratch.deinit(allocator);
-    if (try i.betweenLineAndChord(allocator, body, p, &scratch)) return .boundary;
-    return if (try i.inSliver(allocator, body, p, place, &scratch)) .boundary else place;
+    return try index.?.betweenLineAndChord(allocator, body, p, &scratch) or try index.?.inSliver(allocator, body, p, place, &scratch);
 }
 
 /// `nearEdge`, by the face's edges in trees (`index`) when the caller keeps them and they
@@ -233,6 +237,54 @@ pub fn sliverOf(body: *const Body, f: types.FaceIndex, c: types.CoedgeIndex, p: 
         .end => if (coedge.same_sense) .past_end else .past_start,
     };
 }
+
+/// Whether `p` on face `f` and `q` on face `g` are both at one lifted edge the two faces share:
+/// each in its sliver (`sliverOf`) or within the zone of the edge. A
+/// line meets the two in either order there (`raycast.onePlace`), and all of it between them is
+/// between the edge and the line the two surfaces meet along, for a straight edge of two planes;
+/// no other is lifted until booleans take curved faces (M5).
+pub fn oneSliver(body: *const Body, f: types.FaceIndex, p: Vec3, g: types.FaceIndex, q: Vec3, diag: *Diagnostics) Error!bool {
+    if (f == g or body.face(f).surface.kind != .plane or body.face(g).surface.kind != .plane) return false;
+    // The two faces' coedges in step, so the search ends with the shorter list
+    var of_f: FaceCoedges = .init(body, f);
+    var of_g: FaceCoedges = .init(body, g);
+    while (true) {
+        const c = (of_f.next() catch return corrupt(diag)) orelse return false;
+        const d = (of_g.next() catch return corrupt(diag)) orelse return false;
+        for ([_]types.CoedgeIndex{ c, body.coedge(d).partner }) |mine| {
+            if (mine == .none or body.loop(body.coedge(mine).loop).face != f) continue;
+            const other = body.coedge(mine).partner;
+            if (other == .none or body.loop(body.coedge(other).loop).face != g) continue;
+            const e = body.coedge(mine).edge;
+            if (body.edge(e).curve.kind != .line) continue;
+            // Nearly every edge is on both surfaces, and has no sliver
+            const lifted = !canonical.tieToRounding(body.tol, liftOver(body, f, g, nearestOnEdge(body, e, p)), 0) or
+                !canonical.tieToRounding(body.tol, liftOver(body, g, f, nearestOnEdge(body, e, q)), 0);
+            if (!lifted) continue;
+            const p_held = sliverOf(body, f, mine, p, try byLoops(body, f, p, null, diag)) != .no;
+            const q_held = sliverOf(body, g, other, q, try byLoops(body, g, q, null, diag)) != .no;
+            if ((p_held or edgeDistance(body, e, p) <= body.tol.zone) and (q_held or edgeDistance(body, e, q) <= body.tol.zone)) return true;
+        }
+    }
+}
+
+/// The coedges of a face, loop after loop.
+const FaceCoedges = struct {
+    body: *const Body,
+    loops: traverse.Loops,
+    coedges: ?traverse.Coedges = null,
+
+    fn init(body: *const Body, f: types.FaceIndex) FaceCoedges {
+        return .{ .body = body, .loops = .init(body, f) };
+    }
+
+    fn next(self: *FaceCoedges) traverse.Error!?types.CoedgeIndex {
+        while (true) {
+            if (self.coedges) |*it| if (try it.next()) |c| return c;
+            self.coedges = .init(self.body, (try self.loops.next()) orelse return null);
+        }
+    }
+};
 
 /// The lift of point `q` of an edge of face `f` over the surface of face `g`, as
 /// `sliverOf` measures it: the height of its foot on `f`'s surface over `g`'s.
@@ -385,20 +437,6 @@ pub fn nearEdge(body: *const Body, f: types.FaceIndex, p: Vec3, within: f64, dia
         }
     }
     return false;
-}
-
-/// How far beyond the tolerance face `f` reaches: the largest gap of its vertices, within
-/// which its edges may lie off its surface (a boolean keeps an edge on its source's line,
-/// D28).
-pub fn reachGap(body: *const Body, f: types.FaceIndex, diag: *Diagnostics) Error!f64 {
-    var gap: f64 = 0;
-    var loops = traverse.Loops.init(body, f);
-    while (loops.next() catch return corrupt(diag)) |l| {
-        if (body.loop(l).vertex != .none) gap = @max(gap, body.vertex(body.loop(l).vertex).gap);
-        var it = traverse.Coedges.init(body, l);
-        while (it.next() catch return corrupt(diag)) |c| gap = @max(gap, body.vertex(body.coedgeStart(c)).gap);
-    }
-    return gap;
 }
 
 /// The distance from `p` to face `f`'s boundary: its nearest edge's with its end

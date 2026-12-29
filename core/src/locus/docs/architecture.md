@@ -3699,35 +3699,48 @@ plane points two to three tolerances outside were inside in place (the edge matr
 face's boundary as on it and casts another line (`IntCurvesFace_Intersector`,
 `BRepClass3d_SClassifier`); its tolerance is a tube about the edge, not the sliver, which
 runs past the tube where the faces meet at a sharp angle. A point's own place, on the
-boundary within the zone, is by the faces' loops as before. Candidates within the zone of one
-another are one place, and so is one on the face of the one before within the two faces'
-reach, the intersection tolerance and the larger gap of their vertices
-(`raycast.onePlace`, the paves' `incidence.reach`: two faces a boolean joined along an
-edge at a shallow angle stay within it of each other from the edge to their true line,
+boundary within the zone, reads its foot by the faces' loops alone, never by the sliver,
+which nearly level faces run far off the body in (find ep); between a ray's meetings the sliver
+counts, as at them (`point_in_body.rayOnBoundary`). Candidates within the zone of one
+another are one place, and so are two in the sliver of one lifted edge their faces share
+(`raycast.onePlace`, `in_face.oneSliver`: two faces a boolean joined along an
+edge at a shallow angle run past each other from the edge to their true line,
 and which comes first there is not the body's to say, D28; a plate's top 0.8° off a box's,
 its edge the tolerance under it, lay under the box's top for 0.014, and a ray from the
-pocket below read the nearer, the fuzzer, 2026-11-19), the segment nowhere farther from that
-face between the two than the reach, or than the zone where both are on one surface
-(`raycast.strays`, at the critical points of the surface's equation: a segment leaves a curved
-face and meets it again, and by its two ends alone a touch of a ring's waist from inside the
-tube was one place with the way out 0.8 on; found with mm, 2026-12-26), and so are places the segment
-stays on the boundary between (the
-point halfway between them within the zone of it: at 13° to a face, a segment 3.3e-6 from
+pocket below read the nearer, the fuzzer, 2026-11-19). The segment meets nothing between two
+places next to each other, so all of it there is on one side of the boundary or on it, and
+where all of it is on it the two are one place (at 13° to a face, a segment 3.3e-6 from
 the edge two regions touched at met that face 1.4e-5 along from the others, and the place
-by the edge, its side on the boundary, was a touch, the fuzzer, 2026-11-18). A run of
+by the edge, its side on the boundary, was a touch, the fuzzer, 2026-11-18). Halfway between
+them says so when it is clear of the boundary; when it is not, the gap is cut where the segment
+comes onto the boundary or off it, and each piece asked (`raycast.Sides.along`,
+`boundaryEnds`: the crossings with each face's surface moved the zone out and in, and with a
+tube of that radius about each edge, in closed form; sampled by a free-form face or edge).
+Until 2026-12-28 a meeting was one place too with one on the first's surface within the
+intersection tolerance and the faces' largest gap, asked of the two ends: a ray level with a
+block's top was at one place from side to side of a slot in it, and the slot solid (find pd),
+and halfway alone was asked elsewhere: a ray in by an edge and out through a flat end 1.9 zones
+deep was a touch. Past a lifted edge the faces run on beyond each other, and the segment may
+meet them the wrong way round, or one of them alone; so the gap is asked between two clean
+crossings too, where they disagree about it or one is within the intersection tolerance of the
+other's surface, and a clean crossing that has the segment on the other side there than it is
+is decided by its sides (`raycast.Sides.together`; a point's ray whose nearest meeting is one of such two says nothing,
+`raycast.doubtful`). Crossings so joined that agree with each other and with both sides stay each
+where it is. A run of
 candidates so joined is an interval along the segment, from its first candidate to its
-last (`raycast.Sides.span`, the one measure of where a run lies): a segment lying on a
+last (`raycast.Sides.span`, the one measure of where a run lies), and so is a place of several
+runs: a segment lying on a
 face within the zone meets it along a segment, as OCCT's line–surface intersection
 gives one (`IntCurveSurface_IntersectionSegment`), and its every meeting and edge passed
-is one run; a run's sides are sampled outside it, halfway from its end to the next run's
+is one place; a place's sides are asked outside it, from its end to the next run's
 start and past the last run's end (a vertical ray 8.6e-6 from a small prism's corner,
 within the zone of its edge from cap to cap, was one run from the bottom to the top,
 its far side sampled halfway from the run's first candidate to the segment's end, on
 the edge still, so in: an entry and no exit, find jg, 2026-12-11); a place
 that is one candidate strictly inside its face, not tangent, crosses by the sign of its
 normal (`raycast.Candidate.isClean`, the one decision of it, a point's classification
-asking the same); any other (edge, vertex, tangency) is decided by classifying the points halfway to its neighbours, before the first and past the
-last the segment's own ends, also where the place reaches past them (`Sides.toEnd`: a step from
+asking the same); any other (edge, vertex, tangency) is decided by the segment between it and its neighbours, before the first and past the
+last by the segment's own ends, also where the place reaches past them (`Sides.toEnd`: a step from
 a start a zone and a half off a cube's edge was in the cube; along a tangent the segment stays within the zone
 of a curved face for √(2·r·zone), and a side 16 zones off, or halfway to an end 3.5 zones off
 the wall, was on the boundary, a touch counted as an exit, 2026-11-16 and find or2; an end on
@@ -3739,9 +3752,10 @@ line two solids of the body touch along, crossed from one into the other) the ex
 so the running count of entries less exits stays 0 or 1 (the fuzzer, 2026-11-12).
 `point_in_body.zig`: outside the body's box is outside; within the
 zone of a face (its foot in the face) or of an edge is the boundary; else a ray from the
-point to its foot on one of the six nearest faces (along that face's normal, met squarely),
-then along a table of twelve skewed directions, the nearest meeting deciding when it is
-clean and alone in its place (`raycast.onePlace`, as `cast` groups them), a ray meeting
+point to its foot on one of the six nearest faces (`Bvh.nearest`; along that face's normal, met
+squarely, and no farther than four zones past the foot, so that a ray across a comb's slot does not
+ask its every tooth), then along a table of twelve skewed directions, the nearest meeting deciding when it is
+clean and alone in its place (`raycast.doubtful`), a ray meeting
 nothing being outside, and a refusal with a finding when every ray met
 an edge or a tangency first. A ray's meeting with a planar face is on its boundary
 between an edge's line and the chord of its vertices too (`in_face.betweenLineAndChord`,

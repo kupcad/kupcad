@@ -310,10 +310,70 @@ pub const Bvh = struct {
         }
     }
 
+    /// The `out.len` items whose boxes are nearest `p`, nearest first, those as near by item: the
+    /// first of a sort of them all. The filled part of `out`. A node is passed over when its box
+    /// is farther than every item kept, `out` full.
+    pub fn nearest(self: *const Bvh, p: Vec3, comptime most: usize, out: *[most]u32) []u32 {
+        var kept: Nearest(most) = .{ .items = out };
+        if (scan.scanning()) {
+            for (self.boxes, 0..) |b, item| kept.add(@intCast(item), b.distance(p));
+            return out[0..kept.n];
+        }
+        if (self.nodes.len == 0) return out[0..0];
+        var stack: [MAX_DEPTH + 2]u32 = undefined;
+        var top: usize = 1;
+        stack[0] = 0;
+        while (top > 0) {
+            top -= 1;
+            const index = stack[top];
+            const node = self.nodes[index];
+            work.add(.bvh_visits, 1 + node.count);
+            if (!kept.takes(node.box.distance(p))) continue;
+            if (node.isLeaf()) {
+                for (self.items[node.right..][0..node.count]) |item| kept.add(item, self.boxes[item].distance(p));
+                continue;
+            }
+            // The nearer child first, so that the other is passed over sooner
+            const left = index + 1;
+            const right_first = self.nodes[node.right].box.distance(p) < self.nodes[left].box.distance(p);
+            stack[top..][0..2].* = if (right_first) .{ left, node.right } else .{ node.right, left };
+            top += 2;
+        }
+        return out[0..kept.n];
+    }
+
     pub fn count(self: *const Bvh) usize {
         return self.items.len;
     }
 };
+
+/// The `most` nearest items met so far, nearest first, those as near by item (`Bvh.nearest`).
+fn Nearest(comptime most: usize) type {
+    return struct {
+        items: *[most]u32,
+        distances: [most]f64 = undefined,
+        n: usize = 0,
+
+        /// Whether an item at `d` may be one of them.
+        fn takes(self: *const @This(), d: f64) bool {
+            return self.n < most or d <= self.distances[most - 1];
+        }
+
+        fn add(self: *@This(), item: u32, d: f64) void {
+            var at = self.n;
+            while (at > 0 and (self.distances[at - 1] > d or (self.distances[at - 1] == d and self.items[at - 1] > item))) at -= 1;
+            if (at == most) return;
+            self.n = @min(self.n + 1, most);
+            var k = self.n - 1;
+            while (k > at) : (k -= 1) {
+                self.items[k] = self.items[k - 1];
+                self.distances[k] = self.distances[k - 1];
+            }
+            self.items[at] = item;
+            self.distances[at] = d;
+        }
+    };
+}
 
 /// Whether the segment `origin + t·dir`, `t` in `[lo, hi]`, meets `box` (closed): the
 /// parameter range left after clipping by each axis's slab is not empty. A direction

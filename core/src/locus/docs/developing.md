@@ -94,6 +94,8 @@ exactly what it takes.
 | Which side of a line, a circle or a plane is a point on, exactly? | `math/predicates.zig` |
 | Where do two planar faces meet? | `intersect/planar_faces.zig` |
 | Is a point in a face? In a solid? | `query/in_face.zig`; `query/point_in_body.zig` |
+| Is a point on a body's boundary? | `point_in_body.zig`: `onBoundary` |
+| Are a ray's meetings with a body one place? Which side is it on between two? | `query/raycast.zig`: `joins`; `Sides.along` |
 | Which two features of a body are nearest? Does the body overlap or fold over itself? | `query/overlap.zig`: `nearest`, `refuseNear` |
 | Which points are one point? | `spatial/weld_set.zig` in 2D; `spatial/intern_set.zig` for what a construction builds |
 | How do sketch edges cross, and what is inside? | `sketch/overlay.zig` |

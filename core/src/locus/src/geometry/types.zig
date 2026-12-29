@@ -152,7 +152,7 @@ pub const Box3 = struct {
             p[2] >= self.min[2] and p[2] <= self.max[2];
     }
 
-    /// How far `p` is outside the box, 0 inside it.
+    /// How far `p` is outside the box, 0 inside it. No farther than from any box it holds, rounded too.
     pub fn distance(self: Box3, p: Vec3) f64 {
         var out: Vec3 = undefined;
         for (&out, self.min, self.max, p) |*d, lo, hi, x| d.* = @max(lo - x, x - hi, 0);
