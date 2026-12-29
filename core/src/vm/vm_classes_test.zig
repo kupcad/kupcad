@@ -2113,3 +2113,21 @@ test "VM: an instance is made with room for the fields its class has, and no mor
     try testing.expectEqual(@as(usize, 3), made.fields.items.len);
     try testing.expectEqual(@as(usize, 3), made.fields.capacity);
 }
+
+test "VM: a private method is private however it is reached, not only when called" {
+    // `obj.secret ||= 5` and `obj.secret += 1` read the method without asking who reads,
+    // from anywhere; and `obj.method(:secret)` would hand it out to be called from anywhere
+    const safe = "class Safe\n  def initialize() @code = 4 end\n  private def secret() @code end\n" ++
+        "  def twin(o) o.secret end\n  def grow() self.secret ||= 5 end\n  def bound() self.method(:secret) end\nend\ns = Safe.new\n";
+    const refused = "rescue NoMethodError, NameError => e\n e.message\nend";
+    try support.expectScripts(&.{
+        .{ .src = safe ++ "r = begin\n s.secret ||= 5\n" ++ refused, .expected = .{ .str = "private method 'secret' called." } },
+        .{ .src = safe ++ "r = begin\n s.secret += 1\n" ++ refused, .expected = .{ .str = "private method 'secret' called." } },
+        .{ .src = safe ++ "r = begin\n s.method(:secret).call\n" ++ refused, .expected = .{ .str = "undefined method 'secret' for Safe" } },
+        .{ .src = safe ++ "r = begin\n s.bound.call\n" ++ refused, .expected = .{ .str = "undefined method 'secret' for Safe" } },
+        // The instance itself, and another of its class, still read it
+        .{ .src = safe ++ "r = [s.grow, s.twin(Safe.new)].inspect", .expected = .{ .str = "[4, 4]" }, .gc_stress = true },
+        // A public method is taken hold of as before
+        .{ .src = safe ++ "r = s.method(:grow).call", .expected = .{ .num = 4 } },
+    });
+}

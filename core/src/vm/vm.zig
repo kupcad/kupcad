@@ -3165,7 +3165,14 @@ pub const VM = struct {
             // attr_accessor's reader as a value, a truthy method object, and kept it).
             // The site's cache remembers the method, as a call site's does: without
             // it every read walked the class chain and tried the private name.
-            if (self.findMethodWithPrivacy(instance.class, name_val, ic).method) |method_val| {
+            const resolved = self.findMethodWithPrivacy(instance.class, name_val, ic);
+            if (resolved.method) |method_val| {
+                // A read is a call of the reader, and private as a call is: `obj.secret ||= 5`
+                // and `obj.secret += 1` read it from anywhere
+                if (resolved.is_private and !self.privateCallAllowed(frame, receiver)) {
+                    if (self.raiseError(.NoMethodError, "private method '{s}' called.", .{name_str}) != .ok) return .runtime_error;
+                    return null;
+                }
                 if (method_val.isNative()) {
                     const res = self.executeNative(method_val.asNative(), 0, self.stack_top - 1, false);
                     if (res != .ok) return res;

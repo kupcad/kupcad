@@ -97,7 +97,9 @@ fn objectMethod(vm: *VM, receiver: value.Value, name_val: value.Value) !value.Va
     if (proc_class.isCallable(receiver) and std.mem.eql(u8, method_name, proc_class.CALL)) return receiver;
     const query_val = try vm.allocateString(method_name);
     const class = classOrObject(vm, receiver);
-    const method_val = (if (class) |c| vm.findMethod(c, query_val) else null) orelse {
+    // A private method is none to take hold of: the Method would be called from anywhere
+    const found = if (class) |c| vm.findMethodWithPrivacy(c, query_val, null) else null;
+    const method_val = (if (found != null and !found.?.is_private) found.?.method else null) orelse {
         return vm.fail(.NameError, "undefined method '{s}' for {s}", .{ method_name, vm.typeName(receiver) });
     };
     const bound = try vm.gc.allocateBoundMethod(vm, receiver, method_val);
