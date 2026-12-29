@@ -138,6 +138,18 @@ pub fn emitJump(self: *Compiler, op: chunk.OpCode) CompileError!usize {
     return self.current_chunk.code.items.len - 4;
 }
 
+/// Drops the `count` values under the top of the stack, which stays.
+pub fn emitDropUnder(self: *Compiler, count: usize) CompileError!void {
+    var left = count;
+    while (left > 0) {
+        const step: u8 = @intCast(@min(left, std.math.maxInt(u8)));
+        try self.emitOp(.op_drop_under);
+        try self.emitByte(step);
+        self.simulatePop(step);
+        left -= step;
+    }
+}
+
 pub fn patchJump(self: *Compiler, offset: usize) void {
     const jump = self.current_chunk.code.items.len - offset - 4;
     std.debug.assert(jump <= 0xFFFFFFFF); // Assert it fits in 32 bits
@@ -283,7 +295,7 @@ pub fn getStaticStackEffect(op: chunk.OpCode) ?i32 {
 
         // --- Pops 1 (Net: -1) ---
         // These operations consume exactly one value from the stack without pushing anything back.
-        .op_pop, .op_return, .op_throw, .op_array_push, .op_array_spread, .op_map_spread, .op_switch, .op_switch_wide, .op_inherit, .op_class_method, .op_class_method_wide, .op_mixin, .op_method, .op_method_wide, .op_define_global, .op_define_global_wide, .op_bitwise_and, .op_bitwise_or, .op_bitwise_xor, .op_shift_left, .op_shift_right, .op_break_block => -1,
+        .op_pop, .op_return, .op_throw, .op_array_push, .op_array_spread, .op_map_spread, .op_switch, .op_switch_wide, .op_inherit, .op_class_method, .op_class_method_wide, .op_mixin, .op_method, .op_method_wide, .op_define_global, .op_define_global_wide, .op_bitwise_and, .op_bitwise_or, .op_bitwise_xor, .op_shift_left, .op_shift_right, .op_break_block, .op_ensure_leave => -1,
 
         // --- Pops 2 (Net: -2) ---
         // Consumes two values (e.g. key and value) without replacing them.
@@ -312,7 +324,7 @@ pub fn getStaticStackEffect(op: chunk.OpCode) ?i32 {
 
         // --- Dynamic Ops (Requires manual tracking) ---
         // These operations consume a variable number of arguments based on bytecode operands.
-        .op_call, .op_invoke, .op_invoke_wide, .op_super_invoke, .op_build_array, .op_build_array_wide, .op_build_map, .op_build_map_wide, .op_unpack, .op_unpack_splat, .op_interpolate, .op_yield, .op_build_range => null,
+        .op_call, .op_invoke, .op_invoke_wide, .op_super_invoke, .op_build_array, .op_build_array_wide, .op_build_map, .op_build_map_wide, .op_unpack, .op_unpack_splat, .op_interpolate, .op_yield, .op_build_range, .op_drop_under, .op_ensure_enter => null,
 
         else => 0, // Fallback for any implicitly balanced ops
     };

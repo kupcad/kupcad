@@ -598,6 +598,29 @@ test "Language: next and break in an ensure body leave the loop as in Ruby" {
     });
 }
 
+test "Language: an ensure body runs once on every way out, with what the jump leaves dropped" {
+    // The body is compiled once and entered from each way out at one stack depth, so a
+    // `return`, `break` or `next` from the middle of an expression drops what it leaves
+    // below its value first; a jump out of the body itself then finds the stack it expects
+    try expectScripts(&.{
+        // `return` from inside an Array literal's items
+        .{ .src = "def f(log)\n  [1, 2, begin\n    return 7\n  ensure\n    log.push(5)\n  end]\nend\nlog = []\nr = [f(log)] + log", .expected = .{ .nums = &.{ 7, 5 } }, .gc_stress = true },
+        // `next` and `break` through two ensure bodies, innermost first, from inside an Array
+        .{ .src = "def g(log)\n  i = 0\n  while i < 3\n    i += 1\n    x = [i, begin\n      begin\n        next if i == 1\n        break 42 if i == 2\n      ensure\n        log.push(i)\n      end\n    ensure\n      log.push(-i)\n    end]\n  end\nend\nlog = []\nr = log + [g(log)]", .expected = .{ .nums = &.{ 1, -1, 2, -2, 42 } }, .gc_stress = true },
+        // A `break` in the ensure body that a `return` runs: the return is dropped, and so
+        // is what the `return` left on the stack
+        .{ .src = "def h(log)\n  n = 0\n  while true\n    n += 1\n    y = [n, begin\n      return 5\n    ensure\n      log.push(9)\n      break if n == 1\n    end]\n  end\n  n * 100\nend\nlog = []\nr = log + [h(log)]", .expected = .{ .nums = &.{ 9, 100 } }, .gc_stress = true },
+        // An error through two begins: both bodies, innermost first, then the rescue's value
+        .{ .src = "log = []\nv = begin\n  begin\n    raise \"boom\"\n  ensure\n    log.push(1)\n  end\nrescue => e\n  e.message.length\nensure\n  log.push(2)\nend\nr = log + [v]", .expected = .{ .nums = &.{ 1, 2, 4 } } },
+        // An error raised in the body that a `return` runs leaves in place of the return
+        .{ .src = "def k\n  begin\n    return 1\n  ensure\n    raise \"late\"\n  end\nend\nr = begin\n  k\nrescue => e\n  e.message\nend", .expected = .{ .str = "late" } },
+        // The begin's value is its body's, not the ensure body's
+        .{ .src = "r = begin\n  10\nensure\n  20\nend", .expected = .{ .num = 10 } },
+        // A begin in an ensure body, in a block
+        .{ .src = "log = []\n[1, 2].each do |i|\n  begin\n    next if i == 1\n    log.push(i)\n  ensure\n    begin\n      log.push(i * 10)\n    ensure\n      log.push(i * 100)\n    end\n  end\nend\nr = log", .expected = .{ .nums = &.{ 10, 100, 2, 20, 200 } } },
+    });
+}
+
 test "Language: a map key that is a name or a method call is its value" {
     // A name before `=>` was read as a call without parentheses, `k(=> 1)`, a syntax error
     try expectScripts(&.{

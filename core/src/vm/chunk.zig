@@ -91,6 +91,9 @@ pub const OpCode = enum(u8) {
     op_pop,
     op_dup,
     op_dup_two,
+    /// Drops the values under the top one, as many as the 1-byte count: what a `return`,
+    /// `break` or `next` leaves below the value it carries, before an `ensure` body runs.
+    op_drop_under,
 
     // Variables
     op_get_local,
@@ -155,6 +158,13 @@ pub const OpCode = enum(u8) {
     op_setup_rescue,
     op_pop_rescue,
     op_throw,
+    /// Runs an `ensure` body, which is compiled once and reached from every way out of its
+    /// `begin`: pushes where to go on from (the instruction after this one) and jumps
+    /// forward by the 4-byte offset, to the body.
+    op_ensure_enter,
+    /// The end of an `ensure` body: pops where its op_ensure_enter said to go on from, and
+    /// goes on from there.
+    op_ensure_leave,
 
     // Functions & Builtins
     op_call,
@@ -219,14 +229,14 @@ pub const Operands = enum {
 
 pub fn operandsOf(op: OpCode) Operands {
     return switch (op) {
-        .op_nil, .op_true, .op_false, .op_pop, .op_return, .op_add, .op_subtract, .op_multiply, .op_divide, .op_modulo, .op_exponent, .op_bitwise_and, .op_bitwise_or, .op_bitwise_xor, .op_shift_left, .op_shift_right, .op_equal, .op_case_equal, .op_less, .op_greater, .op_less_equal, .op_greater_equal, .op_cmp, .op_not, .op_negate, .op_positive, .op_bitwise_not, .op_dup, .op_dup_two, .op_array_push, .op_array_spread, .op_map_insert, .op_map_spread, .op_get_index, .op_set_index, .op_pop_rescue, .op_throw, .op_block_given, .op_is_nil, .op_is_instance, .op_inherit, .op_mixin, .op_break_block, .op_to_symbol => .none,
+        .op_nil, .op_true, .op_false, .op_pop, .op_return, .op_add, .op_subtract, .op_multiply, .op_divide, .op_modulo, .op_exponent, .op_bitwise_and, .op_bitwise_or, .op_bitwise_xor, .op_shift_left, .op_shift_right, .op_equal, .op_case_equal, .op_less, .op_greater, .op_less_equal, .op_greater_equal, .op_cmp, .op_not, .op_negate, .op_positive, .op_bitwise_not, .op_dup, .op_dup_two, .op_array_push, .op_array_spread, .op_map_insert, .op_map_spread, .op_get_index, .op_set_index, .op_pop_rescue, .op_throw, .op_ensure_leave, .op_block_given, .op_is_nil, .op_is_instance, .op_inherit, .op_mixin, .op_break_block, .op_to_symbol => .none,
         .op_constant, .op_class, .op_module, .op_set_member, .op_method, .op_class_method, .op_defined, .op_get_class_var, .op_set_class_var, .op_import => .constant,
         .op_constant_wide, .op_class_wide, .op_module_wide, .op_set_member_wide, .op_method_wide, .op_class_method_wide, .op_defined_wide, .op_get_class_var_wide, .op_set_class_var_wide, .op_import_wide => .constant_wide,
         .op_get_local, .op_set_local, .op_keyword_rest => .local,
         .op_get_local_wide, .op_set_local_wide => .local_wide,
         .op_add_local, .op_subtract_local, .op_multiply_local => .local_constant,
         .op_get_upvalue, .op_set_upvalue => .upvalue,
-        .op_build_array, .op_build_map, .op_build_range, .op_interpolate, .op_unpack => .count,
+        .op_build_array, .op_build_map, .op_build_range, .op_interpolate, .op_unpack, .op_drop_under => .count,
         .op_build_array_wide, .op_build_map_wide => .count_wide,
         .op_unpack_splat => .count_pair,
         .op_call, .op_yield, .op_super_invoke => .call,
@@ -239,7 +249,7 @@ pub fn operandsOf(op: OpCode) Operands {
         .op_invoke => .invoke,
         .op_invoke_wide => .invoke_wide,
         .op_for_next => .for_next,
-        .op_jump, .op_jump_if_false, .op_jump_if_nil, .op_jump_if_not_nil, .op_setup_rescue => .jump,
+        .op_jump, .op_jump_if_false, .op_jump_if_nil, .op_jump_if_not_nil, .op_setup_rescue, .op_ensure_enter => .jump,
         .op_loop => .loop,
         .op_switch => .switch_table,
         .op_switch_wide => .switch_table_wide,

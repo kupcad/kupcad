@@ -37,7 +37,24 @@ pub const UnwindEntry = union(enum) {
     /// An active `op_setup_rescue` handler.
     rescue_handler,
     /// An `ensure` body that must run before control leaves the region.
-    ensure_body: ast.NodeIndex,
+    ensure_body: *EnsureRegion,
+};
+
+/// A `begin` with an `ensure` body, while it is compiled. The body is compiled once, after
+/// the `begin`'s own, and every way out runs it (Compiler.emitEnsureCall): the end of the
+/// `begin`, an error leaving it, and each `return`, `break` and `next` that jumps out.
+/// Inlined at each of them, a `begin` in an ensure body doubled the code at every level.
+pub const EnsureRegion = struct {
+    /// The stack's depth where the `begin` starts. The body is entered one above it, with
+    /// the value that way out carries on top (the `begin`'s value, the error, what is
+    /// returned), so it is compiled for one depth whichever way it is reached.
+    depth: usize,
+    /// The op_ensure_enter jumps emitted so far, patched to the body when it is compiled.
+    calls: std.ArrayList(usize) = .empty,
+
+    pub fn entryDepth(self: *const EnsureRegion) usize {
+        return self.depth + 1;
+    }
 };
 
 pub const VarType = enum {

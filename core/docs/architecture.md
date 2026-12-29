@@ -252,9 +252,7 @@ Native (Zig) functions such as `Array#each` run script blocks through `callClosu
 * `executeThrow` records one `UnwindFrame` (`err_val`, `stack_top`, `frame_count`) and clears any older entry — at most one is ever live, because no bytecode runs while an unwind propagates.
 * Each native boundary (`executeNative`, native constructors, `op_yield`, `op_import`) calls `restoreAfterUnwind`, which re-applies the saved stack layout; the boundary whose caller frame owns the handler consumes the entry.
 * A native that calls `raiseError` and then returns an ordinary error is detected via `throw_seq`/`last_throw_target`, so the VM never raises a second "Native Execution Error" on top of an exception that was already thrown (and possibly rescued).
-* `return`, `break` and `next` inside `begin … rescue … ensure` emit `op_pop_rescue` for every enclosing handler and inline the `ensure` body before the jump (`compiler.emitUnwind`).
-
-**Known limitation:** `ensure` bodies do not run when an exception propagates out of the block *uncaught* — only on normal exit, `return`/`break`/`next`, or when a `rescue` clause in the same block handles the error.
+* An `ensure` body is compiled once, after its `begin`, and every way out of the `begin` runs it as a subroutine: `op_ensure_enter` pushes the address of the instruction after it and jumps to the body, whose last instruction, `op_ensure_leave`, pops the address and goes on from there. The ways out are the end of the `begin`, an error leaving it (the region's own handler runs the body and rethrows) and each `return`, `break` and `next` that jumps out, which emit `op_pop_rescue` for every enclosing handler and a run of every enclosing `ensure` body before the jump (`compiler.emitUnwind`). The body is entered at one stack depth whichever way it is reached, the `begin`'s plus the value that way out carries, so a jump out first drops what it leaves under that value (`op_drop_under`). Inlined at each way out, as it was, a `begin` nested in an ensure body doubled the code at every level: 24 levels took 2 GB to compile.
 
 ---
 

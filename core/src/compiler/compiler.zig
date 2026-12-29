@@ -177,6 +177,7 @@ pub const Upvalue = scope_mod.Upvalue;
 pub const Local = scope_mod.Local;
 pub const LoopState = scope_mod.LoopState;
 pub const UnwindEntry = scope_mod.UnwindEntry;
+pub const EnsureRegion = scope_mod.EnsureRegion;
 
 pub const Compiler = struct {
     allocator: std.mem.Allocator,
@@ -289,6 +290,7 @@ pub const Compiler = struct {
     pub const emitDefineGlobal = emitter_mod.emitDefineGlobal;
     pub const emitByte = emitter_mod.emitByte;
     pub const emitOp = emitter_mod.emitOp;
+    pub const emitDropUnder = emitter_mod.emitDropUnder;
     pub const emitBinaryOp = emitter_mod.emitBinaryOp;
     pub const makeConstant = emitter_mod.makeConstant;
     pub const emitConstant = emitter_mod.emitConstant;
@@ -599,61 +601,53 @@ pub const Compiler = struct {
         self.simulatePush(1); // Equilibrium for dead code
     }
 
-    /// Emits the cleanup for every unwind region above `target_len`, innermost
-    /// first: `op_pop_rescue` for active handlers and an inline copy of each
-    /// `ensure` body. The value being returned/broken with stays on the stack.
+    /// Emits the cleanup for every unwind region above `target_len`, innermost first:
+    /// `op_pop_rescue` for an active handler, a run of its body for an `ensure`. The value
+    /// being returned or broken with is on top of the stack and stays there.
     fn emitUnwind(self: *Compiler, target_len: usize) CompileError!void {
-        if (self.unwind_stack.items.len <= target_len) return;
-
-        // Snapshot the regions being exited: compiling an inline ensure body may
-        // push/pop its own entries and would otherwise clobber the ones above it.
-        const exited = try self.allocator.dupe(UnwindEntry, self.unwind_stack.items[target_len..]);
-        defer self.allocator.free(exited);
-        defer {
-            self.unwind_stack.shrinkRetainingCapacity(target_len);
-            self.unwind_stack.appendSliceAssumeCapacity(exited);
-        }
-
-        var i = exited.len;
-        while (i > 0) {
+        var i = self.unwind_stack.items.len;
+        while (i > target_len) {
             i -= 1;
-            switch (exited[i]) {
+            switch (self.unwind_stack.items[i]) {
                 .rescue_handler => try self.emitOp(.op_pop_rescue),
-                .ensure_body => |body| {
-                    // Compile the ensure body as if we were already outside its
-                    // region, so a jump inside it doesn't re-run it recursively.
-                    self.unwind_stack.shrinkRetainingCapacity(target_len);
-                    try self.unwind_stack.appendSlice(self.allocator, exited[0..i]);
-                    try self.compileEnsureBody(body);
-                },
+                .ensure_body => |region| try self.emitEnsureCall(region),
             }
         }
     }
 
-    /// Pops what is on the stack above `depth`, for a `next` or `break` that leaves a loop
-    /// from there: one in an `ensure` body runs with the `begin`'s value, or its exception,
-    /// still on it, and was refused as an internal compiler error. As in Ruby, the jump
-    /// drops them. Returns how many it popped.
-    fn emitPopsTo(self: *Compiler, depth: usize) CompileError!usize {
-        const pending = self.current_stack_depth -| depth;
-        for (0..pending) |_| try self.emitOp(.op_pop);
-        return pending;
+    /// Runs `region`'s ensure body from here and comes back, carrying the value on top of
+    /// the stack through it. What lies between the `begin`'s depth and that value goes
+    /// first: the jump this is part of drops it anyway, and the body is compiled for one
+    /// depth.
+    fn emitEnsureCall(self: *Compiler, region: *EnsureRegion) CompileError!void {
+        std.debug.assert(self.current_stack_depth >= region.entryDepth());
+        try self.emitDropUnder(self.current_stack_depth - region.entryDepth());
+        try region.calls.append(self.allocator, try self.emitJump(.op_ensure_enter));
+    }
+
+    /// Leaves the value on top of the stack alone on a stack of `depth` below it: what a
+    /// `next` or `break` does to reach its loop's depth, from an `ensure` body too, where
+    /// the `begin`'s value or its exception is still on the stack. As in Ruby, the jump
+    /// drops them.
+    fn emitCarryTo(self: *Compiler, depth: usize) CompileError!void {
+        try self.emitDropUnder(self.current_stack_depth - (depth + 1));
     }
 
     fn compileNextStmt(self: *Compiler, node: *const ast.Node) CompileError!void {
         const next_idx = self.tree.nodeIndex(node);
+        const after_depth = self.current_stack_depth + 1;
         if (next_idx != .none) {
             try self.compileNode(next_idx);
         } else {
             try self.emitOp(.op_nil);
         }
         if (self.loops.items.len > 0) {
-            try self.emitOp(.op_pop);
             const cur_loop = self.loops.items[self.loops.items.len - 1];
-            const pending = try self.emitPopsTo(cur_loop.depth);
             try self.emitUnwind(cur_loop.unwind_depth);
+            try self.emitCarryTo(cur_loop.depth);
+            try self.emitOp(.op_pop); // a loop has no use for the value
             try self.emitLoop(cur_loop.start);
-            self.simulatePush(pending + 1); // the code after the jump never runs
+            self.current_stack_depth = after_depth; // the code after the jump never runs
         } else if (self.enclosing != null or self.function != null) {
             try self.emitUnwind(0);
             try self.emitOp(.op_return);
@@ -666,20 +660,19 @@ pub const Compiler = struct {
     fn compileBreakStmt(self: *Compiler, node: *const ast.Node) CompileError!void {
         const break_idx = self.tree.nodeIndex(node);
         if (self.loops.items.len == 0 and self.is_test_body) return self.fail(error.InvalidTest, macros.TEST_BREAK_HELP, .{});
-        // Out of a loop, the stack goes back to the loop's before the value it breaks with
-        const pending = if (self.loops.items.len > 0) try self.emitPopsTo(self.loops.items[self.loops.items.len - 1].depth) else 0;
+        const after_depth = self.current_stack_depth + 1;
         if (break_idx != .none) {
             try self.compileNode(break_idx);
         } else {
             try self.emitOp(.op_nil);
         }
         if (self.loops.items.len > 0) {
-            const loop_idx = self.loops.items.len - 1;
-            try self.emitUnwind(self.loops.items[loop_idx].unwind_depth);
-            const jump = try self.emitJump(.op_jump);
-            // Re-index: compiling an inline ensure body may grow `self.loops`
-            try self.loops.items[loop_idx].exit_jumps.append(self.allocator, jump);
-            self.simulatePush(pending); // the code after the jump never runs
+            const cur_loop = &self.loops.items[self.loops.items.len - 1];
+            try self.emitUnwind(cur_loop.unwind_depth);
+            // Out of the loop, the stack is the loop's with the value it breaks with
+            try self.emitCarryTo(cur_loop.depth);
+            try cur_loop.exit_jumps.append(self.allocator, try self.emitJump(.op_jump));
+            self.current_stack_depth = after_depth; // the code after the jump never runs
         } else if (self.enclosing != null or self.function != null) {
             try self.emitUnwind(0);
             try self.emitOp(.op_break_block);
@@ -1540,8 +1533,10 @@ pub const Compiler = struct {
         // lands in this handler, which runs the ensure body and rethrows. Before, only a
         // matched rescue reached the ensure body.
         var ensure_jump: usize = 0;
+        var ensure: EnsureRegion = .{ .depth = saved_depth };
+        defer ensure.calls.deinit(self.allocator);
         if (has_ensure) {
-            try self.unwind_stack.append(self.allocator, .{ .ensure_body = bs.ensure_body });
+            try self.unwind_stack.append(self.allocator, .{ .ensure_body = &ensure });
             ensure_jump = try self.emitJump(.op_setup_rescue);
             try self.unwind_stack.append(self.allocator, .rescue_handler);
         }
@@ -1647,7 +1642,7 @@ pub const Compiler = struct {
         self.unwind_stack.shrinkRetainingCapacity(unwind_base);
         if (has_ensure) {
             try self.emitOp(.op_pop_rescue); // nothing escaped
-            try self.compileEnsureBody(bs.ensure_body);
+            try self.emitEnsureCall(&ensure);
             const done_jump = try self.emitJump(.op_jump);
             const exit_depth = self.current_stack_depth;
 
@@ -1655,18 +1650,25 @@ pub const Compiler = struct {
             self.patchJump(ensure_jump);
             self.current_stack_depth = saved_depth;
             self.simulatePush(1);
-            try self.compileEnsureBody(bs.ensure_body);
+            try self.emitEnsureCall(&ensure);
             try self.emitOp(.op_throw);
 
+            try self.compileEnsureBody(bs.ensure_body, &ensure);
             self.patchJump(done_jump);
             self.current_stack_depth = exit_depth;
         }
     }
 
-    /// An ensure body is a statement: its value is dropped.
-    fn compileEnsureBody(self: *Compiler, body: ast.NodeIndex) CompileError!void {
+    /// The ensure body of `region`, once, where every op_ensure_enter of the region lands:
+    /// on the stack, the value that way out carries and, above it, where to go on from. A
+    /// statement: its value is dropped.
+    fn compileEnsureBody(self: *Compiler, body: ast.NodeIndex, region: *const EnsureRegion) CompileError!void {
+        for (region.calls.items) |call| self.patchJump(call);
+        self.current_stack_depth = region.entryDepth();
+        self.simulatePush(1);
         try self.compileNode(body);
         try self.emitOp(.op_pop);
+        try self.emitOp(.op_ensure_leave);
     }
 
     fn compileMethodCall(self: *Compiler, node: *const ast.Node) CompileError!void {

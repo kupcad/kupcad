@@ -2000,6 +2000,42 @@ test "Compiler: break/next out of begin/rescue pops the handler" {
     }
 }
 
+test "Compiler: an ensure body is compiled once, however deep the begins nest in it" {
+    // Each way out of a `begin` got its own copy of the ensure body, two at least, so a
+    // `begin` in an ensure body doubled the code at every level: 24 levels took 4 s and
+    // 2 GB to compile, and nothing stopped a 30th.
+    const Nested = struct {
+        fn codeSize(depth: usize) !usize {
+            var source: std.ArrayList(u8) = .empty;
+            defer source.deinit(testing.allocator);
+            try source.appendSlice(testing.allocator, "r = 0\n");
+            for (0..depth) |_| try source.appendSlice(testing.allocator, "begin\n  r += 1\nensure\n");
+            try source.appendSlice(testing.allocator, "r += 100\n");
+            for (0..depth) |_| try source.appendSlice(testing.allocator, "end\n");
+            try source.appendSlice(testing.allocator, "r\n");
+
+            var doc = try Document.parse(testing.allocator, source.items);
+            defer doc.deinit();
+            var vm = try VM.init(testing.allocator, testing.io);
+            defer vm.deinit();
+            try registry.registerStandardLibrary(&vm);
+            var out_chunk = chunk.Chunk.init();
+            defer out_chunk.free(testing.allocator);
+            var comp = Compiler.forDocument(testing.allocator, &doc, &out_chunk, &vm);
+            defer comp.deinit();
+            try comp.compile(doc.tree.root);
+
+            // Every level's body ran, once
+            try expectRunsTo(source.items, @floatFromInt(depth + 100));
+            return out_chunk.code.items.len;
+        }
+    };
+    const shallow = try Nested.codeSize(8);
+    const deep = try Nested.codeSize(64);
+    // Eight times the levels, eight times the code (a little more for wide operands)
+    try testing.expect(deep < shallow * 10);
+}
+
 test "Compiler: return and break out of begin run the ensure body" {
     const source =
         \\def f(log)

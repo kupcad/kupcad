@@ -1053,6 +1053,16 @@ pub const VM = struct {
                     _ = self.rescue_frames.pop();
                 },
                 .op_throw => if (ended(self.executeThrow())) |res| return res,
+                .op_ensure_enter => {
+                    const offset = self.readJumpOffset(exec_chunk, frame);
+                    self.push(.initNumber(@floatFromInt(frame.ip)));
+                    frame.ip += offset;
+                },
+                .op_ensure_leave => {
+                    const resume_at: usize = @intFromFloat(self.pop().asNumber());
+                    std.debug.assert(resume_at <= exec_chunk.code.items.len);
+                    frame.ip = resume_at;
+                },
                 .op_break_block => {
                     self.pending_break = .{ .value = self.pop(), .target = self.blockReceiverFrame(frame.closure) };
                     if (self.carryBreak(target_depth)) |res| return res;
@@ -1149,6 +1159,12 @@ pub const VM = struct {
                         op = nextOp(frame, exec_chunk);
                         continue :dispatch op;
                     }
+                },
+                .op_drop_under => {
+                    const count = exec_chunk.code.items[frame.ip];
+                    frame.ip += 1;
+                    self.stack[self.stack_top - 1 - count] = self.stack[self.stack_top - 1];
+                    self.stack_top -= count;
                 },
                 .op_dup_two => {
                     const b = self.stack[self.stack_top - 1];
