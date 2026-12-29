@@ -3737,16 +3737,16 @@ test "revolve: a ball turned near a half turn has each cap's arcs on their own c
             if (e.flags.tombstone or e.flags.degenerate or e.curve.kind != .circle) continue;
             const circle = solid.geometry.curve(e.curve);
             for ([_]f64{ e.t0, e.t1 }, [_]@TypeOf(e.start){ e.start, e.end }) |t, v| {
-                try testing.expect(vec.distance(circle.eval(t), solid.point(v)) <= BALL_ARC_END * tol.zone + behind);
+                try testing.expect(vec.distance(circle.eval(t), solid.point(v)) <= BALL_ARC_END * tol.zone);
             }
         }
         // The arc's two pieces, split at its circle's seam, on one record at each angle it is
-        // copied at: the caps', and a long turn's middle; a whole turn's two are one circle
-        // where its centre is on the axis
+        // copied at: the caps', and a long turn's middle; a whole turn's two are one circle,
+        // about a point of the axis wherever the arc's own centre was (`centreArcs`)
         const axis = offAxisFrame(k).map.vector(vec.Y3);
         var copies: usize = 0;
         for (solid.geometry.circles.items) |c| copies += @intFromBool(c.r > 0 and @abs(vec.dot(c.normal(), axis)) < 0.5);
-        try testing.expectEqual(@as(usize, if (degrees > 180 and degrees < 360) 3 else if (degrees == 360 and off == 0) 1 else 2), copies);
+        try testing.expectEqual(@as(usize, if (degrees > 180 and degrees < 360) 3 else if (degrees == 360) 1 else 2), copies);
         // The half disc less the strip behind the axis
         const segment = r * r * std.math.acos(behind / r) - behind * half;
         const moment = 2.0 / 3.0 * half * half * half - behind * segment;
@@ -4310,5 +4310,52 @@ test "extrude: two outlines on circles part of the zone apart have a cylinder ea
         try expectValid(&solid);
         try expectOnFaces(&solid);
         if (lean == 0) try testing.expectEqual(2, solid.geometry.cylinders.items.len);
+    };
+}
+
+/// How far off the axis, in zones, the centres of the arcs `centreArcs` puts on it lie.
+const BESIDE = [_]f64{ -0.9, -0.3, 0.05, 0.5, 0.99 };
+
+test "revolve: an arc about a centre part of the zone beside the axis sweeps a sphere about the axis its copies and rims lie on, between vertices that stay, from pole to pole, to one pole or neither (they lay up to the zone off it, nothing saying so)" {
+    const z = tol.zone;
+    const E = primitives.OutlineEdge;
+    const Kind = enum { ball, dome, bore };
+    for (BESIDE) |off| for ([_]f64{ 0.01, 1, 1000 }) |r| for ([_]Kind{ .ball, .dome, .bore }) |kind| for (LEVEL_TURNS ++ [_]f64{4}) |angle| for (HALF_FRAMES) |k| {
+        errdefer std.debug.print("{t} of {d}, its centre {d} zones beside the axis, turned {d}, frame {d}\n", .{ kind, r, off, angle, k });
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const x = off * z;
+        // Where the circle crosses the axis, over and under its centre
+        const pole = @sqrt(r * r - x * x);
+        const low = vec.Vec2{ x + r * @cos(0.9), -r * @sin(0.9) };
+        const high = vec.Vec2{ x + r * @cos(0.7), r * @sin(0.7) };
+        const arc: primitives.OutlineArc = .{ .c = .{ x, 0 }, .r = r, .ccw = true };
+        const ball = [_]E{ .{ .a = .{ 0, -pole }, .b = .{ 0, pole }, .arc = arc }, .{ .a = .{ 0, pole }, .b = .{ 0, -pole } } };
+        const dome = [_]E{ .{ .a = low, .b = .{ 0, pole }, .arc = arc }, .{ .a = .{ 0, pole }, .b = .{ 0, low[1] } }, .{ .a = .{ 0, low[1] }, .b = low } };
+        const bore = [_]E{ .{ .a = low, .b = high, .arc = arc }, .{ .a = high, .b = low } };
+        var profile = try primitives.outlines(talloc.allocator(), tol, &.{switch (kind) {
+            .ball => &ball,
+            .dome => &dome,
+            .bore => &bore,
+        }}, &diag);
+        defer profile.deinit();
+        var solid = try revolvedInFrame(&profile, k, angle, &diag);
+        defer solid.deinit();
+        try expectValid(&solid);
+        try expectOnFaces(&solid);
+        // About the axis exactly, through the corners the profile gave it
+        const frame = offAxisFrame(k).map;
+        const axis = frame.vector(vec.Y3);
+        const foot = frame.point(vec.ZERO3);
+        for (solid.geometry.spheres.items) |s| {
+            const c = vec.sub(s.frame.origin, foot);
+            try testing.expect(vec.length(vec.sub(c, vec.scale(axis, vec.dot(c, axis)))) <= canonical.largestBand(tol));
+            const corner = switch (kind) {
+                .ball => vec.Vec2{ 0, pole },
+                .dome, .bore => low,
+            };
+            const along = vec.dot(c, axis) * vec.dot(axis, frame.vector(vec.Y3));
+            try testing.expectApproxEqAbs(s.r, std.math.hypot(corner[0], corner[1] - along), canonical.largestBand(tol));
+        }
     };
 }

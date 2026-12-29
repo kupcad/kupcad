@@ -1608,7 +1608,10 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   axis was refused by three codes and in 5 frames of 96 made (find nr, 2026-12-27). A generator's copy of a circle
   is a record of its own at each split angle, one for each record of the sheet's
   (`CopiedConics`), as OCCT's sweep moves the curve itself: which arcs are of one circle the
-  sheet decided (`weldCircles`), and no copy is looked up among the others. An arc centred on
+  sheet decided (`weldCircles`), and no copy is looked up among the others. An arc centred
+  within the zone of the axis sweeps a sphere about it, and is drawn anew first about a point of
+  the axis, through the two vertices its run lies between (`centreArcs`): as drawn, beside the
+  sphere, it and its rims lay up to the zone off their faces. An arc centred on
   the axis sweeps a sphere, and every copy of it lies on one circle about its centre, turned:
   looked up by the zone, the far cap's and the near one's were one record wherever the turn was
   within a zone at the rim of a half, though their arcs are the circle's two halves and meet on

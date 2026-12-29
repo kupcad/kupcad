@@ -89,7 +89,7 @@ exactly what it takes.
 | Where do a line and a circle, or two circles, cross? | `geometry/meeting.zig` |
 | Where does an edge end when its vertex is beside its curve's own point? | `topology/cover.zig`: `endsAtVertices`; `splineEndsAtVertices` for a spline whose control points may move |
 | Does a revolution's axis lie in the profile's plane? | `construct/sweep.zig`: `ontoAxis`, by the axis's height beside the profile, never by an angle |
-| Is a profile's line level with a revolution's axis, or across it? Which surface does a side lie on? | `construct/sweep.zig`: `levelProfile`, a run of lines at once, before anything is swept; `Sides`, one record per generator, taken where it holds the side's own rims; `Builder.sweptLines` for the generator |
+| Is a profile's line level with a revolution's axis, or across it? Which surface does a side lie on? | `construct/sweep.zig`: `levelProfile`, a run of lines at once, before anything is swept; `Sides`, one record per generator, taken where it holds the side's own rims; `Builder.sweptLines` for the generator; `centreArcs` for an arc about a centre beside the axis |
 | Is a parameter at a closed curve's seam? | `Tolerance.atSeam` in `tolerance.zig` |
 | Which side of a line, a circle or a plane is a point on, exactly? | `math/predicates.zig` |
 | Where do two planar faces meet? | `intersect/planar_faces.zig` |

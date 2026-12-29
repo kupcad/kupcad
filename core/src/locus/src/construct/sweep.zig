@@ -385,6 +385,7 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, axis_origin: Ve
     var profile = try splitArcs(allocator, placed, frame, tol, diag);
     defer profile.deinit();
     try levelProfile(allocator, &profile, frame, tol, diag);
+    try centreArcs(allocator, &profile, frame, tol, diag);
     const sheet = &profile;
     // The angle by what it opens across the profile, a length (`Turn.of`): a turn short of
     // the full one by no more than the zone at the largest radius is the full one, and a
@@ -1520,6 +1521,65 @@ fn levelRuns(profile: *const Body, coordinate: []const f64, fixed: []const bool,
         run.fixed_least = @min(run.fixed_least, c);
         run.fixed_greatest = @max(run.fixed_greatest, c);
     }
+}
+
+/// The profile's arcs about a centre on the axis within the zone, and off it past rounding, drawn
+/// anew about a centre on it: they sweep spheres (`ProfileFrame.decided`), which are about the
+/// axis. A run of arcs between two vertices that decide something is one circle, through both
+/// (`aboutAxis`), each vertex kept where it was, and the vertices inside the run, which decide
+/// nothing, put on it: so the arcs and the circles their ends sweep lie on the sphere. The
+/// arc as drawn beside the sphere about the axis, both lay off the face by up to the zone, and
+/// nothing said so.
+fn centreArcs(allocator: std.mem.Allocator, profile: *Body, frame: ProfileFrame, tol: Tolerance, diag: *Diagnostics) Error!void {
+    var smooth = Smooth.init(allocator, profile) catch return profileCopy(diag);
+    defer smooth.deinit(allocator);
+    // The circles drawn, by the vertices their run starts and ends at and the circle it was on
+    const Key = struct { start: types.VertexIndex, end: types.VertexIndex, circle: u32 };
+    var drawn: std.AutoHashMapUnmanaged(Key, geometry.CurveRef) = .empty;
+    defer drawn.deinit(allocator);
+    for (0..profile.edges.items.len) |i| {
+        const e = profile.edges.items[i];
+        if (e.flags.tombstone or e.curve.kind != .circle) continue;
+        const circle = profile.geometry.curve(e.curve).circle;
+        const centre = try frame.decided(circle.c, tol, .of(.edge, i), diag);
+        if (!centre.on_axis or canonical.tieToRounding(tol, centre.radius, 0)) continue;
+        const run: struct { start: types.VertexIndex, end: types.VertexIndex } = if (smooth.run(profile, @intCast(i))) |piece_of| switch (piece_of) {
+            .open => |span| .{ .start = span.start, .end = span.end },
+            // A whole circle about a point of the axis crosses it (`profileFrame`)
+            .whole => continue,
+        } else .{ .start = e.start, .end = e.end };
+        const entry = drawn.getOrPut(allocator, .{ .start = run.start, .end = run.end, .circle = e.curve.index }) catch return profileCopy(diag);
+        if (!entry.found_existing) {
+            const start = try frame.decided(profile.point(run.start), tol, .of(.vertex, @backingInt(run.start)), diag);
+            const end = try frame.decided(profile.point(run.end), tol, .of(.vertex, @backingInt(run.end)), diag);
+            entry.value_ptr.* = if (aboutAxis(circle, frame, centre, start, end)) |c| profile.geometry.addCircle(profile.allocator, c) catch return profileCopy(diag) else e.curve;
+        }
+        const ref = entry.value_ptr.*;
+        if (ref.eql(e.curve)) continue;
+        const about = profile.geometry.curve(ref).circle;
+        for ([2]types.VertexIndex{ e.start, e.end }) |v| {
+            if (v == run.start or v == run.end) continue;
+            const way = vec.normalized(vec.sub(profile.point(v), about.c)) orelse continue;
+            profile.vertex(v).point = profile.geometry.addPoint(profile.allocator, vec.addScaled(about.c, way, about.r)) catch return profileCopy(diag);
+        }
+        const edge = profile.edge(.of(i));
+        edge.curve = ref;
+        edge.t0, edge.t1 = cover.endsAtVertices(profile.geometry.curve(ref), .{ e.t0, e.t1 }, .{ profile.point(e.start), profile.point(e.end) });
+    }
+}
+
+/// `circle`, about the profile's place `centre` beside the axis, as one about the axis through
+/// the places `start` and `end`, on the axis or off it as they are swept: the bisector of the
+/// two meets the axis at its centre. Beside the arc between them it lies within the distance of
+/// `centre` from the axis of the circle as drawn, however far along the axis it was moved. Null
+/// where the ends are level, which two ends of such an arc are only nearer than any edge.
+fn aboutAxis(circle: curves.Circle, frame: ProfileFrame, centre: Place, start: Place, end: Place) ?curves.Circle {
+    const a = start.axial - centre.axial;
+    const b = end.axial - centre.axial;
+    const along = middle(a, b) + (start.swept() - end.swept()) * (start.swept() + end.swept()) / (2 * (a - b));
+    if (!std.math.isFinite(along)) return null;
+    const r = middle(std.math.hypot(start.swept(), a - along), std.math.hypot(end.swept(), b - along));
+    return .{ .c = frame.onAxis(centre.axial + along), .x = circle.x, .y = circle.y, .r = r };
 }
 
 /// The pcurve of a generator at angle `u` whose parameter maps to v linearly: v_a at its
