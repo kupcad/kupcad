@@ -352,6 +352,10 @@ pub const VM = struct {
     static_true: ?*value.ObjString = null,
     static_false: ?*value.ObjString = null,
     static_nil: ?*value.ObjString = null,
+    /// The names a class is made an instance by, interned once: `Klass.new` interned
+    /// "initialize" again on every call.
+    static_new: ?*value.ObjString = null,
+    static_initialize: ?*value.ObjString = null,
 
     // --- Track stack state to prevent native FFI corruption ---
     unwind_stack: std.ArrayList(UnwindFrame) = .empty,
@@ -504,6 +508,8 @@ pub const VM = struct {
         vm.static_true = (try vm.allocateString("true")).asString();
         vm.static_false = (try vm.allocateString("false")).asString();
         vm.static_nil = (try vm.allocateString("nil")).asString();
+        vm.static_new = (try vm.allocateString("new")).asString();
+        vm.static_initialize = (try vm.allocateString("initialize")).asString();
 
         return vm;
     }
@@ -3360,8 +3366,8 @@ pub const VM = struct {
 
         if (receiver.isClass()) {
             // A class's own `new` (such as Array.new) comes first; otherwise instantiate it.
-            if (std.mem.eql(u8, method_name_str, "new") and receiver.asClass().class_methods.get(method_name_val) == null) {
-                return self.constructInstance(receiver.asClass(), arg_count, base_slot, call.has_block, call.has_kwargs);
+            if (method_name_val.asString() == self.static_new.? and receiver.asClass().class_methods.get(method_name_val) == null) {
+                return self.constructInstance(receiver.asClass(), arg_count, base_slot, call.has_block, call.has_kwargs, ic);
             }
 
             const resolved = self.findClassMethodWithPrivacy(receiver.asClass(), method_name_val);
@@ -3416,7 +3422,7 @@ pub const VM = struct {
         if (receiver.isInstance() and arg_count == 0) {
             const instance = receiver.asInstance();
             if (instance.class.instance_layout.get(method_name_val)) |idx| {
-                ic.remember(instance.class, value.Value.initNil(), idx);
+                ic.rememberField(instance.class, idx);
 
                 self.popAndRelease(1); // Pop receiver
                 if (idx < instance.fields.items.len) {
@@ -3868,7 +3874,7 @@ pub const VM = struct {
             return self.dispatchClosure(callee.asClosure(), arg_count, base_slot, false, has_block, has_kwargs);
         } else if (callee.isClass()) {
             // `Klass(args)` is sugar for `Klass.new(args)`
-            return self.constructInstance(callee.asClass(), arg_count, base_slot, has_block, has_kwargs);
+            return self.constructInstance(callee.asClass(), arg_count, base_slot, has_block, has_kwargs, null);
         } else if (arg_count == 0) {
             // Bare identifier evaluation of a non-callable value: leave value on stack
             return .ok;
@@ -3882,7 +3888,9 @@ pub const VM = struct {
     /// Instantiates `class_obj` for a call whose receiver sits at `base_slot` with
     /// `arg_count` arguments above it, running `initialize` (a closure or a native,
     /// e.g. Exception's) if the class has one. Leaves the instance at `base_slot`.
-    fn constructInstance(self: *VM, class_obj: *value.ObjClass, arg_count: u8, base_slot: usize, has_block: bool, has_kwargs: bool) InterpretResult {
+    /// `ic`: the cache of the call's site, when it has one (`Klass.new`), which keeps the
+    /// `initialize` found.
+    fn constructInstance(self: *VM, class_obj: *value.ObjClass, arg_count: u8, base_slot: usize, has_block: bool, has_kwargs: bool, ic: ?*chunk.InlineCache) InterpretResult {
         if (class_obj.is_value_class) {
             const hint = if (class_obj == self.classes.get(.proc)) "; KupCAD makes them with lambdas: ->(x) { ... }" else "";
             return self.raiseError(.NoMethodError, "undefined method 'new' for {s}{s}", .{ class_obj.name.chars, hint });
@@ -3890,8 +3898,7 @@ pub const VM = struct {
         const instance = self.gc.allocateInstance(self, class_obj) catch |err| return self.allocationFailed(err);
         self.stack.ptr[base_slot] = value.Value.initObj(&instance.obj); // Overwrite class with instance safely
 
-        const init_name_val = self.allocateString("initialize") catch |err| return self.allocationFailed(err);
-        const init_method = self.findMethod(class_obj, init_name_val) orelse {
+        const init_method = self.findInitialize(class_obj, ic) orelse {
             if (arg_count > 0) return self.raiseError(.ArgumentError, "Expected 0 args for default constructor.", .{});
             return .ok;
         };
@@ -3908,6 +3915,18 @@ pub const VM = struct {
             .returned => self.popAndRelease(arg_count),
         }
         return .ok;
+    }
+
+    /// `class_obj`'s `initialize`, or null when it has none; from `ic` when the site found
+    /// it before.
+    fn findInitialize(self: *VM, class_obj: *value.ObjClass, ic: ?*chunk.InlineCache) ?value.Value {
+        const name = value.Value.initObj(&self.static_initialize.?.obj);
+        const cache = ic orelse return self.findMethod(class_obj, name);
+        self.refreshInlineCache(cache);
+        if (cache.cachedMethod(class_obj, .constructor)) |found| return found;
+        const found = self.findMethod(class_obj, name) orelse return null;
+        cache.rememberMethod(class_obj, .constructor, found);
+        return found;
     }
 
     /// What a native call gave: its result, or, when it failed, what the run does next.
@@ -4202,7 +4221,7 @@ pub const VM = struct {
         if (self.nestedRunsExhausted()) return .runtime_error; // `initialize` runs nested
         const throw_seq = self.throw_seq;
         const depth = self.frames.items.len;
-        const res = self.constructInstance(self.stack[self.stack_top - 1].asClass(), 0, self.stack_top - 1, false, false);
+        const res = self.constructInstance(self.stack[self.stack_top - 1].asClass(), 0, self.stack_top - 1, false, false, null);
         if (res != .ok) return res;
         if (self.frames.items.len > depth) {
             const init_res = self.runUntil(depth);
@@ -4321,11 +4340,11 @@ pub const VM = struct {
 
         if (ic.fieldOffset(instance.class)) |cached| {
             offset = cached;
-        } else if (ic.cachedMethod(instance.class) != null) {
+        } else if (ic.cachedMethod(instance.class, .method) != null) {
             // The site reads a method of this class (a reader): no field to look up.
             return null;
         } else if (instance.class.instance_layout.get(name)) |idx| {
-            ic.remember(instance.class, value.Value.initNil(), idx);
+            ic.rememberField(instance.class, idx);
             offset = idx;
         } else {
             return null; // Return null so the VM knows to check for methods
@@ -4351,7 +4370,7 @@ pub const VM = struct {
                 idx = instance.class.instance_layout.count();
                 try instance.class.instance_layout.put(self.gc.trackingAllocator(), name, idx);
             }
-            if (ic) |cache| cache.remember(instance.class, value.Value.initNil(), idx);
+            if (ic) |cache| cache.rememberField(instance.class, idx);
         }
 
         // Ensure the instance's flat array is large enough
@@ -4440,27 +4459,8 @@ pub const VM = struct {
             .instance => if (ic) |cache| self.findMethodCached(class, name, cache) else self.findMethod(class, name),
             .class => self.findClassMethod(class, name),
         };
-        if (method_val) |m| return .{ .method = m, .is_private = false };
-
-        // A private method is stored under "@private:<name>". That key was interned when the
-        // method was defined, so a name that isn't interned names no private method: looking
-        // it up allocates nothing (interning it on every miss made garbage on every field
-        // read and every NoMethodError).
-        var name_buf: [256]u8 = undefined;
-        if (name.isString()) {
-            if (std.mem.print(&name_buf, "@private:{s}", .{name.asString().chars})) |priv_name| {
-                if (self.strings.get(priv_name)) |priv_str| {
-                    const priv_val = value.Value.initObj(&priv_str.obj);
-                    const priv_method = switch (target) {
-                        .instance => self.findMethod(class, priv_val),
-                        .class => self.findClassMethod(class, priv_val),
-                    };
-                    if (priv_method) |m| return .{ .method = m, .is_private = true };
-                }
-            } else |_| {}
-        }
-
-        return .{ .method = null, .is_private = false };
+        const found = method_val orelse return .{ .method = null, .is_private = false };
+        return .{ .method = found, .is_private = found.isClosure() and found.asClosure().function.is_private };
     }
 
     pub fn findMethodWithPrivacy(self: *VM, class: *value.ObjClass, name: value.Value, ic: ?*chunk.InlineCache) MethodLookupResult {
@@ -4862,11 +4862,11 @@ pub const VM = struct {
 
     inline fn findMethodCached(self: *VM, class: *value.ObjClass, name: value.Value, ic: *chunk.InlineCache) ?value.Value {
         self.refreshInlineCache(ic);
-        if (ic.cachedMethod(class)) |cached| return cached;
+        if (ic.cachedMethod(class, .method)) |cached| return cached;
 
         // Slow Path (Traverse inheritance hierarchy)
         if (self.findMethod(class, name)) |method_val| {
-            ic.remember(class, method_val, 0);
+            ic.rememberMethod(class, .method, method_val);
             return method_val;
         }
         return null;

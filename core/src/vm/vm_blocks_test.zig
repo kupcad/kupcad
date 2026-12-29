@@ -1526,7 +1526,7 @@ test "VM: a reader read as a property is cached at its site like a call" {
     // The read site caches Box's `width` closure.
     const box = vm.globals.get("Box").?.asClass();
     var cached_reader = false;
-    for (out_chunk.inline_caches.items) |ic| if (ic.cachedMethod(box)) |m| {
+    for (out_chunk.inline_caches.items) |ic| if (ic.cachedMethod(box, .method)) |m| {
         if (m.isClosure() and std.mem.eql(u8, m.asClosure().function.name.?.chars, "width")) cached_reader = true;
     };
     try testing.expect(cached_reader);

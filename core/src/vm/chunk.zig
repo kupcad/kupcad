@@ -268,14 +268,16 @@ pub const GlobalCache = struct {
     slot: *value.Value = undefined,
 };
 
-/// A 2-way polymorphic inline cache at one property or invoke site: per class, the method
-/// found (`cached_val_1`, `cached_val_2`), or the field offset when the name is a field
-/// (the value nil).
+/// A 2-way polymorphic inline cache at one property or invoke site: per class, what the
+/// site's name was found to be there (`Kind`): a field at an offset, a method, or, the
+/// class itself being the receiver of `new`, its `initialize`.
 /// Valid for `VM.method_epoch` as of `epoch`: defining, redefining or mixing in a method
 /// anywhere bumps the epoch, so no site keeps calling a method that was replaced (it did,
 /// and after a collection it called freed memory). The GC traces the entries.
 pub const InlineCache = struct {
     epoch: u32 = 0,
+    kind_1: Kind = .field,
+    kind_2: Kind = .field,
 
     cached_class_1: ?*value.ObjClass = null,
     cached_val_1: value.Value = value.Value.initNil(),
@@ -285,29 +287,55 @@ pub const InlineCache = struct {
     cached_val_2: value.Value = value.Value.initNil(),
     offset_2: usize = 0,
 
+    /// What an entry holds for its class. A method and a constructor are kept apart: at
+    /// a site that calls `new` on a class and on an instance of it, the first is the
+    /// instance's method `new` and the second the class's `initialize`.
+    pub const Kind = enum(u8) {
+        /// The name is a field of the class's instances, at the entry's offset.
+        field,
+        /// A method, public or private (ObjFunction.is_private says which).
+        method,
+        /// The class is the receiver, of `new`: the `initialize` its instances are made by.
+        constructor,
+    };
+
     /// The field offset cached for `class` at this site, if the name is one of its fields.
     pub fn fieldOffset(self: *const InlineCache, class: *value.ObjClass) ?usize {
-        if (self.cached_class_1 == class and self.cached_val_1.isNil()) return self.offset_1;
-        if (self.cached_class_2 == class and self.cached_val_2.isNil()) return self.offset_2;
+        if (self.cached_class_1 == class and self.kind_1 == .field) return self.offset_1;
+        if (self.cached_class_2 == class and self.kind_2 == .field) return self.offset_2;
         return null;
     }
 
-    /// The method cached for `class` at this site, if the name is one of its methods.
-    pub fn cachedMethod(self: *const InlineCache, class: *value.ObjClass) ?value.Value {
-        if (self.cached_class_1 == class and !self.cached_val_1.isNil()) return self.cached_val_1;
-        if (self.cached_class_2 == class and !self.cached_val_2.isNil()) return self.cached_val_2;
+    /// The method of `kind` cached for `class` at this site.
+    pub fn cachedMethod(self: *const InlineCache, class: *value.ObjClass, kind: Kind) ?value.Value {
+        std.debug.assert(kind != .field);
+        if (self.cached_class_1 == class and self.kind_1 == kind) return self.cached_val_1;
+        if (self.cached_class_2 == class and self.kind_2 == kind) return self.cached_val_2;
         return null;
     }
 
-    /// Records that `name` is `class`'s field at `offset` (or its method `method`) here.
-    pub fn remember(self: *InlineCache, class: *value.ObjClass, method: value.Value, offset: usize) void {
-        if (self.cached_class_1 == null or self.cached_class_1 == class) {
+    /// Records that the site's name is `class`'s field at `offset`.
+    pub fn rememberField(self: *InlineCache, class: *value.ObjClass, offset: usize) void {
+        self.remember(class, .field, value.Value.initNil(), offset);
+    }
+
+    /// Records that the site's name is `class`'s `method`, of `kind`.
+    pub fn rememberMethod(self: *InlineCache, class: *value.ObjClass, kind: Kind, method: value.Value) void {
+        std.debug.assert(kind != .field);
+        self.remember(class, kind, method, 0);
+    }
+
+    /// The first entry if it is free or this class's of this kind already, else the second.
+    fn remember(self: *InlineCache, class: *value.ObjClass, kind: Kind, val: value.Value, offset: usize) void {
+        if (self.cached_class_1 == null or (self.cached_class_1 == class and self.kind_1 == kind)) {
             self.cached_class_1 = class;
-            self.cached_val_1 = method;
+            self.kind_1 = kind;
+            self.cached_val_1 = val;
             self.offset_1 = offset;
         } else {
             self.cached_class_2 = class;
-            self.cached_val_2 = method;
+            self.kind_2 = kind;
+            self.cached_val_2 = val;
             self.offset_2 = offset;
         }
     }

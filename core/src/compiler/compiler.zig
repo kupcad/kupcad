@@ -1033,9 +1033,8 @@ pub const Compiler = struct {
             body_node = ls.body;
         }
 
-        const is_method = (node.tag == .def_stmt);
         const name_str = if (def_name_id != .none) self.tree.getString(def_name_id) else null;
-        try self.compileClosureBlock(params, body_node, name_str, is_method);
+        try self.compileClosureBlock(params, body_node, name_str, if (node.tag == .def_stmt) .method else .block);
 
         if (node.tag == .def_stmt) {
             const sym = self.symbols[@backingInt(node_idx)];
@@ -2671,7 +2670,7 @@ pub const Compiler = struct {
     /// A `do ... end` / `{ ... }` block, compiled as a closure value.
     fn compileBlockLiteral(self: *Compiler, block_idx: ast.NodeIndex) CompileError!void {
         const block_payload = self.tree.block(self.tree.getNode(block_idx).?);
-        try self.compileClosureBlock(self.tree.getParams(block_payload.params), block_idx, null, false);
+        try self.compileClosureBlock(self.tree.getParams(block_payload.params), block_idx, null, .block);
     }
 
     fn anySplat(self: *Compiler, nodes: []const ast.NodeIndex) bool {
@@ -2882,10 +2881,10 @@ pub const Compiler = struct {
                     final_name = method_name[5..];
                 }
 
-                const m_name_idx = try self.makeMethodNameConstant(final_name, ds.is_private);
+                const m_name_idx = try self.makeStringConstant(final_name);
                 const params = self.tree.getParams(ds.params);
 
-                try self.compileClosureBlock(params, ds.body, final_name, true);
+                try self.compileClosureBlock(params, ds.body, final_name, if (ds.is_private) .private_method else .method);
                 try self.emitOpWithOperand(if (is_class_method) .op_class_method else .op_method, if (is_class_method) .op_class_method_wide else .op_method_wide, m_name_idx);
             } else if (try self.handleMacroMethod(stmt_node, is_singleton)) {
                 // Macro handled successfully
@@ -2979,11 +2978,16 @@ pub const Compiler = struct {
         }
     }
 
-    fn compileClosureBlock(self: *Compiler, params: []const ast.Param, body_node: ast.NodeIndex, func_name: ?[]const u8, is_method: bool) CompileError!void {
+    /// What a closure is compiled as: a block or lambda, or a `def`, which may be private.
+    const ClosureKind = enum { block, method, private_method };
+
+    fn compileClosureBlock(self: *Compiler, params: []const ast.Param, body_node: ast.NodeIndex, func_name: ?[]const u8, kind: ClosureKind) CompileError!void {
+        const is_method = kind != .block;
         const func = try self.vm.gc.allocateFunction(self.vm);
         func.namespace = self.rootModuleNamespace();
         func.is_lambda = !is_method;
         func.is_method = is_method;
+        func.is_private = kind == .private_method;
 
         // Root the function immediately: it is reachable from nothing else until
         // it lands in our constant pool, and every allocation below (its name,

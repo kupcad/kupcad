@@ -428,6 +428,7 @@ pub const GC = struct {
         ptr.owns_chunk = true;
         ptr.is_lambda = false;
         ptr.is_method = false;
+        ptr.is_private = false;
         ptr.min_args = 0;
         ptr.has_kwargs = false;
         ptr.namespace = null;
@@ -460,6 +461,10 @@ pub const GC = struct {
         const ptr = try self.allocateObject(vm, value.ObjInstance, &self.instances, .instance);
         ptr.class = class;
         ptr.fields = .empty;
+        // Room for the fields its class's instances have had so far, and no more: the list
+        // grew as `initialize` set them, to a first capacity of several fields more
+        const known = class.instance_layout.count();
+        try ptr.fields.ensureTotalCapacityPrecise(self.trackingAllocator(), known);
         return ptr;
     }
 
@@ -702,6 +707,8 @@ pub const GC = struct {
         if (vm.static_true) |s| self.markObject(&s.obj);
         if (vm.static_false) |s| self.markObject(&s.obj);
         if (vm.static_nil) |s| self.markObject(&s.obj);
+        if (vm.static_new) |s| self.markObject(&s.obj);
+        if (vm.static_initialize) |s| self.markObject(&s.obj);
 
         for (vm.frames.items) |frame| {
             self.markObject(&frame.closure.obj);

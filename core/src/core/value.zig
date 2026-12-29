@@ -430,6 +430,11 @@ pub const ObjFunction = struct {
     is_lambda: bool,
     /// A `def`. Neither this nor `is_lambda`: a script's or module's top-level code.
     is_method: bool,
+    /// A `private def`: only the instance itself, or code of its class, may call it
+    /// (VM.privateCallAllowed). The method said so by the name it was stored under
+    /// ("@private:name"), beside any public one of its name: a method made private again
+    /// left the public one to be called, and every call searched for both names.
+    is_private: bool,
     /// Positional parameters without a default: the fewest arguments a def accepts.
     min_args: u8,
     /// Declares keyword parameters or `**opts`: the slot after the positionals (the last

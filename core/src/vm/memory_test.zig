@@ -10,6 +10,10 @@ const GC = @import("memory.zig").GC;
 const Compiler = @import("../compiler/compiler.zig").Compiler;
 const Document = @import("../frontend/document.zig").Document;
 
+/// The strings a VM interns for itself when it is made (VM.init): "true", "false", "nil",
+/// "new" and "initialize". The counts below were written out with the first three.
+const STATIC_STRINGS = 5;
+
 fn countObjects(gc: *GC) usize {
     var count: usize = 0;
 
@@ -64,7 +68,7 @@ test "GC: allocateRange correctly registers and sweeps" {
     defer vm.deinit();
     try registry.registerStandardLibrary(&vm);
 
-    const count_before = countObjects(&vm.gc); // Should equal 3
+    const count_before = countObjects(&vm.gc); // The VM's own strings
 
     // Allocate a new range primitive
     const range = try vm.gc.allocateRange(&vm, 1.0, 10.0, 1.0, false);
@@ -93,12 +97,12 @@ test "GC: Basic sweep of unrooted objects" {
     _ = try vm.gc.allocateArray(&vm);
 
     // We allocated 5 objects
-    try testing.expectEqual(@as(usize, 5), countObjects(&vm.gc));
+    try testing.expectEqual(@as(usize, STATIC_STRINGS + 2), countObjects(&vm.gc));
 
     vm.gc.collectGarbage(&vm, false);
 
     // Neither were pushed to the VM stack, so the sweep MUST destroy both
-    try testing.expectEqual(@as(usize, 3), countObjects(&vm.gc));
+    try testing.expectEqual(@as(usize, STATIC_STRINGS), countObjects(&vm.gc));
 }
 
 test "GC: Rooted objects survive the sweep" {
@@ -110,13 +114,13 @@ test "GC: Rooted objects survive the sweep" {
 
     _ = try vm.gc.allocateArray(&vm); // Leave unrooted
 
-    try testing.expectEqual(@as(usize, 5), countObjects(&vm.gc));
+    try testing.expectEqual(@as(usize, STATIC_STRINGS + 2), countObjects(&vm.gc));
 
     vm.gc.collectGarbage(&vm, false);
 
     // The string was pushed to the stack, so it survives. The array dies.
-    try testing.expectEqual(@as(usize, 4), countObjects(&vm.gc));
-    try testing.expectEqual(@as(usize, 4), vm.gc.strings.items.len);
+    try testing.expectEqual(@as(usize, STATIC_STRINGS + 1), countObjects(&vm.gc));
+    try testing.expectEqual(@as(usize, STATIC_STRINGS + 1), vm.gc.strings.items.len);
     try testing.expectEqual(@as(usize, 0), vm.gc.arrays.items.len);
 }
 
@@ -149,11 +153,11 @@ test "GC Stress: High volume allocations and segmented sweeps" {
         }
     }
 
-    // Verify pre-GC counts. We should have exactly 20,000 + 3 objects in memory.
-    try testing.expectEqual((total_allocs * 2) + 3, countObjects(&vm.gc));
+    // Verify pre-GC counts. We should have exactly 20,000 objects and the VM's own strings in memory.
+    try testing.expectEqual((total_allocs * 2) + STATIC_STRINGS, countObjects(&vm.gc));
 
     // The specific DOD tracking arrays must match exactly
-    try testing.expectEqual(total_allocs + 3, vm.gc.strings.items.len);
+    try testing.expectEqual(total_allocs + STATIC_STRINGS, vm.gc.strings.items.len);
     try testing.expectEqual(total_allocs, vm.gc.arrays.items.len);
 
     // Run the massive Sweep
@@ -161,10 +165,10 @@ test "GC Stress: High volume allocations and segmented sweeps" {
 
     // Verify post-GC counts precisely match the rooted amounts!
     // The GC should have deleted exactly 19,000 objects in a fraction of a millisecond.
-    try testing.expectEqual((rooted_amount * 2) + 3, countObjects(&vm.gc));
+    try testing.expectEqual((rooted_amount * 2) + STATIC_STRINGS, countObjects(&vm.gc));
 
     // The segregated arrays must have shrunk using `swapRemove` down to 500.
-    try testing.expectEqual(rooted_amount + 3, vm.gc.strings.items.len);
+    try testing.expectEqual(rooted_amount + STATIC_STRINGS, vm.gc.strings.items.len);
     try testing.expectEqual(rooted_amount, vm.gc.arrays.items.len);
 }
 
@@ -185,7 +189,7 @@ test "GC: Nested objects (Arrays) survive sweep if parent is rooted" {
 
     // Both the array and the string inside it must survive because `blackenObject` traces nested items
     try testing.expectEqual(count_before, count_after);
-    try testing.expectEqual(@as(usize, 4), vm.gc.strings.items.len); // 3 statics + 1 child_string
+    try testing.expectEqual(@as(usize, STATIC_STRINGS + 1), vm.gc.strings.items.len); // the statics and child_string
 }
 
 test "GC: String interning prevents duplicate allocations" {
@@ -199,7 +203,7 @@ test "GC: String interning prevents duplicate allocations" {
     try testing.expectEqual(str1, str2);
 
     // Only 1 string should be physically allocated (+ the static true/false/nil strings)
-    try testing.expectEqual(@as(usize, 4), vm.gc.strings.items.len);
+    try testing.expectEqual(@as(usize, STATIC_STRINGS + 1), vm.gc.strings.items.len);
 }
 
 test "GC: a sweep leaves no tombstones in the intern tables, which a lookup would probe past" {

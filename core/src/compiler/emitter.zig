@@ -176,15 +176,6 @@ pub fn emitLoop(self: *Compiler, loop_start: usize) CompileError!void {
     try self.emitByte(@intCast(jump & 0xff));
 }
 
-pub fn makeMethodNameConstant(self: *Compiler, name: []const u8, is_private: bool) CompileError!usize {
-    if (is_private) {
-        var name_buf: [256]u8 = undefined;
-        const mangled_name = std.mem.print(&name_buf, "@private:{s}", .{name}) catch return error.OutOfMemory;
-        return self.makeStringConstant(mangled_name);
-    }
-    return self.makeStringConstant(name);
-}
-
 pub fn makeStringConstant(self: *Compiler, text: []const u8) CompileError!usize {
     const str_val = try self.vm.allocateString(text);
     self.vm.ensureStackCapacity(self.vm.stack_top + 1) catch return error.OutOfMemory;

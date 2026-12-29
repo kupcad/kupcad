@@ -2037,3 +2037,79 @@ test "VM: attr_accessor takes a name of any length" {
         .{ .src = "class P\n  attr_accessor :" ++ name ++ "\nend\np = P.new\np." ++ name ++ " = 4\nr = p." ++ name, .expected = .{ .num = 4 } },
     });
 }
+
+test "VM: a private method a site found before is still private there, and follows a redefinition" {
+    // A private method was searched for by its private name on every call, the name printed
+    // and looked up each time; the site keeps it now, with its being private
+    const long_name = comptime support.repeat("w", 300);
+    try support.expectScripts(&.{
+        // One site, many calls, from inside the class
+        .{ .src = "class C\n  def run() (1..4).map { |i| self.secret(i) }.sum end\n  private def secret(i) i * 2 end\nend\nr = C.new.run", .expected = .{ .num = 20 }, .gc_stress = true },
+        // One site outside it: refused the first time and every time after
+        .{
+            .src = "class C\n  private def secret() 1 end\nend\ndef poke(o) o.secret end\nc = C.new\n" ++
+                "r = (1..3).map { begin\n poke(c)\nrescue NoMethodError => e\n e.message\nend }.uniq.inspect",
+            .expected = .{ .str = "[\"private method 'secret' called.\"]" },
+        },
+        // The same site, inside and outside the instance by turns
+        .{
+            .src = "class C\n  def ask(o) o.secret end\n  private def secret() 7 end\nend\nclass D\n  def ask(o) o.secret end\nend\nc = C.new\n" ++
+                "r = [c.ask(c), c.ask(C.new), begin\n D.new.ask(c)\nrescue NoMethodError\n -1\nend, c.ask(c)].inspect",
+            .expected = .{ .str = "[7, 7, -1, 7]" },
+        },
+        // A private method was stored beside a public one of its name, under a name of its
+        // own, and the public one was found first: made private again it could still be
+        // called, and a subclass couldn't make an inherited method private
+        .{ .src = "class K\n  def m() 1 end\nend\nclass K\n  private def m() 2 end\n  def own() self.m end\nend\nr = [K.new.own, begin\n K.new.m\nrescue NoMethodError\n -1\nend].inspect", .expected = .{ .str = "[2, -1]" } },
+        .{ .src = "class K\n  def m() 1 end\nend\nclass L < K\n  private def m() 2 end\nend\nr = [K.new.m, begin\n L.new.m\nrescue NoMethodError\n -1\nend].inspect", .expected = .{ .str = "[1, -1]" } },
+        // A private method's name may be as long as any other's (it went through a
+        // 256-byte buffer)
+        .{ .src = "class K\n  private def " ++ long_name ++ "() 5 end\n  def own() self." ++ long_name ++ " end\nend\nr = K.new.own", .expected = .{ .num = 5 } },
+        // Made public, then private again, between calls of one site
+        .{
+            .src = "class C\n  private def secret() 1 end\nend\ndef poke(o)\n  o.secret\nrescue NoMethodError\n  -1\nend\nc = C.new\na = poke(c)\n" ++
+                "class C\n  def secret() 2 end\nend\nb = poke(c)\nclass C\n  private def secret() 3 end\nend\nr = [a, b, poke(c)].inspect",
+            .expected = .{ .str = "[-1, 2, -1]" },
+        },
+    });
+}
+
+test "VM: a site that makes instances keeps each class's initialize, and follows a redefinition" {
+    // `Klass.new` interned "initialize" and walked the class's ancestors for it on every call
+    try support.expectScripts(&.{
+        // One site, three classes: an initialize of its own, an inherited one, none
+        .{
+            .src = "class A\n  attr_reader :v\n  def initialize(x) @v = x end\nend\nclass B < A\nend\nclass E\n  def v() 0 end\nend\n" ++
+                "r = [A, B, E, A, B, E].map { |k| (k == E ? k.new : k.new(3)).v }.inspect",
+            .expected = .{ .str = "[3, 3, 0, 3, 3, 0]" },
+            .gc_stress = true,
+        },
+        // initialize redefined, and one given to a class that had none, between calls of a site
+        .{
+            .src = "class A\n  attr_reader :v\n  def initialize(x) @v = x end\nend\nclass E\n  attr_reader :v\nend\ndef make(k, x) k.new(x) end\n" ++
+                "a = make(A, 1).v\nclass A\n  def initialize(x) @v = x * 10 end\nend\nb = make(A, 1).v\n" ++
+                "c = begin\n make(E, 1)\nrescue ArgumentError\n -1\nend\nclass E\n  def initialize(x) @v = x + 5 end\nend\nr = [a, b, c, make(E, 1).v].inspect",
+            .expected = .{ .str = "[1, 10, -1, 6]" },
+        },
+        // A class's own `new`, and an instance's method called `new`, through the site that
+        // made instances of the class
+        .{
+            .src = "class A\n  def initialize() @v = 1 end\n  def new() 42 end\n  def v() @v end\nend\nclass F\n  def self.new() 9 end\nend\n" ++
+                "def make(k) k.new end\nr = [make(A).v, make(A.new), make(F), make(A).v].inspect",
+            .expected = .{ .str = "[1, 42, 9, 1]" },
+        },
+    });
+}
+
+test "VM: an instance is made with room for the fields its class has, and no more" {
+    // Its field list grew as `initialize` set them, to a first capacity of several fields
+    // more than it would ever hold: a million points of three coordinates took 233 MiB,
+    // and 129 MiB with the room measured
+    var vm = try support.initVm();
+    defer vm.deinit();
+    const source = "class V\n  def initialize(x, y, z)\n    @x = x\n    @y = y\n    @z = z\n  end\nend\nfirst = V.new(1, 2, 3)\nr = V.new(4, 5, 6)\n";
+    try testing.expectEqual(.ok, try support.runOn(&vm, source));
+    const made = vm.finalValue().asInstance();
+    try testing.expectEqual(@as(usize, 3), made.fields.items.len);
+    try testing.expectEqual(@as(usize, 3), made.fields.capacity);
+}
