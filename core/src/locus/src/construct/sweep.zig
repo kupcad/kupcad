@@ -314,12 +314,13 @@ fn decideExtruded(b: *Builder, sheet: *const Body, smooth: *const Smooth, direct
 /// The lines `revolve` asks for, each as it asks: each straight edge of the profile, and
 /// each edge along the axis (`edgesAlongAxis`), which is a line whatever its curve, between
 /// its vertices at each of the `splits` angles (`verts`, the profile's vertices at each);
-/// those that bound planes alone decided as a set, a cylinder's or a cone's generators by the
-/// profile's own lines (`Builder.sweptLines`). In the set, a cone all but flat had its
-/// generator up to the zone off it, taken for the one across the axis from it, two outlines'
-/// cylinders or cones each other's, and either was refused `at_tolerance` by how the two lay
-/// (find oz).
-fn decideRevolved(b: *Builder, sheet: *const Body, along: []const bool, places: []const Place, verts: []const types.VertexIndex, splits: usize) Error!void {
+/// those along the axis decided as a set, being one line whatever they come from, the rest by the
+/// profile's own lines (`Builder.sweptLines`), which `levelProfile` has decided. In the set, a
+/// cone all but flat had its generator up to the zone off it, taken for the one across the axis
+/// from it, two outlines' cylinders or cones each other's, and either was refused `at_tolerance`
+/// by how the two lay (find oz); and a line across the axis that bounds planes alone, taken for
+/// another outline's part of the zone along it, lay that far off its own (find pl).
+fn decideRevolved(b: *Builder, sheet: *const Body, along: []const bool, verts: []const types.VertexIndex, splits: usize) Error!void {
     const allocator = b.allocator;
     const n_vertices = sheet.vertices.items.len;
     var pieces: std.ArrayList(intern_set.Piece) = .empty;
@@ -338,11 +339,9 @@ fn decideRevolved(b: *Builder, sheet: *const Body, along: []const bool, places: 
                     if (sheet.geometry.curve(sheet.edge(e).curve) != .line and !along[@backingInt(e)]) continue;
                     const ia = @backingInt(sheet.coedgeStart(c));
                     const ib = @backingInt(sheet.coedgeEnd(c));
-                    // Across the axis it bounds planes alone, along it nothing
-                    const flat = along[@backingInt(e)] or canonical.tieToRounding(b.body.tol, places[ia].axial, places[ib].axial);
                     for (0..splits) |k| {
                         const piece: intern_set.Piece = .{ b.body.point(verts[k * n_vertices + ia]), b.body.point(verts[k * n_vertices + ib]) };
-                        if (flat) try pieces.append(allocator, piece) else try generators.append(allocator, .{ .ends = piece, .line = sheet.edge(e).curve, .copy = @intCast(k) });
+                        if (along[@backingInt(e)]) try pieces.append(allocator, piece) else try generators.append(allocator, .{ .ends = piece, .line = sheet.edge(e).curve, .copy = @intCast(k) });
                     }
                 }
             }
@@ -447,7 +446,7 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, axis_origin: Ve
 
     // Every line the solid asks for, decided as a set (`Builder.decideLines`): the copies
     // of the profile's straight edges at each split angle, as the generators below ask
-    try decideRevolved(&b, sheet, along, places, verts, turn.splits);
+    try decideRevolved(&b, sheet, along, verts, turn.splits);
 
     // A partial turn's caps, decided as one set (`Builder.decidePlanes`): one item per
     // end (`capFrame`), holding every face's points there (`capHolds`), so every face's

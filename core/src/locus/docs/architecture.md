@@ -1576,8 +1576,9 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   least and the greatest. A run past the zone from end to end, or through two such fixed places
   that differ, stays as drawn, each line a cone through its own two rims. Each side takes a
   surface kept for its generator's record only where that holds its rims to rounding (`Sides`),
-  and a cylinder's or a cone's generator passes through its own ends (`Builder.sweptLines`), not
-  along another's line within the zone, as an edge between planes may.
+  and every generator off the axis passes through its own ends (`Builder.sweptLines`), not
+  along another's line within the zone: one between planes too, which taken for another
+  outline's beside it lay up to half a zone off its own planes (find pl, 2026-12-29).
   Taken for a cylinder through the middle of its ends, and shared by sameness within the zone,
   a side leaning part of the zone, or a second outline's half a zone farther out, had its rims
   off its face with nothing said; two cones of one apex, 1e-6 of angle apart, were one, the

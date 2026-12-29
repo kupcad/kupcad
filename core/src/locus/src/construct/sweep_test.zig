@@ -4128,8 +4128,7 @@ fn expectLevelOutlines(drawn: Tolerance, contours: []const []const primitives.Ou
 }
 
 /// Every edge of `body` lies on both the faces it bounds, to the rounding at the largest
-/// coordinate the tolerance takes; but a line on a plane, which may be one near it within the
-/// zone (`Builder.decideLines`).
+/// coordinate the tolerance takes.
 fn expectOnFaces(body: *const Body) !void {
     const traverse = @import("../topology/traverse.zig");
     const g = &body.geometry;
@@ -4139,7 +4138,6 @@ fn expectOnFaces(body: *const Body) !void {
             if (c == .none) continue;
             const coedge = body.coedge(c);
             const surface = g.surface(body.face(body.loop(coedge.loop).face).surface);
-            if (e.curve.kind == .line and surface == .plane) continue;
             for ([_]f64{ e.t0, (e.t0 + e.t1) / 2, e.t1 }) |t| {
                 const p = g.curve(e.curve).eval(t);
                 const uv = if (coedge.pcurve.isNone()) surface.project(p, tol.approx, geometry.PROJECT_STEPS) else g.pcurve(coedge.pcurve).eval(t);
@@ -4277,4 +4275,16 @@ test "revolve: a cone all but upright, its apex past the largest coordinate, and
     const z = tol.zone;
     try expectLevelSides(level_fine, &.{&.{ .{ 1e4, 0 }, .{ 1e4 + 1, 0 }, .{ 1e4 + 1 + 3 * z, 0.1 }, .{ 1e4, 0.1 } }}, .{ .planes = 2, .cylinders = 1, .cones = 1 });
     try expectLevelSides(level_fine, &.{&.{ .{ 10, 0 }, .{ 1e4, 1.5 * z }, .{ 1e4, 1 }, .{ 10, 1 } }}, .{ .planes = 1, .cylinders = 2, .cones = 1 });
+}
+
+test "revolve: lines across the axis of two outlines part of the zone apart along it lie each on its own planes (find pl: one line for both, up to half the zone off a plane, by the rounding of how they lay)" {
+    const z = tol.zone;
+    for ([_]f64{ 0.2, 0.5, 0.9 }) |off| for ([_]f64{ 1e-2, 1, 100 }) |width| {
+        const d = off * z;
+        const h = width / 10;
+        const r = 20 * width;
+        const inner = [_]vec.Vec2{ .{ r, 0 }, .{ r + width, 0 }, .{ r + width, h }, .{ r, h } };
+        const outer = [_]vec.Vec2{ .{ r + 2 * width, d }, .{ r + 3 * width, d }, .{ r + 3 * width, h + d }, .{ r + 2 * width, h + d } };
+        try expectLevelSides(level_fine, &.{ &inner, &outer }, .{ .planes = 4, .cylinders = 4 });
+    };
 }
