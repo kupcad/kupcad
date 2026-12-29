@@ -800,7 +800,16 @@ face by adds up, so each has a share, a quarter of what the checker lets pass (`
 together they stay within the half that needs no record. A choice past its share is made exact (a
 side put level, an arc drawn anew about the axis, a record of the edge's own) or said (an arc
 swept part of the zone across its own normal has a cylinder for its side, and its far rim says how
-far off).
+far off; so do the rims of a side between two arcs whose ends are level but for rounding, a
+cylinder or a plane at their middle). A partial turn's caps pass the profile by a third, which has
+no share: the rounding, where the model lies, of an axis taken as in the profile's plane
+(`sweep.ontoAxis`).
+
+A profile's side within the zone of level is put level (`sweep.levelProfile`), unless that brings
+two features drawn farther apart than a solid's least within it, a corner and an edge or a line and
+an arc's crown: what is drawn apart is swept apart, and the side stays oblique (`sweep.keepApart`).
+A profile with two features drawn nearer than that is put level all the same, and refused where
+its walls then are.
 
 A map carries the record, times what it stretches. A distance is recorded from half the rounding
 the checker lets pass unrecorded (`check.onFace`, `check.offUnrecorded`), so the other half is
@@ -1753,8 +1762,11 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   read in its flat side's plane that way while `nearest` saw no pair, its ends the side's
   corners and its arc no straight edge, and the sweep handed the solid out (the locus
   session on 21e4f795, is); refused `below_feature_size` since. An arc whose circle the
-  frame is not parallel to is no longer flattened into it (`planar_faces.addFace`,
-  `NotImplemented`, M5): its projection there is an ellipse, not an arc. A circle's arc
+  frame is not parallel to is an ellipse there, drawn as the arcs it is seen as, within a
+  hundredth of the zone (`planar_faces.addSeen`, `Circle.seenArc`, by which a slice draws an
+  edge standing on its plane too): refused as `NotImplemented` before, a rod a few zones thick
+  turned near a half turn, its two caps within reach of each other's planes, was made in one
+  frame and refused in the next (find ps). A circle's arc
   is an edge of `nearest`'s pairs too, a run across smooth vertices whole and a whole
   circle's pieces each their own: a vertex against it by its foot, and it against a
   segment or another arc in a parallel plane by closed forms (`distance.arcSegment`,

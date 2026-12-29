@@ -206,7 +206,7 @@ test "Geometry: references resolve to views, NURBS through the pools, and a clon
     const s = try g.addNurbsSurface(testing.allocator, cyl.view());
     const line = try g.addLine(testing.allocator, curves.Line.through(.{ 0, 0, 0 }, .{ 0, 0, 1 }).?);
     const ext = try g.addExtrusion(testing.allocator, c, vec.Z3);
-    const rev = try g.addRevolution(testing.allocator, line, .{ 3, 0, 0 }, vec.Y3);
+    const rev = try g.addRevolution(testing.allocator, line, types.Frame.fromAxis(.{ 3, 0, 0 }, vec.Y3));
     try testing.expectEqual(@as(usize, 2), g.curveCount());
     try testing.expectEqual(@as(usize, 3), g.surfaceCount());
     try testing.expect(g.curve(c).nurbs.isValid());
@@ -354,10 +354,10 @@ test "Interner: a swept surface is one record for one generator and one directio
         _ = try interner.extrusion(testing.allocator, &g, large, askew);
         _ = try interner.extrusion(testing.allocator, &g, small, askew);
         _ = try interner.extrusion(testing.allocator, &g, large, vec.Z3);
-        _ = try interner.revolution(testing.allocator, &g, large, aside, vec.Y3);
-        _ = try interner.revolution(testing.allocator, &g, small, aside, vec.Y3);
-        _ = try interner.revolution(testing.allocator, &g, large, vec.neg(aside), vec.Y3);
-        _ = try interner.revolution(testing.allocator, &g, large, aside, vec.X3);
+        _ = try interner.revolution(testing.allocator, &g, large, types.Frame.fromAxis(aside, vec.Y3));
+        _ = try interner.revolution(testing.allocator, &g, small, types.Frame.fromAxis(aside, vec.Y3));
+        _ = try interner.revolution(testing.allocator, &g, large, types.Frame.fromAxis(vec.neg(aside), vec.Y3));
+        _ = try interner.revolution(testing.allocator, &g, large, types.Frame.fromAxis(aside, vec.X3));
         // Asked again, the records kept: three extrusions and four revolutions
         try testing.expectEqual(@as(usize, 3), g.extrusions.items.len);
         try testing.expectEqual(@as(usize, 4), g.revolutions.items.len);

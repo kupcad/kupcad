@@ -155,10 +155,10 @@ pub const Geometry = struct {
         return addKind(SurfaceRef, .extrusion, &self.extrusions, allocator, ExtrusionRec{ .curve = generator, .d = d });
     }
 
-    /// The revolution of the arena's curve `generator` about the axis through `origin`
-    /// along unit `axis`.
-    pub fn addRevolution(self: *Geometry, allocator: std.mem.Allocator, generator: CurveRef, origin: Vec3, axis: Vec3) Error!SurfaceRef {
-        return addKind(SurfaceRef, .revolution, &self.revolutions, allocator, RevolutionRec{ .curve = generator, .frame = types.Frame.fromAxis(origin, axis) });
+    /// The revolution of the arena's curve `generator` about the axis `frame.z`, the part of
+    /// it that is used on `frame.x`'s side of the axis (`surfaces.Revolution`).
+    pub fn addRevolution(self: *Geometry, allocator: std.mem.Allocator, generator: CurveRef, frame: types.Frame) Error!SurfaceRef {
+        return addKind(SurfaceRef, .revolution, &self.revolutions, allocator, RevolutionRec{ .curve = generator, .frame = frame });
     }
 
     pub fn addNurbsSurface(self: *Geometry, allocator: std.mem.Allocator, data: nurbs.Surface) Error!SurfaceRef {

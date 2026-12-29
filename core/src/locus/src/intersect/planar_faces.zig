@@ -28,6 +28,7 @@ const curve_surface = @import("curve_surface.zig");
 const incidence = @import("../geometry/incidence.zig");
 const canonical = @import("../geometry/canonical.zig");
 const overlay_mod = @import("../sketch/overlay.zig");
+const curves = @import("../geometry/curves.zig");
 const Smooth = @import("../topology/smooth.zig").Smooth;
 const bbox = @import("../topology/bbox.zig");
 const Body = body_mod.Body;
@@ -37,6 +38,13 @@ const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
+
+/// How far, in zones, the arcs and lines a circle at an angle to a plane is drawn as there may
+/// leave it (`addSeen`): the rounding a maker leaves unsaid of an edge off its face, about, so
+/// that what is drawn so decides nothing the circle would not.
+const SEEN_OFF: f64 = 0.01;
+/// The most pieces they are.
+const MAX_SEEN = 256;
 
 /// A point where a face's boundary meets the other's plane, and its reach beyond the
 /// tolerance: the gap of the vertex it is, 0 for an edge's crossing; the vertices it is,
@@ -1319,6 +1327,56 @@ pub fn planeVerdict(frame: Frame, p: Vec3, gap: f64, tol: Tolerance) canonical.V
     return decide.onPlane(plane.height(p), gap);
 }
 
+/// The stretch `range` of `circle`, run its way (`forward`) or back between `ends`, as edges of
+/// `o`'s current input in the coordinates of `frame`'s plane, to which it stands at an angle: a
+/// face read in the plane of another within reach of it all over, as a short rod's two caps near
+/// a half turn from each other. An ellipse there, drawn as the arcs it is seen as
+/// (`Circle.seenArc`), in as many pieces as keep each within `SEEN_OFF` of it, a piece all but a
+/// line straight. Its own circle, its centre flattened and its radius kept, passed its ends by,
+/// and the overlay's reading of the two faces was made up (find is).
+fn addSeen(o: *overlay_mod.Overlay, circle: curves.Circle, range: [2]f64, forward: bool, ends: [2]Vec2, frame: Frame, diag: *Diagnostics) Error!void {
+    const local: curves.Circle = .{ .c = frame.toLocal(circle.c), .x = frame.toLocalDir(circle.x), .y = frame.toLocalDir(circle.y), .r = circle.r };
+    var arcs: [MAX_SEEN]?overlay_mod.Arc = undefined;
+    const pieces = seenPieces(local, range, SEEN_OFF * o.tol.zone, &arcs) orelse return diagnostics.notImplemented(diag, "a face with a long arc read in the plane of a face at an angle to it", 5);
+    var from = ends[0];
+    for (0..pieces) |k| {
+        const at = if (forward) k else pieces - 1 - k;
+        const to = if (k + 1 == pieces) ends[1] else flatInto(o, frame, circle.eval(pieceEnd(range, pieces, if (forward) at + 1 else at)));
+        var arc = arcs[at];
+        if (arc) |*a| a.ccw = a.ccw == forward;
+        o.addEdge(.{ .a = from, .b = to, .arc = arc }) catch |err| return overlayError(diag, err);
+        from = to;
+    }
+}
+
+/// Where piece `k` of `pieces` even ones of `range` begins.
+fn pieceEnd(range: [2]f64, pieces: usize, k: usize) f64 {
+    return range[0] + (range[1] - range[0]) * @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(pieces));
+}
+
+/// Into how many even pieces the stretch `range` of `circle` goes for each to be seen along z
+/// as an arc or a line within `off` of it, each half a turn or less, and their arcs into `arcs`,
+/// null for a line; null where more than `arcs` holds.
+fn seenPieces(circle: curves.Circle, range: [2]f64, off: f64, arcs: []?overlay_mod.Arc) ?usize {
+    // Seen nearly from its own plane, the circle is a line there and back
+    const flattened = circle.r * @abs(circle.normal()[2]) <= off;
+    var pieces: usize = if (range[1] - range[0] > std.math.pi) 2 else 1;
+    while (pieces <= arcs.len) : (pieces *= 2) {
+        const held = for (arcs[0..pieces], 0..) |*arc, k| {
+            const t = [2]f64{ pieceEnd(range, pieces, k), pieceEnd(range, pieces, k + 1) };
+            // How far the circle itself bows from the chord is the most its sight does; and
+            // seen bowing less, the circle through the piece's points is one of rounding
+            const seen = if (flattened or circle.r * (t[1] - t[0]) * (t[1] - t[0]) / 8 <= off) null else circle.seenArc(t, off / 2) orelse break false;
+            arc.* = null;
+            if (seen) |a| if (vec.lengthSq(vec.sub(circle.eval(t[1]), circle.eval(t[0]))) > 8 * a.r * off / 2) {
+                arc.* = .{ .c = a.c, .r = a.r, .ccw = a.ccw };
+            };
+        } else true;
+        if (held) return pieces;
+    }
+    return null;
+}
+
 /// Face `f`'s loops (planar, lines and arcs) as edges of the overlay's current input, in
 /// the coordinates of `frame`'s plane: each coedge from its start to its end, a circle's
 /// as an arc running the way the coedge does.
@@ -1335,15 +1393,10 @@ pub fn addFace(o: *overlay_mod.Overlay, body: *const Body, f: types.FaceIndex, f
             const edge: overlay_mod.InputEdge = switch (body.geometry.curve(e.curve)) {
                 .line => .{ .a = pa, .b = pb },
                 .circle => |circle| arc: {
-                    // A circle the frame's plane is not parallel to flattens to no circle
-                    // there (an ellipse, a segment square to it): a face read in the plane
-                    // of a face at an angle to it, lying there by its reach alone. Taken as
-                    // it stood, its centre flattened and its radius kept, its ends lay off
-                    // it and the overlay's reading of the two faces' overlap was made up
-                    // (find is: a lens's cap in its flat side's plane, read covering a region
-                    // of the side in place and differing by the faces' order with the
-                    // circle's seam inside the lens)
-                    if (!o.tol.parallel(circle.normal(), frame.z)) return diagnostics.notImplemented(diag, "a face with an arc read in the plane of a face at an angle to it", 5);
+                    if (!o.tol.parallel(circle.normal(), frame.z)) {
+                        try addSeen(o, circle, .{ e.t0, e.t1 }, coedge.same_sense, .{ pa, pb }, frame, diag);
+                        continue;
+                    }
                     break :arc .{ .a = pa, .b = pb, .arc = .{ .c = flatInto(o, frame, circle.c), .r = circle.r, .ccw = circle.ccwAbout(frame.turn(), coedge.same_sense) } };
                 },
                 else => return diagnostics.notImplemented(diag, "a planar face's edge that is neither a line nor an arc, overlaid", 5),

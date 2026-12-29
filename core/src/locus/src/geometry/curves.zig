@@ -8,6 +8,7 @@ const vec = @import("../math/vec.zig");
 const trig = @import("../math/trig.zig");
 const types = @import("types.zig");
 const nurbs = @import("nurbs.zig");
+const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 const Domain = types.Domain;
 const Box3 = types.Box3;
@@ -24,6 +25,10 @@ const MAX_BISECTIONS: usize = 1100;
 
 /// A sample of a curve: the point and its first two derivatives.
 pub const Sample = nurbs.Sample;
+
+fn flat(p: Vec3) Vec2 {
+    return .{ p[0], p[1] };
+}
 
 /// `o + t·d`, `d` unit, `t` in millimetres over all reals.
 pub const Line = struct {
@@ -135,6 +140,44 @@ pub const Circle = struct {
     /// plane's handedness; `Z3` for a sketch's).
     pub fn ccwAbout(self: Circle, up: Vec3, forward: bool) bool {
         return (vec.dot(self.normal(), up) > 0) == forward;
+    }
+
+    /// An arc of a plane, by its circle, the way it runs and the angle it turns through.
+    pub const Seen = struct { c: Vec2, r: f64, ccw: bool, span: f64 };
+
+    /// The arc the stretch `t` of the circle, half a turn or less, is seen as along z, by its
+    /// first two coordinates, an ellipse's: the circle through its two ends and its middle; null
+    /// where the ellipse may leave it by more than `off`, or is seen as a line.
+    ///
+    /// How far a point `q` of the ellipse lies from the circle is bounded over the whole
+    /// stretch. With `f = |q - c|² - r²`, `f = |‖q - c‖ - r| · (‖q - c‖ + r)`, so `q` lies at
+    /// most `|f| / r` off. Along the ellipse's own parameter, its half axes `x` and `y` from
+    /// its centre and `c` at `o` from there, `f` is a constant and `(|x|² - |y|²)/2 · cos 2t +
+    /// x·y sin 2t - 2 o·x cos t - 2 o·y sin t`, and is 0 at the two ends and the middle: as the
+    /// remainder of a parabola through three points, `h` the half stretch, it is at most
+    /// `h³ / 9√3` of its third derivative's largest, `8 |(|x|² - |y|²)/2, x·y| + 2 |o·x, o·y|`.
+    pub fn seenArc(self: Circle, t: [2]f64, off: f64) ?Seen {
+        const a = flat(self.eval(t[0]));
+        const u = vec.sub2(flat(self.eval((t[0] + t[1]) / 2)), a);
+        const v = vec.sub2(flat(self.eval(t[1])), a);
+        const twice = 2 * vec.cross2(u, v);
+        if (twice == 0) return null;
+        const uu = vec.dot2(u, u);
+        const vv = vec.dot2(v, v);
+        const from = Vec2{ (v[1] * uu - u[1] * vv) / twice, (u[0] * vv - v[0] * uu) / twice };
+        const r = vec.length2(from);
+        const c = vec.add2(a, from);
+        const x = vec.scale2(flat(self.x), self.r);
+        const y = vec.scale2(flat(self.y), self.r);
+        const o = vec.sub2(c, flat(self.c));
+        const bend = 8 * std.math.hypot((vec.dot2(x, x) - vec.dot2(y, y)) / 2, vec.dot2(x, y)) + 2 * std.math.hypot(vec.dot2(o, x), vec.dot2(o, y));
+        const h = (t[1] - t[0]) / 2;
+        if (!(bend * h * h * h <= 9 * @sqrt(3.0) * r * off)) return null;
+        // The angle at the centre from one end to the other, by the middle
+        const ends = [2]Vec2{ vec.scale2(from, -1), vec.sub2(v, from) };
+        const mid = vec.sub2(u, from);
+        const span = @abs(trig.atan2(vec.cross2(ends[0], mid), vec.dot2(ends[0], mid))) + @abs(trig.atan2(vec.cross2(mid, ends[1]), vec.dot2(mid, ends[1])));
+        return .{ .c = c, .r = r, .ccw = twice > 0, .span = span };
     }
 
     pub fn domain(_: Circle) Domain {

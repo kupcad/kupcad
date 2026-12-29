@@ -18,10 +18,14 @@ const transform = @import("../construct/transform.zig");
 const canonical = @import("../geometry/canonical.zig");
 const helpers = @import("../boolean/pipeline_test.zig");
 const primitives = @import("../construct/primitives.zig");
+const geometry = @import("../geometry/types.zig");
+const incidence = @import("../geometry/incidence.zig");
+const overlay_mod = @import("../sketch/overlay.zig");
 const overlap = @import("../query/overlap.zig");
 const test_moves = @import("../test_moves.zig");
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const planar_faces = @import("planar_faces.zig");
+const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 const Vertices = planar_faces.Vertices;
 
@@ -30,6 +34,10 @@ const tol = tolerance.Tolerance.fromZone(1e-5);
 /// face crosses its plane, in the edge's bands.
 const LONG_EDGE: f64 = 1e5;
 const GAP_SHARES = [_]f64{ -0.5, 0, 0.5 };
+/// How far, in zones, a circle drawn in a plane it leans to may be from what it is seen as there.
+const SEEN_WITHIN: f64 = 0.01;
+/// How many places of each piece of it are looked at.
+const SEEN_PLACES = 64;
 /// The first tetrahedron: its face `MEET_FIRST_FACE` in z = 0, its apex under it.
 const MEET_FIRST_APEX: Vec3 = .{ 0, 0, -1 };
 const MEET_FIRST_FACE = [3]Vec3{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 } };
@@ -291,5 +299,42 @@ test "planar faces: a gap along a long edge near the origin, at the tolerance of
         var long: usize = 0;
         for (got.items) |piece| long += @intFromBool(vec.distance(piece.a, piece.b) > 0.5);
         try testing.expect(long > 0);
+    };
+}
+
+test "planar faces: a small disc's circle read in a plane it leans to is drawn within a hundredth of the zone of the ellipse it is seen as, leaning a little or nearly edge on, its pieces end to end" {
+    for ([_]f64{ 2, 5, 20, 100 }) |zones| for ([_]f64{ 0.02, 0.1, 0.3, 1, 1.5, 1.57 }) |lean| {
+        const radius = zones * tol.zone;
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{d} zones in radius, leaning {d}: {f}\n", .{ zones, lean, diag });
+        var disc = try primitives.circle(talloc.allocator(), tol, radius, &diag);
+        defer disc.deinit();
+        var o = overlay_mod.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        _ = try o.addInput();
+        // About x, so the ellipse's place at angle t is (r cos t, r cos(lean) sin t)
+        try planar_faces.addFace(&o, &disc, .of(0), geometry.Frame.init(vec.ZERO3, vec.X3, .{ 0, -@sin(lean), @cos(lean) }), &diag);
+        const narrow = @cos(lean);
+        const added = o.added.items;
+        try testing.expect(added.len >= 2);
+        var turned: f64 = 0;
+        for (added, 0..) |piece, k| {
+            const e = piece.edge;
+            try testing.expectEqual(e.b, added[(k + 1) % added.len].edge.a);
+            const from = std.math.atan2(e.a[1] / narrow, e.a[0]);
+            const to = geometry.atOrAfter(std.math.atan2(e.b[1] / narrow, e.b[0]), from);
+            turned += to - from;
+            for (0..SEEN_PLACES + 1) |i| {
+                const t = from + (to - from) * @as(f64, @floatFromInt(i)) / SEEN_PLACES;
+                const q = Vec2{ radius * @cos(t), radius * narrow * @sin(t) };
+                const off = if (e.arc) |arc|
+                    @abs(vec.length2(vec.sub2(q, arc.c)) - arc.r)
+                else
+                    incidence.segmentDistance(.{ e.a[0], e.a[1], 0 }, .{ e.b[0], e.b[1], 0 }, .{ q[0], q[1], 0 });
+                try testing.expect(off <= SEEN_WITHIN * tol.zone);
+            }
+        }
+        try testing.expectApproxEqAbs(2 * std.math.pi, turned, 1e-9);
     };
 }

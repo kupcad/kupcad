@@ -152,7 +152,7 @@ test "surface: every kind under a similarity keeps its kind; a mirror turns the 
         .{ .sphere = .{ .frame = Frame.init(.{ 1, 1, 1 }, vec.X3, vec.Z3), .r = 3 } },
         .{ .torus = .{ .frame = Frame.init(.{ 1, 1, 1 }, vec.X3, vec.Z3), .major = 5, .minor = 1 } },
         .{ .extrusion = .{ .curve = .{ .circle = circle }, .d = vec.Z3 } },
-        .{ .revolution = surfaces.Revolution.init(.{ .line = gen }, vec.ZERO3, vec.Z3) },
+        .{ .revolution = .{ .curve = .{ .line = gen }, .frame = Frame.world } },
         // u the line's parameter, scaled with it (`u_scale`)
         .{ .extrusion = .{ .curve = .{ .line = gen }, .d = vec.Y3 } },
     };
@@ -205,7 +205,7 @@ test "surface: under a stretch a plane stays a plane and a swept NURBS survives,
         .{ .sphere = .{ .frame = Frame.world, .r = 3 } },
         .{ .torus = .{ .frame = Frame.world, .major = 5, .minor = 1 } },
         .{ .extrusion = .{ .curve = .{ .circle = curves.Circle.inPlane(vec.ZERO3, vec.Z3, 2) }, .d = vec.Z3 } },
-        .{ .revolution = surfaces.Revolution.init(.{ .line = curves.Line.through(.{ 1, 0, 0 }, .{ 3, 0, 4 }).? }, vec.ZERO3, vec.Z3) },
+        .{ .revolution = .{ .curve = .{ .line = curves.Line.through(.{ 1, 0, 0 }, .{ 3, 0, 4 }).? }, .frame = Frame.world } },
     }) |s| {
         try testing.expectError(error.NotRepresentable, transform.surface(testing.allocator, s, box, &stretched, shape));
     }

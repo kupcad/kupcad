@@ -1086,8 +1086,8 @@ test "geometric rules: pcurves a turn past their face's box, which lift onto the
 
 /// What the tests of a pole's pcurve do to a degenerate edge's: moved along itself by a share
 /// of the zone where the face is widest or by whole turns, turned round, drawn as the one
-/// point of UV it starts at, drawn half as long, or left out, its neighbours joined.
-const PoleFault = union(enum) { zones: f64, turns: f64, reversed, one_point, half, left_out };
+/// point of UV it starts at, drawn that share as long from its start or its end, or left out, its neighbours joined.
+const PoleFault = union(enum) { zones: f64, turns: f64, reversed, one_point, length: f64, tail: f64, left_out };
 
 /// `body` with the degenerate edge of coedge `at` put wrong, `radius` the face's largest.
 fn poleAstray(body: *const Body, at: usize, radius: f64, fault: PoleFault) !Body {
@@ -1116,7 +1116,8 @@ fn poleAstray(body: *const Body, at: usize, radius: f64, fault: PoleFault) !Body
         .turns => |n| line.o[0] += n * 2 * std.math.pi,
         .reversed => line = .{ .o = .{ end[0] + line.d[0] * from, end[1] }, .d = .{ -line.d[0], line.d[1] } },
         .one_point => line = .{ .o = start, .d = .{ 0, 0 } },
-        .half => line = .{ .o = .{ start[0] - line.d[0] / 2 * from, start[1] }, .d = .{ line.d[0] / 2, line.d[1] } },
+        .length => |share| line = .{ .o = .{ start[0] - line.d[0] * share * from, start[1] }, .d = .{ line.d[0] * share, line.d[1] } },
+        .tail => |share| line = .{ .o = .{ end[0] - line.d[0] * share * to, end[1] }, .d = .{ line.d[0] * share, line.d[1] } },
         .left_out => unreachable,
     }
     b.coedges.items[at].pcurve = try b.geometry.addLine2(testing.allocator, line);
@@ -1129,7 +1130,7 @@ test "geometric rules: a pole's or an apex's pcurve off its neighbours by more t
     const primitives = @import("../construct/primitives.zig");
     const sweep = @import("../construct/sweep.zig");
     const transform = @import("../construct/transform.zig");
-    const wrong = [_]PoleFault{ .{ .zones = 2 }, .{ .zones = -2 }, .{ .zones = 1e4 }, .{ .turns = 1 }, .{ .turns = -1 }, .reversed, .one_point, .half, .left_out };
+    const wrong = [_]PoleFault{ .{ .zones = 2 }, .{ .zones = -2 }, .{ .zones = 1e4 }, .{ .turns = 1 }, .{ .turns = -1 }, .reversed, .one_point, .{ .length = 0.5 }, .left_out };
     // At the largest the parametric tolerance, taken as radians, is a thousand zones
     for ([_]f64{ 1e-2, 2, 1000 }) |r| {
         var sphere = try primitives.sphere(testing.allocator, tol, r, &diag);
@@ -1224,6 +1225,57 @@ test "geometric rules: a pole's pcurve run round the other way to its neighbour'
         }
     }
     try testing.expectEqual(2, named);
+}
+
+test "geometric rules: a pole or an apex holds its pcurve to its neighbours', drawn off the axis or its face's own apex beside it, by part of the zone, though the zone is a radian or more there (find nw: from 1/π of the zone on, a pcurve moved or shortened by most of a radian passed)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const primitives = @import("../construct/primitives.zig");
+    const sweep = @import("../construct/sweep.zig");
+    // The last three in the box: named at the joint with one neighbour alone, after it or before
+    const wrong = [_]PoleFault{ .{ .zones = 2 }, .{ .zones = -2 }, .{ .zones = 3e4 }, .reversed, .one_point, .left_out, .{ .length = 0.5 }, .{ .length = 0.95 }, .{ .tail = 0.95 } };
+    for ([_]f64{ 0, 0.2, 0.4, 0.99 }) |share| for ([_]f64{ 0.7, std.math.pi, 2 * std.math.pi }) |angle| for (0..3) |kind| {
+        const x = share * tol.zone;
+        // A ball less a hair at its poles, and a double cone twice, both of radius 2
+        const h = @sqrt(4 - x * x);
+        const outline: []const primitives.OutlineEdge = switch (kind) {
+            0 => &.{ .{ .a = .{ x, -h }, .b = .{ x, h }, .arc = .{ .c = .{ 0, 0 }, .r = 2, .ccw = true } }, .{ .a = .{ x, h }, .b = .{ x, -h } } },
+            else => &.{ .{ .a = .{ x, -1 }, .b = .{ 2, 0 } }, .{ .a = .{ 2, 0 }, .b = .{ x, 1 } }, .{ .a = .{ x, 1 }, .b = .{ x, -1 } } },
+        };
+        var profile = try primitives.outlines(testing.allocator, tol, &.{outline}, &diag);
+        defer profile.deinit();
+        var body = try sweep.revolve(testing.allocator, &profile, .{ 0, 0, 0 }, .{ 0, 1, 0 }, angle, .{}, &diag);
+        defer body.deinit();
+        // The sweep puts an apex of its cones on the axis; one read, or left by an operation, may
+        // lie beside its vertex, as far as a pcurve may off its edge
+        if (kind == 2) {
+            const beside = @min(share, 0.45) * tol.zone;
+            for (body.geometry.cones.items) |*cone| cone.r += beside;
+            for (body.edges.items) |*e| e.off_face = beside;
+        }
+        var poles: usize = 0;
+        for (body.coedges.items, 0..) |c, i| {
+            if (c.tombstone or !body.edge(c.edge).flags.degenerate) continue;
+            poles += 1;
+            for (wrong) |fault| {
+                errdefer std.debug.print("{d} of the zone, angle {d}, kind {d}, coedge {d}, {any}\n", .{ share, angle, kind, i, fault });
+                var astray = try poleAstray(&body, i, 2, fault);
+                defer astray.deinit();
+                var report = try check.run(testing.allocator, &astray, .geometric);
+                defer report.deinit(testing.allocator);
+                const code = (report.first() orelse return error.TestNothingNamed).code;
+                try testing.expectEqual(@as(check.Rule, if (fault == .zones) .pcurve_outside_box else .pcurves_disjoint), code);
+            }
+            for ([_]f64{ 0.5, -0.5 }) |zones| {
+                var near = try poleAstray(&body, i, 2, .{ .zones = zones });
+                defer near.deinit();
+                var report = try check.run(testing.allocator, &near, .global);
+                defer report.deinit(testing.allocator);
+                try testing.expect(report.ok());
+            }
+        }
+        try testing.expectEqual(@as(usize, if (angle > 6) 4 else 2), poles);
+    };
 }
 
 test "geometric rules: sound poles and apexes are no finding, scaled, far, turned, mirrored and read back (find nq's rule)" {
@@ -1737,6 +1789,7 @@ test "check: a vertex the zone from another to rounding is refused at the tolera
         try testing.expectEqual(if (share < -1) diagnostics.Code.vertices_too_close else .at_tolerance, found.code);
         try testing.expectEqual(.vertex, found.entity.kind);
         try testing.expectEqual(error.Degenerate, report.refusedAs(found));
+        if (share >= -1) try testing.expect(std.mem.startsWith(u8, found.label, "the distance between two vertices, the zone,"));
     };
 }
 
@@ -1886,4 +1939,29 @@ test "check: an edge split keeps on both its pieces the record of how far it lie
     const point = try box.geometry.addPoint(testing.allocator, box.geometry.curve(e.curve).eval(t));
     _ = try euler.mevSplitEdge(&box, e.coedge, t, point);
     try testing.expectEqual(null, try offFaceFindings(&box));
+}
+
+test "check: a face the zone wide to rounding and an edge the minimum feature size long are named by what is at its limit, not as lying near another entity (find nw)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const primitives = @import("../construct/primitives.zig");
+    const z = tol.zone;
+    const legs = (2 + @sqrt(2.0)) * z;
+    const narrow = [_][]const vec.Vec2{
+        // Its area the zone times half its perimeter; two sides twice the zone long
+        &.{ .{ 0, 0 }, .{ legs, 0 }, .{ 0, legs } },
+        &.{ .{ 0, 0 }, .{ 2 * z, 0 }, .{ 2 * z, 1 }, .{ 0, 1 } },
+    };
+    for (narrow, [_][]const u8{ "the width of a face, the zone, is at a limit of the tolerance to within rounding", "the length of an edge, the minimum feature size, is at a limit of the tolerance to within rounding" }, 0..) |loop, want, i| {
+        diag.clear();
+        try testing.expectError(error.Degenerate, primitives.polygon(testing.allocator, tol, loop, &diag));
+        const f = diag.first().?;
+        try testing.expectEqual(check.Rule.at_tolerance, f.code);
+        try testing.expectEqual(@as(@import("../diagnostics.zig").EntityKind, if (i == 0) .face else .edge), f.entity.kind);
+        var buf: [@import("../diagnostics.zig").MAX_FINDING_BYTES]u8 = undefined;
+        const text = try std.fmt.bufPrint(&buf, "{f}", .{f});
+        errdefer std.debug.print("{s}\n", .{text});
+        try testing.expect(std.mem.startsWith(u8, text, want));
+        try testing.expect(std.mem.indexOf(u8, text, "another entity") == null);
+    }
 }

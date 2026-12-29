@@ -462,13 +462,12 @@ pub const Interner = struct {
         return entry.value_ptr.*;
     }
 
-    /// The revolution of the arena's curve `generator` about the axis through `origin`
-    /// along unit `axis`.
-    pub fn revolution(self: *Interner, allocator: std.mem.Allocator, g: *Geometry, generator: CurveRef, origin: Vec3, axis: Vec3) Error!SurfaceRef {
-        const entry = try self.swept.getOrPut(allocator, .{ .turned = true, .curve = @bitCast(generator), .a = @bitCast(origin), .b = @bitCast(axis) });
+    /// The revolution of the arena's curve `generator` in `frame` (`Geometry.addRevolution`).
+    pub fn revolution(self: *Interner, allocator: std.mem.Allocator, g: *Geometry, generator: CurveRef, frame: types.Frame) Error!SurfaceRef {
+        const entry = try self.swept.getOrPut(allocator, .{ .turned = true, .curve = @bitCast(generator), .a = @bitCast(frame.origin), .b = @bitCast(frame.z) });
         if (entry.found_existing) return entry.value_ptr.*;
         errdefer self.swept.removeByPtr(entry.key_ptr);
-        entry.value_ptr.* = try g.addRevolution(allocator, generator, origin, axis);
+        entry.value_ptr.* = try g.addRevolution(allocator, generator, frame);
         return entry.value_ptr.*;
     }
 };
