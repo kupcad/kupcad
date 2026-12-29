@@ -19,11 +19,15 @@ pub const MAX_AST_DEPTH: usize = 1500;
 /// the editor's language server, which answers nothing else while a script runs. A script
 /// that loops forever stops with an error there instead of hanging them.
 pub const INTERACTIVE_INSTRUCTION_LIMIT: usize = 100_000_000;
-/// Most script heap (strings, arrays, maps, instances: what the GC tracks, and the geometry
-/// graph's tables the run grows; not the kernel's meshes) one run may hold where a server runs scripts for others (the language server,
-/// `--watch`): a loop that fills an array forever stops with an error instead of
-/// taking the machine down. A project sets its own with `vm_memory_limit` in .kupcad.json.
-pub const INTERACTIVE_MEMORY_LIMIT: usize = 1024 * 1024 * 1024;
+/// Most memory one run may hold where a person waits on it (the language server, `--watch`,
+/// the browser): the script's heap (strings, arrays, maps, instances), the geometry graph's
+/// tables and the kernel's memory for the shapes evaluated (GC.countedBytes). A loop that
+/// fills an array or piles up shapes forever stops with an error instead of taking the
+/// machine down. A project sets its own with `vm_memory_limit` in .kupcad.json. It was
+/// 1 GiB everywhere while it counted the heap alone; the meshes counted too, a large model
+/// reached it, so a machine's own runs get 4 GiB. The browser keeps 1 GiB: a WebAssembly
+/// module has 4 GiB of addresses in all, and an operation needs room beyond what it leaves.
+pub const INTERACTIVE_MEMORY_LIMIT: usize = (if (builtin.target.cpu.arch == .wasm32) 1 else 4) * 1024 * 1024 * 1024;
 // Compile-Time Platform Detection:
 // WASM -> the interactive cap, to protect Web Worker UI threads
 // Native Desktop -> 0 (Unlimited gas for heavy local batch modeling)
