@@ -22,6 +22,7 @@ const ParamOrderRule = @import("rules/param_order.zig").ParamOrderRule;
 const UnknownKeywordRule = @import("rules/unknown_keyword.zig").UnknownKeywordRule;
 const SegmentsAsSidesRule = @import("rules/segments_as_sides.zig").SegmentsAsSidesRule;
 const PreferImportRule = @import("rules/prefer_import.zig").PreferImportRule;
+const StringAppendInLoopRule = @import("rules/string_append_in_loop.zig").StringAppendInLoopRule;
 const BrepUnsupportedRule = @import("rules/brep_unsupported.zig").BrepUnsupportedRule;
 const ShapeMismatchRule = @import("rules/shape_mismatch.zig").ShapeMismatchRule;
 const UnusedParamRule = @import("rules/unused_param.zig").UnusedParamRule;
@@ -140,6 +141,7 @@ pub const RuleSet = struct {
     @"brep-unsupported": BrepUnsupportedRule = .{},
     @"shape-mismatch": ShapeMismatchRule = .{},
     @"prefer-import": PreferImportRule = .{},
+    @"string-append-in-loop": StringAppendInLoopRule = .{},
 
     pub const ids = @typeInfo(RuleSet).@"struct".field_names;
 

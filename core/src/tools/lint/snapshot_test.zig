@@ -25,6 +25,7 @@ const CASES = [_][]const u8{
     "segments_as_sides",
     "self_subtraction",
     "shape_mismatch",
+    "string_append_in_loop",
     "suppressed_error",
     "suppressions",
     "syntax_error",

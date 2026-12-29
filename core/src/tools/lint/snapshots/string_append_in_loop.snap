@@ -1,0 +1,2 @@
+4:3 I [string-append-in-loop] 'report' grows by '+' in a loop, which copies the whole String at every step: collect the pieces in an Array and join them once
+15:3 I [string-append-in-loop] 'report' grows by '+' in a loop, which copies the whole String at every step: collect the pieces in an Array and join them once

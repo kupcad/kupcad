@@ -24,4 +24,6 @@ pub const Config = struct {
     @"shape-mismatch": Level = .@"error",
     /// A suggestion: the call works, and is the way for a path decided as the script runs.
     @"prefer-import": Level = .info,
+    /// A suggestion: the script is right, and slow only once the loop is long.
+    @"string-append-in-loop": Level = .info,
 };

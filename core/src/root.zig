@@ -209,6 +209,7 @@ test {
     _ = @import("tools/lint/rules/unused_vars_test.zig");
     _ = @import("tools/lint/rules/unreachable_code_test.zig");
     _ = @import("tools/lint/rules/self_subtraction_test.zig");
+    _ = @import("tools/lint/rules/string_append_in_loop_test.zig");
     _ = @import("tools/lint/rules/param_order_test.zig");
     _ = @import("tools/lint/rules/cad_rules_test.zig");
 

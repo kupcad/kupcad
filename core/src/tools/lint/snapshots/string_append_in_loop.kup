@@ -1,0 +1,18 @@
+rows = [[1, 2], [3, 4]]
+report = ""
+rows.each do |row|
+  report += row.join(", ") + "\n"
+end
+total = 0
+rows.each { |row| total += row[0] }
+lines = rows.map do |row|
+  cell = ""
+  cell += "#{row[0]} x #{row[1]}"
+  cell
+end
+i = 0
+while i < 3
+  report = report + "page #{i}\n"
+  i += 1
+end
+puts(report, total, lines.join("\n"))
