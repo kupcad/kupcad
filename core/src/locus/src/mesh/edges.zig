@@ -18,6 +18,7 @@ const diagnostics = @import("../diagnostics.zig");
 const chords = @import("chords.zig");
 const types = @import("../topology/types.zig");
 const geometry = @import("../geometry/types.zig");
+const canonical = @import("../geometry/canonical.zig");
 const curves = @import("../geometry/curves.zig");
 const body_mod = @import("../topology/body.zig");
 const Vec3 = vec.Vec3;
@@ -37,6 +38,17 @@ const TWO_PI = geometry.TWO_PI;
 const ARC_END_PAST: f64 = 2;
 /// How often a circle's grid may be doubled: 2^8 times the resolution's count at most.
 pub const MAX_DOUBLINGS: u8 = 8;
+
+/// Whether no refinement cuts the step of a polyline between parameters `from` and `to` of
+/// `curve`: a line's, or an arc's no longer than the finest grid's (`MAX_DOUBLINGS`). A
+/// free-form step may always be halved once more (its certified spans say, not its length).
+pub fn isFinest(curve: curves.Curve, from: f64, to: f64, resolution: tolerance.Resolution) bool {
+    return switch (curve) {
+        .line => true,
+        .circle => |circle| @abs(to - from) <= TWO_PI / @as(f64, @floatFromInt(@as(u64, resolution.segmentsFor(circle.r)) << MAX_DOUBLINGS)),
+        .ellipse, .nurbs => false,
+    };
+}
 
 /// The polylines of a body's edges: edge `e` runs through `points[starts[e]..starts[e + 1]]`
 /// from its `t0` end to its `t1` end, the vertices' own points at the ends, each point's
@@ -191,6 +203,9 @@ fn applyCap(allocator: std.mem.Allocator, body: *const Body, interior: []std.Arr
 const Interior = struct {
     t: f64,
     p: Vec3,
+    /// Whether another arc's polyline goes by its place (`matchCusp`): one that has none
+    /// may move along its curve within the zone.
+    fixed: bool = false,
 
     fn lessThan(_: void, a: Interior, b: Interior) bool {
         return a.t < b.t;
@@ -215,7 +230,8 @@ const End = struct {
 /// refining both keeps the picture similar. So the flatter arc takes a point at every
 /// tangent coordinate (along the common tangent from the vertex) the tighter arc's
 /// points have, its far vertex among them, as far as the tighter arc turns less than a quarter and the flatter one
-/// reaches: both polylines then interpolate their arcs' depths below the tangent at the
+/// reaches, on from piece to piece where the circle of either is split (`onward`): both
+/// polylines then interpolate their arcs' depths below the tangent at the
 /// same places, the tighter always the deeper, and interpolation keeps that order (the
 /// flatter polyline's own points between them lie on its arc, shallower still). Two
 /// pieces of one circle, an S-joint (curving apart), a line against an arc (a line is its
@@ -250,7 +266,8 @@ fn matchCusps(allocator: std.mem.Allocator, body: *const Body, interior: []std.A
         for (group, 0..) |first, k| {
             for (group[k + 1 ..]) |second| {
                 if (first.edge == second.edge) continue;
-                if (cuspOf(body, first, second, tol)) |cusp| try matchCusp(allocator, body, interior, cusp, tol);
+                const cusp = cuspOf(body, first, second, tol) orelse continue;
+                try matchCusp(allocator, body, ends.items, interior, cusp, tol);
             }
         }
         group_start = group_end;
@@ -262,11 +279,8 @@ fn matchCusps(allocator: std.mem.Allocator, body: *const Body, interior: []std.A
 const Cusp = struct { tight: End, flat: End };
 
 /// A circle edge as it leaves one of its ends: the unit tangent there pointing along the
-/// edge away from that end's vertex, the unit direction from the vertex to the centre,
-/// and how far along the tangent the edge runs as a graph over it (`r·sin` of its sweep,
-/// a quarter turn at most: an arc longer than that curls back, and its far end, behind
-/// the tangent, says nothing of how far it reaches).
-const Leaving = struct { along: Vec3, inward: Vec3, circle: curves.Circle, reach: f64 };
+/// edge away from that end's vertex, and the unit direction from the vertex to the centre.
+const Leaving = struct { along: Vec3, inward: Vec3, circle: curves.Circle };
 
 fn leaving(body: *const Body, end: End) Leaving {
     const e = body.edge(types.EdgeIndex.of(end.edge));
@@ -276,8 +290,50 @@ fn leaving(body: *const Body, end: End) Leaving {
     var along = vec.add(vec.scale(circle.x, -@sin(t)), vec.scale(circle.y, @cos(t)));
     if (!end.at_start) along = vec.scale(along, -1);
     const v = body.point(if (end.at_start) e.start else e.end);
-    const sweep = @min(e.t1 - e.t0, std.math.pi / 2.0);
-    return .{ .along = along, .inward = vec.scale(vec.sub(circle.c, v), 1.0 / circle.r), .circle = circle, .reach = circle.r * @sin(sweep) };
+    return .{ .along = along, .inward = vec.scale(vec.sub(circle.c, v), 1.0 / circle.r), .circle = circle };
+}
+
+/// The vertex of a circle edge at its end `end`, or with `far` at its other one.
+fn vertexAt(body: *const Body, end: End, far: bool) Vec3 {
+    const e = body.edge(types.EdgeIndex.of(end.edge));
+    return body.point(if (end.at_start != far) e.start else e.end);
+}
+
+fn sweepOf(body: *const Body, end: End) f64 {
+    const e = body.edge(types.EdgeIndex.of(end.edge));
+    return e.t1 - e.t0;
+}
+
+/// The next piece of the circle past the edge that leaves by `end`: the end by which an edge
+/// on the same record leaves this one's far vertex the same way round. A circle's seam and a
+/// split a boolean made alike, whatever else meets there: the arcs either side of the cusp go
+/// on as they are. Null where the circle ends. `ends` in order of their vertices.
+fn onward(body: *const Body, ends: []const End, end: End) ?End {
+    const e = body.edge(types.EdgeIndex.of(end.edge));
+    const v = @backingInt(if (end.at_start) e.end else e.start);
+    var i = std.sort.lowerBound(End, ends, v, struct {
+        fn order(vertex: u32, at: End) std.math.Order {
+            return std.math.order(vertex, at.vertex);
+        }
+    }.order);
+    while (i < ends.len and ends[i].vertex == v) : (i += 1) {
+        const next = ends[i];
+        if (next.edge != end.edge and next.at_start == end.at_start and body.edge(types.EdgeIndex.of(next.edge)).curve.eql(e.curve)) return next;
+    }
+    return null;
+}
+
+/// How far along the tangent at `end` the circle's pieces from there on are a graph over it:
+/// `r·sin` of their sweep, a quarter turn at most (an arc longer than that curls back, and its
+/// far end, behind the tangent, says nothing of how far it reaches).
+fn reachOf(body: *const Body, ends: []const End, end: End, r: f64) f64 {
+    var sweep: f64 = 0;
+    var piece: ?End = end;
+    while (piece) |at| : (piece = onward(body, ends, at)) {
+        sweep += sweepOf(body, at);
+        if (sweep >= std.math.pi / 2.0) return r;
+    }
+    return r * @sin(sweep);
 }
 
 /// The cusp of two circle edges' ends at one vertex, or null when they bound none. Two
@@ -300,53 +356,81 @@ fn cuspOf(body: *const Body, first: End, second: End, tol: Tolerance) ?Cusp {
     return .{ .tight = if (inner_first) first else second, .flat = if (inner_first) second else first };
 }
 
-/// The flatter arc of `cusp` sampled at the tighter one's points' tangent coordinates.
-fn matchCusp(allocator: std.mem.Allocator, body: *const Body, interior: []std.ArrayList(Interior), cusp: Cusp, tol: Tolerance) Error!void {
-    const tight_end = cusp.tight;
-    const flat_end = cusp.flat;
-    const tight = leaving(body, tight_end);
-    const flat = leaving(body, flat_end);
-    const tight_edge = body.edge(types.EdgeIndex.of(tight_end.edge));
-    const flat_edge = body.edge(types.EdgeIndex.of(flat_end.edge));
-    const v = body.point(if (tight_end.at_start) tight_edge.start else tight_edge.end);
-    const far_vertex = body.point(if (flat_end.at_start) flat_edge.end else flat_edge.start);
-    // The tighter arc's points from the vertex outward (its list put in parameter order,
-    // from the vertex when the vertex is its start, towards it otherwise), then its far
-    // vertex: the ordering wants the flatter arc sampled at every point of the tighter
-    // polyline, its last too (a tighter arc of one chord, 7e-4 rad of a radius 100,
-    // tangent to a flatter one of radius 1000 cut every 12°: the flatter arc's first
-    // chord left the vertex steeper than the tighter one's only chord, and no doubling
-    // the tessellator makes brought it under)
-    std.mem.sort(Interior, interior[tight_end.edge].items, {}, Interior.lessThan);
-    const tight_points = interior[tight_end.edge].items;
-    const n = tight_points.len;
-    const tight_far = body.point(if (tight_end.at_start) tight_edge.end else tight_edge.start);
+/// Whether vertex `v` of an edge on `circle` stands for the edge's point at `p`: within the
+/// zone of it, as for a grid point, where the vertex is off its circle: the chord between the
+/// two then has the direction of the miss, not the arc's. A vertex on its circle does only
+/// where their own rounding would turn that chord as much. Left out by the zone, a vertex just
+/// past a point of the tighter arc had the flatter arc's chord cross the tighter one's until
+/// both were as fine as the miss (two circles 1e-4 of their radius apart, a seam on each).
+fn standsFor(circle: curves.Circle, v: Vec3, p: Vec3, tol: Tolerance) bool {
+    const apart = vec.distance(v, p);
+    const rounding = canonical.roundingAt(vec.length(v) + circle.r);
+    const off = @abs(vec.distance(v, circle.c) - circle.r) > rounding;
+    // Turned by `rounding / apart` against moved by `apart` of the zone: alike at their mean
+    return apart <= if (off) tol.zone else @sqrt(rounding * tol.zone);
+}
+
+/// The flatter arc of `cusp` sampled at the tighter one's points' tangent coordinates. A point
+/// of its own grid within the zone of one is moved there: kept, it stood for it, and since two
+/// circles tangent at the vertex are one picture at two sizes about it, grid points at one
+/// angle of the two lie on one line through the vertex, the first two chords one line at every
+/// doubling (find nn).
+fn matchCusp(allocator: std.mem.Allocator, body: *const Body, ends: []const End, interior: []std.ArrayList(Interior), cusp: Cusp, tol: Tolerance) Error!void {
+    const tight = leaving(body, cusp.tight);
+    const flat = leaving(body, cusp.flat);
+    const v = vertexAt(body, cusp.tight, false);
+    const reach = @min(reachOf(body, ends, cusp.flat, flat.circle.r) - tol.zone, flat.circle.r);
+    // The flatter arc's piece the places have come to, and how far round from the vertex it ends
+    var piece = cusp.flat;
+    var ends_at = sweepOf(body, piece);
     var s_prev: f64 = 0;
-    for (0..n + 1) |k| {
-        const q = if (k == n) tight_far else tight_points[if (tight_end.at_start) k else n - 1 - k].p;
-        const s = vec.dot(vec.sub(q, v), tight.along);
-        // Past a quarter turn the arc is no graph over the tangent; past the flatter
-        // arc's reach there is nothing to match
-        if (s <= s_prev or s >= flat.reach - tol.zone or s >= flat.circle.r) break;
-        s_prev = s;
-        // The flatter circle's point at tangent coordinate `s`, below the tangent by the
-        // circle's drop there
-        const drop = flat.circle.r - @sqrt(flat.circle.r * flat.circle.r - s * s);
-        const p = vec.add(vec.add(v, vec.scale(flat.along, s)), vec.scale(flat.inward, drop));
-        if (vec.distance(p, far_vertex) <= tol.zone) break;
-        var known = false;
-        for (interior[flat_end.edge].items) |have| known = known or vec.distance(have.p, p) <= tol.zone;
-        if (known) continue;
-        // In the edge's own turn, which may start before 0 (a revolved copy on the profile's
-        // circle): left a turn on, the point was put after the edge's end, the polyline
-        // crossed itself and no refinement mended it (the review of find nd)
-        const inside = tol.zone / flat.circle.r;
-        const past = ARC_END_PAST * inside;
-        const t = geometry.atOrAfter(flat.circle.project(p), flat_edge.t0 - past);
-        // Within the zone of an end inside the range the point is the vertex's, as a grid
-        // point is; past an end, between it and its vertex, it is the vertex's too. Farther
-        // out it is none of the edge's, and refused as a defect (`discretizeRefined`)
-        if (t <= flat_edge.t0 + inside or (t >= flat_edge.t1 - inside and t <= flat_edge.t1 + past)) continue;
-        try interior[flat_end.edge].append(allocator, .{ .t = t, .p = p });
+    var tight_piece: ?End = cusp.tight;
+    while (tight_piece) |from| : (tight_piece = onward(body, ends, from)) {
+        // The tighter arc's points from the vertex outward (its list put in parameter order,
+        // from the vertex when the vertex is its start, towards it otherwise), then its far
+        // vertex: the ordering wants the flatter arc sampled at every point of the tighter
+        // polyline, its last too (a tighter arc of one chord, 7e-4 rad of a radius 100,
+        // tangent to a flatter one of radius 1000 cut every 12°: the flatter arc's first
+        // chord left the vertex steeper than the tighter one's only chord, and no doubling
+        // the tessellator makes brought it under)
+        const tight_points = interior[from.edge].items;
+        std.mem.sort(Interior, tight_points, {}, Interior.lessThan);
+        const n = tight_points.len;
+        for (0..n + 1) |k| {
+            const own: ?*Interior = if (k == n) null else &tight_points[if (from.at_start) k else n - 1 - k];
+            const q = if (own) |point| point.p else vertexAt(body, from, true);
+            const s = vec.dot(vec.sub(q, v), tight.along);
+            // Past a quarter turn the arc is no graph over the tangent; past the flatter
+            // arc's reach there is nothing to match
+            if (s <= s_prev or s >= reach) return;
+            s_prev = s;
+            if (own) |point| point.fixed = true;
+            const turned = std.math.asin(s / flat.circle.r);
+            while (turned > ends_at) {
+                piece = onward(body, ends, piece) orelse return;
+                ends_at += sweepOf(body, piece);
+            }
+            // The flatter circle's point at tangent coordinate `s`, below the tangent by the
+            // circle's drop there
+            const drop = flat.circle.r - @sqrt(flat.circle.r * flat.circle.r - s * s);
+            const p = vec.add(vec.add(v, vec.scale(flat.along, s)), vec.scale(flat.inward, drop));
+            if (standsFor(flat.circle, vertexAt(body, piece, false), p, tol) or standsFor(flat.circle, vertexAt(body, piece, true), p, tol)) continue;
+            // In the edge's own turn, which may start before 0 (a revolved copy on the profile's
+            // circle): left a turn on, the point was put after the edge's end, the polyline
+            // crossed itself and no refinement mended it (the review of find nd)
+            const edge = body.edge(types.EdgeIndex.of(piece.edge));
+            const inside = tol.zone / flat.circle.r;
+            const past = ARC_END_PAST * inside;
+            const t = geometry.atOrAfter(flat.circle.project(p), edge.t0 - past);
+            // Past an end, between it and its vertex, the point is the vertex's. Farther out it is
+            // none of the edge's, and refused as a defect (`discretizeRefined`)
+            if (t <= edge.t0 or (t >= edge.t1 and t <= edge.t1 + past)) continue;
+            const matched: Interior = .{ .t = t, .p = p, .fixed = true };
+            for (interior[piece.edge].items) |*have| {
+                if (vec.distance(have.p, p) > tol.zone) continue;
+                if (!have.fixed) have.* = matched;
+                break;
+            } else try interior[piece.edge].append(allocator, matched);
+        }
     }
 }

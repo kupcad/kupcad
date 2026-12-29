@@ -3081,7 +3081,7 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // leaving (0, 1) curving the same way, each to a point of the line from (0, 1) to
         // (3, 3), each one chord along that line; the region between them and the line,
         // extruded 3, had a cap of three points of one line, meshed as one triangle of no
-        // area (tessellate.foldsBack: the fold pruned as a spike, the arcs refined)
+        // area (tessellate.foldAt: the fold pruned as a spike, the arcs refined)
         "chain 3 8 0 1 2 5 0 1 3 3 4 3 3 5 5 2 2 0 2 1 0 0 4 2 2 3 4 2 8 2 6 1 5 4 6 1 5 4 4 6 0 4 5 0 4 4 1 0 1 1 3 0 3 1 1 0 4 3 4 4 0 5 1 4 3 0 0 1 1 1 0 3 4 1 2 1 1 3 3",
         // The first ReleaseSafe session (a1444371, 2026-11-21, locus.3, ci): two hulls
         // joined, the second turned 1e-9 rad, its face in y = 4 nudged 2e-5 out, then
@@ -4263,7 +4263,7 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // two arcs crossing at 7e-3 rad, a lens 0.098 long, the tighter circle's grid point
         // 1.3e-5 from each tip at every doubling, read as a fold to the largest band: the
         // tips pruned from both caps, the sides through them, the mesh open
-        // (`tessellate.foldsBack`, back to the placement's band, as the triangulator's touch)
+        // (`tessellate.foldAt`, back to the placement's band, as the triangulator's touch)
         "chain 3 7 2 4 6 4 2 5 3 3 0 1 6 3 6 5 2 3 4 4 3 3 1 1 1 8 0 6 5 1 0 5 5 0 4 3 3 1 3 1 1 5 3 1 1 1 3 4 3 3 2 3 8 5 3 0 3 2 2 0 2 1 4 2 1 4 5 5 3 4 3 3 2 2 3 2 1 3 3 3",
         // km (the locus session on af5c0bcc, run 127212): a sheet grown 2e-5 round, closed
         // by 0.5 and grown 1 with bevels; the closed sheet's small round join, tangent to a

@@ -12900,7 +12900,7 @@ test "Fuzz chains: a lens of two arcs crossing at 7e-3 rad, a grid point 1.3e-5 
     // counter-clockwise, the flatter's back. To the largest band (`canonical.largestBand`,
     // 1.4e-7) the grid point 1.3e-5 along the one arc lay 9.3e-8 off the other's chord,
     // read as a fold at every doubling: the tips pruned from both caps, the sides running
-    // through them, the mesh open (`tessellate.foldsBack`)
+    // through them, the mesh open (`tessellate.foldAt`)
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const c = KL_CENTRES;

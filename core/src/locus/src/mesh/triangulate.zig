@@ -397,7 +397,7 @@ fn trianglesArea(points: []const Vec2, triangles: []const [3]u32) Area {
 /// touch, its area to rounding and none in 3D (a crescent between two nested arcs 0.05
 /// thick, the outer arc's one chord passing through the inner arc's top to 2.5e-17; the
 /// 2D chain fuzzer's find cw, 2026-11-22); refused, the arcs are refined and the chords
-/// part. Two edges of one point (a ring's turn, `tessellate.foldsBack`'s when it folds
+/// part. Two edges of one point (a ring's turn, `tessellate.foldAt`'s when it folds
 /// back) are not compared so; a turn folding back onto itself exactly, the two edges
 /// along one line the same way from the point, is refused before any pair
 /// (`Rings.foldsBack`, find kb). Every pair of edges is asked so, by a scan over all the
