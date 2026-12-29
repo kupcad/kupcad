@@ -980,10 +980,11 @@ fn pinchedAtPoint(paves: *const pave.Paves, fragments: *const imprint.Fragments,
 /// lose it, however long. A hull's tip 0.0166 long and 6e-5 thick through a plate's side (a zone
 /// of 1e-4), its three edges one there: their intersection was empty (find po, 2026-12-29).
 ///
-/// A piece no longer than twice its ends' reach is no needle: its tip is not told from the merged
-/// vertex, a feature under the minimum every way, and the result is made with that vertex for it
-/// (a tetrahedron's tip 2.1e-4 over a box's top at a zone of 1e-4). At that length to rounding it is refused `at_tolerance` (D27), once no
-/// other is clearly a needle.
+/// A piece no longer than the minimum feature size, twice the intersection tolerance and its
+/// ends' gaps (`overlap.nearest`'s limit for two vertices), is no needle: its tip is not told
+/// from the merged vertex, a feature under the minimum every way, and the result is made with
+/// that vertex for it (a tetrahedron's tip 2.1e-4 over a box's top at a zone of 1e-4). At that
+/// length to rounding it is refused `at_tolerance` (D27), once no other is clearly a needle.
 fn refuseCollapsed(allocator: std.mem.Allocator, paves: *const pave.Paves, fragments: *const imprint.Fragments, op: Op, options: diagnostics.Options, diag: *Diagnostics) Error!void {
     const sides = try classify.collapsedSides(allocator, paves, fragments.collapsed.items, options, diag);
     defer allocator.free(sides);
@@ -991,14 +992,14 @@ fn refuseCollapsed(allocator: std.mem.Allocator, paves: *const pave.Paves, fragm
     for (fragments.collapsed.items, sides) |c, side| {
         const class = side orelse continue;
         if (select.keep(op, c.operand, class) == .drop) continue;
-        const limit = 2 * incidence.reach(paves.tol, @max(paves.gaps.items[c.vertices[0]], paves.gaps.items[c.vertices[1]]));
-        const long: canonical.Comparison = .{ .measured = vec.distance(paves.point(c.vertices[0]), paves.point(c.vertices[1])), .limit = limit, .band = paves.rounding };
-        switch (canonical.verdict(&.{long})) {
+        const limit = paves.tol.xsect + incidence.jointReach(paves.tol, paves.gaps.items[c.vertices[0]], paves.gaps.items[c.vertices[1]]);
+        const long = vec.distance(paves.point(c.vertices[0]), paves.point(c.vertices[1]));
+        switch (paves.decide.within(long, limit)) {
             .same => {},
-            .at_tolerance => if (at == null) {
-                at = .{ .code = .at_tolerance, .entity = .of(.edge, c.edge), .label = "a needle's tip, past where the other operand crosses its edges at one vertex, told from that vertex or not", .measured = long.measured, .threshold = limit };
+            .at_tolerance => |r| if (at == null) {
+                at = .{ .code = .at_tolerance, .entity = .of(.edge, c.edge), .label = if (c.operand == 0) "the tip of a needle of the first operand, past the one vertex the second operand crosses its edges at," else "the tip of a needle of the second operand, past the one vertex the first operand crosses its edges at,", .measured = r.measured, .threshold = r.limit };
             },
-            .apart => return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.edge, c.edge), .label = if (c.operand == 0) "a needle of the first operand the result keeps, its edges one line past where the second operand crosses them, there apart by" else "a needle of the second operand the result keeps, its edges one line past where the first operand crosses them, there apart by", .measured = widthAt(paves, c), .threshold = limit }),
+            .apart => return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.edge, c.edge), .label = if (c.operand == 0) "the edges of a needle of the first operand that the result keeps, one line past where the second operand crosses them," else "the edges of a needle of the second operand that the result keeps, one line past where the first operand crosses them,", .measured = widthAt(paves, c), .threshold = limit }),
         }
     }
     if (at) |finding| return diag.fail(error.Degenerate, finding);

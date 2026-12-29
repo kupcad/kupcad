@@ -3191,10 +3191,10 @@ importing only those before it, which the layering test holds):**
   (`imprint.Collapsed`), `classify.collapsedSides` reads which side of the other operand each
   is on, and an operation that keeps that side is refused `below_feature_size`, naming the
   needle's edge (`refuseCollapsed`); one that drops it is made, exactly, and so is one whose
-  piece is no longer than the minimum feature size (twice the ends' reach), its tip not told
-  from the merged vertex, refused `at_tolerance` at that length to rounding (a hull's tip 0.0166
-  long, 6e-5 thick where a plate's side crossed it: the intersection was empty and the plate
-  less the hull had no pocket, with no error; po, 2026-12-29).
+  piece is no longer than the minimum feature size (twice the tolerance and its ends' gaps),
+  its tip not told from the merged vertex, refused `at_tolerance` at that length to rounding
+  (a hull's tip 0.0166 long, 6e-5 thick where a plate's side crossed it: the intersection was
+  empty and the plate less the hull had no pocket, with no error; po, 2026-12-29).
 - `pipeline.zig`: the kept fragments sewn (one vertex per merged vertex, a flipped
   fragment's loops reversed, coplanar fragments on one interned plane record); an edge
   more than two fragments use, where solids touch along it, is paired by the wedges of
@@ -3678,7 +3678,7 @@ near the two sheets lie, find ml), by
 Levenberg–Marquardt and then Newton on `S(u, v) = O + t·d` from a 16 × 16 grid of seeds for
 extrusion, revolution and NURBS surfaces, each step held to the face's UV box (past the end of
 a clamped curve the surface stands still, and a step that left it never came back: near a
-spline wall's end a third of the square crossings were missed, find pp, 2026-12-29;
+spline wall's end crossings were lost, 31,230 of 180,362 on drawn walls, find pp, 2026-12-29;
 `solve.levenbergMarquardt`'s bounds). It is sampled: of two crossings near each other on a sharply bent
 wall every seed may end at one, and a grazing pair between seeds may be
 missed; a meeting Newton does not bring to rounding is a tangency too. A meeting is kept when in the face or on its boundary. A meeting is on the boundary within

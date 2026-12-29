@@ -14824,9 +14824,10 @@ test "Fuzz solids: a needle's tip in a plate by less than the minimum feature si
     defer slab.deinit();
     for (PO_LENGTHS) |length| for (MOVES, test_moves.MOVES) |move, named| {
         errdefer std.debug.print("the tip {d} zones in, {s}\n", .{ length.zones, named.name });
-        // The tip `length` past the crossings' one vertex, in their middle: the limit there is
-        // twice its reach, its gap the distance out to each, so the length is as much longer
-        const depth = length.zones * tol.zone / (1 - 2 * PO_SHARP / PO_LONG);
+        // The tip `length` and a gap past the crossings' one vertex, in their middle: the limit
+        // is the minimum feature size and that vertex's gap (the tip has none), its distance out
+        // to each crossing, `PO_SHARP / PO_LONG` of the depth
+        const depth = length.zones * tol.zone / (1 - PO_SHARP / PO_LONG);
         var moved = try transform.transform(talloc.allocator(), &needle, &move, .{}, &diag);
         defer moved.deinit();
         var plate = try transform.transform(talloc.allocator(), &slab, &move.compose(&Affine.translate(.{ depth - 1, -1, -1 })), .{}, &diag);
