@@ -1255,13 +1255,17 @@ line to its far end: the welding put its ends up to the zone off its circle, so 
 zone the circle says nothing of the way the piece leaves, while its far end, another
 vertex, does. Whether it is within the zone of its chord is the lens merge's equality of
 two curves between the same ends (`oneToZone`, its one owner: bulges across the chord the
-zone apart at most, a major arc apart from every other curve, the zone apart to rounding
+zone apart at most, the zone apart to rounding
 `at_tolerance`). An arc's bulge is its own shape's, between its ends' feet on its circle
-(`Overlay.bulge`, `r·(1 − cos(turn/2))`): half the welded ends' distance as the circle's chord is far
+(`Overlay.bulge`, `r·(1 − cos(turn/2))`), one smooth measure from nothing to the whole circle's
+width: an arc past a half turn had none and was apart from every other curve, so arcs drawn as
+half a turn were one or two by their ends' last bits (find oh, 2026-12-29). The half turn is asked
+only where a reading must change there, the farthest an arc goes from its vertex (`comesBack`),
+and there an arc within its coordinates' rounding of it is half a turn. Half the welded ends' distance as the circle's chord is far
 off near a half turn (0.66 zones for 2.32, find mb, 2026-12-25), and the centre's distance to
 the welded chord counts the welding's move as the arc's bow. An arc bowing over the zone by it
 has its middle farther than the zone from its vertex, wherever the welding put that, so what is
-read on its circle is read past what the welding moved. An arc past a half turn lying within the
+read on its circle is read past what the welding moved. An arc whose circle lies within the
 zone of one of its ends all round is at that vertex to the welding, all but its other end, and is
 read as the line between them (`chordOf`). A piece at that rounding is read both ways, on its circle and as its chord,
 and the vertex refused only where the two orders differ (`sortAbout`): refused outright,
@@ -1395,7 +1399,9 @@ below the feature size (the audit of tolerance semantics, 2026-12-10). An end at
 to rounding is refused only where a cut or a crossing hangs on it: inside the other
 segment's span or the arc's, or where the exact turns put a crossing. Two edges between
 one pair of vertices are one edge by their bulges over the chord within the zone alike, a
-pair at it to rounding refused where the edges merged hang on it (`withinZone`, by `oneToZone`, the equality a piece is read as its chord by too): by the
+pair at it to rounding refused where the edges merged hang on it, and the two arcs of one
+circle never, whatever lies between them (`goesRound`): merged, a disc a zone or so across was
+nothing (`withinZone`, by `oneToZone`, the equality a piece is read as its chord by too): by the
 plain comparison a square's top and a disc dipping the zone under it were one edge in
 place and a lens of 6e-8 3e5 out (the same audit). Pieces merged keep one
 piece's own circle, the one nearest the mean of theirs, where it is within the zone of

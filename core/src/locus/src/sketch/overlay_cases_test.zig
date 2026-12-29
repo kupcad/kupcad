@@ -7,6 +7,7 @@ const std = @import("std");
 const testing = std.testing;
 const talloc = @import("../test_alloc.zig");
 const vec = @import("../math/vec.zig");
+const canonical = @import("../geometry/canonical.zig");
 const mat = @import("../math/mat.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const diagnostics = @import("../diagnostics.zig");
@@ -14,6 +15,7 @@ const Diagnostics = diagnostics.Diagnostics;
 const Body = @import("../topology/body.zig").Body;
 const primitives = @import("../construct/primitives.zig");
 const transform = @import("../construct/transform.zig");
+const overlay = @import("overlay.zig");
 const boolean = @import("boolean.zig");
 const offset = @import("offset.zig");
 const sweep = @import("../construct/sweep.zig");
@@ -36,6 +38,13 @@ const HQ_OFFSETS = [_]f64{ 1.5e-5, 2e-5, 2.5e-5 };
 const HQ_SLICES = [_]f64{ 0, 0.37 };
 /// The extruded sheet's height.
 const HQ_HEIGHT: f64 = 2;
+
+/// Arcs of about half a turn over one chord (find oh): half the chord's length, how far past
+/// half of it each arc bows, in zones, a few of its last digits past it among them, the turns
+/// the chord is asked in, and how near the zone two may differ and be asked.
+const BOWED_HALF_CHORDS = [_]f64{ 0.85e-5, 3e-5, 1e-3, 1, 1e3, 1e5 };
+const BOWED_PAST = [_]f64{ -1.45, -0.6, -1e-6, 0, 1e-6, 0.6, 1.45 };
+const BOWED_TURNS = 12;
 
 /// Audit W2's family: a unit square's corner (1, 1), the corner of a tab these many zones
 /// off it (0.67 zones, the probe's, and 0.54 the other way), the tab's next corner 4.6
@@ -1074,4 +1083,43 @@ test "sweeps: an extrusion's height the minimum feature size and a nudge is deci
     var failed: usize = 0;
     for (LB_HEIGHT_CASES) |case| failed += try lbEveryFrame("height", .{tol.xsect + case.nudge}, lbHeightOutcome, case.want);
     try testing.expectEqual(0, failed);
+}
+
+/// The arc from `a` to `b` bowing `s` to the left of its chord, a major one where that is past
+/// half the chord.
+fn bowed(a: Vec2, b: Vec2, s: f64) overlay.Arc {
+    const half = vec.distance2(a, b) / 2;
+    const r = (half * half + s * s) / (2 * @abs(s));
+    const left = vec.scale2(vec.perp2(vec.sub2(b, a)), 1 / (2 * half));
+    return .{ .c = vec.addScaled2(vec.lerp2(a, b, 0.5), left, s - std.math.copysign(r, s)), .r = r, .ccw = s < 0 };
+}
+
+/// Whether two curves from `a` to `b` are one to the zone, neither at the tolerance.
+fn isOne(a: Vec2, b: Vec2, x: ?overlay.Arc, y: ?overlay.Arc) error{AtTolerance}!bool {
+    return switch (overlay.oneToZone(a, b, x, y, tol.zone, 2 * vec.length2(a))) {
+        .same => true,
+        .apart => false,
+        .at_tolerance => error.AtTolerance,
+    };
+}
+
+test "overlay: two arcs over one chord are one by how far their bows differ, less than half a turn or more, whichever way they run (find oh)" {
+    // One past the half had no bow and was apart from every other curve, so two caps of half a
+    // turn were one curve or two by their ends' last digits
+    for (BOWED_HALF_CHORDS) |half| for (0..BOWED_TURNS) |k| for ([_]f64{ 1, -1 }) |side| {
+        const angle = 0.1 + std.math.tau * @as(f64, @floatFromInt(k)) / BOWED_TURNS;
+        const a: Vec2 = .{ half * @cos(angle), half * @sin(angle) };
+        const b: Vec2 = .{ -a[0], -a[1] };
+        for (BOWED_PAST) |x| for (BOWED_PAST) |y| {
+            errdefer std.debug.print("half the chord {d}, turn {d}, side {d}, {d} and {d} zones past it\n", .{ half, k, side, x, y });
+            const one = half + x * tol.zone;
+            const other = half + y * tol.zone;
+            if (one <= 0 or other <= 0) continue;
+            const arc = bowed(a, b, side * one);
+            try testing.expectEqual(@abs(x - y) < 1, isOne(a, b, arc, bowed(a, b, side * other)));
+            // Bowing the other way it is as far off as both bow, and from its chord as it bows
+            try testing.expectEqual(one + other < tol.zone, isOne(a, b, arc, bowed(a, b, -side * other)));
+            try testing.expectEqual(one < tol.zone, isOne(a, b, arc, null));
+        };
+    };
 }

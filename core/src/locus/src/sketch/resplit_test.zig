@@ -83,13 +83,11 @@ const AREA_CLOSE: f64 = 1e-3;
 /// A comparison at the zone to rounding is refused (D27), and the ends' own rounding may take one
 /// there or away: at most one sheet in this many (1 of 48000 measured, each asked twice).
 const TIES_ONE_IN: usize = 12000;
-/// A map no plane holds is refused (`NotConsistent`), of the whole sheet or of the split one and
-/// not of the other, at most one sheet in this many (10 of 48000 measured, all with a half
-/// circle of 0.8 to 2.1 zones in radius). Where an arc is split is not what tells them apart
-/// but its ends' rounding: an arc of a half turn is read as less or as more
-/// (`overlay.leavingAt`, `Overlay.bulge`), and a circle so small is ordered about its vertices
-/// otherwise.
-const UNHELD_ONE_IN: usize = 4000;
+/// The cases asked in every tier: sheets with an arc of half a turn, 1.2 to 2.1 zones in radius,
+/// refused of the whole sheet or of the split one and not of the other, or on wasm and not
+/// natively, while the arc was read as less than half a turn or as more by its ends' last bits
+/// (`Overlay.bulge`, `comesBack`; find oh).
+const HALF_TURNS = [_]usize{ 999, 1288, 1567, 1839, 2331, 2637, 3666, 3947 };
 
 /// How a seam's two ends are given.
 const Seam = enum { one_point, rounding, off_circle, apart };
@@ -267,25 +265,15 @@ fn expectSame(want: []const Wound, got: []const Wound, r: f64) !void {
     };
 }
 
-/// How a sheet and it split may differ, how often: a tie to rounding refused of the one and
-/// not of the other, and a map that does not hold.
-const Differ = struct {
-    ties: usize = 0,
-    unheld: usize = 0,
+/// Whether a tie to rounding is refused of one of a sheet and it split and not of the other: the
+/// one way the two may differ, and how often is counted.
+fn tied(x: overlay.Error![]Wound, y: overlay.Error![]Wound) bool {
+    return isTie(x) != isTie(y);
+}
 
-    /// Whether the two outcomes differ so, counted.
-    fn counted(self: *Differ, x: overlay.Error![]Wound, y: overlay.Error![]Wound) bool {
-        const unheld = is(x, error.NotConsistent) != is(y, error.NotConsistent);
-        const tie = !unheld and is(x, error.AtTolerance) != is(y, error.AtTolerance);
-        self.unheld += @intFromBool(unheld);
-        self.ties += @intFromBool(tie);
-        return unheld or tie;
-    }
-
-    fn is(x: overlay.Error![]Wound, refused: overlay.Error) bool {
-        return if (x) |_| false else |err| err == refused;
-    }
-};
+fn isTie(x: overlay.Error![]Wound) bool {
+    return if (x) |_| false else |err| err == error.AtTolerance;
+}
 
 /// `whole` and `split`, one sheet each way: the same, in every frame.
 fn expectFrames(whole: []const Edges, split_: []const Edges, r: f64) !void {
@@ -443,8 +431,9 @@ test "edge matrix, seams: a sheet with its arcs split again is the sheet it was,
     talloc.begin();
     defer talloc.end();
     const allocator = talloc.allocator();
-    var differ: Differ = .{};
-    for (0..CASES) |case| for (RADII, 0..) |radii, large| {
+    var ties: usize = 0;
+    for (0..CASES + HALF_TURNS.len) |k| for (RADII, 0..) |radii, large| {
+        const case = if (k < CASES) k else HALF_TURNS[k - CASES];
         var prng = std.Random.DefaultPrng.init(SEED + 2 * case + large);
         const random = prng.random();
         const how: ?Seam = if (case % 5 == 4) null else @fromBackingInt(@as(u2, @intCast(case % 5)));
@@ -457,9 +446,9 @@ test "edge matrix, seams: a sheet with its arcs split again is the sheet it was,
             y.deinit(allocator);
         };
         const r = radii[0] * @exp(random.float(f64) * @log(radii[1] / radii[0])) * zone;
-        for (whole[0..count], pieces[0..count], 0..) |*x, *y, k| {
+        for (whole[0..count], pieces[0..count], 0..) |*x, *y, input| {
             // On the first's circle, or beside it
-            const other = k > 0 and random.float(f64) < 0.4;
+            const other = input > 0 and random.float(f64) < 0.4;
             const c: Vec2 = if (other) .{ 2.4 * r * (random.float(f64) - 0.5), 2.4 * r * (random.float(f64) - 0.5) } else .{ 0, 0 };
             try outline(random, c, if (other) r * (0.3 + 1.4 * random.float(f64)) else r, x);
             for (x.items) |e| try split(random, e, how, y);
@@ -475,7 +464,10 @@ test "edge matrix, seams: a sheet with its arcs split again is the sheet it was,
             var buffers: [2][MOST_WINDINGS]Wound = undefined;
             const as_was = windings(whole[0..count], frame, false, &buffers[0]);
             const as_split = windings(pieces[0..count], frame, false, &buffers[1]);
-            if (differ.counted(as_was, as_split)) continue;
+            if (tied(as_was, as_split)) {
+                ties += 1;
+                continue;
+            }
             const want = as_was catch |err| {
                 try testing.expectError(err, as_split);
                 continue;
@@ -484,12 +476,13 @@ test "edge matrix, seams: a sheet with its arcs split again is the sheet it was,
             // Its map given again, as the whole sheet's is
             const again = windings(whole[0..count], frame, true, &buffers[0]);
             const split_again = windings(pieces[0..count], frame, true, &buffers[1]);
-            if (differ.counted(again, split_again)) continue;
+            if (tied(again, split_again)) {
+                ties += 1;
+                continue;
+            }
             if (again) |x| try expectSame(x, try split_again, r) else |err| try testing.expectError(err, split_again);
         }
     };
-    errdefer std.debug.print("{any}\n", .{differ});
-    const sheets = CASES * RADII.len * FRAMES.len;
-    try testing.expect(differ.ties * TIES_ONE_IN <= sheets);
-    try testing.expect(differ.unheld * UNHELD_ONE_IN <= sheets);
+    errdefer std.debug.print("{d} ties\n", .{ties});
+    try testing.expect(ties * TIES_ONE_IN <= CASES * RADII.len * FRAMES.len);
 }

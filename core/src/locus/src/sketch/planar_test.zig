@@ -1722,7 +1722,9 @@ test "planar: a disc a zone or so across, touching another, is made or refused, 
             try o.addEdge(.{ .a = q, .b = p, .arc = d });
         }
         o.run() catch |e| {
-            try testing.expect(e == error.AtTolerance or e == error.NotConsistent);
+            // Its two arcs each within the zone of the other disc's between them: no one curve
+            // (`Overlay.goesRound`)
+            try testing.expect(e == error.AtTolerance or e == error.NotConsistent or e == error.NotTransitive);
             continue;
         };
         for (0..discs.len) |i| {
