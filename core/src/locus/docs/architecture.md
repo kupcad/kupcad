@@ -1534,7 +1534,8 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   line and the vector (not the line and the sheet's normal, which holds the swept copy only
   when the sweep runs along that normal: a square swept along (0, 3, 3) had its sides 3
   off their top edges, 2026-11-22, audit), an arc a
-  cylinder, any other curve a linear-extrusion surface; around an axis a line parallel to
+  cylinder, one for each circle of the profile (`Sides.ofArc`; looked up by the zone, two
+  outlines' circles half a zone apart swept one, find pm), any other curve a linear-extrusion surface; around an axis a line parallel to
   it gives a cylinder, oblique a cone, an arc a torus or sphere, any other curve a
   revolution surface; a generator vertex on the axis gives a degenerate edge and no face.
   An edge along the axis gives no face either: one whose ends are on the axis and whose

@@ -157,6 +157,8 @@ pub fn extrude(allocator: std.mem.Allocator, input: *const Body, direction: Vec3
     defer allocator.free(specs);
     var conics = try CopiedConics.init(allocator, sheet, 2, null);
     defer conics.deinit(allocator);
+    var kept_sides: Sides = .{};
+    defer kept_sides.deinit(allocator);
 
     var ci: usize = 0;
     var li: usize = 0;
@@ -209,7 +211,7 @@ pub fn extrude(allocator: std.mem.Allocator, input: *const Body, direction: Vec3
                     const t_mid = (edge.t0 + edge.t1) / 2.0;
                     const tangent = vec.scale(curve.d1(t_mid), if (coedge.same_sense) @as(f64, 1) else -1);
                     const outward = vec.normalized(vec.cross(tangent, n_sheet)) orelse return diag.fail(error.Degenerate, .{ .code = .edge_too_short, .entity = .of(.edge, @backingInt(coedge.edge)) });
-                    specs[fi] = try sideFace(&b, curve, low, high, ends, pa, pb, direction, d_hat, outward, &side_edges[ci]);
+                    specs[fi] = try sideFace(&b, &kept_sides, edge.curve, curve, low, high, ends, pa, pb, direction, d_hat, outward, &side_edges[ci]);
                     side_loops[ci] = .{.{ .edges = &side_edges[ci] }};
                     specs[fi].loops = &side_loops[ci];
                     specs[fi].attribute = face.attribute;
@@ -1299,7 +1301,7 @@ fn revolvedFace(b: *Builder, sides: *Sides, curve: curves.Curve, r: RevolvedEdge
     return .{ .spec = .{ .surface = surface, .same_sense = same_sense, .loops = &.{}, .uv_box = box }, .edge_count = SIDE_EDGES };
 }
 
-/// The surfaces a turn's sides lie on, one record per curve of the profile, as a surface of
+/// The surfaces a sweep's sides lie on, one record per curve of the profile, as a surface of
 /// revolution is (`Interner.revolution`): the spans of an edge, the arcs of one circle. A line's
 /// record passes its pieces' ends within the zone only, so a piece takes a surface kept for its
 /// line where that holds the piece's own rims to rounding (`canonical.largestBand`), else one of
@@ -1315,14 +1317,27 @@ const Sides = struct {
 
     /// The record for the side `r` sweeps, `item` where none kept for its curve holds it.
     fn of(self: *Sides, b: *Builder, r: RevolvedEdge, item: surfaces.Surface) Error!geometry.SurfaceRef {
+        if (r.curve.kind != .line) return self.ofArc(b, r.curve, item);
         var records = self.kept.of(r.curve);
         while (records.next()) |surface| {
-            if (surface.kind != std.meta.activeTag(item)) continue;
-            // An arc's is its circle's own, wherever its vertices lie by it
-            if (r.curve.kind != .line or holdsRims(b.body.geometry.surface(surface), r, b.body.tol)) return surface;
+            if (surface.kind == std.meta.activeTag(item) and holdsRims(b.body.geometry.surface(surface), r, b.body.tol)) return surface;
         }
+        return self.keep(b, r.curve, item);
+    }
+
+    /// The record for a side swept from an arc of the profile's circle `curve`: the circle's
+    /// own, wherever the arc's vertices lie by it. So an extrusion's cylinder too: looked up by
+    /// sameness within the zone, two outlines' circles half a zone apart swept one cylinder, the
+    /// second's arcs off it by as much (find pm).
+    fn ofArc(self: *Sides, b: *Builder, curve: geometry.CurveRef, item: surfaces.Surface) Error!geometry.SurfaceRef {
+        var records = self.kept.of(curve);
+        while (records.next()) |surface| if (surface.kind == std.meta.activeTag(item)) return surface;
+        return self.keep(b, curve, item);
+    }
+
+    fn keep(self: *Sides, b: *Builder, curve: geometry.CurveRef, item: surfaces.Surface) Error!geometry.SurfaceRef {
         const surface = b.interner.ownSurface(b.allocator, &b.body.geometry, item) catch |e| return b.fail(e);
-        try self.kept.add(b.allocator, r.curve, surface);
+        try self.kept.add(b.allocator, curve, surface);
         return surface;
     }
 
@@ -2061,7 +2076,7 @@ fn otherWay(asked: curves.Circle, kept: curves.Circle, range: [2]f64) [2]f64 {
 /// The face swept by one edge: a plane for a line, a cylinder for an arc swept along its
 /// normal, a linear-extrusion surface for any other curve; its loop counter-clockwise
 /// about `outward`. The four edges go to `edges`.
-fn sideFace(b: *Builder, curve: curves.Curve, low: Copied, high: Copied, ends: Ends, pa: Vec3, pb: Vec3, direction: Vec3, d_hat: Vec3, outward: Vec3, edges: *[4]sew.EdgeSpec) Error!sew.FaceSpec {
+fn sideFace(b: *Builder, sides: *Sides, record: geometry.CurveRef, curve: curves.Curve, low: Copied, high: Copied, ends: Ends, pa: Vec3, pb: Vec3, direction: Vec3, d_hat: Vec3, outward: Vec3, edges: *[4]sew.EdgeSpec) Error!sew.FaceSpec {
     const g = &b.body.geometry;
     const up_a = try b.line(pa, vec.add(pa, direction));
     const up_b = try b.line(pb, vec.add(pb, direction));
@@ -2104,7 +2119,7 @@ fn sideFace(b: *Builder, curve: curves.Curve, low: Copied, high: Copied, ends: E
     if (curve == .circle and vec.length(vec.cross(d_hat, curve.circle.normal())) <= b.body.tol.angle) {
         const c = curve.circle;
         z = c.normal();
-        surface = b.interner.cylinder(b.allocator, g, .{ .frame = Frame.init(c.c, c.x, z), .r = c.r }) catch |e| return b.fail(e);
+        surface = try sides.ofArc(b, record, .{ .cylinder = .{ .frame = Frame.init(c.c, c.x, z), .r = c.r } });
     } else {
         z = d_hat;
         surface = b.interner.extrusion(b.allocator, g, low.curve, d_hat) catch |e| return b.fail(e);

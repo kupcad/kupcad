@@ -21,6 +21,7 @@ const primitives = @import("primitives.zig");
 const sweep = @import("sweep.zig");
 const bbox = @import("../topology/bbox.zig");
 const test_helpers = @import("../test_helpers.zig");
+const test_moves = @import("../test_moves.zig");
 const expectValid = test_helpers.expectValid;
 const expectVec = test_helpers.expectVec;
 const expectCounts = test_helpers.expectCounts;
@@ -1404,7 +1405,6 @@ test "revolve: a profile's point the zone from the axis, a line's ends the zone 
     // swept a pole in place and a hole 2e-5 across moved 3e5 out whole, and a bottom whose
     // far end lay 1e-5 up swept a plane in place and a cone far out: one model, two solids
     const transform = @import("transform.zig");
-    const test_moves = @import("../test_moves.zig");
     const Code = @import("../diagnostics.zig").Code;
     for (std.enums.values(AxisCase)) |case| for (AXIS_ZONES) |zones| {
         errdefer std.debug.print("{t}, {d} zones\n", .{ case, zones });
@@ -4286,5 +4286,29 @@ test "revolve: lines across the axis of two outlines part of the zone apart alon
         const inner = [_]vec.Vec2{ .{ r, 0 }, .{ r + width, 0 }, .{ r + width, h }, .{ r, h } };
         const outer = [_]vec.Vec2{ .{ r + 2 * width, d }, .{ r + 3 * width, d }, .{ r + 3 * width, h + d }, .{ r + 2 * width, h + d } };
         try expectLevelSides(level_fine, &.{ &inner, &outer }, .{ .planes = 4, .cylinders = 4 });
+    };
+}
+
+test "extrude: two outlines on circles part of the zone apart have a cylinder each, their edges on it, straight up and leaning (find pm: the second's arcs up to half the zone off the first's)" {
+    const z = tol.zone;
+    const E = primitives.OutlineEdge;
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const half: primitives.OutlineArc = .{ .c = .{ 0, 0 }, .r = 2, .ccw = true };
+    const over = [_]E{ .{ .a = .{ 2, 0 }, .b = .{ -2, 0 }, .arc = half }, .{ .a = .{ -2, 0 }, .b = .{ 2, 0 } } };
+    for ([_]f64{ 0.2, 0.5, 0.9 }) |off| for (test_moves.MOVES) |move| for ([_]f64{ 0, 0.5 }) |lean| {
+        errdefer std.debug.print("{d} zones apart, {s}, leaning {d}: {f}\n", .{ off, move.name, lean, diag });
+        const r = 2 + off * z;
+        const other: primitives.OutlineArc = .{ .c = .{ 0, 0 }, .r = r, .ccw = true };
+        const under = [_]E{ .{ .a = .{ -r * @cos(0.5), -r * @sin(0.5) }, .b = .{ r * @cos(0.5), -r * @sin(0.5) }, .arc = other }, .{ .a = .{ r * @cos(0.5), -r * @sin(0.5) }, .b = .{ -r * @cos(0.5), -r * @sin(0.5) } } };
+        var drawn = try levelSheet(level_fine, &.{ &over, &under }, &diag);
+        defer drawn.deinit();
+        var sheet = try @import("transform.zig").transform(talloc.allocator(), &drawn, &move.affine, .{}, &diag);
+        defer sheet.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &sheet, move.affine.vector(.{ lean, 0, 1 }), .{}, &diag);
+        defer solid.deinit();
+        try expectValid(&solid);
+        try expectOnFaces(&solid);
+        if (lean == 0) try testing.expectEqual(2, solid.geometry.cylinders.items.len);
     };
 }
