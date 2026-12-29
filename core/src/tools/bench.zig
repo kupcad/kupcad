@@ -1,7 +1,8 @@
 //! `kupcad dev bench`: times a script's phases, parse, compile, VM run and the evaluation of
 //! the geometry it builds, over several repetitions, and reports the medians (one cold run
 //! with the profiler attached, which it used to be, measured the profiler as much as the
-//! script, and never evaluated the DAG, so the kernel's share stayed invisible).
+//! script, and never evaluated the DAG, so the kernel's share stayed invisible). With them,
+//! the memory of a run: what the memory limit counts, and the process's peak.
 
 const std = @import("std");
 const Document = @import("../frontend/document.zig").Document;
@@ -13,6 +14,9 @@ const limits = @import("../core/limits.zig");
 const registry = @import("../stdlib/registry.zig");
 const profiler_mod = @import("../vm/profiler.zig");
 const Stopwatch = @import("../core/stopwatch.zig").Stopwatch;
+const process_memory = @import("../core/process_memory.zig");
+
+const BYTES_PER_MIB = 1024 * 1024;
 
 pub const Options = struct {
     /// Runs to time; the report gives each phase's median.
@@ -25,12 +29,26 @@ pub const Options = struct {
 
 pub const Phase = enum { parse, compile, run, evaluate };
 
+/// What one run held when it ended, as the memory limit counts it (`GC.bytes_allocated`):
+/// the same on every machine, so a figure to compare between versions.
+pub const Counted = struct {
+    /// Heap, graph tables and geometry together: what `max_memory_limit` is held against.
+    total: usize,
+    /// The kernel's share, for the shapes evaluated.
+    geometry: usize,
+};
+
 pub const Report = struct {
     /// Median nanoseconds per phase.
     median_ns: std.EnumArray(Phase, u64),
     repeat: usize,
     /// Whether the script left geometry to evaluate (else `evaluate` is 0).
     evaluated: bool,
+    counted: Counted,
+    /// The most memory the process held over the timed runs, as the system counts it: the
+    /// kernel's working memory during an operation included, which `counted` leaves out.
+    /// Null where the system has no such figure.
+    process_peak: ?u64,
     /// The profiler's function table, when asked for; owned.
     profile: ?[]u8,
     allocator: std.mem.Allocator,
@@ -49,6 +67,8 @@ pub const Report = struct {
         }
         try w.print("Total     {d:>9.3} ms\n", .{ms(total)});
         if (!self.evaluated) try w.writeAll("(the script left no geometry to evaluate)\n");
+        try w.print("\nMemory counted {d:>9.3} MiB (geometry {d:.3} MiB)\n", .{ mib(self.counted.total), mib(self.counted.geometry) });
+        if (self.process_peak) |peak| try w.print("Process peak   {d:>9.3} MiB\n", .{mib(peak)});
         if (self.profile) |p| {
             try w.writeAll("\n");
             try w.writeAll(p);
@@ -65,12 +85,21 @@ pub const Report = struct {
                 .run = self.median_ns.get(.run),
                 .evaluate = self.median_ns.get(.evaluate),
             },
+            .memory = .{
+                .counted_bytes = self.counted.total,
+                .geometry_bytes = self.counted.geometry,
+                .process_peak_bytes = self.process_peak,
+            },
         }, .{ .whitespace = .indent_2 }, w);
         try w.writeAll("\n");
     }
 
     fn ms(ns: u64) f64 {
         return @as(f64, @floatFromInt(ns)) / std.time.ns_per_ms;
+    }
+
+    fn mib(bytes: u64) f64 {
+        return @as(f64, @floatFromInt(bytes)) / BYTES_PER_MIB;
     }
 };
 
@@ -83,13 +112,17 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, source: []const u8, options
     defer inline for (comptime std.enums.values(Phase)) |phase| allocator.free(samples.get(phase));
 
     var evaluated = false;
+    var counted: Counted = .{ .total = 0, .geometry = 0 };
     for (0..repeat) |i| {
         const timed = try timeOnce(allocator, io, source, options.evaluate, null);
         inline for (comptime std.enums.values(Phase)) |phase| samples.get(phase)[i] = timed.ns.get(phase);
         evaluated = timed.evaluated;
+        counted = timed.counted;
     }
+    // Read before the profiled run, whose tables aren't the script's
+    const process_peak = process_memory.peakBytes();
 
-    var report: Report = .{ .median_ns = .initFill(0), .repeat = repeat, .evaluated = evaluated, .profile = null, .allocator = allocator };
+    var report: Report = .{ .median_ns = .initFill(0), .repeat = repeat, .evaluated = evaluated, .counted = counted, .process_peak = process_peak, .profile = null, .allocator = allocator };
     inline for (comptime std.enums.values(Phase)) |phase| report.median_ns.set(phase, median(samples.get(phase)));
 
     if (options.profile) {
@@ -101,7 +134,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, source: []const u8, options
     return report;
 }
 
-const Timed = struct { ns: std.EnumArray(Phase, u64), evaluated: bool };
+const Timed = struct { ns: std.EnumArray(Phase, u64), evaluated: bool, counted: Counted };
 
 /// One cold run through every phase. With `profile_out`, the profiler is attached and its
 /// table written there (that run's times aren't representative, so it is never sampled).
@@ -142,7 +175,8 @@ fn timeOnce(allocator: std.mem.Allocator, io: std.Io, source: []const u8, evalua
         evaluated = try evaluateModel(&vm, vm.finalValue(), 0);
         if (evaluated) ns.set(.evaluate, clock.lap());
     }
-    return .{ .ns = ns, .evaluated = evaluated };
+    const counted: Counted = .{ .total = vm.gc.countedBytes(), .geometry = vm.geometryBytes() };
+    return .{ .ns = ns, .evaluated = evaluated, .counted = counted };
 }
 
 /// Evaluates every shape the script left as its model: a Solid, a Sketch, an Assembly's parts,
