@@ -20,6 +20,7 @@ const body_json = @import("../io/body_json.zig");
 const mass = @import("../measure/mass.zig");
 const trig = @import("../math/trig.zig");
 const test_helpers = @import("../test_helpers.zig");
+const test_moves = @import("../test_moves.zig");
 const areaOf = test_helpers.areaOf;
 const expectValid = test_helpers.expectValid;
 const expectVec = test_helpers.expectVec;
@@ -944,6 +945,18 @@ test "primitives: a cylinder, a frustum or a cone thinner than the zone, its two
     };
 }
 
+test "primitives: a frustum thinner than the zone, its two caps on one plane, is refused for its sliver of a cap alone, no edge of it off its face past what the cone said" {
+    // Zones: the lower end's radius, the upper one's, the height. The top cap's
+    // distance unsaid was a second finding, and the refusal `NotValid`, a fault of the kernel's
+    for ([_][3]f64{ .{ 3, 0.9, 0.05 }, .{ 3, 0.9, 0.45 }, .{ 1, 0.9, 0.999 } }) |zones| for ([_]bool{ false, true }) |center| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("{any} zones, centred {}: {f}\n", .{ zones, center, diag });
+        try testing.expectError(error.Degenerate, primitives.cone(testing.allocator, tol, zones[0] * tol.zone, zones[1] * tol.zone, zones[2] * tol.zone, center, &diag));
+        try testing.expectEqual(@import("../diagnostics.zig").Code.sliver_face, diag.first().?.code);
+    };
+}
+
 test "primitives: a cylinder or a cone one end of which is too small a circle is refused edge_too_short either way up, whatever the other end and the height (the second review of find nc: pcurve_off_edge from an apex to a top of 0.3 zones)" {
     const Code = @import("../diagnostics.zig").Code;
     // The halves of a circle of 2 / pi zones are the shortest edge long: at half a zone their
@@ -1048,4 +1061,98 @@ test "band: a point's height on a face's plane is at the tolerance to the roundi
         try testing.expect(planar_faces.planeVerdict(frame, vec.scale(square, 1.01 * tol.xsect), 0, tol) == .apart);
         try testing.expect(planar_faces.planeVerdict(frame, vec.scale(square, 0.99 * tol.xsect), 0, tol) == .same);
     }
+}
+
+/// A box's corners and its triangles, for the tests that raise a corner of its top by a part of
+/// the zone.
+const NEAR_FLAT_BOX = [_]Vec3{ .{ 0, 0, 0 }, .{ 3, 0, 0 }, .{ 3, 2, 0 }, .{ 0, 2, 0 }, .{ 0, 0, 1 }, .{ 3, 0, 1 }, .{ 3, 2, 1 }, .{ 0, 2, 1 } };
+const NEAR_FLAT_FACES = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 3, 2 }, .{ 4, 5, 6 }, .{ 4, 6, 7 }, .{ 0, 1, 5 }, .{ 0, 5, 4 }, .{ 1, 2, 6 }, .{ 1, 6, 5 }, .{ 2, 3, 7 }, .{ 2, 7, 6 }, .{ 3, 0, 4 }, .{ 3, 4, 7 } };
+
+/// The hull or the polyhedron of `NEAR_FLAT_BOX` moved by `move`, its `corner` raised by `lift`.
+fn nearFlat(hulled: bool, corner: usize, lift: f64, move: *const mat.Affine, diag: *Diagnostics) !Body {
+    var points = NEAR_FLAT_BOX;
+    points[corner][2] += lift;
+    for (&points) |*p| p.* = move.point(p.*);
+    var faces = NEAR_FLAT_FACES;
+    if (move.determinant() < 0) for (&faces) |*f| std.mem.swap(u32, &f[1], &f[2]);
+    return if (hulled) hull.hull(testing.allocator, tol, &points, diag) else primitives.polyhedron(testing.allocator, tol, &points, &faces, diag);
+}
+
+test "polyhedron and hull: a corner part of the zone off the plane its triangles share is recorded on that plane's edges, on no other, and the record goes with the body moved, scaled and stretched" {
+    const transform = @import("transform.zig");
+    const Affine = mat.Affine;
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for ([_]bool{ false, true }) |hulled| for ([_]usize{ 4, 5, 6, 7 }) |corner| for (test_moves.MOVES, 0..) |move, m| for ([_]f64{ -0.6, 0.6 }) |zones| {
+        errdefer std.debug.print("a hull {}, corner {d} raised {d} zones, {s}: {f}\n", .{ hulled, corner, zones, move.name, diag });
+        var body = try nearFlat(hulled, corner, zones * tol.zone, &move.affine, &diag);
+        defer body.deinit();
+        // The top's plane alone is off its corners: the polyhedron's five top edges at the
+        // most, the hull's four
+        const recorded = try test_helpers.expectRecords(&body);
+        try testing.expect(recorded > 0 and recorded <= if (hulled) @as(usize, 4) else 5);
+        for ([_]Affine{ Affine.scaleBy(.{ 1, 1, 3 }), Affine.scaleBy(.{ 3, 1, 1 }), Affine.scaleBy(.{ 20, 20, 20 }), Affine.scaleBy(.{ 0.1, 0.1, 0.1 }) }, 0..) |map, k| {
+            // Stretched across a leaning plane its edges come past the tolerance
+            if (m != 0 and k < 2) continue;
+            var out = try transform.transform(testing.allocator, &body, &map, .{}, &diag);
+            defer out.deinit();
+            try testing.expectEqual(recorded, try test_helpers.expectRecords(&out));
+        }
+    };
+}
+
+test "transform: a corner off its faces' plane within the rounding has no record, and stretched past it has one" {
+    const transform = @import("transform.zig");
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for ([_]bool{ false, true }) |hulled| {
+        var body = try nearFlat(hulled, 7, 0.9 * canonical.largestBand(tol), &mat.Affine.identity, &diag);
+        defer body.deinit();
+        try testing.expectEqual(0, try test_helpers.expectRecords(&body));
+        var out = try transform.transform(testing.allocator, &body, &mat.Affine.scaleBy(.{ 1, 1, 50 }), .{}, &diag);
+        defer out.deinit();
+        try testing.expect(try test_helpers.expectRecords(&out) > 0);
+    }
+}
+
+test "polyhedron: two edges part of the zone off one line share it, and say how far off it each face's corners are, though their faces are on planes of their own" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const off = 0.6 * tol.zone;
+    // Two tetrahedra end to end, an edge of each along x, leaning differently about it
+    const points = [_]Vec3{
+        .{ 0, 0, 0 },   .{ 1, 0, 0 },   .{ 0.5, 1, 0.3 },  .{ 0.5, 0.2, 1 },
+        .{ 2, off, 0 }, .{ 3, off, 0 }, .{ 2.5, 1, -0.5 }, .{ 2.5, -0.4, 1 },
+    };
+    const faces = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 1, 2, 3 }, .{ 2, 0, 3 }, .{ 4, 6, 5 }, .{ 4, 5, 7 }, .{ 5, 6, 7 }, .{ 6, 4, 7 } };
+    for (test_moves.MOVES) |move| {
+        errdefer std.debug.print("{s}: {f}\n", .{ move.name, diag });
+        var moved = points;
+        for (&moved) |*p| p.* = move.affine.point(p.*);
+        var turned = faces;
+        if (move.mirrored) for (&turned) |*f| std.mem.swap(u32, &f[1], &f[2]);
+        var body = try primitives.polyhedron(testing.allocator, tol, &moved, &turned, &diag);
+        defer body.deinit();
+        try testing.expectEqual(8, body.geometry.planes.items.len);
+        try testing.expect(try test_helpers.expectRecords(&body) > 0);
+    }
+}
+
+test "hull: a face of many triangles, each corner a part of the zone of its own off their plane, records the farthest of them" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const lifts = [_]f64{ 0.1, 0.55, 0, 0.3, 0.6, 0.2, 0.05, 0.45, 0.6, 0.15, 0.35, 0 };
+    for (0..lifts.len) |first| for (test_moves.MOVES) |move| {
+        errdefer std.debug.print("from lift {d}, {s}: {f}\n", .{ first, move.name, diag });
+        var points: [2 * lifts.len]Vec3 = undefined;
+        for (0..lifts.len) |i| {
+            const a = 2 * std.math.pi * @as(f64, @floatFromInt(i)) / lifts.len;
+            const lift = lifts[(i + first) % lifts.len] * tol.zone;
+            points[i] = move.affine.point(.{ 2 * @cos(a), 2 * @sin(a), 0 });
+            points[lifts.len + i] = move.affine.point(.{ 2 * @cos(a), 2 * @sin(a), 1 + lift });
+        }
+        var body = try hull.hull(testing.allocator, tol, &points, &diag);
+        defer body.deinit();
+        try testing.expect(try test_helpers.expectRecords(&body) > 0);
+    };
 }

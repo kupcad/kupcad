@@ -134,6 +134,18 @@ pub fn carryLine(body: *Body, ends: [2]types.VertexIndex, line: curves.Line, edg
     return gap;
 }
 
+/// What `coverEdge` takes an edge's distance from its faces for.
+pub const Record = enum {
+    /// The operation decided the edge lies on its faces by that distance, within the tolerance:
+    /// the paves each corner of a boolean's faces, whose edges keep their sources' lines (D28),
+    /// and simplification each edge it moves. The distance is the record.
+    accepted,
+    /// The maker said how far when it chose the edge's line and its faces' surfaces
+    /// (`sew.EdgeSpec.off`, `sew.FaceSpec.off`): the record is the distance, no more than was said.
+    /// One past it is a fault of the maker's, left to the checker to name.
+    declared,
+};
+
 /// Edge `e`'s gap grown to cover its line's height over each of its faces' planes past the
 /// intersection tolerance, measured at its two ends (a line's height over a plane is
 /// linear, so its ends bound it), with the height's rounding (D27's band, at the size of
@@ -156,28 +168,36 @@ pub fn carryLine(body: *Body, ends: [2]types.VertexIndex, line: curves.Line, edg
 /// made an edge through the vertex (a line extruded, a circle revolved) whose pcurve at
 /// the arc's end lifted onto the arc's surface, the vertex's offset away, and a valid
 /// sheet's sweep failed its check (batch E's probe, cr, 2026-11-22).
-pub fn coverEdge(body: *Body, e: types.EdgeIndex, diag: *Diagnostics) Error!void {
+///
+/// The edge's record of how far it lies off its faces (`Edge.off_face`, `check.offFace`) is
+/// set by the same measure, as `record` says of what decided it.
+pub fn coverEdge(body: *Body, e: types.EdgeIndex, record: Record, diag: *Diagnostics) Error!void {
     const tol = body.tol;
     const edge = body.edge(e);
     const curve = body.geometry.curve(edge.curve);
     var gap = edge.gap;
+    var off: f64 = 0;
     for (traverse.coedgesOfEdge(body, e)) |c| {
         if (c == .none) continue;
         const coedge = body.coedge(c);
         const face = body.face(body.loop(coedge.loop).face);
         switch (face.surface.kind) {
-            .plane => if (curve == .line) {
+            .plane => if (curve != .line) {
+                off = @max(off, check.offFace(body, c));
+            } else {
                 const line = curve.line;
                 const plane = body.geometry.planes.items[face.surface.index];
                 for ([_]f64{ edge.t0, edge.t1 }) |t| {
                     const end = line.eval(t);
                     const height = @abs(plane.height(end));
+                    off = @max(off, height);
                     const rounding = canonical.Comparison.distance(height, tol.xsect, canonical.magnitude(&.{ line.o, end, plane.frame.origin })).band;
                     gap = @max(gap, height + rounding - tol.xsect);
                 }
             },
             .cylinder, .cone, .sphere, .torus, .extrusion, .revolution, .nurbs => if (!coedge.pcurve.isNone()) {
                 const apart = check.pcurveLift(body, c);
+                off = @max(off, apart);
                 const rounding = canonical.Comparison.distance(apart, tol.approx, canonical.magnitude(&.{ curve.eval(edge.t0), curve.eval(edge.t1) })).band;
                 gap = @max(gap, apart + rounding - tol.approx);
             },
@@ -185,6 +205,11 @@ pub fn coverEdge(body: *Body, e: types.EdgeIndex, diag: *Diagnostics) Error!void
     }
     if (gap > tol.zone) return diag.fail(error.Degenerate, .{ .code = .gap_too_large, .entity = .of(.edge, @backingInt(e)), .label = "an edge whose line leaves its faces' planes past the intersection tolerance by", .measured = gap, .threshold = tol.zone });
     edge.gap = gap;
+    // Within the rounding it lies on them, and has no record (`Edge.off_face`)
+    edge.off_face = if (canonical.tieToRounding(tol, off, 0)) 0 else switch (record) {
+        .accepted => off,
+        .declared => @min(edge.off_face, off),
+    };
     for ([_]types.VertexIndex{ edge.start, edge.end }) |v| body.vertex(v).gap = @max(body.vertex(v).gap, gap);
 }
 
@@ -208,6 +233,22 @@ pub fn coverBody(body: *Body, diag: *Diagnostics) Error!void {
             const ends = [2]types.VertexIndex{ edge.start, edge.end };
             body.edge(e).gap = try carryLine(body, ends, line, edge.gap, .{ .of(.vertex, @backingInt(ends[0])), .of(.vertex, @backingInt(ends[1])) }, "a vertex the map left off its edge's line past the intersection tolerance and both gaps by", diag);
         }
-        try coverEdge(body, e, diag);
+        try coverEdge(body, e, .declared, diag);
     }
 }
+
+/// Helpers for tests, here so every test file reads one of them.
+pub const tests = struct {
+    /// Every live edge of `body` given as its record how far it lies off its faces
+    /// (`Edge.off_face`), no gap changed: for a test that bends a body by hand as an operation
+    /// that accepts the distance would leave it, or reads one written before there was a record.
+    pub fn recordOff(body: *Body) void {
+        for (body.edges.items, 0..) |*edge, i| {
+            if (edge.flags.tombstone) continue;
+            edge.off_face = 0;
+            for (traverse.coedgesOfEdge(body, .of(i))) |c| {
+                if (c != .none) edge.off_face = @max(edge.off_face, check.offFace(body, c));
+            }
+        }
+    }
+};

@@ -51,7 +51,34 @@ pub const Schema = struct {
 
     pub const Ref = struct { kind: []const u8, index: u32 };
     pub const Vertex = struct { point: u32, gap: f64, coedge: ?u32, tag: u32 };
-    pub const Edge = struct { curve: Ref, t0: f64, t1: f64, start: u32, end: u32, gap: f64, coedge: ?u32, degenerate: bool, seam: bool, approx: bool, regularity: []const u8, tag: u32 };
+    /// `off_face` is new since 2026-12-29 (`Edge.off_face`), written only where it is not 0.
+    pub const Edge = struct {
+        curve: Ref,
+        t0: f64,
+        t1: f64,
+        start: u32,
+        end: u32,
+        gap: f64,
+        off_face: ?f64 = null,
+        coedge: ?u32,
+        degenerate: bool,
+        seam: bool,
+        approx: bool,
+        regularity: []const u8,
+        tag: u32,
+
+        pub fn jsonStringify(self: Edge, jws: anytype) !void {
+            try jws.beginObject();
+            inline for (@typeInfo(Edge).@"struct".field_names) |name| {
+                const written = if (comptime std.mem.eql(u8, name, "off_face")) self.off_face != null else true;
+                if (written) {
+                    try jws.objectField(name);
+                    try jws.write(@field(self, name));
+                }
+            }
+            try jws.endObject();
+        }
+    };
     pub const Coedge = struct { edge: u32, same_sense: bool, partner: ?u32, next: ?u32, prev: ?u32, loop: u32, pcurve: ?Ref };
     pub const Loop = struct { face: u32, first: ?u32, vertex: ?u32, next_in_face: ?u32 };
     /// `attribute` is new since 2026-11-12: a file without it reads as 0.
@@ -192,7 +219,7 @@ fn toSchema(allocator: std.mem.Allocator, body: *const Body) Error!Schema {
     var edges: std.ArrayList(Schema.Edge) = .empty;
     for (body.edges.items) |e| {
         if (e.flags.tombstone) continue;
-        try edges.append(allocator, .{ .curve = refOf(e.curve), .t0 = e.t0, .t1 = e.t1, .start = rv.must(e.start), .end = rv.must(e.end), .gap = e.gap, .coedge = rc.get(e.coedge), .degenerate = e.flags.degenerate, .seam = e.flags.seam, .approx = e.flags.approx, .regularity = @tagName(e.regularity), .tag = @backingInt(e.tag) });
+        try edges.append(allocator, .{ .curve = refOf(e.curve), .t0 = e.t0, .t1 = e.t1, .start = rv.must(e.start), .end = rv.must(e.end), .gap = e.gap, .off_face = if (e.off_face == 0) null else e.off_face, .coedge = rc.get(e.coedge), .degenerate = e.flags.degenerate, .seam = e.flags.seam, .approx = e.flags.approx, .regularity = @tagName(e.regularity), .tag = @backingInt(e.tag) });
     }
     var coedges: std.ArrayList(Schema.Coedge) = .empty;
     for (body.coedges.items) |c| {
@@ -415,7 +442,7 @@ pub fn load(allocator: std.mem.Allocator, text: []const u8) Error!Body {
     }
     for (s.edges) |e| {
         if (e.tag > tag_count) return error.Malformed;
-        try finite(.{ e.t0, e.t1, e.gap });
+        try finite(.{ e.t0, e.t1, e.gap, e.off_face orelse 0 });
         _ = try body.addEdge(.{
             .curve = try curveRef(g, e.curve),
             .t0 = e.t0,
@@ -423,6 +450,7 @@ pub fn load(allocator: std.mem.Allocator, text: []const u8) Error!Body {
             .start = try idx(topo.VertexIndex, e.start, nv),
             .end = try idx(topo.VertexIndex, e.end, nv),
             .gap = e.gap,
+            .off_face = e.off_face orelse 0,
             .coedge = try opt(topo.CoedgeIndex, e.coedge, nc),
             .flags = .{ .degenerate = e.degenerate, .seam = e.seam, .approx = e.approx },
             .regularity = std.meta.stringToEnum(topo.Regularity, e.regularity) orelse return error.Malformed,

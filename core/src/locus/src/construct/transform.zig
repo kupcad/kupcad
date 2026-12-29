@@ -44,6 +44,7 @@
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
+const canonical = @import("../geometry/canonical.zig");
 const mat = @import("../math/mat.zig");
 const geometry = @import("../geometry/types.zig");
 const geo_transform = @import("../geometry/transform.zig");
@@ -95,7 +96,11 @@ pub fn transform(allocator: std.mem.Allocator, body: *const Body, input: *const 
     };
     for (g.points.items) |*p| p.* = affine.point(p.*);
     for (out.vertices.items) |*v| v.gap *= factor;
-    for (out.edges.items) |*e| e.gap *= factor;
+    for (out.edges.items) |*e| {
+        e.gap *= factor;
+        e.off_face *= factor;
+    }
+    if (shape == .general) try stretchRecords(body, &out, affine);
 
     // Curves: each record once, the lines' parameter factors kept for their edges
     const line_scale = try allocator.alloc(f64, g.lines.items.len);
@@ -212,6 +217,29 @@ pub fn transform(allocator: std.mem.Allocator, body: *const Body, input: *const 
     }
     try trace.phase(allocator, &options, &out, "transform", "checked");
     return out;
+}
+
+/// Each edge's record of how far it lies off its faces (`Edge.off_face`) under a map that is no
+/// similarity: how far it lay before, no more than recorded and the rounding, times what the
+/// map does to it, a plane's heights by the stretch across the plane, a distance from another
+/// surface by no more than the most the map stretches anything. Measured, not the record alone
+/// multiplied: a distance within the rounding has no record, and the stretch, which leaves the
+/// tolerance as it is, takes it past.
+fn stretchRecords(body: *const Body, out: *Body, affine: *const Affine) Error!void {
+    const normals = affine.normalMatrix() orelse return;
+    const lengths = affine.columnLengths();
+    const most = vec.length(lengths);
+    const rounding = canonical.largestBand(body.tol);
+    for (body.edges.items, out.edges.items, 0..) |was, *e, i| {
+        if (was.flags.tombstone) continue;
+        e.off_face = 0;
+        for (traverse.coedgesOfEdge(body, .of(i))) |c| {
+            if (c == .none) continue;
+            const surface = body.geometry.surface(body.face(body.loop(body.coedge(c).loop).face).surface);
+            const stretch = if (surface == .plane) 1 / vec.length(mat.apply3(&normals, surface.plane.frame.z)) else most;
+            e.off_face = @max(e.off_face, stretch * @min(check.offFace(body, c), was.off_face + rounding));
+        }
+    }
 }
 
 /// How far from the origin the body's points reach: what a change of the matrix moves them

@@ -15,10 +15,12 @@ const types = @import("types.zig");
 const Body = @import("body.zig").Body;
 const euler = @import("euler.zig");
 const check = @import("check.zig");
+const cover = @import("cover.zig");
 const traverse_mod = @import("traverse.zig");
 const body_json = @import("../io/body_json.zig");
 const malformed = @import("../fixtures/malformed.zig");
 const Affine = @import("../math/mat.zig").Affine;
+const test_moves = @import("../test_moves.zig");
 const Vec3 = vec.Vec3;
 
 const tol = Tolerance.fromZone(1e-5);
@@ -1334,6 +1336,8 @@ fn gsSliver(move: *const Affine, shift: f64) !Body {
     try putOnLine(&b, points[0], points[1], move.point(vec.addScaled(GS_B, across, shift)), move.vector(GS_AB));
     try putOnLine(&b, points[1], points[2], move.point(.{ GS_BC_U, 0, 0 }), move.vector(vec.Y3));
     b.tol = tol;
+    // The boolean's record of the lines it kept
+    cover.tests.recordOff(&b);
     return b;
 }
 
@@ -1734,4 +1738,130 @@ test "check: a vertex the zone from another to rounding is refused at the tolera
         try testing.expectEqual(.vertex, found.entity.kind);
         try testing.expectEqual(error.Degenerate, report.refusedAs(found));
     };
+}
+
+/// The findings of `body` at the geometric level by an edge's distance off its face, null where
+/// it passes; any other finding is an error.
+fn offFaceFindings(body: *const Body) !?usize {
+    var report = try check.run(testing.allocator, body, .geometric);
+    defer report.deinit(testing.allocator);
+    if (report.ok()) return null;
+    for (report.findings.items) |f| try testing.expectEqual(check.Rule.edge_off_surface, f.code);
+    return report.findings.items.len;
+}
+
+/// The body with every edge's record of how far it lies off its faces set to `off`.
+fn withRecords(body: *Body, off: f64) *Body {
+    for (body.edges.items) |*e| e.off_face = off;
+    return body;
+}
+
+test "check: an edge off its face is held to what was recorded of it and the rounding, not to the tolerance, in every placement: a line and a circle off a plane, circles off a cylinder (the sister rule of an edge's ends)" {
+    const primitives = @import("../construct/primitives.zig");
+    const transform = @import("../construct/transform.zig");
+    const band = canonical.largestBand(tol);
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var box = try primitives.box(testing.allocator, tol, 3, 2, 1, false, &diag);
+    defer box.deinit();
+    var can = try primitives.cylinder(testing.allocator, tol, 3, 1, false, &diag);
+    defer can.deinit();
+    const Bend = enum { box_top, can_top, can_side };
+    for (test_moves.MOVES) |move| for ([_]Bend{ .box_top, .can_top, .can_side }) |bend| {
+        // Off by half the band and by two, and by a part of the zone, on no record, and on one a
+        // band and a half short, half a band short, and whole
+        for ([_]f64{ 0.5 * band, 2 * band, 0.3 * tol.zone }) |off| for ([_]f64{ off, 1.5 * band, 0.5 * band, 0 }) |short| {
+            const known = @max(off - short, 0);
+            errdefer std.debug.print("{t}, {s}: off {e}, recorded {e}\n", .{ bend, move.name, off, known });
+            var body = try transform.transform(testing.allocator, if (bend == .box_top) &box else &can, &move.affine, .{}, &diag);
+            defer body.deinit();
+            switch (bend) {
+                .box_top, .can_top => for (body.geometry.planes.items) |*plane| {
+                    const top = move.affine.point(.{ 0, 0, 1 });
+                    if (@abs(plane.height(top)) > 0.5 or @abs(plane.height(move.affine.point(.{ 1, 1, 1 }))) > 0.5) continue;
+                    if (@abs(plane.height(move.affine.point(.{ 1, 0, 1 }))) > 0.5) continue;
+                    plane.frame.origin = vec.addScaled(plane.frame.origin, plane.frame.z, off);
+                },
+                .can_side => body.geometry.cylinders.items[0].r += off,
+            }
+            const found = try offFaceFindings(withRecords(&body, known));
+            try testing.expectEqual(off - known <= band, found == null);
+        };
+    };
+}
+
+test "check: a record of how far an edge lies off its face is no licence past the tolerance, and a body's own fault is named before an unrecorded distance" {
+    const primitives = @import("../construct/primitives.zig");
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var box = try primitives.box(testing.allocator, tol, 3, 2, 1, false, &diag);
+    defer box.deinit();
+    for (box.geometry.planes.items) |*plane| if (plane.frame.origin[2] == 1) {
+        plane.frame.origin[2] += 1.5 * tol.xsect;
+    };
+    try testing.expect((try offFaceFindings(withRecords(&box, 2 * tol.xsect))) != null);
+    // Less off, and an edge's end off its vertex besides: that first
+    for (box.geometry.planes.items) |*plane| if (plane.frame.origin[2] > 1) {
+        plane.frame.origin[2] = 1 + 0.3 * tol.zone;
+    };
+    box.edges.items[0].t1 += 0.1;
+    var report = try check.run(testing.allocator, withRecords(&box, 0), .geometric);
+    defer report.deinit(testing.allocator);
+    try testing.expectEqual(diagnostics.Code.vertex_off_curve, report.first().?.code);
+    try testing.expectEqual(diagnostics.Code.edge_off_surface, report.findings.items[report.findings.items.len - 1].code);
+}
+
+test "check: a plane leaning from an edge's line is found by the line's end, past the checker's samples, and what a maker says of an edge is no more than it measures" {
+    const primitives = @import("../construct/primitives.zig");
+    const band = canonical.largestBand(tol);
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    // The top's plane through its corners at x = 0, `high` over those at x = 3
+    const high = 0.4 * tol.zone;
+    var box = try primitives.box(testing.allocator, tol, 3, 2, 1, false, &diag);
+    defer box.deinit();
+    for (box.geometry.planes.items) |*plane| {
+        if (plane.frame.origin[2] != 1) continue;
+        const z = vec.normalized(vec.Vec3{ -high / 3, 0, 1 }).?;
+        const up: f64 = if (plane.frame.z[2] > 0) 1 else -1;
+        plane.frame = geometry.Frame.init(.{ 0, 0, 1 }, vec.Y3, vec.scale(z, up));
+    }
+    // The last sample lies a fourteenth of the edge short of its end
+    for ([_]f64{ 0.94 * high, high - 2 * band, high - band / 2, high }) |known| {
+        errdefer std.debug.print("recorded {e} of {e}\n", .{ known, high });
+        _ = withRecords(&box, known);
+        // The edge up there wholly, which its samples tell of, recorded: the two leading up to it
+        for (box.edges.items) |*e| {
+            if (box.point(e.start)[0] == 3 and box.point(e.end)[0] == 3) e.off_face = high;
+        }
+        try testing.expectEqual(high - known <= band, (try offFaceFindings(&box)) == null);
+    }
+    // Said to lie on it, half as far off as it does, and farther
+    for ([_]f64{ 0, high / 2, 2 * high }) |said| {
+        try cover.coverBody(withRecords(&box, said), &diag);
+        var most: f64 = 0;
+        for (box.edges.items) |e| most = @max(most, e.off_face);
+        try testing.expectApproxEqAbs(@min(said, high), most, 1e-15);
+        try testing.expectEqual(said >= high, (try offFaceFindings(&box)) == null);
+    }
+}
+
+test "check: an edge split keeps on both its pieces the record of how far it lies off its faces" {
+    const primitives = @import("../construct/primitives.zig");
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var box = try primitives.box(testing.allocator, tol, 3, 2, 1, false, &diag);
+    defer box.deinit();
+    for (box.geometry.planes.items) |*plane| if (plane.frame.origin[2] == 1) {
+        plane.frame.origin[2] += 0.3 * tol.zone;
+    };
+    cover.tests.recordOff(&box);
+    const split: types.EdgeIndex = for (box.edges.items, 0..) |e, i| {
+        if (e.off_face > 0) break .of(i);
+    } else unreachable;
+    const e = box.edge(split).*;
+    const t = (e.t0 + e.t1) / 2;
+    const point = try box.geometry.addPoint(testing.allocator, box.geometry.curve(e.curve).eval(t));
+    _ = try euler.mevSplitEdge(&box, e.coedge, t, point);
+    try testing.expectEqual(null, try offFaceFindings(&box));
 }

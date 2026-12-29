@@ -4307,7 +4307,7 @@ test "extrude: two outlines on circles part of the zone apart have a cylinder ea
         defer sheet.deinit();
         var solid = try sweep.extrude(talloc.allocator(), &sheet, move.affine.vector(.{ lean, 0, 1 }), .{}, &diag);
         defer solid.deinit();
-        try expectValid(&solid);
+        try testing.expectEqual(0, try test_helpers.expectRecords(&solid));
         try expectOnFaces(&solid);
         if (lean == 0) try testing.expectEqual(2, solid.geometry.cylinders.items.len);
     };
@@ -4358,4 +4358,73 @@ test "revolve: an arc about a centre part of the zone beside the axis sweeps a s
             try testing.expectApproxEqAbs(s.r, std.math.hypot(corner[0], corner[1] - along), canonical.largestBand(tol));
         }
     };
+}
+
+test "extrude and revolve: a corner a sheet keeps part of the zone beside its arc is recorded on the upright or the rim it sweeps" {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const off = 0.4 * tol.zone;
+    // The far corner that much out from the circle its arc is on
+    const arc: primitives.OutlineArc = .{ .c = .{ 0, 0 }, .r = 2, .ccw = true };
+    const edges = [_]primitives.OutlineEdge{ .{ .a = .{ 2, 0 }, .b = .{ 0, 2 + off }, .arc = arc }, .{ .a = .{ 0, 2 + off }, .b = .{ 0, 0 } }, .{ .a = .{ 0, 0 }, .b = .{ 2, 0 } } };
+    for (test_moves.MOVES) |move| {
+        errdefer std.debug.print("{s}: {f}\n", .{ move.name, diag });
+        var drawn = try primitives.outlines(talloc.allocator(), tol, &.{&edges}, &diag);
+        defer drawn.deinit();
+        var sheet = try @import("transform.zig").transform(talloc.allocator(), &drawn, &move.affine, .{}, &diag);
+        defer sheet.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &sheet, move.affine.vector(vec.Z3), .{}, &diag);
+        defer solid.deinit();
+        try testing.expectEqual(1, try test_helpers.expectRecords(&solid));
+        // About an axis five out, the profile on the side it turns from, fully and partway: the
+        // corner's rims
+        for (LEVEL_TURNS) |angle| {
+            var ring = try sweep.revolve(talloc.allocator(), &sheet, move.affine.point(.{ -5, 0, 0 }), vec.scale(move.affine.vector(vec.Y3), if (move.mirrored) -1 else 1), angle, .{}, &diag);
+            defer ring.deinit();
+            try testing.expect(try test_helpers.expectRecords(&ring) > 0);
+        }
+    }
+}
+
+test "extrude and revolve: a side's line a sheet shares within the zone is recorded on what is swept from it" {
+    // Two squares side by side, the second's lower side 0.6 zones over the first's: one line
+    // of the sheet, up to half that off their corners
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const d = 0.6 * tol.zone;
+    const E = primitives.OutlineEdge;
+    const first = [_]E{ .{ .a = .{ 0, 0 }, .b = .{ 1, 0 } }, .{ .a = .{ 1, 0 }, .b = .{ 1, 1 } }, .{ .a = .{ 1, 1 }, .b = .{ 0, 1 } }, .{ .a = .{ 0, 1 }, .b = .{ 0, 0 } } };
+    const second = [_]E{ .{ .a = .{ 2, d }, .b = .{ 3, d } }, .{ .a = .{ 3, d }, .b = .{ 3, 2 } }, .{ .a = .{ 3, 2 }, .b = .{ 2, 2 } }, .{ .a = .{ 2, 2 }, .b = .{ 2, d } } };
+    for (test_moves.MOVES) |move| for ([_]f64{ 0, 0.5 }) |lean| {
+        errdefer std.debug.print("{s}, leaning {d}: {f}\n", .{ move.name, lean, diag });
+        var drawn = try primitives.outlines(talloc.allocator(), tol, &.{ &first, &second }, &diag);
+        defer drawn.deinit();
+        var sheet = try @import("transform.zig").transform(talloc.allocator(), &drawn, &move.affine, .{}, &diag);
+        defer sheet.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &sheet, move.affine.vector(.{ lean, lean, 1 }), .{}, &diag);
+        defer solid.deinit();
+        try testing.expect(try test_helpers.expectRecords(&solid) > 0);
+        for (LEVEL_TURNS) |angle| {
+            var ring = try sweep.revolve(talloc.allocator(), &sheet, move.affine.point(.{ -5, 0, 0 }), vec.scale(move.affine.vector(vec.Y3), if (move.mirrored) -1 else 1), angle, .{}, &diag);
+            defer ring.deinit();
+            _ = try test_helpers.expectRecords(&ring);
+        }
+    };
+}
+
+test "extrude: a sheet whose edges lie part of the zone off its plane, and say so, is swept into a solid whose caps' edges say so" {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const arc: primitives.OutlineArc = .{ .c = .{ 0, 0 }, .r = 2, .ccw = true };
+    const edges = [_]primitives.OutlineEdge{ .{ .a = .{ 2, 0 }, .b = .{ 0, 2 }, .arc = arc }, .{ .a = .{ 0, 2 }, .b = .{ 0, 0 } }, .{ .a = .{ 0, 0 }, .b = .{ 2, 0 } } };
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&edges}, &diag);
+    defer sheet.deinit();
+    // The plane leaning from the corners at x = 0
+    const lean = vec.normalized(Vec3{ 0.2 * tol.zone, 0, 1 }).?;
+    for (sheet.geometry.planes.items) |*plane| plane.frame = geometry.Frame.init(vec.ZERO3, vec.Y3, vec.scale(lean, if (plane.frame.z[2] > 0) 1 else -1));
+    @import("../topology/cover.zig").tests.recordOff(&sheet);
+    try testing.expect(try test_helpers.expectRecords(&sheet) > 0);
+    var solid = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, 1 }, .{}, &diag);
+    defer solid.deinit();
+    try testing.expect(try test_helpers.expectRecords(&solid) > 0);
 }

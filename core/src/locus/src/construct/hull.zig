@@ -954,7 +954,7 @@ pub fn hull(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, 
         }
         try b.decidePlanes(asks.items);
     }
-    var groups: std.AutoArrayHashMapUnmanaged(Group, void) = .empty;
+    var groups: std.AutoArrayHashMapUnmanaged(Group, f64) = .empty;
     defer groups.deinit(allocator);
     const group_of = try allocator.alloc(u32, tris.len);
     defer allocator.free(group_of);
@@ -969,6 +969,7 @@ pub fn hull(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, 
             const x = vec.normalized(vec.sub(p1, p0)).?;
             const facing = try b.facingPlane(geometry.Frame.init(tri.on, x, tri.normal), holds[at[tri.face]..at[tri.face + 1]]);
             const entry = try groups.getOrPut(allocator, .{ .plane = facing.surface.index, .same_sense = facing.same_sense });
+            entry.value_ptr.* = if (entry.found_existing) @max(entry.value_ptr.*, facing.off) else facing.off;
             face_group[tri.face] = @intCast(entry.index);
         }
         g.* = face_group[tri.face];
@@ -1110,7 +1111,7 @@ pub fn hull(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, 
             const l = plane.frame.toLocal(kept.items[q]);
             uv.grow(.{ l[0], l[1] });
         }
-        try specs.append(allocator, .{ .surface = geometry.SurfaceRef.of(.plane, key.plane), .same_sense = key.same_sense, .loops = &.{}, .uv_box = uv });
+        try specs.append(allocator, .{ .surface = geometry.SurfaceRef.of(.plane, key.plane), .same_sense = key.same_sense, .loops = &.{}, .uv_box = uv, .off = groups.get(key).? });
     }
     for (loop_ranges.items) |range| try loop_specs.append(allocator, .{ .edges = edge_specs.items[range[0]..][0..range[1]] });
     for (specs.items, face_loops.items) |*spec, range| spec.loops = loop_specs.items[range[0]..][0..range[1]];

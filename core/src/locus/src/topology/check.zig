@@ -204,7 +204,7 @@ pub fn pcurveLift(b: *const Body, c: CoedgeIndex) f64 {
     var most: f64 = 0;
     var k: usize = 0;
     while (k < EDGE_SAMPLES) : (k += 1) {
-        const t = e.t0 + (e.t1 - e.t0) * (@as(f64, @floatFromInt(k)) + 0.5) / EDGE_SAMPLES;
+        const t = edgeSample(e.t0, e.t1, k);
         const uv = pc.eval(t);
         most = @max(most, vec.distance(surface.eval(uv[0], uv[1]), curve.eval(t)));
     }
@@ -217,6 +217,51 @@ pub fn pcurveLift(b: *const Body, c: CoedgeIndex) f64 {
         most = @max(most, vec.distance(surface.eval(uv[0], uv[1]), curve.eval(t)));
     }
     return most;
+}
+
+/// How far coedge `c`'s edge lies off its face's surface: on a plane a line's greatest height
+/// at its two ends, which bound it, another curve's at the checker's samples (`EDGE_SAMPLES`);
+/// elsewhere the farthest sample from its nearest place on the surface. The one measure of it:
+/// what a maker records (`Edge.off_face`) and what the checker holds the edge to.
+pub fn offFace(b: *const Body, c: CoedgeIndex) f64 {
+    const coedge = b.coedge(c);
+    const e = b.edge(coedge.edge);
+    const curve = b.geometry.curve(e.curve);
+    const surface = b.geometry.surface(b.face(b.loop(coedge.loop).face).surface);
+    if (surface == .plane and curve == .line) return @max(@abs(surface.plane.height(curve.eval(e.t0))), @abs(surface.plane.height(curve.eval(e.t1))));
+    var most: f64 = 0;
+    for (0..EDGE_SAMPLES) |k| {
+        const t = edgeSample(e.t0, e.t1, k);
+        const p = curve.eval(t);
+        if (surface == .plane) {
+            most = @max(most, @abs(surface.plane.height(p)));
+            continue;
+        }
+        const uv = surface.project(p, canonical.largestBand(b.tol), geometry.PROJECT_STEPS);
+        most = @max(most, vec.distance(surface.eval(uv[0], uv[1]), p));
+    }
+    return most;
+}
+
+/// How far coedge `c`'s edge lies off its face (`offFace`) where that is past what its maker
+/// recorded and the `rounding`, else null; `sampled` is how far the checker's samples lay from
+/// it, found only to the approximation tolerance, so no nearer than the edge does. Out of the
+/// checker's loop, which slowed by a sixth with this in it.
+noinline fn offRecord(b: *const Body, c: CoedgeIndex, sampled: f64, rounding: f64) ?f64 {
+    const coedge = b.coedge(c);
+    const e = b.edge(coedge.edge);
+    const known = e.off_face + rounding;
+    // A line leaves a plane the most at an end, past the samples
+    const bounded = e.curve.kind == .line and b.face(b.loop(coedge.loop).face).surface.kind == .plane;
+    if (!bounded and sampled <= known) return null;
+    const off = offFace(b, c);
+    return if (off <= known) null else off;
+}
+
+/// The parameter of sample `k` of `EDGE_SAMPLES` along an edge from `t0` to `t1`, inside its
+/// ends.
+fn edgeSample(t0: f64, t1: f64, k: usize) f64 {
+    return t0 + (t1 - t0) * (@as(f64, @floatFromInt(k)) + 0.5) / EDGE_SAMPLES;
 }
 
 /// A loop's area about its face's outward normal and its length (`Checker.loopMeasure`),
@@ -811,6 +856,16 @@ const Checker = struct {
         const smooth_allocator = smooth_memory.allocator();
         var smooth = try Smooth.init(smooth_allocator, b);
         defer smooth.deinit(smooth_allocator);
+        // An edge farther off its face than its maker recorded (`Edge.off_face`) and the
+        // rounding, the largest wherever the tolerance lets a model lie, as `endsAtVertices`
+        // reads it. Within the tolerance alone, a side taken for a cylinder with its rims half a
+        // zone off it, or a line drawn beside its plane, passed, and the solid was open there:
+        // valid to every rule, its volume wrong by the opening times how far out it lay (finds
+        // sa, rb and oz, each found by accident). Named last, so a body with a fault of its own
+        // is named for that
+        const rounding = canonical.largestBand(tol);
+        var unrecorded: std.ArrayList(Finding) = .empty;
+        defer unrecorded.deinit(self.allocator);
         for (b.edges.items, 0..) |e, i| {
             if (e.flags.tombstone) continue;
             const curve = b.geometry.curve(e.curve);
@@ -869,9 +924,10 @@ const Checker = struct {
                 if (c == .none) continue;
                 const f = b.loop(b.coedge(c).loop).face;
                 const surface = b.geometry.surface(b.face(f).surface);
+                var sampled: f64 = 0;
                 var k: usize = 0;
                 while (k < EDGE_SAMPLES) : (k += 1) {
-                    const t = e.t0 + (e.t1 - e.t0) * (@as(f64, @floatFromInt(k)) + 0.5) / EDGE_SAMPLES;
+                    const t = edgeSample(e.t0, e.t1, k);
                     const p = curve.eval(t);
                     const uv = surface.project(p, tol.approx, geometry.PROJECT_STEPS);
                     const d = vec.distance(surface.eval(uv[0], uv[1]), p);
@@ -879,6 +935,7 @@ const Checker = struct {
                         try self.add(.edge_off_surface, .of(.edge, i), d, tol.xsect + e.gap);
                         break;
                     }
+                    sampled = @max(sampled, d);
                     // The stored pcurve lifts onto the edge
                     const pc = b.coedge(c).pcurve;
                     if (!pc.isNone()) {
@@ -889,6 +946,8 @@ const Checker = struct {
                             break;
                         }
                     }
+                } else if (offRecord(b, c, sampled, rounding)) |past| {
+                    try unrecorded.append(self.allocator, .{ .code = .edge_off_surface, .entity = .of(.edge, i), .measured = past, .threshold = e.off_face + rounding });
                 }
             }
         }
@@ -918,6 +977,7 @@ const Checker = struct {
         try self.verticesApart(&smooth, extent);
         try self.slivers(extent);
         try self.endsAtVertices();
+        for (unrecorded.items) |f| try self.add(f.code, f.entity, f.measured, f.threshold);
     }
 
     /// Every edge's range ends at its vertices' feet on its curve (`vertex_off_curve`), but for
@@ -1302,7 +1362,7 @@ const Checker = struct {
         }
         for (b.edges.items, 0..) |e, i| {
             if (e.flags.tombstone) continue;
-            if (!allFinite(.{ e.t0, e.t1, e.gap, b.geometry.curve(e.curve) })) try self.add(.not_finite, .of(.edge, i), 0, 0);
+            if (!allFinite(.{ e.t0, e.t1, e.gap, e.off_face, b.geometry.curve(e.curve) })) try self.add(.not_finite, .of(.edge, i), 0, 0);
         }
         for (b.faces.items, 0..) |f, i| {
             if (f.flags.tombstone) continue;

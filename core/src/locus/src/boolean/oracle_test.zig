@@ -669,12 +669,13 @@ pub fn expectScaledBack(result: *const Body, scaled: *const Body, scale: f64) !v
 }
 
 /// The entities of one table, `scaled`'s each `result`'s at its index: its lengths (a gap,
-/// a line's edge range, a face's box) times `scale`, every other field equal.
+/// an edge's distance off its faces, a line's edge range, a face's box) times `scale`, every other field equal.
 fn expectEntities(comptime T: type, result: []const T, scaled: []const T, scale: f64) !void {
     try testing.expectEqual(result.len, scaled.len);
     for (result, scaled, 0..) |r, s, i| {
         var back = r;
         if (@hasField(T, "gap")) back.gap = r.gap * scale;
+        if (@hasField(T, "off_face")) back.off_face = r.off_face * scale;
         // A line's parameter is a length (its direction a unit one); an arc's an angle
         if (T == types.Edge and r.curve.kind == .line) {
             back.t0 = r.t0 * scale;

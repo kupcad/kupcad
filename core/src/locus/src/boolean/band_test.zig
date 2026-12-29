@@ -25,6 +25,7 @@ const matrix = @import("matrix_test.zig");
 const section = @import("section.zig");
 const primitives = @import("../construct/primitives.zig");
 const check = @import("../topology/check.zig");
+const cover = @import("../topology/cover.zig");
 const sweep = @import("../construct/sweep.zig");
 const canonical = @import("../geometry/canonical.zig");
 const Vec3 = vec.Vec3;
@@ -716,6 +717,7 @@ fn liftedGapped(zone: f64, miss: f64, lift: f64) !Body {
         e.t0 = feet[0];
         e.t1 = feet[1];
     }
+    cover.tests.recordOff(&body);
     var report = try check.run(talloc.allocator(), &body, .global);
     defer report.deinit(talloc.allocator());
     if (report.first() != null) return error.NotBuilt;

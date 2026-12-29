@@ -733,6 +733,7 @@ fn liftedBox(lift: f64, diag: *Diagnostics) !Body {
         if (plane.frame.origin[2] == BAND_BOX[2] and @abs(plane.frame.z[2]) == 1) plane.frame.origin[2] += lift;
     }
     try cover.coverBody(&a, diag);
+    cover.tests.recordOff(&a);
     return a;
 }
 
@@ -765,6 +766,7 @@ fn tiltedBox(corner: f64, move: *const mat.Affine, diag: *Diagnostics) !Body {
         const turned = geometry.Frame.init(move.point(.{ 2, 2, BAND_BOX[2] }), moved.x, z);
         moved.* = .{ .origin = turned.origin, .x = turned.x, .y = vec.scale(turned.y, handed), .z = turned.z };
     }
+    cover.tests.recordOff(&a);
     return a;
 }
 
