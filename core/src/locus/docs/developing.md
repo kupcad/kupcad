@@ -103,6 +103,7 @@ exactly what it takes.
 | Does a vertex decide anything, or is it a seam or a smooth join? | `topology/smooth.zig` |
 | Which pieces of a side become one edge? | `sketch/boolean.zig`: `mergePieces`; `geometry/runs.zig` |
 | Where does a boolean cut its edges? | `boolean/pave.zig` |
+| Did a cut close a feature of an operand below the tolerance, and does the result keep it? | `boolean/pipeline.zig`: `refuseLyingOnOwn` where its faces close onto each other, `refuseCollapsed` where they close onto a line (`imprint.Collapsed`) |
 | Is a body valid? | `topology/check.zig`, by `check.run` |
 | Is a mesh valid? | `mesh/validate.zig` |
 

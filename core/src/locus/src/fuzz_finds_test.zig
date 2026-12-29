@@ -13254,8 +13254,13 @@ const KO_BOX_NUDGE: vec.Vec3 = .{ 2e-5, 2e-5, 1.9999999943156583e-5 };
 /// the union, the intersection and the difference of the hull with it are (null: made).
 const KoCase = struct { turn: f64 = std.math.pi, shift: vec.Vec3 = vec.ZERO3, refused: [oracle.OPS.len]?diagnostics.Code };
 
-/// The find's outcome: the intersection a tetrahedron with an edge too short, refused.
-const KO_SHORT = [oracle.OPS.len]?diagnostics.Code{ null, .edge_too_short, null };
+/// The find's outcome: the intersection a tetrahedron with an edge too short, refused; the
+/// union and the difference would keep the corner, 4.2e-5 past the one vertex the box's front
+/// crosses its three edges at, over the minimum feature size (4e-5): a needle lost, made
+/// without it until find po (`pipeline.refuseCollapsed`, 2026-12-29).
+const KO_SHORT = [oracle.OPS.len]?diagnostics.Code{ .below_feature_size, .edge_too_short, .below_feature_size };
+/// The corner lost as in `KO_SHORT`, the intersection made.
+const KO_CORNER = [oracle.OPS.len]?diagnostics.Code{ .below_feature_size, null, .below_feature_size };
 const KO_MADE = [oracle.OPS.len]?diagnostics.Code{ null, null, null };
 const KO_NEAR = [oracle.OPS.len]?diagnostics.Code{ .below_feature_size, .below_feature_size, .below_feature_size };
 
@@ -13268,7 +13273,8 @@ const KO_CASES = [_]KoCase{
     .{ .shift = .{ 0, -1e-6, 0 }, .refused = KO_SHORT },
     .{ .shift = .{ 0, 0, 1e-6 }, .refused = KO_SHORT },
     .{ .shift = .{ 0, 0, -1e-6 }, .refused = KO_SHORT },
-    // The front 3e-5 past the corner: its crossing with the next edge 1.4e-5 from it
+    // The front 3e-5 past the corner: its crossing with the next edge 1.4e-5 from it, the
+    // corner 3.2e-5 past that vertex, under the minimum feature size
     .{ .shift = .{ 0, -1e-5, 0 }, .refused = KO_MADE },
     // The front 5e-5 to 8e-5 past it: its crossings within reach of the corner's faces,
     // which do not meet there (`featureSize`)
@@ -13280,9 +13286,9 @@ const KO_CASES = [_]KoCase{
     .{ .shift = .{ 0, 1e-3, 0 }, .refused = KO_MADE },
     .{ .shift = .{ 0, 2e-4, 2e-4 }, .refused = KO_MADE },
     // The top higher, no edge of the box crossing the corner's next edge: that edge meets
-    // the front once, at the crossing put on it
-    .{ .shift = .{ 0, 0, 2e-5 }, .refused = KO_MADE },
-    .{ .shift = .{ 0, 0, 1e-4 }, .refused = KO_MADE },
+    // the front once, at the crossing put on it, the corner as far past it as in the find
+    .{ .shift = .{ 0, 0, 2e-5 }, .refused = KO_CORNER },
+    .{ .shift = .{ 0, 0, 1e-4 }, .refused = KO_CORNER },
 };
 
 /// Find ko's operands: the hull as drawn and the box of `case`, both moved by `move`.
@@ -13315,7 +13321,7 @@ test "Fuzz solids: a box's front crossing a hull's three edges 4e-5 from their c
     // simplification left it for the checker (`edge_too_short`, NotValid: a result made
     // invalid). Recorded once the passes settle (`simplify.recordSlivers`), the checker's
     // finding on it refused by design after any fault (`pipeline.refuseInvalid`); the union
-    // and the difference made
+    // and the difference refused, the corner lost to them (`KO_SHORT`)
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
@@ -14674,4 +14680,158 @@ test "Fuzz solids: a hull whose top takes the chamfer beside it, a shallow face 
             try testing.expectEqual(case.refused, null);
         };
     }
+}
+
+/// Find po's needles, their tips at the origin and their ends `PO_LONG` along x: how wide each is
+/// where a plate's side cuts it, in zones, and whether its three edges there are one crossing
+/// (the needle refused where kept) or three; how deep the tip goes in, in zones, and how thick
+/// the plate is, the depth or a third of it, the tip then out past it.
+const PO_LONG: f64 = 3;
+const PO_WIDTHS = [_]struct { zones: f64, closed: bool }{ .{ .zones = 0.1, .closed = true }, .{ .zones = 1, .closed = true }, .{ .zones = 1.5, .closed = true }, .{ .zones = 6, .closed = false }, .{ .zones = 20, .closed = false } };
+const PO_DEPTHS = [_]f64{ 60, 3000 };
+/// A needle too sharp to be wide anywhere near its tip, and how far, in zones, its tip is past
+/// where the plate's side crosses its edges: under, at and past the minimum feature size (4).
+const PO_SHARP: f64 = 0.03;
+const PO_LENGTHS = [_]struct { zones: f64, code: ?diagnostics.Code }{ .{ .zones = 2.5, .code = null }, .{ .zones = 3.9, .code = null }, .{ .zones = 4, .code = .at_tolerance }, .{ .zones = 4.2, .code = .below_feature_size }, .{ .zones = 8, .code = .below_feature_size } };
+/// How far a volume may be off, a share of the operands'.
+const PO_CLOSE: f64 = 1e-9;
+
+/// The three results of `a` and `b`, either way round, each against what it should be: refused
+/// with `code` (`refused`, by operation: union, intersection, a − b, b − a), else sound
+/// with the volume the intersection's, `common`, gives it.
+fn expectPo(a: *const Body, b: *const Body, common: f64, within: f64, refused: [4]bool, code: diagnostics.Code, diag: *Diagnostics) !void {
+    const va = (try mass.mass(a, .{}, diag)).volume;
+    const vb = (try mass.mass(b, .{}, diag)).volume;
+    const Asked = struct { x: *const Body, y: *const Body, op: solid_boolean.pipeline.Op, volume: f64, refused: bool };
+    for ([_]Asked{
+        .{ .x = a, .y = b, .op = .@"union", .volume = va + vb - common, .refused = refused[0] },
+        .{ .x = b, .y = a, .op = .@"union", .volume = va + vb - common, .refused = refused[0] },
+        .{ .x = a, .y = b, .op = .intersection, .volume = common, .refused = refused[1] },
+        .{ .x = b, .y = a, .op = .intersection, .volume = common, .refused = refused[1] },
+        .{ .x = a, .y = b, .op = .difference, .volume = va - common, .refused = refused[2] },
+        .{ .x = b, .y = a, .op = .difference, .volume = vb - common, .refused = refused[3] },
+    }, 0..) |asked, i| {
+        errdefer std.debug.print("asked {d} ({t}): {f}\n", .{ i, asked.op, diag });
+        diag.clear();
+        var made = solid_boolean.pipeline.boolean(talloc.allocator(), asked.x, asked.y, asked.op, .{}, diag, null) catch |err| {
+            try testing.expectEqual(error.Degenerate, err);
+            const finding = for (diag.findings.items) |f| {
+                if (f.severity == .failure) break f;
+            } else return err;
+            try testing.expectEqual(code, finding.code);
+            try testing.expect(asked.refused);
+            // The needle's edge; how wide it is there, under the least feature a boolean takes
+            try testing.expectEqual(diagnostics.EntityKind.edge, finding.entity.kind);
+            if (code == .below_feature_size) try testing.expect(finding.measured > 0 and finding.measured < finding.threshold);
+            continue;
+        };
+        defer made.deinit();
+        try testing.expect(!asked.refused);
+        if (!made.isEmpty()) try expectSolid(&made, diag);
+        try testing.expectApproxEqAbs(asked.volume, (try mass.mass(&made, .{}, diag)).volume, within);
+    }
+}
+
+test "Fuzz solids: a hull's tip through a plate's side, its three edges one crossing there, is refused where it is kept and gone where it is not, turned, mirrored, far and either way round (find po: the intersection was empty)" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var first = try solid_hull.hull(talloc.allocator(), tol, &.{ .{ 2, 2, 2 }, .{ 3, 0, 2 }, .{ 2, 0, 0 }, .{ 2, 2, 3 }, .{ 0, 0, 3 }, .{ 0, 4, 0 } }, &diag);
+    defer first.deinit();
+    var second = try solid_hull.hull(talloc.allocator(), tol, &.{ .{ 3, 2, 3 }, .{ 1, 2, 3 }, .{ 4, 4, 3 }, .{ 3, 4, 3 }, .{ 1, 0, 3 }, .{ 2, 4, 0 }, .{ 2, 2, 1 }, .{ 1, 0, 1 } }, &diag);
+    defer second.deinit();
+    // As the fuzzer placed them (solids-6c6c990a)
+    const turn = Affine.translate(.{ -5e-6, 2e-5, 5e-6 }).compose(&Affine.rotateAbout(.{ 2, 2, 2 }, vec.normalized(vec.Vec3{ 1, 2, 3 }).?, 0.014142253478516982));
+    var a = try transform.transform(talloc.allocator(), &first, &turn, .{}, &diag);
+    defer a.deinit();
+    var b = try transform.transform(talloc.allocator(), &second, &Affine.translate(.{ -5e-6, 2e-5, -2e-5 }), .{}, &diag);
+    defer b.deinit();
+    var hull = try solid_boolean.pipeline.boolean(talloc.allocator(), &a, &b, .difference, .{}, &diag, null);
+    defer hull.deinit();
+    var at_origin = try primitives.box(talloc.allocator(), tolerance.Tolerance.fromZone(1e-4), 100, 100, 1, false, &diag);
+    defer at_origin.deinit();
+    for (MOVES, test_moves.MOVES) |move, named| {
+        errdefer std.debug.print("{s}\n", .{named.name});
+        var moved = try transform.transform(talloc.allocator(), &hull, &move, .{}, &diag);
+        defer moved.deinit();
+        const place = move.compose(&Affine.translate(.{ -47.9998, 1.98, 2.98 }));
+        var plate = try transform.transform(talloc.allocator(), &at_origin, &place, .{}, &diag);
+        defer plate.deinit();
+        try expectPo(&moved, &plate, 0, 1e-6, .{ false, true, false, true }, .below_feature_size, &diag);
+    }
+}
+
+test "Fuzz solids: a needle cut by a plate, its edges one crossing or three, its tip in the plate or out past it, is whole in every result or refused, turned, mirrored, far and either way round (find po's neighbours)" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (PO_WIDTHS) |width| for (PO_DEPTHS) |deep| for ([_]bool{ false, true }) |through| {
+        const depth = deep * tol.zone;
+        const side = width.zones * tol.zone;
+        // An equilateral triangle `side` wide at `depth`, growing from the tip
+        const r = side / @sqrt(3.0) * PO_LONG / depth;
+        // Its section narrower than the zone at the plate's far side
+        if (through and !width.closed and width.zones * 2 / 3 < 5) continue;
+        const thick = if (through) depth / 3 else 1;
+        var points: [4]vec.Vec3 = undefined;
+        points[0] = vec.ZERO3;
+        for (points[1..], 0..) |*p, i| {
+            const angle = 0.2 + 2 * std.math.pi * @as(f64, @floatFromInt(i)) / 3;
+            p.* = .{ PO_LONG, r * @cos(angle), r * @sin(angle) };
+        }
+        var needle = try solid_hull.hull(talloc.allocator(), tol, &points, &diag);
+        defer needle.deinit();
+        const tip = @sqrt(3.0) / 4.0 * side * side * depth / 3;
+        // Past the plate the tip is two thirds as long, and as wide
+        const common = if (through) tip * (1 - 8.0 / 27.0) else tip;
+        const wide = 2 * r + 1;
+        var slab = try primitives.box(talloc.allocator(), tol, thick, 2 * wide, 2 * wide, false, &diag);
+        defer slab.deinit();
+        for (MOVES, test_moves.MOVES) |move, named| {
+            errdefer std.debug.print("{d} zones wide {d} in, through {}, {s}\n", .{ width.zones, deep, through, named.name });
+            var moved = try transform.transform(talloc.allocator(), &needle, &move, .{}, &diag);
+            defer moved.deinit();
+            var plate = try transform.transform(talloc.allocator(), &slab, &move.compose(&Affine.translate(.{ depth - thick, -wide, -wide })), .{}, &diag);
+            defer plate.deinit();
+            // Closed, the part in the plate is lost to what keeps the plate's inside, and the
+            // tip out past it to what keeps its outside
+            const lost = width.closed;
+            const operands = (try mass.mass(&moved, .{}, &diag)).volume + (try mass.mass(&plate, .{}, &diag)).volume;
+            // The cut's corners within the tolerance of where they are
+            const within = PO_CLOSE * operands + (side + depth) * tol.xsect * tol.xsect + side * depth * tol.xsect;
+            try expectPo(&moved, &plate, common, within, .{ lost and through, lost, lost and through, lost }, .below_feature_size, &diag);
+        }
+    };
+}
+
+test "Fuzz solids: a needle's tip in a plate by less than the minimum feature size is dropped, at it to rounding refused at the tolerance, past it refused where it is kept, turned, mirrored, far and either way round (find po's neighbours)" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    // The needle `PO_SHARP` about its axis at its end, its edges one length
+    var points: [4]vec.Vec3 = undefined;
+    points[0] = vec.ZERO3;
+    for (points[1..], 0..) |*p, i| {
+        const angle = 0.2 + 2 * std.math.pi * @as(f64, @floatFromInt(i)) / 3;
+        p.* = .{ PO_LONG, PO_SHARP * @cos(angle), PO_SHARP * @sin(angle) };
+    }
+    var needle = try solid_hull.hull(talloc.allocator(), tol, &points, &diag);
+    defer needle.deinit();
+    var slab = try primitives.box(talloc.allocator(), tol, 1, 2, 2, false, &diag);
+    defer slab.deinit();
+    for (PO_LENGTHS) |length| for (MOVES, test_moves.MOVES) |move, named| {
+        errdefer std.debug.print("the tip {d} zones in, {s}\n", .{ length.zones, named.name });
+        // The tip `length` past the crossings' one vertex, in their middle: the limit there is
+        // twice its reach, its gap the distance out to each, so the length is as much longer
+        const depth = length.zones * tol.zone / (1 - 2 * PO_SHARP / PO_LONG);
+        var moved = try transform.transform(talloc.allocator(), &needle, &move, .{}, &diag);
+        defer moved.deinit();
+        var plate = try transform.transform(talloc.allocator(), &slab, &move.compose(&Affine.translate(.{ depth - 1, -1, -1 })), .{}, &diag);
+        defer plate.deinit();
+        const kept = length.code != null;
+        try expectPo(&moved, &plate, 0, 1e-9, .{ false, kept, false, kept }, length.code orelse .below_feature_size, &diag);
+    };
 }

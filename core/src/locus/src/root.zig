@@ -210,6 +210,7 @@ test {
     _ = @import("boolean/section_csg_test.zig");
     _ = @import("boolean/pipeline_test.zig");
     _ = @import("boolean/pave_test.zig");
+    _ = @import("boolean/imprint_test.zig");
     _ = @import("boolean/simplify_test.zig");
     _ = @import("boolean/trim_test.zig");
     _ = @import("boolean/degeneracy_test.zig");

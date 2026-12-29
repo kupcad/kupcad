@@ -3184,6 +3184,17 @@ importing only those before it, which the layering test holds):**
   either needed clear of the other's boundary (a hull's fin cut 8.2e-5 under its tip, its
   two faces one triangle over the cut, wholly within reach of their faces' boundaries:
   the union kept both, a fin of no volume, `edge_coedge_count`; cl, 2026-11-22).
+  A needle closes onto a line instead: its edges cross the other operand's face within the
+  tolerance of one another, so they are one merged vertex there and one piece from it to the
+  tip, each of its faces runs along that piece there and back, and no fragment holds the tip.
+  The imprint keeps the pieces two edges of one operand share that no fragment runs along
+  (`imprint.Collapsed`), `classify.collapsedSides` reads which side of the other operand each
+  is on, and an operation that keeps that side is refused `below_feature_size`, naming the
+  needle's edge (`refuseCollapsed`); one that drops it is made, exactly, and so is one whose
+  piece is no longer than the minimum feature size (twice the ends' reach), its tip not told
+  from the merged vertex, refused `at_tolerance` at that length to rounding (a hull's tip 0.0166
+  long, 6e-5 thick where a plate's side crossed it: the intersection was empty and the plate
+  less the hull had no pocket, with no error; po, 2026-12-29).
 - `pipeline.zig`: the kept fragments sewn (one vertex per merged vertex, a flipped
   fragment's loops reversed, coplanar fragments on one interned plane record); an edge
   more than two fragments use, where solids touch along it, is paired by the wedges of

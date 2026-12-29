@@ -254,10 +254,10 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const 
         const zone = paves.operands[1 - fragment.operand].tol.zone;
         const class = if (beyondBox(paves, fragments, &indexes, i, paves.tol.xsect)) .outside else read: {
             try samplesOf(allocator, paves, fragments, i, &samples, diag);
-            break :read (try byRay(allocator, paves, &indexes, fragment, samples.items, paves.tol.xsect, options, diag)) orelse
+            break :read (try byRay(allocator, paves, &indexes, fragment.operand, samples.items, paves.tol.xsect, options, diag)) orelse
                 (try byCorner(allocator, paves, &indexes, fragments, i, on, &corners, options, diag)) orelse
                 (try bySeam(allocator, paves, &seams, fragments, i, false, diag)) orelse
-                (try byRay(allocator, paves, &indexes, fragment, samples.items, zone, options, diag)) orelse {
+                (try byRay(allocator, paves, &indexes, fragment.operand, samples.items, zone, options, diag)) orelse {
                 try unread.append(allocator, @intCast(i));
                 continue;
             };
@@ -300,8 +300,8 @@ fn samplesOf(allocator: std.mem.Allocator, paves: *const Paves, fragments: *cons
 /// side, where the paves had the face on it, and the ray kept the face over the bottom,
 /// inside the box, its seams reading it inside (`edge_coedge_count`; the locus_solids
 /// ReleaseSafe find cv, 2026-11-22).
-fn byRay(allocator: std.mem.Allocator, paves: *const Paves, indexes: *const [2]index_mod.FaceIndex, fragment: imprint.Fragment, samples: []const Vec3, band: f64, options: diagnostics.Options, diag: *Diagnostics) Error!?Class {
-    const other = 1 - fragment.operand;
+fn byRay(allocator: std.mem.Allocator, paves: *const Paves, indexes: *const [2]index_mod.FaceIndex, operand: u1, samples: []const Vec3, band: f64, options: diagnostics.Options, diag: *Diagnostics) Error!?Class {
+    const other = 1 - operand;
     for (samples) |p| {
         switch (try point_in_body.classifyWithin(allocator, paves.operands[other], &indexes[other], p, band, options, diag)) {
             .inside => return .inside,
@@ -362,7 +362,37 @@ fn byCorner(allocator: std.mem.Allocator, paves: *const Paves, indexes: *const [
     for (fragments.loopsOf(i)) |loop| for (fragments.loopVertices(loop)) |v| {
         if (on[v] & other_bit == 0) try out.append(allocator, paves.point(v));
     };
-    return byRay(allocator, paves, indexes, fragment, out.items, paves.operands[1 - fragment.operand].tol.zone, options, diag);
+    return byRay(allocator, paves, indexes, fragment.operand, out.items, paves.operands[1 - fragment.operand].tol.zone, options, diag);
+}
+
+/// Where each needle the paves closed onto the line between two merged vertices
+/// (`imprint.Collapsed`) lies against the other operand, which meets it at its ends alone: by
+/// the line's middle and its ends the paves put on nothing of the other, read as a fragment's
+/// samples and corners are. Null for one that runs along the other's boundary, within reach of
+/// it from end to end. The caller's to free.
+pub fn collapsedSides(allocator: std.mem.Allocator, paves: *const Paves, collapsed: []const imprint.Collapsed, options: diagnostics.Options, diag: *Diagnostics) Error![]?Class {
+    const out = try allocator.alloc(?Class, collapsed.len);
+    errdefer allocator.free(out);
+    if (collapsed.len == 0) return out;
+    var indexes: [2]index_mod.FaceIndex = undefined;
+    indexes[0] = try index_mod.FaceIndex.build(allocator, paves.operands[0], diag);
+    defer indexes[0].deinit(allocator);
+    indexes[1] = try index_mod.FaceIndex.build(allocator, paves.operands[1], diag);
+    defer indexes[1].deinit(allocator);
+    const on = try operandsOn(allocator, paves);
+    defer allocator.free(on);
+    for (collapsed, out) |c, *class| {
+        try options.checkCancel();
+        const other_bit = @as(u2, 1) << (1 - c.operand);
+        const middle = pave.middle(paves.point(c.vertices[0]), paves.point(c.vertices[1]));
+        class.* = try byRay(allocator, paves, &indexes, c.operand, &.{middle}, paves.tol.xsect, options, diag);
+        for (c.vertices) |v| {
+            if (class.* != null) break;
+            if (on[v] & other_bit != 0) continue;
+            class.* = try byRay(allocator, paves, &indexes, c.operand, &.{paves.point(v)}, paves.operands[1 - c.operand].tol.zone, options, diag);
+        }
+    }
+    return out;
 }
 
 /// Which operands each merged vertex lies on, as bits (`1 << operand`): its own, and those

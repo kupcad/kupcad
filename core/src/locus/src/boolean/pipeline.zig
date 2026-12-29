@@ -9,7 +9,8 @@
 //! 3. `classify.zig`: each fragment inside, outside, or on a face of the other operand
 //!    facing the same or the other way;
 //! 4. `select.zig`: Mäntylä's table, the fragments kept, `b`'s turned inward in a
-//!    difference;
+//!    difference; what the cut closed below the tolerance refused where it is kept
+//!    (`refuseCollapsed`, `refuseLyingOnOwn`);
 //! 5. here, the assembly: the kept fragments sewn into shells (`construct/sew.zig`), one
 //!    vertex per merged vertex, each plane and line by provenance (D28, `Provenance`: the
 //!    source face's or its coplanar group's plane, the source edge's or the section's
@@ -290,6 +291,7 @@ pub fn boolean(allocator: std.mem.Allocator, a: *const Body, b: *const Body, op:
     for (fragments.items.items, classes) |fragment, c| r.fragments[fragment.operand][@backingInt(c.class)] += 1;
     const keeps = try select.run(allocator, op, &fragments, classes, tol, diag);
     defer allocator.free(keeps);
+    try refuseCollapsed(allocator, &paves, &fragments, op, common, diag);
     try refuseLyingOnOwn(allocator, &paves, &fragments, keeps, diag);
     try contacts(&paves, classes, r);
     try common.checkCancel();
@@ -967,6 +969,71 @@ fn pinchedAtPoint(paves: *const pave.Paves, fragments: *const imprint.Fragments,
             if (solids.same(body.face(body.loop(c.loop).face).shell, shell)) return diag.fail(error.Degenerate, .{ .code = .pinched, .entity = .of(.shell, @backingInt(shell)), .label = "the result (a corner of one operand, or its edges' crossings merged into one, on a face of the other, inside one solid)" });
         }
     }
+}
+
+/// Refuses (`below_feature_size`) a result that would keep a needle of an operand the paves
+/// closed onto a line (`imprint.Collapsed`): the fragment rule (`refuseLyingOnOwn`) where a
+/// feature's faces close not onto each other but onto one line, and no fragment is left of it to
+/// keep. The needle's edges cross the other operand's boundary within the intersection tolerance
+/// of one another, so they are one merged vertex there and one piece from it to the needle's tip.
+/// An operation that drops the needle's side is made without it, exactly; one that keeps it would
+/// lose it, however long. A hull's tip 0.0166 long and 6e-5 thick through a plate's side (a zone
+/// of 1e-4), its three edges one there: their intersection was empty (find po, 2026-12-29).
+///
+/// A piece no longer than twice its ends' reach is no needle: its tip is not told from the merged
+/// vertex, a feature under the minimum every way, and the result is made with that vertex for it
+/// (a tetrahedron's tip 2.1e-4 over a box's top at a zone of 1e-4). At that length to rounding it is refused `at_tolerance` (D27), once no
+/// other is clearly a needle.
+fn refuseCollapsed(allocator: std.mem.Allocator, paves: *const pave.Paves, fragments: *const imprint.Fragments, op: Op, options: diagnostics.Options, diag: *Diagnostics) Error!void {
+    const sides = try classify.collapsedSides(allocator, paves, fragments.collapsed.items, options, diag);
+    defer allocator.free(sides);
+    var at: ?diagnostics.Finding = null;
+    for (fragments.collapsed.items, sides) |c, side| {
+        const class = side orelse continue;
+        if (select.keep(op, c.operand, class) == .drop) continue;
+        const limit = 2 * incidence.reach(paves.tol, @max(paves.gaps.items[c.vertices[0]], paves.gaps.items[c.vertices[1]]));
+        const long: canonical.Comparison = .{ .measured = vec.distance(paves.point(c.vertices[0]), paves.point(c.vertices[1])), .limit = limit, .band = paves.rounding };
+        switch (canonical.verdict(&.{long})) {
+            .same => {},
+            .at_tolerance => if (at == null) {
+                at = .{ .code = .at_tolerance, .entity = .of(.edge, c.edge), .label = "a needle's tip, past where the other operand crosses its edges at one vertex, told from that vertex or not", .measured = long.measured, .threshold = limit };
+            },
+            .apart => return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.edge, c.edge), .label = if (c.operand == 0) "a needle of the first operand the result keeps, its edges one line past where the second operand crosses them, there apart by" else "a needle of the second operand the result keeps, its edges one line past where the first operand crosses them, there apart by", .measured = widthAt(paves, c), .threshold = limit }),
+        }
+    }
+    if (at) |finding| return diag.fail(error.Degenerate, finding);
+}
+
+/// How far apart the edges of `c`'s operand that closed onto it stand at its ends, at most: their
+/// lines' feet from the merged vertex there.
+fn widthAt(paves: *const pave.Paves, c: imprint.Collapsed) f64 {
+    var measured: f64 = 0;
+    const body = paves.operands[c.operand];
+    for (c.vertices) |v| {
+        const p = paves.point(v);
+        for (paves.edge_paves[c.operand], 0..) |x, i| {
+            if (!runsAlong(x.items, c.vertices)) continue;
+            const at = footOn(body, i, p);
+            for (paves.edge_paves[c.operand][0..i], 0..) |y, j| {
+                if (runsAlong(y.items, c.vertices)) measured = @max(measured, vec.distance(at, footOn(body, j, p)));
+            }
+        }
+    }
+    return measured;
+}
+
+/// Whether two of `paves` next to each other are the ends of `piece`.
+fn runsAlong(paves: []const pave.Pave, piece: [2]u32) bool {
+    if (paves.len < 2) return false;
+    return for (paves[0 .. paves.len - 1], paves[1..]) |u, w| {
+        if (@min(u.vertex, w.vertex) == piece[0] and @max(u.vertex, w.vertex) == piece[1]) break true;
+    } else false;
+}
+
+/// The foot of `p` on the line of edge `e` of `body`, a planar solid.
+fn footOn(body: *const Body, e: usize, p: Vec3) Vec3 {
+    const line = body.geometry.curve(body.edges.items[e].curve).line;
+    return line.eval(line.project(p));
 }
 
 /// Refuses two kept fragments of one operand, of faces facing apart, one lying in the

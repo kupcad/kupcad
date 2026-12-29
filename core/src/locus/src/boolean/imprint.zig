@@ -16,6 +16,12 @@
 //! never a decision of its own: Milenkovic's condition, research/consistent-tolerances.md
 //! T6): every step of a fragment's cycle is one of the face's pieces, a pave block of one
 //! of its edges or one of its section segments.
+//!
+//! Two edges of one operand cut at the same two merged vertices have one piece between them.
+//! Where a face runs along it there and back, the face is a line there and none of its regions
+//! holds it; a piece in no region of any face is a needle of the operand thinner than the
+//! tolerance, all its faces closed onto one line (`Collapsed`). No fragment shows it, so it is
+//! kept here for the operation that would keep its side to refuse (`pipeline.refuseCollapsed`).
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
@@ -43,15 +49,38 @@ pub const Fragment = struct {
     loop_count: u32,
 };
 
+/// A piece two or more edges of `operand` have between the same merged vertices (`vertices`, the
+/// smaller first) that no fragment runs along: a needle of the operand closed onto a line.
+pub const Collapsed = struct {
+    operand: u1,
+    vertices: [2]u32,
+    /// The least of its edges.
+    edge: u32,
+
+    fn lessThan(_: void, x: Collapsed, y: Collapsed) bool {
+        if (x.operand != y.operand) return x.operand < y.operand;
+        if (x.vertices[0] != y.vertices[0]) return x.vertices[0] < y.vertices[0];
+        if (x.vertices[1] != y.vertices[1]) return x.vertices[1] < y.vertices[1];
+        return x.edge < y.edge;
+    }
+
+    fn samePiece(self: Collapsed, other: Collapsed) bool {
+        return self.operand == other.operand and std.meta.eql(self.vertices, other.vertices);
+    }
+};
+
 pub const Fragments = struct {
     allocator: std.mem.Allocator,
     items: std.ArrayList(Fragment) = .empty,
+    /// The pieces no fragment has, sorted, each once.
+    collapsed: std.ArrayList(Collapsed) = .empty,
     /// Each loop as `vertices[start..][0..count]`.
     loops: std.ArrayList([2]u32) = .empty,
     vertices: std.ArrayList(u32) = .empty,
 
     pub fn deinit(self: *Fragments) void {
         self.items.deinit(self.allocator);
+        self.collapsed.deinit(self.allocator);
         self.loops.deinit(self.allocator);
         self.vertices.deinit(self.allocator);
         self.* = undefined;
@@ -110,7 +139,30 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, options: diagnosti
         }
     }
     try refusals.settle(diag);
+    try keepCollapsed(&out);
     return out;
+}
+
+/// Of the pieces two edges share along one face (`Fragments.collapsed` as `face` gathers them),
+/// each once, those no fragment of the operand runs along: one a fragment has is in the result
+/// with it.
+pub fn keepCollapsed(out: *Fragments) Error!void {
+    if (out.collapsed.items.len == 0) return;
+    std.mem.sort(Collapsed, out.collapsed.items, {}, Collapsed.lessThan);
+    var stepped: [2]std.AutoHashMapUnmanaged([2]u32, void) = .{ .empty, .empty };
+    defer for (&stepped) |*map| map.deinit(out.allocator);
+    for (out.items.items, 0..) |fragment, i| for (out.loopsOf(i)) |loop| {
+        const vertices = out.loopVertices(loop);
+        for (vertices, 0..) |v, k| try stepped[fragment.operand].put(out.allocator, pieceKey(v, vertices[(k + 1) % vertices.len]), {});
+    };
+    var kept: usize = 0;
+    for (out.collapsed.items) |c| {
+        if (stepped[c.operand].contains(c.vertices)) continue;
+        if (kept > 0 and out.collapsed.items[kept - 1].samePiece(c)) continue;
+        out.collapsed.items[kept] = c;
+        kept += 1;
+    }
+    out.collapsed.shrinkRetainingCapacity(kept);
 }
 
 /// Every face of both operands whole, one fragment each (the containment table's, when the
@@ -156,8 +208,9 @@ fn face(allocator: std.mem.Allocator, paves: *const Paves, k: u1, f: types.FaceI
     defer o.deinit();
     var lookup: std.AutoHashMapUnmanaged(Key, u32) = .empty;
     defer lookup.deinit(allocator);
-    // The pieces the paves made of this face, either way: what a cycle may step along
-    var pieces: std.AutoHashMapUnmanaged([2]u32, void) = .empty;
+    // The pieces the paves made of this face, either way: what a cycle may step along, each
+    // with the first edge of the face that has it (`NONE` for a section segment)
+    var pieces: std.AutoHashMapUnmanaged([2]u32, u32) = .empty;
     defer pieces.deinit(allocator);
     const Add = struct {
         o: *Overlay,
@@ -185,7 +238,10 @@ fn face(allocator: std.mem.Allocator, paves: *const Paves, k: u1, f: types.FaceI
             const coedge = body.coedge(c);
             const list = paves.edge_paves[k][@backingInt(coedge.edge)].items;
             for (0..list.len - 1) |i| {
-                try pieces.put(allocator, pieceKey(list[i].vertex, list[i + 1].vertex), {});
+                const key = pieceKey(list[i].vertex, list[i + 1].vertex);
+                const edge = @backingInt(coedge.edge);
+                const known = try pieces.getOrPutValue(allocator, key, edge);
+                if (known.value_ptr.* != edge) try out.collapsed.append(out.allocator, .{ .operand = k, .vertices = key, .edge = @min(edge, known.value_ptr.*) });
                 if (coedge.same_sense) {
                     try add.edge(list[i].vertex, list[i + 1].vertex);
                 } else {
@@ -197,7 +253,7 @@ fn face(allocator: std.mem.Allocator, paves: *const Paves, k: u1, f: types.FaceI
     // Its section segments, there and back
     _ = o.addInput() catch |e| return planar_faces.overlayError(diag, e);
     for (paves.sections[k][@backingInt(f)].items) |segment| {
-        try pieces.put(allocator, pieceKey(segment[0], segment[1]), {});
+        _ = try pieces.getOrPutValue(allocator, pieceKey(segment[0], segment[1]), pave.NONE);
         try add.edge(segment[0], segment[1]);
         try add.edge(segment[1], segment[0]);
     }
@@ -224,7 +280,7 @@ fn face(allocator: std.mem.Allocator, paves: *const Paves, k: u1, f: types.FaceI
 /// Overlay cycle `c` as a loop of merged vertices, reversed when the face's loops run
 /// clockwise in its plane's coordinates (its outward normal against the plane's); each of
 /// its steps one of the face's `pieces`.
-fn cycle(o: *const Overlay, lookup: *const std.AutoHashMapUnmanaged(Key, u32), pieces: *const std.AutoHashMapUnmanaged([2]u32, void), c: u32, reverse: bool, out: *Fragments, k: u1, f: types.FaceIndex, diag: *Diagnostics) Error!void {
+fn cycle(o: *const Overlay, lookup: *const std.AutoHashMapUnmanaged(Key, u32), pieces: *const std.AutoHashMapUnmanaged([2]u32, u32), c: u32, reverse: bool, out: *Fragments, k: u1, f: types.FaceIndex, diag: *Diagnostics) Error!void {
     const start: u32 = @intCast(out.vertices.items.len);
     for (o.halvesOf(c)) |half| {
         const v = lookup.get(keyOf(o.point(o.origin(half)))) orelse return diag.fail(error.IntersectionFailed, .{ .code = .imprint_unmatched, .entity = .of(.face, @backingInt(f)), .label = if (k == 0) "a face of the first operand, imprinted with what the second leaves on it (face–face)" else "a face of the second operand, imprinted with what the first leaves on it (face–face)" });

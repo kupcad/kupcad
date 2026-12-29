@@ -4343,6 +4343,11 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // by a plate, its edge on a line from 2.8 off, ends 5.9e-16 off its vertex along it:
         // refused by the size of the body, `vertex_off_curve` (find sa's rule)
         "solids 1 4 0 0 1 1 2 2 0 0 0 0 4 4 3 1 14 9 3 1 0 10 3 1 2 1 3 0 4 0 4 3 1 17 5 13 13 0",
+        // the locus_solids smoke on 6c6c990a (po): (hull − hull) − plate, a tip of the hull 0.0166
+        // through the plate's side, its three edges within the tolerance of one another there: one
+        // crossing, the tip in no fragment and the intersection empty (`imprint.Collapsed`:
+        // `below_feature_size` where it is kept)
+        "solids 1 6 2 2 2 3 0 2 2 0 0 2 2 3 0 0 3 0 4 0 0 3 6 1 4 11 3 10 3 1 1 8 3 2 3 1 2 3 4 4 3 3 4 3 1 0 3 2 4 0 2 2 1 1 0 1 1 1 4 7 16 15 1 1 2 1 3 2 4 3 4 2 1 11 14 14 4 1",
     };
     for (finds) |line| {
         errdefer std.debug.print("the replay that failed: {s}\n", .{line});
