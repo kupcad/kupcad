@@ -22,6 +22,8 @@ const FaceIndex = @import("index.zig").FaceIndex;
 const in_face = @import("in_face.zig");
 const point_in_body = @import("point_in_body.zig");
 const raycast = @import("raycast.zig");
+const test_moves = @import("../test_moves.zig");
+const pipeline = @import("../boolean/pipeline.zig");
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 
@@ -107,6 +109,123 @@ const LENS_INSIDE = [_]Vec3{
     .{ -0.0004959294247177029, -0.0000056857255190710715, -0.00017110150254989672 },
     .{ 0.00012328876208161032, 0.0000029631136623277957, -0.0007698176726032496 },
 };
+
+/// How far over the flat side a ray runs level with it, in zones (find pd); how far from the
+/// boundary a point must be, in zones, for the crossings before it to say its side.
+const LEVELS = [_]f64{ -3, -1.9, -1.1, -0.9, -0.5, 0, 0.5, 0.9, 1.1, 3 };
+const LEVEL_CLEAR: f64 = 1.02;
+/// A block 30 long and 10 high, open from the top in the middle third or in two places, and open
+/// from both sides at one place.
+const SLOTTED = [_][]const Vec2{
+    &.{ .{ 0, 0 }, .{ 30, 0 }, .{ 30, 10 }, .{ 20, 10 }, .{ 20, 5 }, .{ 10, 5 }, .{ 10, 10 }, .{ 0, 10 } },
+    &.{ .{ 0, 0 }, .{ 30, 0 }, .{ 30, 10 }, .{ 25, 10 }, .{ 25, 5 }, .{ 20, 5 }, .{ 20, 10 }, .{ 10, 10 }, .{ 10, 5 }, .{ 5, 5 }, .{ 5, 10 }, .{ 0, 10 } },
+    &.{ .{ 0, 0 }, .{ 10, 0 }, .{ 12, 4 }, .{ 20, 0 }, .{ 30, 0 }, .{ 30, 10 }, .{ 20, 10 }, .{ 12, 6 }, .{ 10, 10 }, .{ 0, 10 } },
+};
+/// Where those rays start and end along the block.
+const LEVEL_SPANS = [_][2]f64{ .{ -5, 35 }, .{ -5, 27 }, .{ 3, 27 }, .{ 3, 35 }, .{ -5, 12 }, .{ 11, 35 } };
+/// The depths in zones a ray goes in at, by an edge or a seam, and leaves at through a flat end:
+/// half their sum, its depth halfway, is within a zone or just it, and the depth it leaves at is
+/// not.
+const SLANTS = [_][2]f64{ .{ 0, 1.9 }, .{ 0, 2 }, .{ 0.5, 1.4 }, .{ -0.5, 2.3 }, .{ 0.9, 1.05 }, .{ -0.9, 1.5 } };
+
+/// A boolean of two boxes, the second turned.
+const Lifted = struct {
+    size: [2]Vec3,
+    at: [2]Vec3,
+    axis: Vec3,
+    angle: f64,
+    op: pipeline.Op,
+
+    /// Where box `i` is put.
+    fn put(case: Lifted, i: usize) mat.Affine {
+        return mat.Affine.translate(case.at[i]).compose(&mat.Affine.rotate(case.axis, if (i == 0) 0 else case.angle));
+    }
+
+    fn made(case: Lifted, diag: *Diagnostics) !Body {
+        var operands: [2]Body = undefined;
+        var n: usize = 0;
+        defer for (operands[0..n]) |*b| b.deinit();
+        for (case.size, 0..) |size, i| {
+            var box = try primitives.box(testing.allocator, tol, size[0], size[1], size[2], false, diag);
+            defer box.deinit();
+            operands[i] = try transform.transform(testing.allocator, &box, &case.put(i), .{}, diag);
+            n += 1;
+        }
+        return pipeline.boolean(testing.allocator, &operands[0], &operands[1], case.op, .{}, diag, null);
+    }
+
+    /// Whether `p` is in it, by the boxes themselves; null near a wall of one.
+    fn holds(case: Lifted, p: Vec3) ?bool {
+        var in: [2]bool = undefined;
+        for (&in, case.size, 0..) |*has, l, i| {
+            const q = case.put(i).inverse().?.point(p);
+            var off = -std.math.inf(f64);
+            for (q, l) |x, side| off = @max(off, @max(-x, x - side));
+            if (@abs(off) < LIFTED_CLEAR * tol.zone) return null;
+            has.* = off < 0;
+        }
+        return switch (case.op) {
+            .@"union" => in[0] or in[1],
+            .intersection => in[0] and in[1],
+            .difference => in[0] and !in[1],
+        };
+    }
+};
+
+/// Two boxes whose boolean lifts edges off its faces, up to the intersection tolerance (D28): the
+/// second leaning on the first's side by up to 0.8° or flush with it to a zone or two, as a probe of
+/// 3,000 pairs drew the five that rays about them were read worst at.
+const LIFTED = [_]Lifted{
+    .{ .size = .{ .{ 3, 2, 1 }, .{ 3, 2, 4 } }, .at = .{ .{ 1.4e-5, -1.4e-5, 0.99999 }, .{ -2e-5, 1.000019, 1.999975 } }, .axis = vec.Y3, .angle = 0.014142253476507214, .op = .intersection },
+    .{ .size = .{ .{ 2, 1, 3 }, .{ 1, 3, 4 } }, .at = .{ .{ 0, 2.00002, 1e-5 }, .{ 0, -2e-5, 2.000005 } }, .axis = vec.Y3, .angle = 1e-5, .op = .@"union" },
+    .{ .size = .{ .{ 3, 2, 3 }, .{ 1, 3, 1 } }, .at = .{ .{ 1.4e-5, -1e-5, 0 }, .{ 0.999975, 1.999975, 0 } }, .axis = vec.Z3, .angle = 1e-3, .op = .@"union" },
+    .{ .size = .{ .{ 4, 4, 2 }, .{ 2, 1, 1 } }, .at = .{ .{ 1.99999, 1.00002, 1 }, .{ 4e-5, 0, 2 } }, .axis = .{ 0.36, 0.48, 0.8 }, .angle = 1e-6, .op = .difference },
+    .{ .size = .{ .{ 1, 3, 2 }, .{ 1, 4, 2 } }, .at = .{ .{ 1.00004, 0.999986, 1.00004 }, .{ 1e-5, 2.000019, -1e-5 } }, .axis = vec.Y3, .angle = 1e-5, .op = .difference },
+};
+/// Points before and behind such an edge, in zones: so far beside it, and so far off along a face's
+/// normal, where the first ray, to the foot, passes the edge within a few zones.
+const LIFTED_FOOT_BESIDE = [_]f64{ -3, -2.5, -2, -1.75, -1.5, -1.25, -1.1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3 };
+const LIFTED_FOOT_OFF = [_]f64{ -1000, -40, -5, 5, 40, 1000 };
+
+/// Single rays about other such edges, as the probe drew them: each read wrong by a variant of the
+/// rules about a lifted edge's sliver (`in_face.oneSliver`).
+const LIFTED_RAYS = [_]struct { of: Lifted, from: Vec3, to: Vec3 }{
+    .{
+        .of = .{ .size = .{ .{ 4, 1, 2 }, .{ 2, 1, 1 } }, .at = .{ .{ 1.99998, 1.00004, 0.99999 }, .{ 2.000019, 0.999975, 0.99998 } }, .axis = vec.Y3, .angle = 1e-5, .op = .@"union" },
+        .from = .{ 1.9988096154648776, 1.6512976049906574, 0.9999571329606775 },
+        .to = .{ 2.0035550710042225, 1.6519391928433091, 1.0000935004648683 },
+    },
+    .{
+        .of = .{ .size = .{ .{ 2, 2, 3 }, .{ 1, 3, 3 } }, .at = .{ .{ 1e-5, 2, 1.9e-5 }, .{ 1.4e-5, 2.000019, 1.999995 } }, .axis = .{ 0.36, 0.48, 0.8 }, .angle = 1e-5, .op = .difference },
+        .from = .{ -0.031064948093357227, 2.000073051660483, 2.486666673069349 },
+        .to = .{ 0.011713742835518898, 1.9999920508697981, 2.5316094160455114 },
+    },
+    .{
+        .of = .{ .size = .{ .{ 1, 1, 2 }, .{ 1, 4, 2 } }, .at = .{ .{ 2e-5, 1.00004, 0.999975 }, .{ 0.999975, 1.00001, 0.99999 } }, .axis = vec.Z3, .angle = 1e-3, .op = .@"union" },
+        .from = .{ -0.008924697911538357, 1.3394930869393944, 0.999989030716195 },
+        .to = .{ 1.6254730330257576, 4.27910346380807, 0.9999834269465264 },
+    },
+    .{
+        .of = .{ .size = .{ .{ 2, 1, 4 }, .{ 3, 2, 2 } }, .at = .{ .{ 0.99998, -4e-5, 1.999975 }, .{ -2e-5, -4e-5, -1.9e-5 } }, .axis = vec.Z3, .angle = 0.014142253476507214, .op = .@"union" },
+        .from = .{ 2.9788080160827715, 1.0175690189320197, 1.9999810079501266 },
+        .to = .{ 2.9924075433466553, 0.9981332046879474, 1.9999764959923036 },
+    },
+};
+/// Rays about a lifted edge: where along it, how far beside it and over it in zones, how steep.
+const LIFTED_ALONG = [_]f64{ 0.13, 0.71 };
+const LIFTED_BESIDE = [_]f64{ -4, -1.4, 0, 0.5, 1.9 };
+const LIFTED_OVER = [_]f64{ -1.4, 0, 0.5, 2.5 };
+const LIFTED_STEEP = [_]f64{ -0.3, 1e-5, 3e-3, 0.05, 1 };
+/// How far from every wall of the two boxes, in zones, a point must be for them to say its side:
+/// past the lift and the zone both.
+const LIFTED_CLEAR: f64 = 3.2;
+/// How far before the edge a ray starts, and how near the edge it is not judged.
+const LIFTED_BEFORE: f64 = 0.03;
+const LIFTED_SLIVER: f64 = 2e-3;
+
+/// How far before the flat end it goes in: so near that a round wall's own bow is nothing. Several,
+/// for a depth halfway of just the zone is on either side of it by rounding.
+const SLANT_RUNS = [_]f64{ 1e-3, 9e-4, 8e-4, 7e-4, 6e-4, 5e-4, 4e-4, 3e-4 };
 
 /// A body with its face index, for the queries.
 const Indexed = struct {
@@ -1343,4 +1462,394 @@ test "ray cast: a segment that starts or ends over the zone from an edge, the ed
             try box.expectConsistent(far, near);
         }
     };
+}
+
+/// How far `p` is outside the polygon `ring`, negative inside.
+fn outsideRing(ring: []const Vec2, p: Vec2) f64 {
+    var near = std.math.inf(f64);
+    var in = false;
+    for (ring, 0..) |a, i| {
+        const b = ring[(i + 1) % ring.len];
+        const d: Vec2 = .{ b[0] - a[0], b[1] - a[1] };
+        const s = std.math.clamp(((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]), 0, 1);
+        near = @min(near, std.math.hypot(p[0] - a[0] - s * d[0], p[1] - a[1] - s * d[1]));
+        if ((a[1] > p[1]) != (b[1] > p[1]) and p[0] < a[0] + (p[1] - a[1]) / d[1] * d[0]) in = !in;
+    }
+    return if (in) -near else near;
+}
+
+test "ray cast: a ray level with a flat side, about the zone over and under it, is out of the solid over a slot and in it beside, both ways and in every frame (find pd: the slot counted as solid)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for (SLOTTED) |ring| for ([_]bool{ false, true }) |cap| {
+        // Along the block's own side, the slot's walls square to it, or along the flat end the
+        // slot is cut out of
+        var profile = try primitives.polygon(testing.allocator, tol, ring, &diag);
+        defer profile.deinit();
+        var drawn = try sweep.extrude(testing.allocator, &profile, .{ 0, 0, 4 }, .{}, &diag);
+        defer drawn.deinit();
+        for (test_moves.AFFINES, 0..) |map, m| {
+            var block = try Indexed.of(try transform.transform(testing.allocator, &drawn, &map, .{}, &diag));
+            defer block.deinit();
+            for (LEVELS) |level| for (LEVEL_SPANS) |span| for ([_]bool{ false, true }) |back| {
+                const by = level * tol.zone;
+                const y: f64 = if (cap) 8 else 10 + by;
+                const z: f64 = if (cap) 4 + by else 2;
+                const from: Vec3 = .{ span[@intFromBool(back)], y, z };
+                const to: Vec3 = .{ span[@intFromBool(!back)], y, z };
+                const hits = try block.cast(map.point(from), map.point(to));
+                defer testing.allocator.free(hits);
+                errdefer std.debug.print("{d} zones over the {s}, move {d}, x from {d} to {d}: {any}\n", .{ level, if (cap) "end" else "side", m, from[0], to[0], hits });
+                // The slots' and the walls' middles, and the ends: in or out where clear
+                var start: ?i32 = null;
+                for (0..41) |i| {
+                    const x = from[0] + (to[0] - from[0]) * @as(f64, @floatFromInt(i)) / 40;
+                    const flat = outsideRing(ring, .{ x, y });
+                    const off = if (cap) @max(flat, by) else flat;
+                    if (@abs(off) < LEVEL_CLEAR * tol.zone) continue;
+                    var inside: i32 = 0;
+                    for (hits) |hit| {
+                        if (hit.t < @abs(x - from[0])) inside += hit.crossing;
+                    }
+                    // What it starts as is not in the hits
+                    const want = @as(i32, @intFromBool(off < 0)) - inside;
+                    errdefer std.debug.print("at x {d}, {d} zones outside\n", .{ x, off / tol.zone });
+                    try testing.expectEqual(start orelse want, want);
+                    try testing.expect(want == 0 or want == 1);
+                    start = want;
+                }
+            };
+        }
+    };
+}
+
+/// The solids of the test below: a seam or an edge running into a flat end, `height` on to the
+/// other end.
+const Slanted = enum {
+    block,
+    column,
+    draft,
+    dome,
+    bend,
+    oval,
+
+    fn made(kind: Slanted, height: f64, diag: *Diagnostics) !Body {
+        const a = testing.allocator;
+        switch (kind) {
+            .block => return primitives.box(a, tol, 1, 1, height, false, diag),
+            .column => return primitives.cylinder(a, tol, 1, height, false, diag),
+            .draft => return primitives.cone(a, tol, 1, 1 - 0.5 * height, height, false, diag),
+            .dome => {
+                const top: Vec2 = .{ @sqrt(1 - height * height), height };
+                var part = try primitives.outlines(a, tol, &.{&.{
+                    .{ .a = .{ 0, 0 }, .b = .{ 1, 0 } },
+                    .{ .a = .{ 1, 0 }, .b = top, .arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true } },
+                    .{ .a = top, .b = .{ 0, height } },
+                    .{ .a = .{ 0, height }, .b = .{ 0, 0 } },
+                }}, diag);
+                defer part.deinit();
+                return sweep.revolve(a, &part, vec.ZERO3, vec.Y3, 2 * PI, .{}, diag);
+            },
+            .bend => {
+                var disc = try primitives.circle(a, tol, 0.3, diag);
+                defer disc.deinit();
+                var aside = try transform.transform(a, &disc, &mat.Affine.translate(.{ 0.7, 0, 0 }), .{}, diag);
+                defer aside.deinit();
+                return sweep.revolve(a, &aside, vec.ZERO3, vec.Y3, height, .{}, diag);
+            },
+            .oval => {
+                var sheet = try test_bodies.ellipseSheet(a, tol, diag);
+                defer sheet.deinit();
+                return sweep.extrude(a, &sheet, .{ 0, 0, height }, .{}, diag);
+            },
+        }
+    }
+
+    /// The seam's end on the flat face, or that of a line of the wall between two seams
+    /// (`beside`), the way back from it along the wall, and the way out along the flat face, as
+    /// long as one off the wall is.
+    fn end(kind: Slanted, beside: bool) struct { at: Vec3, along: Vec3, out: Vec3 } {
+        const c = @cos(@as(f64, if (beside) 1 else 0));
+        const s = @sin(@as(f64, if (beside) 1 else 0));
+        return switch (kind) {
+            .block => .{ .at = .{ 1, 0.5, 0 }, .along = vec.Z3, .out = vec.X3 },
+            .column => .{ .at = .{ c, s, 0 }, .along = vec.Z3, .out = .{ c, s, 0 } },
+            .draft => .{ .at = .{ c, s, 0 }, .along = .{ -0.5 * c, -0.5 * s, 1 }, .out = .{ @sqrt(1.25) * c, @sqrt(1.25) * s, 0 } },
+            .dome => .{ .at = .{ c, 0, s }, .along = vec.Y3, .out = .{ c, 0, s } },
+            // Turned about y from x toward -z, farther the farther from y
+            .bend => .{ .at = .{ 0.7 + 0.3 * c, 0.3 * s, 0 }, .along = .{ 0, 0, -0.7 - 0.3 * c }, .out = .{ c, s, 0 } },
+            // Where the ellipse goes over into the straight side, or its bulge
+            .oval => if (beside) .{ .at = .{ 2.8, 1.5, 0 }, .along = vec.Z3, .out = vec.X3 } else .{ .at = .{ 2, 3, 0 }, .along = vec.Z3, .out = vec.Y3 },
+        };
+    }
+};
+
+/// A ray into `drawn` through its wall `run` before its flat end, by a seam or beside it, and out
+/// through that end, at the depths of `SLANTS`, both ways and in every frame: once in, once out.
+fn expectSlantedIn(kind: Slanted, beside: bool, drawn: *const Body, runs: []const f64) !void {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const end = kind.end(beside);
+    for (test_moves.AFFINES, 0..) |map, m| {
+        var solid = try Indexed.of(try transform.transform(testing.allocator, drawn, &map, .{}, &diag));
+        defer solid.deinit();
+        for (SLANTS) |deep| for (runs) |run| {
+            const in_at = vec.addScaled(vec.addScaled(end.at, end.along, run), end.out, -deep[0] * tol.zone);
+            const out_at = vec.addScaled(end.at, end.out, -deep[1] * tol.zone);
+            const dir = vec.normalized(vec.sub(out_at, in_at)).?;
+            const ends = [2]Vec3{ vec.addScaled(in_at, dir, -0.2), vec.addScaled(out_at, dir, 0.1) };
+            for ([_]bool{ false, true }) |back| {
+                const from = ends[@intFromBool(back)];
+                const hits = try solid.cast(map.point(from), map.point(ends[@intFromBool(!back)]));
+                defer testing.allocator.free(hits);
+                errdefer std.debug.print("{t}, beside its seam {}, move {d}, from {d} zones deep to {d} in {d}, back {}: {any}\n", .{ kind, beside, m, deep[0], deep[1], run, back, hits });
+                var all: i32 = 0;
+                var inside: i32 = 0;
+                // Two zones before it leaves
+                const asked = vec.distance(from, vec.addScaled(out_at, dir, -2 * tol.zone));
+                for (hits) |hit| {
+                    all += hit.crossing;
+                    if (hit.t < asked) inside += hit.crossing;
+                }
+                try testing.expectEqual(0, all);
+                try testing.expectEqual(1, inside);
+            }
+        };
+    }
+}
+
+test "ray cast: a ray that goes in shallow by an edge or a seam and out through a flat end, within the zone of the wall halfway and past it farther on, is in the solid there (find pd's neighbour: a touch)" {
+    for (std.enums.values(Slanted)) |kind| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("{f}\n", .{diag});
+        // In along the seam, the other end far off
+        var tall = try kind.made(0.9, &diag);
+        defer tall.deinit();
+        try expectSlantedIn(kind, false, &tall, &SLANT_RUNS);
+        // In over the other end's edge, along the seam and beside it, where no edge runs along the
+        // ray: only the wall says where it comes off the boundary
+        for (SLANT_RUNS) |height| {
+            var thin = try kind.made(height, &diag);
+            defer thin.deinit();
+            for ([_]bool{ false, true }) |beside| try expectSlantedIn(kind, beside, &thin, &.{height});
+        }
+    }
+}
+
+test "ray cast: a ray out over a slot's floor within two zones of it and in by the floor's far edge, within the zone of it halfway, is out of the solid there" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for (SLANT_RUNS) |wide| {
+        var profile = try primitives.polygon(testing.allocator, tol, &.{ .{ -1, -1 }, .{ 1, -1 }, .{ 1, 1 }, .{ wide, 1 }, .{ wide, 0 }, .{ 0, 0 }, .{ 0, 1 }, .{ -1, 1 } }, &diag);
+        defer profile.deinit();
+        var drawn = try sweep.extrude(testing.allocator, &profile, .{ 0, 0, 1 }, .{}, &diag);
+        defer drawn.deinit();
+        for (test_moves.AFFINES, 0..) |map, m| {
+            var solid = try Indexed.of(try transform.transform(testing.allocator, &drawn, &map, .{}, &diag));
+            defer solid.deinit();
+            for (SLANTS) |over| {
+                const out_at: Vec3 = .{ 0, over[1] * tol.zone, 0.5 };
+                const in_at: Vec3 = .{ wide, over[0] * tol.zone, 0.5 };
+                const dir = vec.normalized(vec.sub(in_at, out_at)).?;
+                const ends = [2]Vec3{ vec.addScaled(out_at, dir, -0.2), vec.addScaled(in_at, dir, 0.1) };
+                for ([_]bool{ false, true }) |back| {
+                    const from = ends[@intFromBool(back)];
+                    const hits = try solid.cast(map.point(from), map.point(ends[@intFromBool(!back)]));
+                    defer testing.allocator.free(hits);
+                    errdefer std.debug.print("a slot {d} wide, move {d}, from {d} zones over its floor to {d}, back {}: {any}\n", .{ wide, m, over[1], over[0], back, hits });
+                    var all: i32 = 0;
+                    var before: i32 = 0;
+                    // Two zones into the slot
+                    const asked = vec.distance(from, vec.addScaled(out_at, dir, 2 * tol.zone));
+                    for (hits) |hit| {
+                        all += hit.crossing;
+                        if (hit.t < asked) before += hit.crossing;
+                    }
+                    try testing.expectEqual(0, all);
+                    try testing.expectEqual(-1, before);
+                }
+            }
+        }
+    }
+}
+
+test "ray cast: a ray through a solid and out where a boolean lifted an edge, its faces met the wrong way round there, is in the solid all the way, both ways and in every frame" {
+    // Two boxes side by side, one turned: beside the edge at their joint the ray enters the second's
+    // side again 1.8 zones before it leaves the first's, and it was a touch far back where it went in
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const case: Lifted = .{ .size = .{ .{ 2, 1, 4 }, .{ 1, 2, 4 } }, .at = .{ .{ 1.00004, -5e-6, 5e-6 }, .{ 2.00002, 0.999981, 0.999995 } }, .axis = vec.Z3, .angle = 0.3, .op = .@"union" };
+    var fused = try case.made(&diag);
+    defer fused.deinit();
+    const ends = [2]Vec3{ .{ 4.7259611562968065, -0.11367938248905396, 0.05132478412192265 }, .{ -1.1481135973215508, 2.286159702380123, 6.712673721683858 } };
+    for (test_moves.AFFINES, 0..) |map, m| {
+        var solid = try Indexed.of(try transform.transform(testing.allocator, &fused, &map, .{}, &diag));
+        defer solid.deinit();
+        for ([_]bool{ false, true }) |back| {
+            const from = ends[@intFromBool(back)];
+            const hits = try solid.cast(map.point(from), map.point(ends[@intFromBool(!back)]));
+            defer testing.allocator.free(hits);
+            errdefer std.debug.print("move {d}, back {}: {any}\n", .{ m, back, hits });
+            try testing.expectEqual(2, hits.len);
+            try testing.expectEqual(1, hits[0].crossing);
+            try testing.expectEqual(-1, hits[1].crossing);
+            try testing.expectApproxEqAbs(1.566182, hits[1].t - hits[0].t, 1e-4);
+        }
+    }
+}
+
+test "ray cast: a ray by a lifted edge that meets one of its faces where the other has ended is out of the solid on both sides, both ways and in every frame" {
+    // The first of `LIFTED`: 16 zones before the edge the ray passes the top's surface, run on past
+    // its end, and 10 zones after it goes out through the underside. The underside alone was an exit
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var common = try LIFTED[0].made(&diag);
+    defer common.deinit();
+    const ends = [2]Vec3{ .{ -0.0299696180211586, 1.229776916773009, 2.001926228299865 }, .{ 0.0032254799479119376, 1.2574687050638118, 1.9997709651102422 } };
+    for (test_moves.AFFINES, 0..) |map, m| {
+        var solid = try Indexed.of(try transform.transform(testing.allocator, &common, &map, .{}, &diag));
+        defer solid.deinit();
+        for ([_]bool{ false, true }) |back| {
+            const hits = try solid.cast(map.point(ends[@intFromBool(back)]), map.point(ends[@intFromBool(!back)]));
+            defer testing.allocator.free(hits);
+            errdefer std.debug.print("move {d}, back {}: {any}\n", .{ m, back, hits });
+            var all: i32 = 0;
+            for (hits) |hit| all += hit.crossing;
+            try testing.expectEqual(0, all);
+        }
+    }
+}
+
+test "containment: a point whose first ray passes a lifted edge, two faces met the wrong way round there, is where the operands say" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for (LIFTED, 0..) |case, n| {
+        var solid = try Indexed.of(try case.made(&diag));
+        defer solid.deinit();
+        const body = &solid.body;
+        for (body.coedges.items) |c| {
+            const edge = body.edge(c.edge);
+            const a = body.point(edge.start);
+            const b = body.point(edge.end);
+            const normal = body.geometry.surface(body.face(body.loop(c.loop).face).surface).plane.frame.z;
+            const beside = vec.normalized(vec.cross(normal, vec.sub(b, a))).?;
+            const m = vec.scale(vec.add(a, b), 0.5);
+            for (LIFTED_FOOT_BESIDE) |x| for (LIFTED_FOOT_OFF) |y| {
+                const p = vec.addScaled(vec.addScaled(m, beside, x * tol.zone), normal, y * tol.zone);
+                errdefer std.debug.print("case {d}, edge {d}, {d} beside and {d} off, {any}\n", .{ n, @backingInt(c.edge), x, y, p });
+                const in = case.holds(p) orelse continue;
+                try testing.expectEqual(if (in) point_in_body.Place.inside else .outside, try solid.place(p));
+            };
+        }
+    }
+}
+
+test "ray cast: rays by lifted edges found one by one say of every point clear of the operands' walls whether it is in, both ways and in every frame" {
+    for (LIFTED_RAYS, 0..) |ray, n| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var drawn = try ray.of.made(&diag);
+        defer drawn.deinit();
+        for (test_moves.AFFINES, 0..) |map, m| {
+            var solid = try Indexed.of(try transform.transform(testing.allocator, &drawn, &map, .{}, &diag));
+            defer solid.deinit();
+            for ([_]bool{ false, true }) |back| {
+                const from = if (back) ray.to else ray.from;
+                const to = if (back) ray.from else ray.to;
+                const hits = try solid.cast(map.point(from), map.point(to));
+                defer testing.allocator.free(hits);
+                errdefer std.debug.print("ray {d}, move {d}, back {}: {any}\n", .{ n, m, back, hits });
+                const length = vec.distance(from, to);
+                var start: ?i32 = null;
+                for (0..65) |k| {
+                    const share = @as(f64, @floatFromInt(k)) / 64;
+                    var want: i32 = @intFromBool(ray.of.holds(vec.addScaled(from, vec.sub(to, from), share)) orelse continue);
+                    for (hits) |hit| {
+                        if (hit.t < share * length) want -= hit.crossing;
+                    }
+                    try testing.expectEqual(start orelse want, want);
+                    start = want;
+                }
+            }
+        }
+    }
+}
+
+test "ray cast: a ray square through a wedge under two zones thick there goes in and out where its sides are, not at one point" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var profile = try primitives.polygon(testing.allocator, tol, &.{ .{ 0, 0 }, .{ 10, 0 }, .{ 10, 10 * @tan(0.3) } }, &diag);
+    defer profile.deinit();
+    var drawn = try sweep.extrude(testing.allocator, &profile, .{ 0, 0, 1 }, .{}, &diag);
+    defer drawn.deinit();
+    for (test_moves.AFFINES, 0..) |map, m| {
+        var wedge = try Indexed.of(try transform.transform(testing.allocator, &drawn, &map, .{}, &diag));
+        defer wedge.deinit();
+        // Past the zone from the edge, the middle within it of both sides
+        for ([_]f64{ 4, 5, 6 }) |in| {
+            const hits = try wedge.cast(map.point(.{ in * tol.zone, -1, 0.5 }), map.point(.{ in * tol.zone, 1, 0.5 }));
+            defer testing.allocator.free(hits);
+            errdefer std.debug.print("move {d}, {d} zones in: {any}\n", .{ m, in, hits });
+            try testing.expectEqual(2, hits.len);
+            try testing.expectEqual(1, hits[0].crossing);
+            try testing.expectApproxEqAbs(in * @tan(0.3), (hits[1].t - hits[0].t) / tol.zone, 0.05);
+        }
+    }
+}
+
+test "ray cast: rays about edges a boolean lifted off their faces, where the faces are met the wrong way round, are in the solid where its operands say" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    errdefer std.debug.print("{f}\n", .{diag});
+    for (LIFTED, 0..) |case, n| {
+        var solid = try Indexed.of(try case.made(&diag));
+        defer solid.deinit();
+        const body = &solid.body;
+        var lifted: usize = 0;
+        for (body.coedges.items) |c| {
+            const edge = body.edge(c.edge);
+            const a = body.point(edge.start);
+            const b = body.point(edge.end);
+            const face = body.face(body.loop(c.loop).face);
+            const plane = body.geometry.surface(face.surface).plane;
+            if (@abs(plane.height(vec.scale(vec.add(a, b), 0.5))) < 0.1 * tol.zone) continue;
+            lifted += 1;
+            // Across the edge along its face, and over it
+            const along = vec.normalized(vec.sub(b, a)).?;
+            const beside = vec.normalized(vec.cross(plane.frame.z, along)).?;
+            for (LIFTED_ALONG) |share| for (LIFTED_BESIDE) |x| for (LIFTED_OVER) |y| for (LIFTED_STEEP) |steep| for ([_]f64{ 0, 0.4 }) |askew| {
+                const m = vec.addScaled(vec.addScaled(vec.addScaled(a, vec.sub(b, a), share), beside, x * tol.zone), plane.frame.z, y * tol.zone);
+                const dir = vec.normalized(vec.addScaled(vec.addScaled(beside, plane.frame.z, steep), along, askew)).?;
+                const from = vec.addScaled(m, dir, -LIFTED_BEFORE);
+                const to = vec.addScaled(m, dir, 0.05);
+                errdefer std.debug.print("case {d}, from {any} to {any}\n", .{ n, from, to });
+                const hits = try solid.cast(from, to);
+                defer testing.allocator.free(hits);
+                errdefer std.debug.print("{any}\n", .{hits});
+                for ([_]Vec3{ from, to }) |p| {
+                    const in = case.holds(p) orelse continue;
+                    try testing.expectEqual(if (in) point_in_body.Place.inside else .outside, try solid.place(p));
+                }
+                // What it starts as is not in the hits
+                var start: ?i32 = null;
+                for (0..81) |k| {
+                    const t = 1e-3 * @as(f64, @floatFromInt(k));
+                    // Not beside the edge itself: one plane runs on past it over the other as far as
+                    // the lift over the sine of their angle, 141 zones at 0.8°
+                    if (@abs(t - LIFTED_BEFORE) < LIFTED_SLIVER) continue;
+                    const in = case.holds(vec.addScaled(from, dir, t)) orelse continue;
+                    var want: i32 = @intFromBool(in);
+                    for (hits) |hit| {
+                        if (hit.t < t) want -= hit.crossing;
+                    }
+                    errdefer std.debug.print("at {d} in is {}\n", .{ t, in });
+                    try testing.expectEqual(start orelse want, want);
+                    try testing.expect(want == 0 or want == 1);
+                    start = want;
+                }
+            };
+        }
+        try testing.expect(lifted > 0);
+    }
 }

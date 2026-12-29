@@ -2901,7 +2901,7 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // a box whose top lay the tolerance over the plate's edge; in the band from that
         // edge to the two tops' true line the plate's top is under the box's, and a ray
         // from the pocket read the nearer, a point outside the difference inside
-        // (raycast.onePlace: two meetings within the faces' reach are one place)
+        // (raycast.onePlace: two meetings in a lifted edge's sliver are one place)
         "solids 2 2 4 2 4 0 4 0 0 5 1 11 12 11 10 2 1 0 0 3 1 4 1 3 0 0 0 1 11 -1 9 4 1",
         // The nightly of 2026-11-19 (run 44568960243, on 7ab7aaf2, bi): a triangle grown by
         // 2e-5 with bevels, a line of the last sheet through the corner one bevelled; the

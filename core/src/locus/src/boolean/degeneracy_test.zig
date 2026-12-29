@@ -3794,14 +3794,16 @@ test "degeneracy: a plate's top 0.8° off a box's top, its edge the tolerance un
         try testing.expectEqual(point_in_body.Place.inside, try point_in_body.classify(talloc.allocator(), &pocketed, &index, p, .{}, &diag));
     }
     // The rule itself (`raycast.onePlace`): the ray's meetings with the plate's top and the
-    // roof, more than the zone apart, are one place where they are within the faces' reach,
-    // either side of the planes' line, and two where they are not. The points above no longer
+    // roof, 1.55 zones apart, are one place before the planes' line, in the sliver of their
+    // edge, where they come the wrong way round, and two past it, however near: there the
+    // plate is really between them (1.46 zones of it; one place too until find pd, by the
+    // faces' reach). The points above no longer
     // show it: since 2026-11-21 a meeting between an edge and the planes' line is at the edge
     // (`in_face.inSliver`), which passes over the ray up from the pocket first, and with this
     // rule cut back to the zone every point is read alike (120,000 about the band, over 400
     // plates and cutters). It decides a segment's crossings past a lifted edge ("points clear
     // of a slab by its lifted edge", below)
-    for ([_]struct { y: f64, one: bool }{ .{ .y = 1.9746873372535072, .one = true }, .{ .y = 1.996, .one = true }, .{ .y = 2.05, .one = false } }) |case| {
+    for ([_]struct { y: f64, one: bool }{ .{ .y = 1.9746873372535072, .one = true }, .{ .y = 1.996, .one = false }, .{ .y = 2.05, .one = false } }) |case| {
         errdefer std.debug.print("up at y = {d}\n", .{case.y});
         const from: Vec3 = .{ 2.5, case.y, 3.9 };
         var found: std.ArrayList(raycast.Candidate) = .empty;
@@ -3813,6 +3815,15 @@ test "degeneracy: a plate's top 0.8° off a box's top, its edge the tolerance un
         const other = found.items[1 - near];
         try testing.expect(other.t - first.t > pocketed.tol.zone);
         try testing.expectEqual(case.one, try raycast.onePlace(&pocketed, from, vec.Z3, first, other, &diag));
+        // Whichever of two faces met at the first point is listed last
+        var beside = first;
+        beside.face = types.FaceIndex.of(0);
+        while (beside.face == first.face or beside.face == other.face) beside.face = types.FaceIndex.of(@backingInt(beside.face) + 1);
+        for ([_][2]raycast.Candidate{ .{ beside, first }, .{ first, beside } }) |run| {
+            try testing.expectEqual(case.one, try raycast.joins(&pocketed, from, vec.Z3, &run, other, &diag));
+        }
+        // In through the roof and out through the plate's top, but before the line
+        try testing.expectEqual(!case.one, first.cosine < 0 and other.cosine > 0);
     }
 }
 

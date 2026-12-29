@@ -6,7 +6,7 @@
 //! slivers, `in_face.meeting`), so the first meeting is usually that very face, met
 //! squarely; then along the directions of a fixed table, skewed off the axes. The nearest
 //! meeting decides when it is clean (one face, strictly inside it, not tangent, no other
-//! meeting at its place: `raycast.onePlace`): the ray leaves the solid there (the face's
+//! meeting at its place: `raycast.doubtful`): the ray leaves the solid there (the face's
 //! normal along the ray) exactly when the point is inside. A ray that meets nothing leaves
 //! from outside. A ray whose nearest meeting is an edge, an edge's sliver, a vertex or a
 //! tangency is retried, and so is one that comes within the body's zone of an edge before
@@ -54,18 +54,7 @@ pub fn classifyWithin(allocator: std.mem.Allocator, body: *const Body, index: *c
     try options.checkCancel();
     if (index.box.isEmpty() or !index.box.inflated(zone).contains(p)) return .outside;
 
-    // On the boundary: within the zone of a face's surface inside the face, or of an edge
-    var near: std.ArrayList(u32) = .empty;
-    defer near.deinit(allocator);
-    try collectBox(allocator, index, Box3.ofPoint(p).inflated(zone), &near);
-    for (near.items) |item| {
-        const f = index.faces[item];
-        const edges = try index.edgesOf(item, body, diag);
-        if (try in_face.nearEdgeIn(body, f, p, zone, edges, diag)) return .boundary;
-        const uv = in_face.uvOf(body, f, p);
-        const foot = body.geometry.surface(body.face(f).surface).eval(uv[0], uv[1]);
-        if (vec.distance(foot, p) <= zone and try in_face.classifyIn(body, f, foot, uv, zone, edges, diag) != .outside) return .boundary;
-    }
+    if (try onBoundary(allocator, body, index, p, zone, diag)) return .boundary;
 
     // The rays, long enough to leave the body's box from anywhere in it
     var reach: f64 = 0;
@@ -95,6 +84,40 @@ pub fn classifyWithin(allocator: std.mem.Allocator, body: *const Body, index: *c
     return diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "the rays of a point's classification (each met an edge, a vertex or a tangent face first)", .measured = @floatFromInt(FOOT_RAYS + TABLE.len), .threshold = @floatFromInt(FOOT_RAYS + TABLE.len) });
 }
 
+/// Whether `p` is on `body`'s boundary, the band `zone` wide about its faces and edges: within
+/// `zone` of a face's surface, its foot in the face, or of an edge.
+fn onBoundary(allocator: std.mem.Allocator, body: *const Body, index: *const FaceIndex, p: Vec3, zone: f64, diag: *Diagnostics) Error!bool {
+    return nearBoundary(allocator, body, index, p, zone, false, diag);
+}
+
+/// Whether a ray is on `body`'s boundary at `p`, for what lies between its meetings: on the body's
+/// (`onBoundary`), or within the zone of a face where it runs on past its loops beside a lifted
+/// edge (`in_face.runsPastLoops`), since a ray meets it there. From a point between two such faces
+/// every ray meets one of them, and the point's classification is refused. Never a point's own
+/// place: two faces nearly level run on far past their edge, and a point 0.07 past a wedge's thin
+/// edge, between their planes, is outside it (find ep).
+pub fn rayOnBoundary(allocator: std.mem.Allocator, body: *const Body, index: *const FaceIndex, p: Vec3, diag: *Diagnostics) Error!bool {
+    return nearBoundary(allocator, body, index, p, body.tol.zone, true, diag);
+}
+
+/// `onBoundary`, and where a face runs on past its loops as well when `past_loops`.
+fn nearBoundary(allocator: std.mem.Allocator, body: *const Body, index: *const FaceIndex, p: Vec3, zone: f64, past_loops: bool, diag: *Diagnostics) Error!bool {
+    var near: std.ArrayList(u32) = .empty;
+    defer near.deinit(allocator);
+    try collectBox(allocator, index, Box3.ofPoint(p).inflated(zone), &near);
+    for (near.items) |item| {
+        const f = index.faces[item];
+        const edges = try index.edgesOf(item, body, diag);
+        if (try in_face.nearEdgeIn(body, f, p, zone, edges, diag)) return true;
+        const uv = in_face.uvOf(body, f, p);
+        const foot = body.geometry.surface(body.face(f).surface).eval(uv[0], uv[1]);
+        if (vec.distance(foot, p) > zone) continue;
+        const place = try in_face.classifyIn(body, f, foot, uv, zone, edges, diag);
+        if (place != .outside or past_loops and try in_face.runsPastLoops(allocator, body, f, foot, place, edges, diag)) return true;
+    }
+    return false;
+}
+
 /// Whether `p` is in `body`, its boundary included (within the zone).
 pub fn contains(allocator: std.mem.Allocator, body: *const Body, index: *const FaceIndex, p: Vec3, options: diagnostics.Options, diag: *Diagnostics) Error!bool {
     return try classify(allocator, body, index, p, options, diag) != .outside;
@@ -113,12 +136,12 @@ fn decide(allocator: std.mem.Allocator, body: *const Body, index: *const FaceInd
         if (c.t < found.items[nearest].t) nearest = i;
     }
     const first = found.items[nearest];
-    // Another meeting at the same place makes it an edge, a vertex, or two faces within
-    // their reach of each other, whose order along the ray says nothing
-    for (found.items, 0..) |c, i| {
-        if (i != nearest and try raycast.onePlace(body, p, dir, first, c, diag)) return null;
-    }
     if (!first.isClean()) return null;
+    // Another meeting at the same place makes it an edge or a vertex, or two faces that run past
+    // each other, whose order along the ray says nothing
+    for (found.items, 0..) |c, i| {
+        if (i != nearest and try raycast.doubtful(allocator, body, index, p, dir, first, c, diag)) return null;
+    }
     if (try passesEdge(allocator, body, index, p, dir, first.t, diag)) return null;
     return if (first.cosine > 0) .inside else .outside;
 }
