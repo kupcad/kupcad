@@ -104,6 +104,7 @@ exactly what it takes.
 | How do sketch edges cross, and what is inside? | `sketch/overlay.zig` |
 | How far does an arc bow from its chord, and does it run half its circle, less or more? Is it its chord, or another arc over it? | `sketch/overlay.zig`: `bulge` and `halfTurnsOf`; `chordOf` and `oneToZone` |
 | What order do edges leave a vertex in? | `sketch/overlay.zig`: `orderAtSharedVertex` and the sort over it |
+| Which face does a hole lie in? | `sketch/overlay.zig`: `nestCycles` |
 | Does a vertex decide anything, or is it a seam or a smooth join? | `topology/smooth.zig` |
 | Which pieces of a side become one edge? | `sketch/boolean.zig`: `mergePieces`; `geometry/runs.zig` |
 | Where does a boolean cut its edges? | `boolean/pave.zig` |

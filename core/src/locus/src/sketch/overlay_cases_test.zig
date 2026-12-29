@@ -46,6 +46,12 @@ const BOWED_HALF_CHORDS = [_]f64{ 0.85e-5, 3e-5, 1e-3, 1, 1e3, 1e5 };
 const BOWED_PAST = [_]f64{ -1.45, -0.6, -1e-6, 0, 1e-6, 0.6, 1.45 };
 const BOWED_TURNS = 12;
 
+/// Bars with an arc past half a turn at their end: its radii, how far past in zones, and
+/// how far the circle's centre lies from the origin, in zones.
+const PAST_WEST_RADII = [_]f64{ 1, 1e3, 1e5 };
+const PAST_WEST = [_]f64{ 0.7, 1.03, 1.04, 1.5, 2.1, 2.7 };
+const PAST_WEST_AT = [_]Vec2{ .{ 0, 0 }, .{ 0.14, 0.55 }, .{ -0.84, -0.86 }, .{ 1.2, 0.5 }, .{ 0.03, -1.3 } };
+
 /// Audit W2's family: a unit square's corner (1, 1), the corner of a tab these many zones
 /// off it (0.67 zones, the probe's, and 0.54 the other way), the tab's next corner 4.6
 /// zones right of (1, 1) and 0.7 up; the offset the union is grown by with bevels.
@@ -1121,5 +1127,37 @@ test "overlay: two arcs over one chord are one by how far their bows differ, les
             try testing.expectEqual(one + other < tol.zone, isOne(a, b, arc, bowed(a, b, -side * other)));
             try testing.expectEqual(one < tol.zone, isOne(a, b, arc, null));
         };
+    };
+}
+
+test "overlay: a bar with an arc of half a turn and a zone or two more at its end is one face, whichever side its circle's west extreme lies of the arc's end to a rounding (the test of circle splits)" {
+    // The outer boundary's ray from its leftmost vertex met the arc's own piece past the
+    // west extreme a rounding west of it, and nested the boundary in the sheet's one face:
+    // refused, in the frame that puts the end there and in no other
+    for (PAST_WEST_RADII) |r| for (PAST_WEST) |past| for (PAST_WEST_AT) |off| for ([_]bool{ false, true }) |mirrored| for (0..4) |quarter| {
+        errdefer std.debug.print("radius {d}, {d} zones past, about {any}, mirrored {}, turned {d} quarters\n", .{ r, past, off, mirrored, quarter });
+        const c = vec.scale2(off, tol.zone);
+        const end = PI + past * tol.zone / r;
+        const back = vec.scale2(.{ @cos(end / 2), @sin(end / 2) }, -2 * r);
+        const a: Vec2 = .{ c[0] + r, c[1] };
+        const b: Vec2 = .{ c[0] + r * @cos(end), c[1] + r * @sin(end) };
+        const corners = [_]Vec2{ a, b, vec.add2(b, back), vec.add2(a, back) };
+        const place = struct {
+            fn of(p: Vec2, flip: bool, quarters: usize) Vec2 {
+                var q: Vec2 = if (flip) .{ p[0], -p[1] } else p;
+                for (0..quarters) |_| q = vec.perp2(q);
+                return q;
+            }
+        }.of;
+        var o = overlay.Overlay.init(testing.allocator, tol);
+        defer o.deinit();
+        _ = try o.addInput();
+        for (corners, 0..) |p, i| {
+            const arc: ?overlay.Arc = if (i == 0) .{ .c = place(c, mirrored, quarter), .r = r, .ccw = !mirrored } else null;
+            try o.addEdge(.{ .a = place(p, mirrored, quarter), .b = place(corners[(i + 1) % corners.len], mirrored, quarter), .arc = arc });
+        }
+        try o.run();
+        try testing.expectEqual(1, o.faces.items.len);
+        try testing.expectEqual(@as(i32, if (mirrored) -1 else 1), o.windingOf(0, 0));
     };
 }

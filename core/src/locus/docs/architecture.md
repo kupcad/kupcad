@@ -1520,7 +1520,9 @@ line was placed west of it). The ray starts at the cycle's leftmost point, an ar
 when the arc bulges past its ends, but an extreme within the zone of its arc's end is that
 end vertex (2026-11-12: from an extreme a rounding below the vertex, the edges leaving the
 vertex crossed the ray a rounding to either side, and a component's outer boundary was
-nested in its own face), and so is a piece's end at such an extreme for the segments the
+nested in its own face; since 2026-12-29 the ray passes every segment of the boundary's own
+component by, `Component`: all of it lies east of the leftmost point, whatever a rounding
+says), and so is a piece's end at such an extreme for the segments the
 ray crosses, by its point and its place in the order about the vertex (`weldedEnd`,
 2026-11-22, the overlay target's nightly, da, dc: two circles internally tangent at their
 lowest points, welded 4.4e-16 off the smaller's, which was stored a rounding below the
