@@ -11,6 +11,10 @@ const mat = @import("mat.zig");
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 
+/// How much farther from its target, in ulps of the two's size, a step of a projection may land
+/// and still count as no farther: the rounding of the distance, which at a nearest point is flat.
+const NO_FARTHER_ULPS: f64 = 64;
+
 /// How a Newton iteration ended.
 pub const Outcome = enum {
     /// A stopping test passed: the answer is within the tolerances.
@@ -86,6 +90,11 @@ pub const Projection1 = struct {
 /// `eps_cosine` of a right angle (2), or a step moves the point less than `eps_point` (4);
 /// a parameter is clamped to the domain, or wrapped on a periodic curve (3). `t0` should be
 /// near the answer: the caller seeds it from samples.
+///
+/// No step goes farther from the target: where `f' <= 0` the curve bends about the target and
+/// Newton's own step makes for the farthest point, so the step there is `f / |C'|²`, and a step
+/// that lands farther is halved until it does not. Unguarded, a point of a spline of 500 spans
+/// a tenth of a zigzag's leg from its seed was found up to 19 away, at another span's end.
 pub fn projectToCurve(
     ctx: anytype,
     comptime evaluate: fn (ctx: @TypeOf(ctx), t: f64) CurveSample,
@@ -112,20 +121,33 @@ pub fn projectToCurve(
         }
         if (step >= max_steps) return .{ .t = t, .point = s.p, .distance = dist, .outcome = .exhausted };
         step += 1;
+        if (!(d1_len > 0.0)) return .{ .t = t, .point = s.p, .distance = dist, .outcome = .singular };
         const f = vec.dot(s.d1, diff);
-        const df = vec.dot(s.d2, diff) + d1_len * d1_len;
-        if (!(df != 0.0) or !(df - df == 0)) return .{ .t = t, .point = s.p, .distance = dist, .outcome = .singular };
-        // (3) stay in the domain
-        const next = fitToDomain(t - f / df, domain);
-        // (4) the parameter stopped moving the point
-        if (@abs(next - t) * d1_len <= eps_point) {
+        const newton = vec.dot(s.d2, diff) + d1_len * d1_len;
+        var by = -f / (if (newton > 0) newton else d1_len * d1_len);
+        if (!(by - by == 0)) return .{ .t = t, .point = s.p, .distance = dist, .outcome = .singular };
+        while (true) : (by /= 2) {
+            // (3) stay in the domain
+            const next = fitToDomain(t + by, domain);
             const at = evaluate(ctx, next);
-            const d = vec.distance(at.p, target);
-            return .{ .t = next, .point = at.p, .distance = d, .outcome = .converged };
+            const still = @abs(next - t) * d1_len <= eps_point;
+            if (farther(at.p, s.p, target, dist)) {
+                if (still) return .{ .t = t, .point = s.p, .distance = dist, .outcome = .converged };
+                continue;
+            }
+            // (4) the parameter stopped moving the point
+            if (still) return .{ .t = next, .point = at.p, .distance = vec.distance(at.p, target), .outcome = .converged };
+            t = next;
+            s = at;
+            break;
         }
-        t = next;
-        s = evaluate(ctx, t);
     }
+}
+
+/// Whether `p` is farther from `target` than `from`, at `dist` from it, past the rounding.
+fn farther(p: Vec3, from: Vec3, target: Vec3, dist: f64) bool {
+    const rounding = NO_FARTHER_ULPS * std.math.floatEps(f64) * (vec.length(from) + vec.length(target));
+    return !(vec.distance(p, target) <= dist + rounding);
 }
 
 fn fitToDomain(t: f64, domain: CurveDomain) f64 {
@@ -162,7 +184,9 @@ pub const Projection2 = struct {
 
 /// The parameters of the surface nearest `target`, refined from `uv0` by Newton on
 /// `f = S_u·r, g = S_v·r` (`r = S − P`) with the Jacobian `[[|S_u|² + r·S_uu, S_u·S_v +
-/// r·S_uv], [S_u·S_v + r·S_uv, |S_v|² + r·S_vv]]`, the stopping tests as `projectToCurve`'s.
+/// r·S_uv], [S_u·S_v + r·S_uv, |S_v|² + r·S_vv]]`, the stopping tests as `projectToCurve`'s, and
+/// no step farther from the target, as there: without the second derivatives where the Jacobian
+/// is not that of a nearest point, and halved while it lands farther.
 pub fn projectToSurface(
     ctx: anytype,
     comptime evaluate: fn (ctx: @TypeOf(ctx), u: f64, v: f64) SurfaceSample,
@@ -190,21 +214,31 @@ pub fn projectToSurface(
         }
         if (step >= max_steps) return .{ .uv = uv, .point = s.p, .distance = dist, .outcome = .exhausted };
         step += 1;
-        const j00 = du_len * du_len + vec.dot(r, s.duu);
-        const j01 = vec.dot(s.du, s.dv) + vec.dot(r, s.duv);
-        const j11 = dv_len * dv_len + vec.dot(r, s.dvv);
-        const det = j00 * j11 - j01 * j01;
-        if (!(det != 0.0) or !(det - det == 0)) return .{ .uv = uv, .point = s.p, .distance = dist, .outcome = .singular };
-        const delta_u = -(j11 * f - j01 * g) / det;
-        const delta_v = -(j00 * g - j01 * f) / det;
-        const next = Vec2{ fitToDomain(uv[0] + delta_u, domain.u), fitToDomain(uv[1] + delta_v, domain.v) };
-        const moved = vec.length(vec.add(vec.scale(s.du, next[0] - uv[0]), vec.scale(s.dv, next[1] - uv[1])));
-        if (moved <= eps_point) {
-            const at = evaluate(ctx, next[0], next[1]);
-            return .{ .uv = next, .point = at.p, .distance = vec.distance(at.p, target), .outcome = .converged };
+        const across = vec.dot(s.du, s.dv);
+        var j00 = du_len * du_len + vec.dot(r, s.duu);
+        var j01 = across + vec.dot(r, s.duv);
+        var j11 = dv_len * dv_len + vec.dot(r, s.dvv);
+        if (!(j00 > 0 and j00 * j11 - j01 * j01 > 0)) {
+            j00 = du_len * du_len;
+            j01 = across;
+            j11 = dv_len * dv_len;
         }
-        uv = next;
-        s = evaluate(ctx, uv[0], uv[1]);
+        const det = j00 * j11 - j01 * j01;
+        if (!(det > 0.0) or !(det - det == 0)) return .{ .uv = uv, .point = s.p, .distance = dist, .outcome = .singular };
+        var by = Vec2{ -(j11 * f - j01 * g) / det, -(j00 * g - j01 * f) / det };
+        while (true) : (by = .{ by[0] / 2, by[1] / 2 }) {
+            const next = Vec2{ fitToDomain(uv[0] + by[0], domain.u), fitToDomain(uv[1] + by[1], domain.v) };
+            const at = evaluate(ctx, next[0], next[1]);
+            const still = vec.length(vec.add(vec.scale(s.du, next[0] - uv[0]), vec.scale(s.dv, next[1] - uv[1]))) <= eps_point;
+            if (farther(at.p, s.p, target, dist)) {
+                if (still) return .{ .uv = uv, .point = s.p, .distance = dist, .outcome = .converged };
+                continue;
+            }
+            if (still) return .{ .uv = next, .point = at.p, .distance = vec.distance(at.p, target), .outcome = .converged };
+            uv = next;
+            s = at;
+            break;
+        }
     }
 }
 

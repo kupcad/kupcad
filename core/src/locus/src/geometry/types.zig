@@ -152,6 +152,13 @@ pub const Box3 = struct {
             p[2] >= self.min[2] and p[2] <= self.max[2];
     }
 
+    /// How far `p` is outside the box, 0 inside it.
+    pub fn distance(self: Box3, p: Vec3) f64 {
+        var out: Vec3 = undefined;
+        for (&out, self.min, self.max, p) |*d, lo, hi, x| d.* = @max(lo - x, x - hi, 0);
+        return vec.length(out);
+    }
+
     pub fn size(self: Box3) Vec3 {
         return vec.sub(self.max, self.min);
     }

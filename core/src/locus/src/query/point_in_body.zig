@@ -180,7 +180,7 @@ fn nearestFaces(index: *const FaceIndex, p: Vec3, out: []u32) []u32 {
     var n: usize = 0;
     for (0..index.faces.len) |i| {
         const item: u32 = @intCast(i);
-        const d = boxDistance(index.boxOf(item), p);
+        const d = index.boxOf(item).distance(p);
         // Its place among those kept: after every one nearer, or as near and earlier
         var at = n;
         while (at > 0 and dist[at - 1] > d) at -= 1;
@@ -196,13 +196,4 @@ fn nearestFaces(index: *const FaceIndex, p: Vec3, out: []u32) []u32 {
         n = @min(n + 1, out.len);
     }
     return out[0..n];
-}
-
-fn boxDistance(box: Box3, p: Vec3) f64 {
-    var sum: f64 = 0;
-    for (0..3) |k| {
-        const d = @max(0, @max(box.min[k] - p[k], p[k] - box.max[k]));
-        sum += d * d;
-    }
-    return @sqrt(sum);
 }

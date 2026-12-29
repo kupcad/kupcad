@@ -370,8 +370,10 @@ pub const Extrusion = struct {
 
     /// Seed and refine: `u` from the curve's nearest point to `p` moved along `d` into the
     /// generator's plane (a circle's or an ellipse's, which a point of the surface reaches
-    /// at its own generator point exactly; else the plane through the curve's first point
-    /// square to `d`), `v` the height there. Moved square to `d` alone, a point of a disc
+    /// at its own generator point exactly), a spline's nearest as seen along `d`
+    /// (`nurbs.Curve.projectAlong`), which need not lie in one plane nor square to `d`: by its
+    /// distance itself, a point of a cubic stretched 3 times found another 4.7 off. `v` the
+    /// height there. Moved square to `d` alone, a point of a disc
     /// swept along (1, 0, 1) landed off the circle's plane and the refinement settled on
     /// the circle's far side: the sweep's own check found its side 3.02 off its bottom edge
     /// (the audit of the later phases, 2026-11-27; OCCT's `Extrema_ExtPExtS` projects the
@@ -385,7 +387,10 @@ pub const Extrusion = struct {
         };
         const rise = if (plane_normal) |n| vec.dot(self.d, n) else 0;
         const height0 = if (rise != 0) vec.dot(vec.sub(p, base), plane_normal.?) / rise else vec.dot(vec.sub(p, base), self.d);
-        const along = self.curve.project(vec.addScaled(p, self.d, -height0), eps, max_steps);
+        const along = switch (self.curve) {
+            .nurbs => |n| n.projectAlong(p, self.d, eps, max_steps),
+            .line, .circle, .ellipse => self.curve.project(vec.addScaled(p, self.d, -height0), eps, max_steps),
+        };
         const height = vec.dot(vec.sub(p, self.curve.eval(along)), self.d);
         return nurbs.refineSurfaceProjection(self, p, .{ along, height }, eps, max_steps);
     }

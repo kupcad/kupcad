@@ -403,7 +403,7 @@ pub fn samePlane(a: surfaces.Plane, b: surfaces.Plane, at: Vec3, tol: Tolerance)
     // Faces asking with their corners are decided as a set (a polyhedron's, a hull's, an
     // extrusion's sides, a partial turn's caps), linked by `planeHolds` and the angle,
     // with no key or origin; a plane still asked one at a time (an extrusion's cap, a
-    // revolution's sector, a primitive's face, a box's with its corners) is parallel to a
+    // primitive's face, a box's with its corners) is parallel to a
     // kept one exactly by its construction, where its origin's height is the keys'
     // distance and the angle is 0, or apart from it by the angle. A partial turn's caps,
     // asked one at a time, were one record by the angle alone when the interner's key

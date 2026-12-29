@@ -16,7 +16,8 @@
 //! corner, each triangle by Gauss quadrature refined until two rules agree; what they
 //! still differ by is the error estimate. A planar face is its plane's region with ribbons
 //! down to it from its loops, closed where a boolean left consecutive curves a gap apart
-//! (`planarFace`), so a shell's faces close but for the gaps squared and `∮ n dA` is that
+//! (`planarFace`), and a curved face's region has ribbons out from its rim to its edges
+//! (`rimRibbon`), so a shell's faces close but for the gaps squared and `∮ n dA` is that
 //! small: the volume is the same about any point to that. Every `p` of a shell is taken
 //! from the centre of the shell's box, where its terms are the shell's size, not its
 //! distance from the origin (a 2-unit box 3.7e5 out measured 4.5e-7 off about the origin)
@@ -291,31 +292,68 @@ fn arcIntegral(a: Vec3, b: Vec3, square: Vec3, sweep: f64, centre: Vec3) Vec3 {
 /// A curved face: the integrals of `|N|` and `p · N` over its UV region, as signed fans
 /// of triangles from the first corner of each loop (an outer loop adds, a hole takes away).
 /// The loops run counter-clockwise in UV when the face's outward normal is the surface's,
-/// so the fans' sign is the flux's sign already, and the area's sign to undo.
+/// so the fans' sign is the flux's sign already, and the area's sign to undo. With the
+/// ribbons from the region's rim on the surface out to the loop's edges (`rimRibbon`), as a
+/// planar face's (`planarFace`), so the shell's faces close whatever gap an edge has to its
+/// face: a rim 1.4e-8 off its cylinder at a radius of 4e4, nothing to the tolerance, left a
+/// ring 0.01 thick open by that gap's area, a distance of 4e4 from the centre the flux is
+/// taken from, its volume 3 % off in a tilted frame (find oz).
 fn curvedFace(body: *const Body, f: types.FaceIndex, total: *Totals, diag: *Diagnostics) Error!void {
     const face = body.face(f);
     const surface = body.geometry.surface(face.surface);
     const s = sense(face.same_sense);
-    var polygon = std.ArrayList(Vec2).empty;
+    var polygon = std.ArrayList(Corner).empty;
     defer polygon.deinit(body.allocator);
     var loops = traverse.Loops.init(body, f);
     while (loops.next() catch return corrupt(diag)) |l| {
         try loopPolygon(body, l, surface, &polygon, diag);
-        if (polygon.items.len < 3) continue;
-        const apex = polygon.items[0];
-        for (1..polygon.items.len - 1) |i| {
+        const corners = polygon.items;
+        if (corners.len < 3) continue;
+        const apex = corners[0].uv;
+        for (corners[1 .. corners.len - 1], corners[2..]) |b, c| {
             var q = Quadrature{ .surface = surface, .centre = total.centre, .precision = total.precision, .max_splits = total.max_splits, .allowed_volume = total.allowed_volume, .allowed_area = total.allowed_area };
-            q.triangle(apex, polygon.items[i], polygon.items[i + 1], 0);
+            q.triangle(apex, b.uv, c.uv, 0);
             total.volume += q.volume;
             total.area += s * q.area;
             total.volume_error += q.volume_error;
             total.area_error += q.area_error;
         }
+        for (corners, 0..) |corner, i| total.volume += rimRibbon(body, surface, corner, corners[(i + 1) % corners.len], total);
     }
 }
 
+/// A corner of a curved face's UV polygon: where the loop's edge `edge` is at `from`, the next
+/// corner where it is at `to`.
+const Corner = struct { uv: Vec2, edge: types.EdgeIndex, from: f64, to: f64 };
+
+/// The flux of `p − centre` through the ribbon from the side of the UV polygon from `a` to `b`,
+/// lifted onto `surface`, out to `a`'s edge over the same stretch: for `m` the middle between
+/// the two and `d` the way from the first to the second, `∫ (m − centre) · (d × m') dt`. An
+/// edge of no length (a pole's, an apex's) has none. The step between two edges' ends at a
+/// vertex with a gap is left out, the gap squared. By the coarser of the two rules, a ribbon
+/// being as narrow as the gap.
+fn rimRibbon(body: *const Body, surface: surfaces.Surface, a: Corner, b: Corner, total: *const Totals) f64 {
+    const e = body.edge(a.edge);
+    if (e.flags.degenerate) return 0;
+    const curve = body.geometry.curve(e.curve);
+    const run = a.to - a.from;
+    const side = vec.sub2(b.uv, a.uv);
+    var flux: f64 = 0;
+    for (total.precision.coarse.nodes, total.precision.coarse.weights) |x, w| {
+        const s = (x + 1.0) / 2.0;
+        const t = a.from + s * run;
+        const on = surface.sample(a.uv[0] + s * side[0], a.uv[1] + s * side[1]);
+        const p = curve.eval(t);
+        // Twice the middle's derivative
+        const along = vec.addScaled(vec.addScaled(vec.scale(on.du, side[0]), on.dv, side[1]), curve.d1(t), run);
+        const middle = vec.scale(vec.add(on.p, p), 0.5);
+        flux += w / 4.0 * vec.dot(vec.sub(middle, total.centre), vec.cross(vec.sub(p, on.p), along));
+    }
+    return flux;
+}
+
 /// The loop's UV polygon: its coedges' pcurves sampled, else their edges projected.
-fn loopPolygon(body: *const Body, l: types.LoopIndex, surface: surfaces.Surface, polygon: *std.ArrayList(Vec2), diag: *Diagnostics) Error!void {
+fn loopPolygon(body: *const Body, l: types.LoopIndex, surface: surfaces.Surface, polygon: *std.ArrayList(Corner), diag: *Diagnostics) Error!void {
     polygon.clearRetainingCapacity();
     var it = traverse.Coedges.init(body, l);
     while (it.next() catch return corrupt(diag)) |c| {
@@ -326,11 +364,12 @@ fn loopPolygon(body: *const Body, l: types.LoopIndex, surface: surfaces.Surface,
         const samples: usize = if (!coedge.pcurve.isNone() and coedge.pcurve.kind == .line2) 1 else UV_SAMPLES;
         for (0..samples) |k| {
             const t = from + (to - from) * @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(samples));
+            const t_next = from + (to - from) * @as(f64, @floatFromInt(k + 1)) / @as(f64, @floatFromInt(samples));
             const uv = if (coedge.pcurve.isNone())
                 surface.project(body.geometry.curve(e.curve).eval(t), body.tol.approx, geometry.PROJECT_STEPS)
             else
                 body.geometry.pcurve(coedge.pcurve).eval(t);
-            try polygon.append(body.allocator, uv);
+            try polygon.append(body.allocator, .{ .uv = uv, .edge = coedge.edge, .from = t, .to = t_next });
         }
     }
 }

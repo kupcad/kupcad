@@ -760,3 +760,26 @@ test "transform: a prism on a spline, moved far out, turned there and brought ba
         try testing.expectApproxEqRel(factor * volume, (try mass.mass(&out, .{}, &diag)).volume, 1e-7);
     };
 }
+
+test "transform: a prism on an S-shaped cubic, straight up or aslant, stretched up to 30 times (a point of its side found another as far off as the solid is wide, refused edge_off_surface)" {
+    const points = [_]vec.Vec4{ .{ 3, 0, 0, 1 }, .{ 5, 2, 0, 1 }, .{ 1, 4, 0, 1 }, .{ 2.5, 6, 0, 1 } };
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var b = try primitives.Builder.init(testing.allocator, tol, .sheet, &diag);
+    defer b.deinit();
+    const spline = try b.body.geometry.addNurbsCurve(testing.allocator, .{ .degree = 3, .knots = &.{ 0, 0, 0, 0, 1, 1, 1, 1 }, .points = &points });
+    const v = [3]types.VertexIndex{ try b.vertex(.{ 3, 0, 0 }), try b.vertex(.{ 2.5, 6, 0 }), try b.vertex(vec.ZERO3) };
+    const edges = [_]sew.EdgeSpec{ .{ .start = v[0], .end = v[1], .curve = spline, .t0 = 0, .t1 = 1 }, try b.straight(v[1], v[2]), try b.straight(v[2], v[0]) };
+    const plane = try b.plane(geometry.Frame.world, &.{});
+    var sheet = try b.finish(&.{.{ .surface = plane, .loops = &.{.{ .edges = &edges }}, .uv_box = .{ .min = .{ -1, -1 }, .max = .{ 6, 7 } } }}, .sheet);
+    defer sheet.deinit();
+    // By Green's theorem on the Bézier curve and the lines back
+    const area = 9.75;
+    for ([_]Vec3{ .{ 0, 0, 2 }, .{ 1, 0, 2 }, .{ 1, 1, 1 } }) |direction| for ([_]f64{ 1, 3, 10, 30 }) |factor| {
+        var solid = try sweep.extrude(testing.allocator, &sheet, direction, .{}, &diag);
+        defer solid.deinit();
+        var out = try transform.transform(testing.allocator, &solid, &Affine.scaleBy(.{ factor, 1, 1 }), .{}, &diag);
+        defer out.deinit();
+        try testing.expectApproxEqRel(area * direction[2] * factor, (try mass.mass(&out, .{}, &diag)).volume, 1e-9);
+    };
+}

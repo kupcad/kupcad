@@ -338,3 +338,47 @@ test "revolution (A8.1): a sphere from a semicircle, a cone from a line" {
     // Outward and tilted down at the quarter point: (0, 2, -1)/√5
     try expectVec(.{ 0, 2.0 / @sqrt(5.0), -1.0 / @sqrt(5.0) }, n, 1e-9);
 }
+
+test "Curve.project: a point finds its own place on a spline that swings, or the nearest, however many spans it has (Newton left the seed's span for one far off)" {
+    const a = testing.allocator;
+    const swing = 0.2;
+    for ([_]usize{ 1, 7, 100, 253, 500, 1000 }) |spans| {
+        const points = try a.alloc(vec.Vec4, spans + 3);
+        defer a.free(points);
+        const knots = try a.alloc(f64, spans + 7);
+        defer a.free(knots);
+        const last = points.len - 1;
+        for (points, 0..) |*q, i| {
+            const height: f64 = if (i == 0 or i == last) 0 else if (i % 2 == 1) 5 + swing else 5;
+            q.* = .{ 30 - 20 * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(last)), height, 0, 1 };
+        }
+        for (knots, 0..) |*t, i| t.* = @floatFromInt(@min(@max(i, 3), spans + 3) - 3);
+        const curve: nurbs.Curve = .{ .degree = 3, .knots = knots, .points = points };
+        const places = 199;
+        for (0..places) |i| {
+            const t = @as(f64, @floatFromInt(spans)) * (@as(f64, @floatFromInt(i)) + 0.5) / places;
+            const on = curve.eval(t);
+            try testing.expect(vec.distance(on, curve.eval(curve.project(on, 1e-9, 50))) <= 1e-9);
+            // Off the curve: no place of it nearer
+            const off = vec.add(on, .{ 0.3 * swing, 0.7 * swing, 0.1 });
+            const found = vec.distance(off, curve.eval(curve.project(off, 1e-9, 50)));
+            for (0..61) |k| {
+                const near = t + (@as(f64, @floatFromInt(k)) - 30) / 10;
+                try testing.expect(found <= vec.distance(off, curve.eval(near)) + 1e-8);
+            }
+        }
+    }
+}
+
+test "Curve.project: a point finds its own place on a spline with corners (at a knot of the degree's multiplicity the tangent is the next span's, which led the search away)" {
+    // Arches of a parabola each, heights far apart, so the way on at a joint is not the way back
+    var points: [13]vec.Vec4 = undefined;
+    const heights = [points.len]f64{ 3, 28, 9, 25, 4, 30, 2, 17, 21, 5, 29, 11, 8 };
+    for (&points, heights, 0..) |*q, y, i| q.* = .{ @floatFromInt(i), y, 0, 1 };
+    const curve: nurbs.Curve = .{ .degree = 2, .knots = &.{ 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 6 }, .points = &points };
+    const places = 1200;
+    for (0..places + 1) |i| {
+        const on = curve.eval(6 * @as(f64, @floatFromInt(i)) / places);
+        try testing.expect(vec.distance(on, curve.eval(curve.project(on, 1e-9, 50))) <= 1e-9);
+    }
+}

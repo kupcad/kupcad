@@ -501,7 +501,10 @@ The parametric contract every kind implements: `domain()`, `periodic()`, `eval(t
 seed) → param` (closed form for lines, circles, planes, cylinders, cones, spheres, tori;
 an ellipse's nearest point by Eberly's bracketed root, which Newton from the point's angle
 missed, stopping at the major axis's end seen from inside, the audit of 2026-11-22; Newton
-with the NURBS Book's four stopping tests, §6.1, for the rest, seeded by a coarse sample), `bounds(interval) → AABB` (convex hull per span for NURBS, P3.5), and
+with the NURBS Book's four stopping tests, §6.1, for the rest, seeded by a coarse sample,
+no step of it farther from the point, and for a spline from every span whose control points
+come nearer than the place found; a point of a linear extrusion of a spline is sought as seen
+along `d`), `bounds(interval) → AABB` (convex hull per span for NURBS, P3.5), and
 `toNurbs()` for STEP fallback and parity tests (A7.1 circles, ch. 8 extrusion, A8.1
 revolution).
 
@@ -603,9 +606,9 @@ extruded, 19 lines and 8 planes in place and 21 and 9 mirrored (2026-12-09). One
 the first kept, stay: points (welded within the zone; a construction's points are its
 input's, apart past the zone, or a primitive's own), circles (but a sweep's copies of its
 sheet's, records of their own, `ownCircle`) and the curved surfaces (the same as a whole, no
-extent to hold), planes of exact geometry asking for no extent (a
-sketch's plane, an extrusion's and a revolution's caps, the planes a revolution's edges
-across its axis sweep), the primitives' lines (none near another), and the hull's edges, a
+extent to hold; but a revolution's sides, records of their own, `ownSurface`), planes of exact
+geometry asking for no extent (a sketch's plane, an extrusion's and a revolution's caps), the
+primitives' lines (none near another), and the hull's edges, a
 follow-up: its loops are made face by face, after `straightThrough` has decided which
 points they pass. Since the sets, no construction puts `canonical.sameLine`'s key or
 `samePlane`'s origin at its band alone (the sets link by `holdsPiece` and `planeHolds`, and
@@ -1563,10 +1566,25 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   holding two points of every face at its largest radius (`capFrame`, `capHolds`), linked
   by holding each other's points within the zone and by the angle, never by a key or an
   origin alone (find ky). Each of revolve's decisions at the zone is a verdict (D27): a
-  point on the axis (a pole, an apex; a circle's centre, a sphere), a line's ends level
-  along the axis (a plane) or in their distance from it (a cylinder), a turn the full one,
+  point on the axis (a pole, an apex; a circle's centre, a sphere), a run of lines level
+  along the axis (planes) or in their distance from it (cylinders), a turn the full one,
   and the caps' gap at the intersection tolerance, each at its limit to rounding refused
-  `at_tolerance` (`ProfileFrame.decided`, `level`, `Turn.of`).
+  `at_tolerance` (`ProfileFrame.decided`, `levelProfile`, `Turn.of`).
+  A level line's rims lie on its surface: lines joined end to end whose ends keep one
+  coordinate within the zone are a run, and its vertices are put on one value before anything is
+  swept, the place of a vertex an arc or a spline also ends at, which stays, or the middle of the
+  least and the greatest. A run past the zone from end to end, or through two such fixed places
+  that differ, stays as drawn, each line a cone through its own two rims. Each side takes a
+  surface kept for its generator's record only where that holds its rims to rounding (`Sides`),
+  and a cylinder's or a cone's generator passes through its own ends (`Builder.sweptLines`), not
+  along another's line within the zone, as an edge between planes may.
+  Taken for a cylinder through the middle of its ends, and shared by sameness within the zone,
+  a side leaning part of the zone, or a second outline's half a zone farther out, had its rims
+  off its face with nothing said; two cones of one apex, 1e-6 of angle apart, were one, the
+  second's rims, 100 from the apex, 10 zones off it (find oz, 2026-12-28). OCCT gives every
+  edge a surface of its own, a cylinder where the line is upright to its confusion
+  (`GeomAdaptor_SurfaceOfRevolution::GetType`; through the edge's start, so a lean of up to
+  the square root of twice that times its length is dropped).
   By the plain comparisons a rectangle's side 1e-5 from the axis swept a pole in place
   and a hole 2e-5 across moved 3e5 out whole (the audit of tolerance semantics,
   2026-12-10). The profile's reach along the radius, least (on the axis's side) and
@@ -3559,7 +3577,10 @@ curves a gap apart, with the ribbons from its loops down to that region where an
 lies off the plane within the tolerance (D28: each face on its source's plane, each edge
 on its source's line), so a shell's faces close but for the gaps squared and its volume
 is the same about any point (2026-11-14: open, about a centre 50 units from a gapped
-corner, a union measured 0.0084 over itself; the 10K fuzz session). An arc adds its chord's
+corner, a union measured 0.0084 over itself; the 10K fuzz session). A curved face is its UV
+region with ribbons out from the region's rim to its edges (`rimRibbon`), closed alike
+(2026-12-28: a ring 0.01 thick at a radius of 1000, its rims half a zone off their
+cylinder, measured 30 % off; find oz). An arc adds its chord's
 share and twice the area between the two, `r²(θ − sin θ)` by its series where θ is small
 (`curves.segmentTerm`, which the overlay's cycles and the checker's loops take too): by its
 centre, the terms are of size r² and cancel down to θ³ (find ll). Genus from
