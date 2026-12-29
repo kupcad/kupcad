@@ -293,3 +293,33 @@ test "DAG: a node is found again exactly when every part of its payload matches"
     const other = try b.addConcrete(kernel.clone(mesh) orelse return error.KernelFailed);
     try std.testing.expect(leaf != other and b.node_hashes.items[leaf] != b.node_hashes.items[other]);
 }
+
+test "DAG: a transform that moves nothing is its target" {
+    // Each was a node of its own: a pattern's first copy (`translate(x: i * pitch)` at
+    // `i == 0`) cost a kernel call and a result holding a copy of the target's mesh
+    var builder = dag.DAGBuilder.init(std.testing.allocator);
+    defer builder.deinit();
+    const cube = try builder.addCube(10, 10, 10, true);
+    const nodes = builder.nodes.items.len;
+
+    try std.testing.expectEqual(cube, try builder.addTranslate(cube, 0, 0, 0));
+    try std.testing.expectEqual(cube, try builder.addRotate(cube, 0, 0, 0));
+    try std.testing.expectEqual(cube, try builder.addScale(cube, 1, 1, 1));
+    try std.testing.expectEqual(cube, try builder.addTransformMatrix(cube, .{ 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 }));
+    const square = try builder.addSquare(2, 2, false);
+    try std.testing.expectEqual(square, try builder.addCrossSectionTransform(square, .{ 1, 0, 0, 1, 0, 0 }));
+    try std.testing.expectEqual(nodes + 1, builder.nodes.items.len); // the square
+
+    // One that moves along one axis only, or turns, mirrors or flattens, is a node
+    const moved = [_]u32{
+        try builder.addTranslate(cube, 0, 0, 1e-300),
+        try builder.addRotate(cube, 0, 360, 0),
+        try builder.addScale(cube, 1, 1, 2),
+        try builder.addScale(cube, 0, 0, 0),
+        try builder.addMirror(cube, 1, 0, 0),
+        try builder.addTransformMatrix(cube, .{ 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 5 }),
+        try builder.addCrossSectionTransform(square, .{ 1, 0, 0, 1, 3, 0 }),
+    };
+    for (moved) |node| try std.testing.expect(node != cube and node != square);
+    try std.testing.expectEqual(nodes + 1 + moved.len, builder.nodes.items.len);
+}

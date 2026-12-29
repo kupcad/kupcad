@@ -2095,6 +2095,20 @@ test "Stdlib: revolve takes segments and sizes them to the profile" {
     });
 }
 
+test "Stdlib: a shape moved by nothing is the shape, and still one of its own" {
+    try expectScripts(&.{
+        // The same solid, measured the same, on either engine
+        .{ .src = "a = cube(2).translate(x: 3)\nb = a.translate(x: 0).rotate(z: 0).scale(1)\nr = [b.volume, b.bbox.min[0], b.bbox.max[0]]", .expected = .{ .nums = &.{ 8, 3, 5 } } },
+        .{ .src = "CAD.config(engine: :brep)\na = cube(2).translate(x: 3)\nb = a.translate(x: 0).rotate(z: 0).scale(1)\nr = [b.volume.round(9), b.bbox.min[0], b.bbox.max[0]]", .expected = .{ .nums = &.{ 8, 3, 5 } } },
+        // A Sketch too
+        .{ .src = "s = square(2).translate(x: 0, y: 0).rotate(0).scale(1)\nr = [s.area, s.bbox.max[0]]", .expected = .{ .nums = &.{ 4, 2 } } },
+        // What is done to the copy is not done to the shape it came from
+        .{ .src = "a = cube(2)\nb = a.translate(x: 0)\nc = b.translate(x: 1)\nr = [a.bbox.min[0], b.bbox.min[0], c.bbox.min[0]]", .expected = .{ .nums = &.{ 0, 0, 1 } } },
+        // A pattern's first copy is the part itself: one result fewer than copies
+        .{ .src = "part = cube(1)\nrow = (0...4).map { |i| part.translate(x: i * 2) }\nr = union(row).volume", .expected = .{ .num = 4 } },
+    });
+}
+
 test "Stdlib: an Array gives and takes at its front as at its back" {
     // `shift` and `unshift` moved every item (a queue of 100,000 drained by `shift` took a
     // second); the Array now keeps room at its front, so what follows mixes both ends with

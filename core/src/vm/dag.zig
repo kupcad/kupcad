@@ -7,6 +7,8 @@ const std = @import("std");
 const rounded_rect = @import("../core/rounded_rect.zig");
 const path_mod = @import("../core/path.zig");
 const bezier = @import("../core/bezier.zig");
+const affine2 = @import("../core/affine2.zig");
+const affine3 = @import("../core/affine3.zig");
 const builtin = @import("builtin");
 const kernel = @import("../kernel/kernel.zig");
 const dag_verifier = @import("dag_verifier.zig");
@@ -720,13 +722,21 @@ pub const DAGBuilder = struct {
         return self.part_names.items[id];
     }
 
+    // A transform that moves nothing is its target: a move by 0, a turn by 0, a scale by 1,
+    // the identity matrix. A pattern's first copy is one (`translate(x: i * pitch)` at
+    // `i == 0`), and each was a node, a kernel call and a result holding a copy of the
+    // target's mesh, equal to it to the byte.
+
     pub fn addTranslate(self: *DAGBuilder, target: DAGNodeIndex, x: f64, y: f64, z: f64) !DAGNodeIndex {
+        if (x == 0 and y == 0 and z == 0) return target;
         return self.addNumericTransformNode(.translate, target, x, y, z);
     }
     pub fn addRotate(self: *DAGBuilder, target: DAGNodeIndex, x: f64, y: f64, z: f64) !DAGNodeIndex {
+        if (x == 0 and y == 0 and z == 0) return target;
         return self.addNumericTransformNode(.rotate, target, x, y, z);
     }
     pub fn addScale(self: *DAGBuilder, target: DAGNodeIndex, x: f64, y: f64, z: f64) !DAGNodeIndex {
+        if (x == 1 and y == 1 and z == 1) return target;
         return self.addNumericTransformNode(.scale, target, x, y, z);
     }
     pub fn addMirror(self: *DAGBuilder, target: DAGNodeIndex, nx: f64, ny: f64, nz: f64) !DAGNodeIndex {
@@ -812,6 +822,7 @@ pub const DAGBuilder = struct {
     }
 
     pub fn addTransformMatrix(self: *DAGBuilder, target: DAGNodeIndex, mat: [12]f64) !DAGNodeIndex {
+        if (std.mem.eql(f64, &mat, &affine3.identity)) return target;
         const snap = self.snapshot();
         const num_idx = try self.appendNumbers(&mat);
         const extra_idx = try self.appendExtraData(&.{ target, num_idx });
@@ -819,6 +830,7 @@ pub const DAGBuilder = struct {
     }
 
     pub fn addCrossSectionTransform(self: *DAGBuilder, target: DAGNodeIndex, mat: [6]f64) !DAGNodeIndex {
+        if (std.mem.eql(f64, &mat, &affine2.identity)) return target;
         const snap = self.snapshot();
         const num_idx = try self.appendNumbers(&mat);
         const extra_idx = try self.appendExtraData(&.{ target, num_idx });

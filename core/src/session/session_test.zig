@@ -848,8 +848,9 @@ fn mainVolume(session: *ScriptSession) f64 {
 }
 
 /// A model whose last line alone an edit changes: six balls united, and a cube of `side` on them.
+/// Every ball is moved: a move by nothing is no node of its own, and the tests count results.
 fn ballsAndCube(comptime side: comptime_int) []const u8 {
-    return std.fmt.comptimePrint("parts = (0...6).map {{ |i| sphere(r: 4, segments: 64).translate(x: i * 5) }}\nbase = union(parts)\nbase + cube({d})\n", .{side});
+    return std.fmt.comptimePrint("parts = (0...6).map {{ |i| sphere(r: 4, segments: 64).translate(x: 5 + i * 5) }}\nbase = union(parts)\nbase + cube({d})\n", .{side});
 }
 
 /// A session over main.kup alone, evaluated once.
