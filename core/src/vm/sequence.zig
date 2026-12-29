@@ -33,7 +33,13 @@ pub const Span = struct {
     /// The i-th value, computed from `start` rather than by accumulation so float
     /// error does not grow with the index; clamped so the last value never overshoots.
     pub fn at(self: Span, i: u64) f64 {
-        const d = @as(f64, @floatFromInt(i)) * self.step + self.start;
+        return self.atPosition(@floatFromInt(i));
+    }
+
+    /// `at` for a position as a Number: one past what a u64 holds too, which a span of
+    /// 2e19 values has (`(0..2e19).max` converted its last position and panicked).
+    pub fn atPosition(self: Span, i: f64) f64 {
+        const d = i * self.step + self.start;
         if (if (self.step >= 0) self.end < d else d < self.end) return self.end;
         return d;
     }

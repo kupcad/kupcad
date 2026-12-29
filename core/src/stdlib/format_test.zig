@@ -1,6 +1,9 @@
 //! String#% (format.zig): each directive with its flags, width and precision as Ruby's
 //! `format` writes it, and what a format that doesn't fit its arguments is told.
 
+const std = @import("std");
+const testing = std.testing;
+const format = @import("format.zig");
 const support = @import("../test_support.zig");
 const expectScripts = support.expectScripts;
 const rescued = support.rescued;
@@ -53,4 +56,19 @@ test "format: a format that doesn't fit its arguments is an error saying how" {
         .{ .src = comptime rescued("5 % \"a\""), .expected = .{ .str = "TypeError: '%' can't combine Number and String" } },
         .{ .src = comptime rescued("[1] % 2"), .expected = .{ .str = "TypeError: '%' can't combine Array and Number" } },
     });
+}
+
+test "format: a precision cuts text that isn't UTF-8 by its bytes, as its length counts them" {
+    // A file's error message or a parameter may hold such bytes: walked unchecked as
+    // characters, `"%.100s" % message` panicked
+    const cases = [_]struct { text: []const u8, n: usize, end: usize }{
+        .{ .text = "héllo", .n = 2, .end = 3 },
+        .{ .text = "héllo", .n = 9, .end = 6 },
+        .{ .text = "", .n = 3, .end = 0 },
+        .{ .text = "a\xff\xfeb", .n = 2, .end = 2 },
+        .{ .text = "a\xff\xfeb", .n = 100, .end = 4 },
+        .{ .text = "\xc3", .n = 1, .end = 1 },
+        .{ .text = "ab\xc3", .n = 3, .end = 3 },
+    };
+    for (cases) |case| try testing.expectEqual(case.end, format.charsEnd(case.text, case.n));
 }

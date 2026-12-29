@@ -300,14 +300,18 @@ fn arrayExtreme(vm: *VM, arr: *value.ObjArray, comptime name: []const u8, compti
     const items = arr.items.items;
     if (items.len == 0) return value.Value.initNil();
     if (try byMethod(vm, items)) {
-        // By index: `<=>` is a script's and may change the Array
-        var best = items[0];
+        // By index: `<=>` is a script's and may change the Array. The best so far is kept
+        // rooted: taken off the Array by `<=>` and collected, it was read after it was freed.
+        var scope = HandleScope.init(vm);
+        defer scope.deinit();
+        const best = try scope.array();
+        try best.items.append(vm.gc.trackingAllocator(), items[0]);
         var i: usize = 1;
         while (i < arr.items.items.len) : (i += 1) {
             const item = arr.items.items[i];
-            if (try methodOrder(vm, item, best) == wanted) best = item;
+            if (try methodOrder(vm, item, best.items.items[0]) == wanted) best.items.items[0] = item;
         }
-        return best;
+        return best.items.items[0];
     }
     try requireOrdered(vm, items, name, .items, "");
     var best = items[0];
@@ -351,7 +355,12 @@ fn byMethod(vm: *VM, items: []const value.Value) !bool {
 }
 
 /// `a`'s order against `b` by `a <=> b`; one it refuses (nil) is an ArgumentError, as in Ruby.
+/// Both are rooted for the call and its error: `<=>` may drop either from wherever held it.
 fn methodOrder(vm: *VM, a: value.Value, b: value.Value) !std.math.Order {
+    var scope = HandleScope.init(vm);
+    defer scope.deinit();
+    vm.push(a);
+    vm.push(b);
     const o = try vm.compareByMethod(a, b) orelse return vm.fail(.ArgumentError, "comparison of {s} with {s} failed", .{ vm.typeName(a), vm.typeName(b) });
     return if (o < 0) .lt else if (o > 0) .gt else .eq;
 }
@@ -920,17 +929,22 @@ pub fn arrayTally(vm: *VM, arr: *value.ObjArray) !value.Value {
 pub fn arrayMinmax(vm: *VM, arr: *value.ObjArray) !value.Value {
     const items = arr.items.items;
     if (items.len == 0) return value.Value.initObj(&(try vm.gc.allocateArrayOf(vm, &.{ value.Value.initNil(), value.Value.initNil() })).obj);
-    var least = items[0];
-    var most = items[0];
     if (try byMethod(vm, items)) {
+        // The pair it gives, least then most, holds the two so far (see arrayExtreme)
+        var scope = HandleScope.init(vm);
+        defer scope.deinit();
+        const ends = try scope.array();
+        try ends.items.appendSlice(vm.gc.trackingAllocator(), &.{ items[0], items[0] });
         var i: usize = 1;
         while (i < arr.items.items.len) : (i += 1) {
             const item = arr.items.items[i];
-            if (try methodOrder(vm, item, least) == .lt) least = item;
-            if (try methodOrder(vm, item, most) == .gt) most = item;
+            if (try methodOrder(vm, item, ends.items.items[0]) == .lt) ends.items.items[0] = item;
+            if (try methodOrder(vm, item, ends.items.items[1]) == .gt) ends.items.items[1] = item;
         }
-        return value.Value.initObj(&(try vm.gc.allocateArrayOf(vm, &.{ least, most })).obj);
+        return value.Value.initObj(&ends.obj);
     }
+    var least = items[0];
+    var most = items[0];
     try requireOrdered(vm, items, "minmax", .items, "");
     for (items) |item| {
         if (orderOf(item, least) == .lt) least = item;

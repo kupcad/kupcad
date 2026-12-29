@@ -29,11 +29,6 @@ const MAX_EQUALITY_DEPTH: usize = 64;
 /// How many pairs of containers a comparison compares before it keeps those it finds equal
 /// (Equality): a small one is over before then, and allocates nothing.
 const MIN_PAIRS_KEPT = 64;
-/// How deep in containers a Map key's hash looks (contentHash), and at how many of each
-/// one's items: past them only equality tells keys apart. Hashed whole, a key that shares
-/// its parts took a time that doubled with each level.
-const MAX_HASHED_DEPTH = 4;
-const MAX_HASHED_ITEMS = 8;
 
 // --- NaN Tagging Constants ---
 const QNAN: u64 = 0x7FFC000000000000;
@@ -191,7 +186,10 @@ pub const ObjArray = struct {
 pub const ValueContext = struct {
     pub fn hash(self: ValueContext, key: Value) u32 {
         _ = self;
-        return @truncate(contentHash(key, MAX_HASHED_DEPTH));
+        if (!comparesByContent(key)) return @truncate(mixed(key.val));
+        var hashing: Hashing = .{};
+        defer hashing.deinit();
+        return @truncate(hashing.hash(key, MAX_EQUALITY_DEPTH));
     }
 
     pub fn eql(self: ValueContext, a: Value, b: Value, b_index: usize) bool {
@@ -226,7 +224,8 @@ pub fn contentEqual(a: Value, b: Value) bool {
 /// of containers it finds equal that held containers themselves, so a structure that shares
 /// its parts is compared once per pair, not once per path to it: `x = [x, x]` twenty-seven
 /// times over took 2^27 comparisons (12 s, which no time limit could stop), forty times over
-/// longer than anyone waits. A pair it finds unequal ends the comparison. Its memory is its
+/// longer than anyone waits. A Data value is a container here as an Array is: compared
+/// outside the kept pairs, `p = P.new(p, p)` forty times over took as long. A pair it finds unequal ends the comparison. Its memory is its
 /// own, from the C allocator: a Map comparing its keys has no VM's at hand. Without room to
 /// keep a pair, it compares it again when met again.
 const Equality = struct {
@@ -258,19 +257,21 @@ const Equality = struct {
         }
         if (a.isTransform() and b.isTransform()) return numbersEqual(&a.asTransform().m, &b.asTransform().m);
         // Two Data values of one class, member by member
-        if (isDataValue(a) and isDataValue(b)) {
-            const x = a.asInstance();
-            const y = b.asInstance();
-            return x.class == y.class and self.itemsEqual(x.fields.items, y.fields.items, depth);
-        }
+        const records = isDataValue(a) and isDataValue(b);
+        if (records and a.asInstance().class != b.asInstance().class) return false;
         const arrays = a.isArray() and b.isArray();
-        if (!arrays and !(a.isMap() and b.isMap()) and !(a.isJsonObject() and b.isJsonObject())) return false;
+        if (!records and !arrays and !(a.isMap() and b.isMap()) and !(a.isJsonObject() and b.isJsonObject())) return false;
 
         const pair: Pair = .{ .a = a.asObj(), .b = b.asObj() };
         if (self.proven.contains(pair)) return true;
         const before = self.compared;
         self.compared += 1;
-        const same = if (arrays) self.itemsEqual(a.asArray().items.items, b.asArray().items.items, depth) else self.entriesEqual(.of(a), .of(b), depth);
+        const same = if (records)
+            self.itemsEqual(a.asInstance().fields.items, b.asInstance().fields.items, depth)
+        else if (arrays)
+            self.itemsEqual(a.asArray().items.items, b.asArray().items.items, depth)
+        else
+            self.entriesEqual(.of(a), .of(b), depth);
         // A pair whose items held no containers compares again as fast as it is looked up
         const held_containers = self.compared > before + 1;
         if (same and held_containers and self.compared > MIN_PAIRS_KEPT) self.proven.put(std.heap.c_allocator, pair, {}) catch {};
@@ -297,39 +298,66 @@ const Equality = struct {
     }
 };
 
-/// A hash of `v` that values `contentEqual` takes for equal share: a container's of what
-/// it holds (a Map's entries in any order, as it compares them), any other value's of its
-/// bits. It takes in `depth` levels of containers, and MAX_HASHED_ITEMS items of each: an
-/// Array's first ones, a Map's entries only when it has no more (which of them come first
-/// is no part of what it holds); past them, its size alone.
-fn contentHash(v: Value, depth: usize) u64 {
-    if (!comparesByContent(v)) return mixed(v.val);
-    if (depth == 0) return 0;
-    if (v.isArray()) {
-        const items = v.asArray().items.items;
-        var h = mixed(items.len);
-        for (items[0..@min(items.len, MAX_HASHED_ITEMS)]) |item| h = mixed(h ^ contentHash(item, depth - 1));
+/// One hashing of a value compared by content (a Map's key): a hash that values
+/// `contentEqual` takes for equal share. A container's is of all it holds (a Map's entries
+/// in any order, as it compares them), as deep as equality looks; any other value's of its
+/// bits. It was of each container's first eight items, four levels deep: keys alike that far
+/// shared a hash, so 40,000 of them took `uniq` 37 s inside one call, each compared with
+/// every one before it. Once it is large (MIN_PAIRS_KEPT), it keeps the hash of each
+/// container that held containers, with the depth it was hashed at (what is past
+/// MAX_EQUALITY_DEPTH isn't hashed, as it isn't compared), so a key that shares its parts is
+/// hashed once per part, not once per path to it. Its memory is its own, as Equality's.
+const Hashing = struct {
+    /// The containers hashed so far.
+    hashed: usize = 0,
+    known: std.AutoHashMapUnmanaged(Met, u64) = .empty,
+
+    const Met = struct { obj: *const Obj, depth: usize };
+
+    fn deinit(self: *Hashing) void {
+        self.known.deinit(std.heap.c_allocator);
+    }
+
+    fn hash(self: *Hashing, v: Value, depth: usize) u64 {
+        if (!comparesByContent(v)) return mixed(v.val);
+        if (depth == 0) return 0;
+        if (v.isRange()) {
+            const r = v.asRange();
+            return mixed(@as(u64, @bitCast(r.start)) ^ mixed(@as(u64, @bitCast(r.end)) ^ mixed(@as(u64, @bitCast(r.step)) +% @intFromBool(r.is_exclusive))));
+        }
+        if (v.isVector()) return numbersHash(v.asVector().size, &v.asVector().c);
+        if (v.isTransform()) return numbersHash(0, &v.asTransform().m);
+
+        const met: Met = .{ .obj = v.asObj(), .depth = depth };
+        if (self.known.get(met)) |h| return h;
+        const before = self.hashed;
+        self.hashed += 1;
+        const h = if (v.isArray())
+            self.itemsHash(v.asArray().items.items.len, v.asArray().items.items, depth)
+        else if (isDataValue(v))
+            self.itemsHash(@intFromPtr(v.asInstance().class), v.asInstance().fields.items, depth)
+        else
+            self.entriesHash(.of(v), depth);
+        // One whose items held no containers is hashed again as fast as it is looked up
+        const held_containers = self.hashed > before + 1;
+        if (held_containers and self.hashed > MIN_PAIRS_KEPT) self.known.put(std.heap.c_allocator, met, h) catch {};
         return h;
     }
-    if (v.isRange()) {
-        const r = v.asRange();
-        return mixed(@as(u64, @bitCast(r.start)) ^ mixed(@as(u64, @bitCast(r.end)) ^ mixed(@as(u64, @bitCast(r.step)) +% @intFromBool(r.is_exclusive))));
-    }
-    if (v.isVector()) return numbersHash(v.asVector().size, &v.asVector().c);
-    if (v.isTransform()) return numbersHash(0, &v.asTransform().m);
-    if (isDataValue(v)) {
-        const inst = v.asInstance();
-        var h = mixed(@intFromPtr(inst.class));
-        for (inst.fields.items[0..@min(inst.fields.items.len, MAX_HASHED_ITEMS)]) |field| h = mixed(h ^ contentHash(field, depth - 1));
+
+    fn itemsHash(self: *Hashing, seed: u64, items: []const Value, depth: usize) u64 {
+        var h = mixed(seed);
+        for (items) |item| h = mixed(h ^ self.hash(item, depth - 1));
         return h;
     }
-    var entries: Entries = .of(v);
-    var h = mixed(entries.count);
-    if (entries.count > MAX_HASHED_ITEMS) return h;
-    // A sum of the entries' hashes, which their order doesn't change
-    while (entries.next()) |entry| h +%= mixed(contentHash(entry.key, depth - 1) ^ (contentHash(entry.value, depth - 1) *% 31));
-    return h;
-}
+
+    /// A sum of the entries' hashes, which their order doesn't change.
+    fn entriesHash(self: *Hashing, entries: Entries, depth: usize) u64 {
+        var h = mixed(entries.count);
+        var it = entries;
+        while (it.next()) |entry| h +%= mixed(self.hash(entry.key, depth - 1) ^ (self.hash(entry.value, depth - 1) *% 31));
+        return h;
+    }
+};
 
 fn numbersEqual(xs: []const f64, ys: []const f64) bool {
     for (xs, ys) |x, y| if (x != y) return false;

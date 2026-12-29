@@ -357,3 +357,84 @@ test "Value: a String's characters are counted once, and found at once when each
         try testing.expectEqualStrings(case.expected, case.chars[span.start..span.end]);
     }
 }
+
+/// Arrays for a test, freed together: `of` makes one of the values given.
+const TestArrays = struct {
+    made: std.ArrayList(*value.ObjArray) = .empty,
+
+    fn deinit(self: *TestArrays) void {
+        for (self.made.items) |arr| {
+            arr.items.deinit(testing.allocator);
+            testing.allocator.destroy(arr);
+        }
+        self.made.deinit(testing.allocator);
+    }
+
+    fn of(self: *TestArrays, items: []const value.Value) !value.Value {
+        const arr = try testing.allocator.create(value.ObjArray);
+        arr.* = .{ .obj = .{ .obj_type = .array, .is_marked = false }, .items = .empty };
+        try self.made.append(testing.allocator, arr);
+        try arr.items.appendSlice(testing.allocator, items);
+        return .initObj(&arr.obj);
+    }
+
+    fn numbers(self: *TestArrays, comptime ns: anytype) !value.Value {
+        var items: [ns.len]value.Value = undefined;
+        inline for (ns, 0..) |n, i| items[i] = .initNumber(n);
+        return self.of(&items);
+    }
+};
+
+test "Value: a key's hash is of all it holds, so keys alike at first don't share one" {
+    var arrays: TestArrays = .{};
+    defer arrays.deinit();
+    const ctx = value.ValueContext{};
+
+    // Alike in their first eight items, which was all a hash took in: 40,000 such keys
+    // shared one, and each was compared with every one before it
+    const a = try arrays.numbers(.{ 0, 0, 0, 0, 0, 0, 0, 0, 1 });
+    const b = try arrays.numbers(.{ 0, 0, 0, 0, 0, 0, 0, 0, 2 });
+    const a_again = try arrays.numbers(.{ 0, 0, 0, 0, 0, 0, 0, 0, 1 });
+    try testing.expect(ctx.hash(a) != ctx.hash(b));
+    try testing.expectEqual(ctx.hash(a), ctx.hash(a_again));
+    try testing.expect(ctx.eql(a, a_again, 0));
+
+    // And alike four levels down, which was as deep as it looked
+    var deep_one: value.Value = try arrays.numbers(.{1});
+    var deep_two: value.Value = try arrays.numbers(.{2});
+    var deep_one_again: value.Value = try arrays.numbers(.{1});
+    for (0..10) |_| {
+        deep_one = try arrays.of(&.{deep_one});
+        deep_two = try arrays.of(&.{deep_two});
+        deep_one_again = try arrays.of(&.{deep_one_again});
+    }
+    try testing.expect(ctx.hash(deep_one) != ctx.hash(deep_two));
+    try testing.expectEqual(ctx.hash(deep_one), ctx.hash(deep_one_again));
+
+    // The same items in another order are another key
+    try testing.expect(ctx.hash(try arrays.numbers(.{ 1, 2 })) != ctx.hash(try arrays.numbers(.{ 2, 1 })));
+}
+
+test "Value: a key that shares its parts, or holds itself, is hashed once per part" {
+    var arrays: TestArrays = .{};
+    defer arrays.deinit();
+    const ctx = value.ValueContext{};
+
+    // Sixty times `x = [x, x]`: 2^60 paths through 61 Arrays
+    var x: value.Value = try arrays.numbers(.{1});
+    var y: value.Value = try arrays.numbers(.{1});
+    var z: value.Value = try arrays.numbers(.{2});
+    for (0..60) |_| {
+        x = try arrays.of(&.{ x, x });
+        y = try arrays.of(&.{ y, y });
+        z = try arrays.of(&.{ z, z });
+    }
+    try testing.expectEqual(ctx.hash(x), ctx.hash(y));
+    try testing.expect(ctx.hash(x) != ctx.hash(z));
+    try testing.expect(ctx.eql(x, y, 0));
+
+    // One that holds itself, twice: hashed as deep as equality looks, then no further
+    const own = try arrays.numbers(.{1});
+    try own.asArray().items.appendSlice(testing.allocator, &.{ own, own });
+    try testing.expectEqual(ctx.hash(own), ctx.hash(own));
+}

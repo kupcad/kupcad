@@ -16,6 +16,10 @@ const array_class = @import("array.zig");
 const arguments = @import("../arguments.zig");
 const limits = @import("../../core/limits.zig");
 
+/// How much of a key or a value an error's message shows (`shown`), and what follows it.
+const MAX_SHOWN_BYTES = 200;
+const CUT_MARK = "...";
+
 /// Map.new -> an empty Map
 pub fn mapNew(vm: *VM, class: value.Value) !value.Value {
     _ = class;
@@ -293,11 +297,21 @@ fn digStep(vm: *VM, current: value.Value, step: value.Value) !value.Value {
 }
 
 /// `v` as `inspect` shows a built-in value (a script's `inspect` isn't called), in the
-/// scratch arena, for an error's message.
+/// scratch arena, for an error's message: its first MAX_SHOWN_BYTES, then "..." when it is
+/// longer. Written whole, a key that shares its parts took gigabytes outside the memory
+/// limit to say it wasn't found.
 fn shown(vm: *VM, v: value.Value) []const u8 {
-    var out: std.Io.Writer.Allocating = .init(vm.scratch_arena.allocator());
-    v.stringify(true, &out.writer) catch return "?";
-    return out.written();
+    const buf = vm.scratch_arena.allocator().alloc(u8, MAX_SHOWN_BYTES + CUT_MARK.len) catch return "?";
+    var out: std.Io.Writer = .fixed(buf[0..MAX_SHOWN_BYTES]);
+    v.stringify(true, &out) catch {
+        // Cut where a character ends, not inside one
+        var end = out.end;
+        while (end > 0 and buf[end - 1] & 0xC0 == 0x80) end -= 1;
+        if (end > 0 and buf[end - 1] >= 0xC0) end -= 1;
+        @memcpy(buf[end..][0..CUT_MARK.len], CUT_MARK);
+        return buf[0 .. end + CUT_MARK.len];
+    };
+    return out.buffered();
 }
 
 /// The keys of `entries` as `shown` writes them, as an error lists them ("a, b", "..." past
@@ -309,7 +323,7 @@ fn shownList(vm: *VM, entries: value.Entries) []const u8 {
     while (it.next()) |entry| : (listed += 1) {
         if (listed == vm_mod.MAX_NAMES_LISTED) break;
         if (listed > 0) out.writer.writeAll(", ") catch return "";
-        entry.key.stringify(true, &out.writer) catch return "";
+        out.writer.writeAll(shown(vm, entry.key)) catch return "";
     }
     if (entries.count > vm_mod.MAX_NAMES_LISTED) out.writer.writeAll(", ...") catch return "";
     return out.written();

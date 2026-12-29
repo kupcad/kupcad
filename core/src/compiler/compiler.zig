@@ -2635,6 +2635,11 @@ pub const Compiler = struct {
             if (arg.modifier == .double_splat) has_double_splat = true;
         }
         if (kw_count == 0 and !has_double_splat) return false;
+        // The Map they are made into holds no more, as a literal's: one more passed the
+        // compiler and overflowed the count of what the VM takes off the stack
+        if (kw_count > limits.MAX_HASH_ENTRIES) {
+            return self.fail(error.TooManyConstants, "a call takes at most {d} keyword arguments; pass the rest in a Map with **", .{limits.MAX_HASH_ENTRIES});
+        }
 
         if (!has_double_splat) {
             for (args) |arg| {

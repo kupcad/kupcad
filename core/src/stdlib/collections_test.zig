@@ -143,6 +143,9 @@ test "Array and Map: comparing and hashing structures that share their parts tak
         .{ .src = shared ++ "r = [[x].include?(y), [x].include?(z)].inspect", .expected = .{ .str = "[true, false]" } },
         .{ .src = shared ++ "r = case y\nwhen z then \"z\"\nwhen x then \"x\"\nend", .expected = .{ .str = "x" } },
         .{ .src = shared ++ "r = [x, y, z].group_by { |v| v }.size", .expected = .{ .num = 2 } },
+        // Data values are containers as Arrays are: compared outside the pairs kept, forty
+        // levels of them took as long
+        .{ .src = "P = Data.define(:a, :b)\np = P.new(1, 1)\nq = P.new(1, 1)\nw = P.new(1, 2)\n40.times { p = P.new(p, p)\nq = P.new(q, q)\nw = P.new(w, w) }\nh = { p => 1 }\nr = [p == q, p == w, h[q], h[w], [p, q, w].uniq.size].inspect", .expected = .{ .str = "[true, false, 1, nil, 2]" } },
         // One that holds itself is still equal only to itself
         .{ .src = "a = [1]\na.push(a)\nb = [1]\nb.push(b)\nr = [a == a, a == b].inspect", .expected = .{ .str = "[true, false]" } },
     });
@@ -184,6 +187,46 @@ test "String: length and [] count characters, by byte or not" {
         .{ .src = "s = \"bracket\"\nr = [s.length, s[0], s[-1], s[2..4], s[5..20], s[7..9], s[9..10]].inspect", .expected = .{ .str = "[7, \"b\", \"t\", \"ack\", \"et\", \"\", nil]" } },
         .{ .src = "s = \"⌀12 é\"\nr = [s.length, s[0], s[-1], s[1..2], s[3..20], s[5..9], s.index(\"é\"), s.rjust(7, \"·\")].inspect", .expected = .{ .str = "[5, \"⌀\", \"é\", \"12\", \" é\", \"\", 4, \"··⌀12 é\"]" } },
         .{ .src = "s = \"⌀12\"\nr = begin\n s[3]\nrescue IndexError => e\n e.message\nend", .expected = .{ .str = "String index 3 is out of bounds (size 3)" } },
+    });
+}
+
+test "Array: max, min and minmax keep what they hold while a script's <=> changes the Array" {
+    // `<=>` took the best so far off the Array and collected: it was read after it was freed
+    const boxes = "class Box\n  attr_reader :v\n  def initialize(v, all)\n    @v = v\n    @all = all\n  end\n" ++
+        "  def <=>(other)\n    r = self.v <=> other.v\n    @all.shift\n    other = nil\n    GC.collect\n    junk = (0...50).map { |i| \"taking the freed room #{i}\" }\n    r\n  end\nend\n" ++
+        "all = []\n[10, 1, 7, 12, 3, 9].each { |v| all.push(Box.new(v, all)) }\n";
+    try expectScripts(&.{
+        .{ .src = boxes ++ "m = all.max\nr = [m.v, all.length]", .expected = .{ .nums = &.{ 12, 3 } }, .gc_stress = true },
+        .{ .src = boxes ++ "m = all.min\nr = [m.v, all.length]", .expected = .{ .nums = &.{ 1, 3 } }, .gc_stress = true },
+        .{ .src = boxes ++ "m = all.minmax\nr = [m[0].v, m[1].v, all.length]", .expected = .{ .nums = &.{ 1, 10, 2 } }, .gc_stress = true },
+    });
+}
+
+test "Map: fetch and dig show a key they don't find by its first characters" {
+    // Written whole, outside the memory limit: a key sharing its parts took gigabytes
+    const shared = "k = [1]\n40.times { k = [k, k] }\n";
+    try expectScripts(&.{
+        .{ .src = comptime rescued("{ a: 1 }.fetch([1, \"b\"])"), .expected = .{ .str = "KeyError: fetch: the Map has no key [1, \"b\"] (its keys: :a)" } },
+        .{ .src = shared ++ "r = begin\n { a: 1 }.fetch(k)\nrescue KeyError => e\n [e.message.length, e.message.end_with?(\"... (its keys: :a)\")].inspect\nend", .expected = .{ .str = "[244, true]" } },
+        .{ .src = shared ++ "r = begin\n { k => 1, b: 2 }.fetch(:c)\nrescue KeyError => e\n [e.message.length, e.message.end_with?(\"..., :b)\")].inspect\nend", .expected = .{ .str = "[248, true]" } },
+        .{ .src = shared ++ "r = begin\n { a: 5 }.dig(:a, k)\nrescue TypeError => e\n e.message.length\nend", .expected = .{ .num = 241 } },
+        // Cut where a character ends
+        .{ .src = "k = (0...150).map { \"é\" }.join(\"\")\nr = begin\n {}.fetch(k)\nrescue KeyError => e\n m = e.message\n [m.length, m.index(\"...\")].inspect\nend", .expected = .{ .str = "[143, 126]" } },
+    });
+}
+
+test "Range: min and max of a Range of more values than a count holds" {
+    try expectScripts(&.{
+        .{ .src = "r = [(0..2e19).max, (0..2e19).min, (1..1e300).max, (-1e300..10).min, (0..1e19).step(0.5).max, (5..1).max].inspect", .expected = .{ .str = "[2e19, 0, 1e300, -1e300, 1e19, nil]" } },
+    });
+}
+
+test "String: split, replace, sub, index and include? find a long text as a short one" {
+    // Past the length a short needle is searched at (core/substring.zig)
+    const s = "n = \"ab\" + (0...20).map { \"abc\" }.join(\"\")\ns = (0...4).map { |i| \"<#{i}>\" + n }.join(\"\") + \"<end>\"\n";
+    try expectScripts(&.{
+        .{ .src = s ++ "r = [n.length, s.split(n) == [\"<0>\", \"<1>\", \"<2>\", \"<3>\", \"<end>\"], s.replace(n, \"-\"), s.sub(n, \"\").length, s.index(n), s.index(n, 4), s.index(n, 200), s.include?(n), s.include?(n + \"c\")].inspect", .expected = .{ .str = "[62, true, \"<0>-<1>-<2>-<3>-<end>\", 203, 3, 68, nil, true, false]" } },
+        .{ .src = s ++ "r = [(n + n).split(n), (n + n).replace(n, \"x\"), n.split(n + \"!\").length, n.replace(n + \"!\", \"x\") == n].inspect", .expected = .{ .str = "[[\"\", \"\", \"\"], \"xx\", 1, true]" } },
     });
 }
 

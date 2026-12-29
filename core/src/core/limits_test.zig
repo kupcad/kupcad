@@ -110,6 +110,9 @@ fn args() !void {
 fn hashEntries() !void {
     // The same key and value throughout, so constants run out only if the check is missing.
     try expectCompileMessage(&.{ text("m = {"), rep("1 => 1, ", limits.MAX_HASH_ENTRIES + 1), text("}\n") }, std.fmt.comptimePrint("a map literal holds at most {d} entries; add the rest with []=", .{limits.MAX_HASH_ENTRIES}));
+    // The keywords of a call are made into a Map: one more passed the compiler, and the VM's
+    // count of what it takes off the stack overflowed
+    try expectCompileMessage(&.{ text("def f(**k) = 1\nf("), rep("k{d}: 1, ", limits.MAX_HASH_ENTRIES + 1), text(")\n") }, std.fmt.comptimePrint("a call takes at most {d} keyword arguments; pass the rest in a Map with **", .{limits.MAX_HASH_ENTRIES}));
 }
 
 fn astDepth() !void {

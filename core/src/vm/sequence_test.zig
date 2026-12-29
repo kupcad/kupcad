@@ -42,3 +42,13 @@ test "sequence: a span that doesn't move is refused, naming its walk" {
     try testing.expectError(error.RuntimeError, sequence.validatedCount(&vm, .{ .start = 0, .end = 3, .step = 0, .is_exclusive = false }, "for"));
     try testing.expectStringStartsWith(vm.last_error orelse "", "ValueError: for step can't be 0");
 }
+
+test "sequence: a value at a position past what a u64 holds" {
+    // (0..2e19) has 2e19 + 1 values: its last position, converted to an integer, panicked
+    const huge = Span{ .start = 0, .end = 2e19, .step = 1, .is_exclusive = false };
+    try testing.expectEqual(@as(f64, 2e19), huge.atPosition(2e19));
+    try testing.expectEqual(@as(f64, 2e19), huge.atPosition(1e300)); // clamped
+    const fine = Span{ .start = -1e300, .end = 10, .step = 0.5, .is_exclusive = false };
+    try testing.expectEqual(@as(f64, 10), fine.atPosition(4e300));
+    try testing.expectEqual(huge.at(7), huge.atPosition(7));
+}

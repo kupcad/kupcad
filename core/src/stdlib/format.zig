@@ -204,9 +204,11 @@ fn pad(w: *std.Io.Writer, spec: Spec, lead: []const u8, body: []const u8, zeros:
     }
 }
 
-/// Where the first `n` characters of `text` end (all of it when it has fewer).
-fn charsEnd(text: []const u8, n: usize) usize {
-    var view = std.unicode.Utf8View.initUnchecked(text).iterator();
+/// Where the first `n` characters of `text` end (all of it when it has fewer): its first
+/// `n` bytes when it isn't valid UTF-8, as its `length` counts them. Such text reaches a
+/// script in a file's error message or a parameter, and was walked unchecked.
+pub fn charsEnd(text: []const u8, n: usize) usize {
+    var view = (std.unicode.Utf8View.init(text) catch return @min(n, text.len)).iterator();
     for (0..n) |_| _ = view.nextCodepointSlice() orelse break;
     return view.i;
 }

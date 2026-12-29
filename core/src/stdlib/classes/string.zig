@@ -9,6 +9,7 @@ const VM = @import("../../vm/vm.zig").VM;
 const HandleScope = @import("../../vm/scope.zig").HandleScope;
 const common = @import("common.zig");
 const limits = @import("../../core/limits.zig");
+const substring = @import("../../core/substring.zig");
 
 /// What strip, lstrip and rstrip take off: spaces, tabs and line ends.
 const WHITESPACE = " \t\r\n";
@@ -54,11 +55,13 @@ pub fn stringSplit(vm: *VM, str: *value.ObjString, delim_obj: *value.ObjString) 
     // Into its characters, as in Ruby (an empty delimiter tripped an assertion).
     if (delim_str.len == 0) return charsInto(vm, str, arr_obj, "split");
 
-    var iter = std.mem.splitSequence(u8, str.chars, delim_str);
-    while (iter.next()) |part| {
-        const part_val = try vm.allocateString(part);
-        try arr_obj.items.append(vm.gc.trackingAllocator(), part_val);
+    const finder: substring.Finder = .init(delim_str);
+    var from: usize = 0;
+    while (finder.next(str.chars, from)) |at| {
+        try arr_obj.items.append(vm.gc.trackingAllocator(), try vm.allocateString(str.chars[from..at]));
+        from = at + delim_str.len;
     }
+    try arr_obj.items.append(vm.gc.trackingAllocator(), try vm.allocateString(str.chars[from..]));
     return value.Value.initObj(&arr_obj.obj);
 }
 
@@ -84,10 +87,17 @@ fn utf8View(vm: *VM, str: *const value.ObjString, comptime method: []const u8) !
     return std.unicode.Utf8View.init(str.chars) catch vm.fail(.ValueError, method ++ ": the String isn't valid UTF-8", .{});
 }
 
+/// Where `needle` first occurs in `text` at or after the byte `from`; an empty one at `from`.
+/// In time linear in both (core/substring.zig).
+fn find(text: []const u8, needle: []const u8, from: usize) ?usize {
+    if (needle.len == 0) return from;
+    return substring.Finder.init(needle).next(text, from);
+}
+
 /// String#include?(other): whether `other` occurs in it.
 pub fn stringInclude(vm: *VM, str: *value.ObjString, other: *value.ObjString) !value.Value {
     _ = vm;
-    return value.Value.initBool(std.mem.find(u8, str.chars, other.chars) != null);
+    return value.Value.initBool(find(str.chars, other.chars, 0) != null);
 }
 
 /// String#reverse: its characters in the opposite order.
@@ -164,7 +174,7 @@ fn appendPad(vm: *VM, out: *std.ArrayList(u8), pad_view: std.unicode.Utf8View, c
 /// String#sub(target, replacement): the first `target` replaced (`replace` replaces every
 /// one); the String itself when it has none. An empty target is found at the start.
 pub fn stringSub(vm: *VM, str: *value.ObjString, target_obj: *value.ObjString, replace_obj: *value.ObjString) !value.Value {
-    const at = std.mem.find(u8, str.chars, target_obj.chars) orelse return value.Value.initObj(&str.obj);
+    const at = find(str.chars, target_obj.chars, 0) orelse return value.Value.initObj(&str.obj);
     const parts = [_][]const u8{ str.chars[0..at], replace_obj.chars, str.chars[at + target_obj.chars.len ..] };
     return vm.allocateStringTakeOwnership(try std.mem.concat(vm.gc.trackingAllocator(), u8, &parts));
 }
@@ -185,8 +195,8 @@ pub fn stringIndex(vm: *VM, str: *value.ObjString, target_obj: *value.ObjString,
     var chars = view.iterator();
     for (0..start) |_| _ = chars.nextCodepointSlice();
     const from = chars.i;
-    const found = std.mem.find(u8, str.chars[from..], target_obj.chars) orelse return value.Value.initNil();
-    const before = std.unicode.utf8CountCodepoints(str.chars[from..][0..found]) catch unreachable;
+    const found = find(str.chars, target_obj.chars, from) orelse return value.Value.initNil();
+    const before = std.unicode.utf8CountCodepoints(str.chars[from..found]) catch unreachable;
     return value.Value.initNumber(@floatFromInt(start + before));
 }
 
@@ -223,8 +233,19 @@ pub fn stringReplace(vm: *VM, str: *value.ObjString, target_obj: *value.ObjStrin
     const r_str = replace_obj.chars;
     if (t_str.len == 0) return replaceEmpty(vm, str, r_str);
 
-    const replaced = try std.mem.replaceOwned(u8, vm.gc.trackingAllocator(), str.chars, t_str, r_str);
-    return try vm.allocateStringTakeOwnership(replaced);
+    const allocator = vm.gc.trackingAllocator();
+    const finder: substring.Finder = .init(t_str);
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    var from: usize = 0;
+    while (finder.next(str.chars, from)) |at| {
+        try out.appendSlice(allocator, str.chars[from..at]);
+        try out.appendSlice(allocator, r_str);
+        from = at + t_str.len;
+    }
+    if (from == 0) return value.Value.initObj(&str.obj);
+    try out.appendSlice(allocator, str.chars[from..]);
+    return vm.allocateStringTakeOwnership(try out.toOwnedSlice(allocator));
 }
 
 /// `str` with `replacement` before each of its characters and after the last.

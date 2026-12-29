@@ -141,7 +141,7 @@ fn extreme(vm: *VM, r: *value.ObjRange, comptime which: enum { min, max }) !valu
     const n = try iteration.validatedCount(vm, span, if (which == .min) "Range#min" else "Range#max");
     if (n == 0) return value.Value.initNil();
     const first = span.at(0);
-    const last = span.at(@intFromFloat(n - 1));
+    const last = span.atPosition(n - 1);
     return value.Value.initNumber(if (which == .min) @min(first, last) else @max(first, last));
 }
 
