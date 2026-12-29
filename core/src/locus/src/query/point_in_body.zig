@@ -33,6 +33,9 @@ pub const Place = in_face.Place;
 
 /// The nearby faces whose feet give the first rays.
 const FOOT_RAYS: usize = 6;
+/// How far past a face's foot the first ray to it goes, in zones: past what would make the meeting
+/// there doubtful, up to the intersection tolerance past it (`raycast.doubtful`), and that again.
+const FOOT_PAST_ZONES: f64 = 4;
 /// The retry directions: skewed off the axes and off each other, so no two meet one edge
 /// alike (unit length once normalized).
 const TABLE = [_]Vec3{
@@ -67,19 +70,22 @@ pub fn classifyWithin(allocator: std.mem.Allocator, body: *const Body, index: *c
 
     // Along the normals of the nearest faces' feet
     var nearest: [FOOT_RAYS]u32 = undefined;
-    for (nearestFaces(index, p, &nearest)) |item| {
+    for (index.bvh.nearest(p, FOOT_RAYS, &nearest)) |item| {
         const f = index.faces[item];
         const uv = in_face.uvOf(body, f, p);
         const foot = body.geometry.surface(body.face(f).surface).eval(uv[0], uv[1]);
         if (vec.distance(foot, p) <= zone) continue;
         if (try in_face.meetingIn(allocator, body, f, foot, uv, try index.edgesOf(item, body, diag), diag) != .inside) continue;
         const dir = vec.normalized(vec.sub(foot, p)) orelse continue;
-        if (try decide(allocator, body, index, p, dir, reach, &found, diag)) |place| return place;
+        // No farther than the foot, which it meets, and what lies at one place with it: a ray
+        // across a comb's slot went on through its every tooth
+        const to_foot = @min(reach, vec.distance(foot, p) + FOOT_PAST_ZONES * body.tol.zone);
+        if (try decide(allocator, body, index, p, dir, to_foot, to_foot == reach, &found, diag)) |place| return place;
     }
     // Along the table's directions
     for (TABLE) |raw| {
         const dir = vec.normalized(raw).?;
-        if (try decide(allocator, body, index, p, dir, reach, &found, diag)) |place| return place;
+        if (try decide(allocator, body, index, p, dir, reach, true, &found, diag)) |place| return place;
     }
     return diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "the rays of a point's classification (each met an edge, a vertex or a tangent face first)", .measured = @floatFromInt(FOOT_RAYS + TABLE.len), .threshold = @floatFromInt(FOOT_RAYS + TABLE.len) });
 }
@@ -125,14 +131,15 @@ pub fn contains(allocator: std.mem.Allocator, body: *const Body, index: *const F
     return try classify(allocator, body, index, p, options, diag) != .outside;
 }
 
-/// The ray from `p` along `dir`: outside when it meets nothing, inside or outside by its
-/// nearest meeting when that is clean, null (retry) when it is not, or when the ray comes
+/// The ray from `p` along `dir`, as far as `reach`: outside when it meets nothing and leaves
+/// the body's box (`leaves`), inside or outside by its nearest meeting when that is clean, null
+/// (retry) when it is not, when it meets nothing short of leaving, or when the ray comes
 /// within the body's zone of an edge before it (`passesEdge`).
-fn decide(allocator: std.mem.Allocator, body: *const Body, index: *const FaceIndex, p: Vec3, dir: Vec3, reach: f64, found: *std.ArrayList(raycast.Candidate), diag: *Diagnostics) Error!?Place {
+fn decide(allocator: std.mem.Allocator, body: *const Body, index: *const FaceIndex, p: Vec3, dir: Vec3, reach: f64, leaves: bool, found: *std.ArrayList(raycast.Candidate), diag: *Diagnostics) Error!?Place {
     found.clearRetainingCapacity();
     work.add(.rays, 1);
     try raycast.candidates(allocator, body, index, p, dir, 0, reach, found, diag);
-    if (found.items.len == 0) return if (try passesEdge(allocator, body, index, p, dir, reach, diag)) null else .outside;
+    if (found.items.len == 0) return if (!leaves or try passesEdge(allocator, body, index, p, dir, reach, diag)) null else .outside;
     var nearest: usize = 0;
     for (found.items, 0..) |c, i| {
         if (c.t < found.items[nearest].t) nearest = i;
@@ -195,39 +202,4 @@ fn collectBox(allocator: std.mem.Allocator, index: *const FaceIndex, box: Box3, 
     var collect: Collect = .{ .allocator = allocator, .out = out };
     index.bvh.query(box, &collect, Collect.visit);
     if (collect.failed) return error.OutOfMemory;
-}
-
-/// The `out.len` items nearest `p` by their box's distance, nearest first, ties by item:
-/// the first of a sort of them all, found in one pass (a classification per fragment of a
-/// boolean's faces sorted every face for six, 2026-11-12). The filled part of `out`.
-fn nearestFaces(index: *const FaceIndex, p: Vec3, out: []u32) []u32 {
-    var dist: [FOOT_RAYS]f64 = undefined;
-    var n: usize = 0;
-    for (0..index.faces.len) |i| {
-        const item: u32 = @intCast(i);
-        const d = boxDistance(index.boxOf(item), p);
-        // Its place among those kept: after every one nearer, or as near and earlier
-        var at = n;
-        while (at > 0 and dist[at - 1] > d) at -= 1;
-        if (at == out.len) continue;
-        const last = @min(n, out.len - 1);
-        var k = last;
-        while (k > at) : (k -= 1) {
-            out[k] = out[k - 1];
-            dist[k] = dist[k - 1];
-        }
-        out[at] = item;
-        dist[at] = d;
-        n = @min(n + 1, out.len);
-    }
-    return out[0..n];
-}
-
-fn boxDistance(box: Box3, p: Vec3) f64 {
-    var sum: f64 = 0;
-    for (0..3) |k| {
-        const d = @max(0, @max(box.min[k] - p[k], p[k] - box.max[k]));
-        sum += d * d;
-    }
-    return @sqrt(sum);
 }

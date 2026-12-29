@@ -56,6 +56,8 @@ const RADII = [_]f64{ 1e-5, 4e-5, 1, 0.37 };
 /// Points per random set, and queries per set.
 const POINTS = 300;
 const QUERIES = 300;
+/// The nearest boxes asked for.
+const NEAREST = 6;
 /// Copies of one point in the duplicates' set.
 const COPIES = 40;
 /// The gapped corners' moves along x, by twentieths of a zone: the probe's 130, over six
@@ -399,6 +401,11 @@ test "index vs scan: a BVH query, segment and pairs are the scan's, boxes touchi
             const dir = vec.scale(.{ 1, @as(f64, @floatFromInt(n % 3)) * 0.5, 0 }, sign);
             tree.querySegment(origin, dir, 0, 2, 0, &collect, Collect.visit);
             std.mem.sort(u32, list.items, {}, std.sort.asc(u32));
+            // The nearest few, in their order: from a corner, many as near, and from off them all
+            for ([_]Vec3{ origin, vec.add(origin, .{ 0.3, -7, 0.1 }) }) |p| {
+                var near: [NEAREST]u32 = undefined;
+                try list.appendSlice(allocator, tree.nearest(p, NEAREST, &near));
+            }
         };
         try testing.expectEqualSlices(u32, lists[1].items, lists[0].items);
         for (&pairs, [2]bool{ false, true }) |*pair_list, scanning| {

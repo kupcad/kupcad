@@ -31,6 +31,7 @@ const tessellate = @import("mesh/tessellate.zig");
 const bvh = @import("spatial/bvh.zig");
 const index_mod = @import("query/index.zig");
 const point_in_body = @import("query/point_in_body.zig");
+const raycast = @import("query/raycast.zig");
 const overlap_test = @import("query/overlap_test.zig");
 const geometry = @import("geometry/types.zig");
 const Vec2 = vec.Vec2;
@@ -73,6 +74,8 @@ const DRUM_UNEVEN = 0.02;
 /// The points of a flat drum's hull (`flatDrumOf`), and how far off its rim a third lie.
 const FLAT_DRUM_POINTS = 480;
 const FLAT_DRUM_OFF = 0.9;
+/// Slots of a comb asked along its length.
+const COMB_SLOTS = 25;
 const POLYGON_POINTS = 500;
 const TREE_BOXES = 1000;
 /// Latitude bands of the sets' sphere (its faces four times the square, its staircase's
@@ -421,6 +424,43 @@ fn holedPlateRays(side: usize) !void {
     };
 }
 
+/// Rays along a comb of `n` slots a unit wide, level with its flat end, which every slot parts,
+/// and with its teeth's tips: on the comb at each tooth and off it over each slot. And a point in
+/// the middle of each tooth and each slot, every tooth in line with it. The comb runs along y: a point in its end is told by the edges east of it, which along x are every slot's.
+fn combAsked(n: usize) !void {
+    const allocator = talloc.allocator();
+    const points = try allocator.alloc(Vec2, 4 * n + 4);
+    defer allocator.free(points);
+    const width: f64 = @floatFromInt(2 * n + 1);
+    points[0] = .{ 0, width };
+    points[1] = .{ 0, 0 };
+    for (0..n) |k| {
+        const y: f64 = @floatFromInt(2 * k);
+        points[4 * k + 2 ..][0..4].* = .{ .{ 5, y }, .{ 5, y + 1 }, .{ 1, y + 1 }, .{ 1, y + 2 } };
+    }
+    points[4 * n + 2] = .{ 5, width - 1 };
+    points[4 * n + 3] = .{ 5, width };
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var sheet = try primitives.polygon(allocator, tol, points, &diag);
+    defer sheet.deinit();
+    var body = try sweep.extrude(allocator, &sheet, .{ 0, 0, 1 }, .{}, &diag);
+    defer body.deinit();
+    var index = try index_mod.FaceIndex.build(allocator, &body, &diag);
+    defer index.deinit(allocator);
+    work.reset();
+    for ([_]f64{ -0.5, 0, 0.5 }) |by| for ([_][2]f64{ .{ 3, 1 + by * tol.zone }, .{ 5 + by * tol.zone, 0.5 } }) |at| {
+        const hits = try raycast.cast(allocator, &body, &index, .{ at[0], -1, at[1] }, .{ at[0], width + 1, at[1] }, .{}, &diag);
+        defer allocator.free(hits);
+        // In and out of each tooth
+        try testing.expectEqual(2 * (n + 1), hits.len);
+    };
+    for (0..2 * n + 1) |k| {
+        const place = try point_in_body.classify(allocator, &body, &index, .{ 3, @as(f64, @floatFromInt(k)) + 0.5, 0.5 }, .{}, &diag);
+        try testing.expectEqual(if (k % 2 == 0) point_in_body.Place.inside else .outside, place);
+    }
+}
+
 /// `n` points on a sphere of radius 10, by the golden angle (all on the hull).
 fn hullOf(n: usize) !void {
     const allocator = talloc.allocator();
@@ -664,6 +704,15 @@ test "Complexity: a point's rays at a plate of many holes" {
     talloc.begin();
     defer talloc.end();
     try expectGrowth(holedPlateRays, GRID_SIDE, 2 * GRID_SIDE, &.{ .rays, .ray_faces, .bvh_visits, .walk_steps }, &.{});
+}
+
+test "Complexity: rays along a comb's flat end and its tips, and points between its teeth, grow near linearly in its slots" {
+    // Each gap between two meetings is asked by the faces and edges along it alone: the end's
+    // every edge was gone over at each pair of meetings (until find pd). And a point in a slot by
+    // a ray no longer than to the nearest wall: that one went on through every tooth
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(combAsked, COMB_SLOTS, 4 * COMB_SLOTS, &.{ .rays, .ray_faces, .bvh_visits, .walk_steps }, &.{});
 }
 
 test "Complexity: the hull of points on a sphere" {

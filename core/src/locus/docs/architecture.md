@@ -3731,8 +3731,9 @@ line two solids of the body touch along, crossed from one into the other) the ex
 so the running count of entries less exits stays 0 or 1 (the fuzzer, 2026-11-12).
 `point_in_body.zig`: outside the body's box is outside; within the
 zone of a face (its foot in the face) or of an edge is the boundary; else a ray from the
-point to its foot on one of the six nearest faces (along that face's normal, met squarely),
-then along a table of twelve skewed directions, the nearest meeting deciding when it is
+point to its foot on one of the six nearest faces (`Bvh.nearest`; along that face's normal, met
+squarely, and no farther than four zones past the foot, so that a ray across a comb's slot does not
+ask its every tooth), then along a table of twelve skewed directions, the nearest meeting deciding when it is
 clean and alone in its place (`raycast.doubtful`), a ray meeting
 nothing being outside, and a refusal with a finding when every ray met
 an edge or a tangency first. A ray's meeting with a planar face is on its boundary
