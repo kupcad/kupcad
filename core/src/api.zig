@@ -232,7 +232,7 @@ fn modelFingerprint(allocator: std.mem.Allocator, io: std.Io, source: []const u8
     for (vm.display_list.items) |ghost| {
         if (!(kernel.hashMesh(&hasher, allocator, ghost) catch return null)) hasher.update(std.mem.asBytes(&ghost.engine));
     }
-    for (vm.materials.items) |m| m.hashInto(&hasher);
+    for (vm.dag_builder.materials.items) |m| m.hashInto(&hasher);
     return hasher.final();
 }
 

@@ -43,7 +43,7 @@ pub fn meshMaterial(vm: *VM, receiver: value.Value, args: []const value.Value) !
         .density = opts.density,
     };
 
-    const material_id = try material.intern(vm.allocator, &vm.materials, mat_def);
+    const material_id = try vm.dag_builder.internMaterial(mat_def);
 
     if (receiver.isCrossSection()) return vm.allocateCrossSection(try vm.dag_builder.addSketchMaterial(receiver.asCrossSection().dag_idx, material_id));
     if (receiver.isPath()) return paths.withMaterial(vm, receiver, material_id);
@@ -67,7 +67,7 @@ fn solidWithMaterial(vm: *VM, solid: value.Value, material_id: u32) !value.Value
 fn solidWithRole(vm: *VM, solid: value.Value, role: material.MaterialRole) !value.Value {
     var def = parts.materialOf(vm, solid) orelse material.MaterialDef{};
     def.role = role;
-    return solidWithMaterial(vm, solid, try material.intern(vm.allocator, &vm.materials, def));
+    return solidWithMaterial(vm, solid, try vm.dag_builder.internMaterial(def));
 }
 
 /// Material factors are fractions: `roughness: 5` used to be accepted as is.

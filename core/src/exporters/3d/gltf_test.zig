@@ -24,7 +24,7 @@ test "GLTF: Zero-Copy GLB export generates valid binary container" {
     const handle = try dag_evaluator.evaluateDAG(&vm, cube_idx);
 
     const parts = [_]MeshPart{.{ .handle = handle }};
-    const glb_bytes = try gltf.buildGltfBuffer(std.testing.allocator, vm.materials.items, &parts, null, .glb);
+    const glb_bytes = try gltf.buildGltfBuffer(std.testing.allocator, vm.dag_builder.materials.items, &parts, null, .glb);
     defer std.testing.allocator.free(glb_bytes);
 
     // 1. Check GLB Magic Bytes "glTF"
@@ -414,7 +414,7 @@ test "GLTF: a B-Rep part is meshed beside a mesh-engine one, the same cube in ea
     const brep_part = try dag_evaluator.evaluateDAG(&vm, try vm.dag_builder.addCube(10.0, 10.0, 10.0, true));
 
     const parts = [_]MeshPart{ .{ .handle = mesh_part }, .{ .handle = brep_part } };
-    const bytes = try gltf.buildGltfBuffer(std.testing.allocator, vm.materials.items, &parts, null, .glb);
+    const bytes = try gltf.buildGltfBuffer(std.testing.allocator, vm.dag_builder.materials.items, &parts, null, .glb);
     defer std.testing.allocator.free(bytes);
     var glb = try parseGlb(bytes);
     defer glb.deinit();

@@ -40,7 +40,7 @@ pub const MaterialDef = struct {
 
 /// The id of `def` in `table`: an equal one's, or a new one's at its end. A material is known
 /// by what it is, so a run made again finds the ids it made before, and the Solids that kept
-/// them (a session's cached imports) keep their colours.
+/// them (a session's cached imports, the results it holds) keep their colours.
 pub fn intern(allocator: std.mem.Allocator, table: *std.ArrayList(MaterialDef), def: MaterialDef) !u32 {
     for (table.items, 0..) |known, id| if (known.eql(def)) return @intCast(id);
     try table.append(allocator, def);

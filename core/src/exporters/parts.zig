@@ -348,6 +348,6 @@ pub fn sketchLabel(vm: *const VM, sketch: value.Value) Label {
 /// run, a session's, is no longer known).
 fn knownMaterial(vm: *const VM, node: dag.DAGNode) ?struct { def: MaterialDef, id: u32 } {
     const id = vm.dag_builder.getMaterialPayload(node).material_id;
-    if (id >= vm.materials.items.len) return null;
-    return .{ .def = vm.materials.items[id], .id = id };
+    if (id >= vm.dag_builder.materials.items.len) return null;
+    return .{ .def = vm.dag_builder.materials.items[id], .id = id };
 }

@@ -1040,8 +1040,8 @@ test "VM: Material DSL registers properties and injects ID into mesh property ch
     try testing.expect(result.isGeometry());
 
     // 1. Verify material definition was saved in VM registry
-    try testing.expectEqual(@as(usize, 1), vm.materials.items.len);
-    const mat = vm.materials.items[0];
+    try testing.expectEqual(@as(usize, 1), vm.dag_builder.materials.items.len);
+    const mat = vm.dag_builder.materials.items[0];
     try testing.expectEqual([3]u8{ 0xFF, 0x00, 0x00 }, mat.rgb);
     try testing.expectApproxEqAbs(0.2, mat.roughness, 0.001);
     try testing.expectApproxEqAbs(0.8, mat.metallic, 0.001);
@@ -1087,7 +1087,7 @@ test "VM: CSG Booleans preserve face material IDs across cuts" {
     defer testing.allocator.free(mesh.vert_props);
     defer testing.allocator.free(mesh.tri_verts);
 
-    try testing.expectEqual(@as(usize, 2), vm.materials.items.len);
+    try testing.expectEqual(@as(usize, 2), vm.dag_builder.materials.items.len);
 
     var found_mat0 = false;
     var found_mat1 = false;
@@ -1249,9 +1249,9 @@ test "VM: ghost and highlight modifiers tag materials and route geometry correct
     try testing.expect(vm.dag_builder.nodes.items[arr[1].asGeometry().dag_idx].tag == .cylinder);
 
     // Check the VM materials registry
-    try testing.expectEqual(@as(usize, 2), vm.materials.items.len);
-    try testing.expectEqual(.highlight, vm.materials.items[0].role);
-    try testing.expectEqual(.ghost, vm.materials.items[1].role);
+    try testing.expectEqual(@as(usize, 2), vm.dag_builder.materials.items.len);
+    try testing.expectEqual(.highlight, vm.dag_builder.materials.items[0].role);
+    try testing.expectEqual(.ghost, vm.dag_builder.materials.items[1].role);
 
     // Check the display list (should contain exactly 1 item: the ghost)
     try testing.expectEqual(@as(usize, 1), vm.display_list.items.len);
@@ -1285,7 +1285,7 @@ test "VM: Block modifiers ghost do and highlight do apply to inner CSG" {
 
     // VM caught the ghost
     try testing.expectEqual(@as(usize, 1), vm.display_list.items.len);
-    try testing.expectEqual(.ghost, vm.materials.items[0].role);
+    try testing.expectEqual(.ghost, vm.dag_builder.materials.items[0].role);
 }
 
 test "VM: manifold.simplify_coplanar merges faces within the tolerance on boolean operations" {
@@ -2243,5 +2243,39 @@ test "VM: a host that doesn't evaluate geometry builds shapes and refuses to mea
         vm.evaluates_geometry = false;
         try testing.expectEqual(InterpretResult.ok, try support.runOn(&vm, src));
         try support.expectValue(.{ .str = refused }, vm.globals.get("r").?);
+    }
+}
+
+test "VM: a model has one hash in every VM, whatever each made before" {
+    // Names and materials were hashed by their ids and decompose's and simplify's meshes by
+    // a serial, all counted per VM: a model's hash was its VM's alone
+    const support = @import("../test_support.zig");
+    const model = "halves = (cube(10) + cube(10).translate(x: 20)).decompose\n" ++
+        "halves[0].simplify(0.01).material(color: \"#FF0000\", density: 7.8).named(\"frame\") + sphere(3)\n";
+    const before = "junk = cube(2).material(color: \"#00FF00\").named(\"lid\")\nold = (sphere(2) + sphere(2).translate(x: 9)).decompose\nsmooth = sphere(4).simplify(0.5)\n";
+    var hashes: [2]u64 = undefined;
+    for (&hashes, [_][]const u8{ model, before ++ model }) |*hash, source| {
+        var vm = try support.initVm();
+        defer vm.deinit();
+        try testing.expectEqual(.ok, try support.runOn(&vm, source));
+        hash.* = try vm.dag_builder.hashOf(vm.finalValue().asGeometry().dag_idx);
+    }
+    try testing.expectEqual(hashes[0], hashes[1]);
+}
+
+test "VM: a shape decomposed or simplified again is the parts it was" {
+    // Every call registered new meshes under new hashes: two parts each time, and nothing
+    // built on them was ever found in the result cache again
+    const support = @import("../test_support.zig");
+    var vm = try support.initVm();
+    defer vm.deinit();
+    const source = "a = cube(10) + cube(10).translate(x: 20)\np = a.decompose\nq = a.decompose\n" ++
+        "s = a.simplify(0.1)\nt = a.simplify(0.1)\nu = a.simplify(0.2)\n" ++
+        "r = [p[0].volume, q[1].volume, t.volume, u.volume]\n";
+    try testing.expectEqual(.ok, try support.runOn(&vm, source));
+    // Two parts, and a simplified mesh per tolerance
+    try testing.expectEqual(@as(usize, 4), vm.dag_builder.held_leaves);
+    for (vm.finalValue().asArray().items.items, [_]f64{ 1000, 1000, 2000, 2000 }) |volume, expected| {
+        try testing.expectApproxEqAbs(expected, volume.asNumber(), 1e-6);
     }
 }

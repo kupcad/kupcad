@@ -20,8 +20,8 @@ pub fn slotOf(mesh: geom.Mesh, tri: usize, material_count: usize) u32 {
 
 /// The material slots a file's meshes use, each numbered by where it first appears (the
 /// parts in their order, each mesh's triangles in theirs): a file holds these materials
-/// alone, densely numbered, whatever else the session has made (VM.materials keeps every
-/// material a cached import may name), and the same model gives the same file.
+/// alone, densely numbered, whatever else the session has made (DAGBuilder.materials keeps
+/// every material), and the same model gives the same file.
 pub const UsedSlots = struct {
     /// Each slot, in the order it first appeared: its number is its index
     slots: std.AutoArrayHashMapUnmanaged(u32, void) = .empty,

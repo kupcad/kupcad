@@ -598,7 +598,7 @@ pub const ScriptSession = struct {
             if (!try kernel.hashMesh(&hasher, self.allocator, ghost)) unmeshed = true;
         }
         if (unmeshed) hasher.update(mod.source);
-        for (self.vm.materials.items) |mat| mat.hashInto(&hasher);
+        for (self.vm.dag_builder.materials.items) |mat| mat.hashInto(&hasher);
         // An export not hashed by content changed: this evaluation is its revision
         if (mod.has_exports and !exports_fingerprint.hashExports(&hasher, &self.vm)) {
             hasher.update(std.mem.asBytes(&self.global_revision));

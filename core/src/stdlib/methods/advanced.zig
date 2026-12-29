@@ -8,6 +8,7 @@ const VM = @import("../../vm/vm.zig").VM;
 const arguments = @import("../arguments.zig");
 const sig = @import("../method_signatures.zig");
 const kernel = @import("../../kernel/kernel.zig");
+const dag = @import("../../vm/dag.zig");
 const error_kind = @import("../../vm/error_kind.zig");
 const booleans = @import("booleans.zig");
 
@@ -303,8 +304,9 @@ pub fn meshDecompose(vm: *VM, receiver: value.Value) !value.Value {
     errdefer for (parts[registered..]) |p| kernel.destruct(p);
     const leaf_idxs = try vm.allocator.alloc(u32, parts.len);
     defer vm.allocator.free(leaf_idxs);
-    for (parts, leaf_idxs) |p, *idx| {
-        idx.* = try vm.dag_builder.addConcrete(p);
+    const source = try vm.dag_builder.hashOf(receiver.asGeometry().dag_idx);
+    for (parts, leaf_idxs, 0..) |p, *idx, place| {
+        idx.* = try vm.dag_builder.addConcrete(p, .{ .made_by = .decompose, .source = source, .detail = place });
         registered += 1;
     }
     // The parts are the graph's now, and count against the memory limit
@@ -340,7 +342,8 @@ pub fn meshSimplify(vm: *VM, receiver: *value.ObjGeometry, args: []const value.V
     const simplified_handle = kernel.simplify(handle, tol) orelse {
         return vm.kernelFailed("simplify");
     };
-    const leaf_idx = vm.dag_builder.addConcrete(simplified_handle) catch |err| {
+    const origin: dag.LeafOrigin = .{ .made_by = .simplify, .source = try vm.dag_builder.hashOf(receiver.dag_idx), .detail = @bitCast(tol) };
+    const leaf_idx = vm.dag_builder.addConcrete(simplified_handle, origin) catch |err| {
         kernel.destruct(simplified_handle);
         return err;
     };

@@ -14,6 +14,8 @@ const kernel = @import("../kernel/kernel.zig");
 const dag_verifier = @import("dag_verifier.zig");
 const geom = @import("../core/geometry_handle.zig");
 const EngineConfig = @import("../core/engine_config.zig").EngineConfig;
+const material = @import("../core/material.zig");
+const MaterialDef = material.MaterialDef;
 
 pub const DAGNodeIndex = geom.DAGNodeIndex;
 
@@ -151,7 +153,8 @@ pub const Layout = union(enum) {
     operand_list,
     /// extra_data at `data`: the operand, then the index of this many numbers.
     target_numbers: u8,
-    /// extra_data at `data`: the operand, then a plain value (a material id, a part name's).
+    /// extra_data at `data`: the operand, then the id of what it is labelled with: a part
+    /// name's (DAGBuilder.part_names) or a material's (DAGBuilder.materials), by the tag.
     target_value,
     /// extra_data at `data`: the base and top operands, then the index of one number.
     loft,
@@ -229,14 +232,18 @@ pub const LoftPayload = struct { base: DAGNodeIndex, top: DAGNodeIndex, height: 
 const PayloadPart = union(enum) {
     operands: []const DAGNodeIndex,
     numbers: []const f64,
-    /// A plain value: a count, a material id, a polyhedron's mesh hash.
+    /// A plain value: a count, a polyhedron's mesh hash.
     value: u64,
+    /// A part name's text and a material's properties, not their ids: an id is this
+    /// builder's own, and the hash is the same for the same model in any other.
+    name: []const u8,
+    material: MaterialDef,
     /// Plain words of extra_data: a polygons node's curves' places.
     words: []const u32,
     points: []const [3]f64,
     faces: []const [3]u32,
-    /// A concrete leaf's serial.
-    serial: u64,
+    /// Where a concrete leaf's mesh came from.
+    origin: LeafOrigin,
 };
 
 /// The parts of one node's payload, in order (see layoutOf).
@@ -265,7 +272,7 @@ const PayloadParts = struct {
             },
             .target_value => switch (step) {
                 0 => .{ .operands = extra[at..][0..1] },
-                1 => .{ .value = extra[at + 1] },
+                1 => if (labelsWithName(self.node.tag)) .{ .name = b.part_names.items[extra[at + 1]] } else .{ .material = b.materials.items[extra[at + 1]] },
                 else => null,
             },
             .loft => switch (step) {
@@ -291,16 +298,43 @@ const PayloadParts = struct {
                 2 => .{ .faces = b.poly_faces.items[extra[at + 2]..][0..extra[at + 3]] },
                 else => null,
             },
-            .concrete => if (step == 0) .{ .serial = b.concrete_leaves.items[at].serial } else null,
+            .concrete => if (step == 0) .{ .origin = b.concrete_leaves.items[at].origin } else null,
         };
     }
 };
 
-/// A `.concrete` node's mesh, and the serial its hash is made from.
+/// Whether a `target_value` node of `tag` holds a part name's id (a material's otherwise).
+fn labelsWithName(tag: DAGTag) bool {
+    return tag == .set_name or tag == .cs_set_name;
+}
+
+/// Where a concrete leaf's mesh came from: what made it, of which node's result (its hash),
+/// and which of what that made. The kernel gives the same mesh for the same three, so they
+/// are what the leaf is hashed by and known again by. A serial stood here, counted by each
+/// builder for itself: no hash above a leaf was the same in another VM.
+pub const LeafOrigin = struct {
+    made_by: enum(u8) { decompose, simplify },
+    /// The hash of the node whose result the mesh was made from.
+    source: u64,
+    /// `decompose`: the part's place among the parts; `simplify`: the tolerance's bits.
+    detail: u64,
+
+    pub fn eql(self: LeafOrigin, other: LeafOrigin) bool {
+        return self.made_by == other.made_by and self.source == other.source and self.detail == other.detail;
+    }
+
+    fn hashInto(self: LeafOrigin, hasher: *std.hash.Wyhash) void {
+        hasher.update(std.mem.asBytes(&self.made_by));
+        hasher.update(std.mem.asBytes(&self.source));
+        hasher.update(std.mem.asBytes(&self.detail));
+    }
+};
+
+/// A `.concrete` node's mesh, and the origin its hash is made from.
 pub const ConcreteLeaf = struct {
     /// Null once released: no live shape was made from the node any more.
     handle: ?geom.GeometryHandle,
-    serial: u64,
+    origin: LeafOrigin,
     /// What its mesh takes (kernel.byteSize), counted while held (DAGBuilder.leafBytes).
     bytes: usize = 0,
 };
@@ -318,8 +352,6 @@ pub const DAGBuilder = struct {
     /// aren't in the evictable dag_cache: one lives until no live shape is made from its
     /// node (releaseUnreachableLeaves).
     concrete_leaves: std.ArrayList(ConcreteLeaf) = .empty,
-    /// The serial the next concrete leaf gets.
-    next_leaf_serial: u64 = 0,
     /// How many concrete leaves still hold their mesh.
     held_leaves: usize = 0,
 
@@ -338,6 +370,11 @@ pub const DAGBuilder = struct {
     /// and kept through compactions, as the settings are.
     part_names: std.ArrayList([]u8) = .empty,
     part_name_ids: std.StringHashMapUnmanaged(u32) = .empty,
+    /// The materials `material` gives, each once: a set_material node holds its index, and a
+    /// Solid's mesh its slot (kernel.materialSlot). Kept as the names are: a result held
+    /// from one run to the next carries the slots, and its node is found again by what the
+    /// material is, so an id must mean one material for as long as the builder lives.
+    materials: std.ArrayList(MaterialDef) = .empty,
 
     /// The size of the tables (tableBytes) at which `wantsCompaction`: twice what the last
     /// compaction kept, and never below `compaction_floor`.
@@ -355,6 +392,7 @@ pub const DAGBuilder = struct {
         for (self.part_names.items) |name| self.gpa.free(name);
         self.part_names.deinit(self.gpa);
         self.part_name_ids.deinit(self.gpa);
+        self.materials.deinit(self.gpa);
     }
 
     /// Frees the node tables, not the meshes their leaves hold.
@@ -431,7 +469,7 @@ pub const DAGBuilder = struct {
             return error.ExecutionLimitExceeded;
         }
 
-        // Rejects an operand that is no node, in every build (childHash).
+        // Rejects an operand that is no node, in every build (hashOf).
         var hash = try self.computeNodeHash(new_node);
         // Anything else malformed is a bug in the native that built the node: stop there,
         // with its trace, where checking is cheap enough.
@@ -665,21 +703,33 @@ pub const DAGBuilder = struct {
         return .{ .b = self, .at = node.data };
     }
 
-    /// Registers an evaluated handle as a DAG leaf. On success the builder takes
-    /// ownership of `handle`; on error the caller still owns it.
-    pub fn addConcrete(self: *DAGBuilder, handle: geom.GeometryHandle) !DAGNodeIndex {
+    /// Registers an evaluated handle as a DAG leaf, made as `origin` says. On success the
+    /// builder takes ownership of `handle`; on error the caller still owns it. A leaf of the
+    /// same origin is the same leaf: its node is returned, and `handle`, the same mesh made
+    /// again, is destroyed, or given to the leaf if its own was released.
+    pub fn addConcrete(self: *DAGBuilder, handle: geom.GeometryHandle, origin: LeafOrigin) !DAGNodeIndex {
         const snap = self.snapshot();
         const slot: u32 = @intCast(self.concrete_leaves.items.len);
         const bytes = kernel.byteSize(handle);
-        try self.concrete_leaves.append(self.allocator(), .{ .handle = handle, .serial = self.next_leaf_serial, .bytes = bytes });
+        try self.concrete_leaves.append(self.allocator(), .{ .handle = handle, .origin = origin, .bytes = bytes });
         errdefer self.concrete_leaves.items.len = slot;
         const idx = try self.appendNodeWithRollback(.{ .tag = .concrete, .flags = 0, .data = slot }, snap);
-        self.next_leaf_serial += 1;
-        self.held_leaves += 1;
+        const known = self.nodes.items[idx].data;
+        if (known == slot) {
+            self.held_leaves += 1;
+            return idx;
+        }
+        self.concrete_leaves.items.len = slot;
+        const leaf = &self.concrete_leaves.items[known];
+        if (leaf.handle == null) {
+            leaf.handle = handle;
+            leaf.bytes = bytes;
+            self.held_leaves += 1;
+        } else kernel.destruct(handle);
         return idx;
     }
 
-    /// The solid `target` with material `material_id` (the VM's).
+    /// The solid `target` with material `material_id` (internMaterial).
     pub fn addSetMaterial(self: *DAGBuilder, target: DAGNodeIndex, material_id: u32) !DAGNodeIndex {
         return self.addLabel(.set_material, target, material_id);
     }
@@ -689,7 +739,7 @@ pub const DAGBuilder = struct {
         return self.addLabel(.set_name, target, name_id);
     }
 
-    /// The sketch `target` with material `material_id` (the VM's).
+    /// The sketch `target` with material `material_id` (internMaterial).
     pub fn addSketchMaterial(self: *DAGBuilder, target: DAGNodeIndex, material_id: u32) !DAGNodeIndex {
         return self.addLabel(.cs_set_material, target, material_id);
     }
@@ -701,6 +751,9 @@ pub const DAGBuilder = struct {
 
     /// A name or material node (`target_value` layout) of `tag` on `target`.
     fn addLabel(self: *DAGBuilder, tag: DAGTag, target: DAGNodeIndex, id: u32) !DAGNodeIndex {
+        // The hash reads the name or the material itself: an id of neither table is no node
+        const known = if (labelsWithName(tag)) self.part_names.items.len else self.materials.items.len;
+        if (id >= known) return error.InvalidDAGNode;
         const snap = self.snapshot();
         const extra_idx = try self.appendExtraData(&.{ target, id });
         return try self.appendNodeWithRollback(.{ .tag = tag, .flags = 0, .data = extra_idx }, snap);
@@ -720,6 +773,11 @@ pub const DAGBuilder = struct {
 
     pub fn partName(self: *const DAGBuilder, id: u32) []const u8 {
         return self.part_names.items[id];
+    }
+
+    /// The id of the material `def`, the same for the same properties.
+    pub fn internMaterial(self: *DAGBuilder, def: MaterialDef) !u32 {
+        return material.intern(self.gpa, &self.materials, def);
     }
 
     // A transform that moves nothing is its target: a move by 0, a turn by 0, a scale by 1,
@@ -1003,6 +1061,7 @@ pub const DAGBuilder = struct {
         fresh.settings_table = self.settings_table;
         fresh.part_names = self.part_names;
         fresh.part_name_ids = self.part_name_ids;
+        fresh.materials = self.materials;
         const renumbered = try self.gpa.alloc(DAGNodeIndex, self.nodes.items.len);
         errdefer self.gpa.free(renumbered);
 
@@ -1032,7 +1091,6 @@ pub const DAGBuilder = struct {
         }
         self.freeTables();
         fresh.current_settings = self.current_settings;
-        fresh.next_leaf_serial = self.next_leaf_serial;
         for (fresh.concrete_leaves.items) |leaf| fresh.held_leaves += @intFromBool(leaf.handle != null);
         fresh.compaction_floor = self.compaction_floor;
         fresh.postponeCompaction();
@@ -1288,10 +1346,10 @@ pub const DAGBuilder = struct {
 
     // --- Deterministic Wyhash CSE Node Hashing ---
 
-    /// Hash of an existing child node. Rejects out-of-range indices (e.g. the
+    /// The hash of node `idx`. Rejects out-of-range indices (e.g. the
     /// CONCRETE_NODE_SENTINEL of a legacy concrete geometry) with a real error,
     /// since an OOB slice index is UB in ReleaseFast.
-    inline fn childHash(self: *const DAGBuilder, idx: DAGNodeIndex) !u64 {
+    pub inline fn hashOf(self: *const DAGBuilder, idx: DAGNodeIndex) !u64 {
         if (idx >= self.node_hashes.items.len) return error.InvalidDAGNode;
         return self.node_hashes.items[idx];
     }
@@ -1311,7 +1369,7 @@ pub const DAGBuilder = struct {
         while (parts.next()) |part| switch (part) {
             .operands => |operands| {
                 if (sized) hasher.update(std.mem.asBytes(&@as(u64, operands.len)));
-                for (operands) |operand| hasher.update(std.mem.asBytes(&(try self.childHash(operand))));
+                for (operands) |operand| hasher.update(std.mem.asBytes(&(try self.hashOf(operand))));
             },
             .numbers => |numbers| {
                 if (sized) hasher.update(std.mem.asBytes(&@as(u64, numbers.len)));
@@ -1322,7 +1380,10 @@ pub const DAGBuilder = struct {
                 if (sized) hasher.update(std.mem.asBytes(&@as(u64, words.len)));
                 hasher.update(std.mem.sliceAsBytes(words));
             },
-            .serial => |v| hasher.update(std.mem.asBytes(&v)),
+            // The last part of its node, so its length needs no word of its own
+            .name => |name| hasher.update(name),
+            .material => |def| def.hashInto(&hasher),
+            .origin => |origin| origin.hashInto(&hasher),
             // Covered by the mesh hash before them, computed once when the node was made:
             // a polyhedron can have millions of points.
             .points, .faces => {},
@@ -1355,7 +1416,9 @@ pub const DAGBuilder = struct {
             .faces => |x| std.mem.eql(u8, std.mem.sliceAsBytes(x), std.mem.sliceAsBytes(b.faces)),
             .value => |x| x == b.value,
             .words => |x| std.mem.eql(u32, x, b.words),
-            .serial => |x| x == b.serial,
+            .name => |x| std.mem.eql(u8, x, b.name),
+            .material => |x| x.eql(b.material),
+            .origin => |x| x.eql(b.origin),
         };
     }
 

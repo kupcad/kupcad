@@ -502,12 +502,12 @@ test "ScriptSession: materials and ghosts don't accumulate across runs" {
     try session.buildReverseGraph();
     try session.evaluateModule(mod_id);
     // The ghost's material and the red one; one ghost.
-    try testing.expectEqual(@as(usize, 2), session.vm.materials.items.len);
+    try testing.expectEqual(@as(usize, 2), session.vm.dag_builder.materials.items.len);
     try testing.expectEqual(@as(usize, 1), session.vm.display_list.items.len);
     try session.workspace.updateModuleSource(mod_id, src ++ "\n");
     try session.markFileEdited("m.kup");
     try session.evaluateModule(mod_id);
-    try testing.expectEqual(@as(usize, 2), session.vm.materials.items.len);
+    try testing.expectEqual(@as(usize, 2), session.vm.dag_builder.materials.items.len);
     try testing.expectEqual(@as(usize, 1), session.vm.display_list.items.len);
 }
 
@@ -883,6 +883,31 @@ test "ScriptSession: an edit builds only what it changed, whenever the collector
     try testing.expectEqual(@as(usize, 0), session.vm.carried_results.count());
     try editMain(&session, comptime ballsAndCube(1));
     try testing.expectEqual(@as(usize, 14), session.vm.results_built);
+}
+
+test "ScriptSession: a result held from the last run keeps its colour, whatever an edit colours first" {
+    // A Solid's mesh holds its material's slot, and its node is known by what the material
+    // is: were the table cleared between runs (as it was, with no import cached), the red
+    // cube found again after the edit would show in the edit's first colour
+    var files = MemoryVfs.init(testing.allocator);
+    defer files.deinit();
+    var session = try ScriptSession.init(testing.allocator, testing.io, files.vfs());
+    defer session.deinit();
+    const red_cube = "cube(10).material(color: \"#FF0000\")\n";
+    try runMain(&session, &files, red_cube);
+    const built = session.vm.results_built;
+    try editMain(&session, "ball = sphere(1).material(color: \"#0000FF\")\n" ++ red_cube);
+    try testing.expectEqual(built, session.vm.results_built); // the cube is the one it was
+
+    const gltf = try api.exportModelFromVm(testing.allocator, &session.vm, .gltf, .{});
+    defer testing.allocator.free(gltf);
+    const json = try std.json.parseFromSlice(std.json.Value, testing.allocator, gltf, .{});
+    defer json.deinit();
+    const materials = json.value.object.get("materials").?.array.items;
+    try testing.expectEqual(@as(usize, 1), materials.len);
+    const colour = materials[0].object.get("pbrMetallicRoughness").?.object.get("baseColorFactor").?.array.items;
+    try testing.expectEqual(@as(i64, 1), colour[0].integer); // red
+    try testing.expectEqual(@as(i64, 0), colour[2].integer);
 }
 
 test "ScriptSession: what the last run left is not what an edit is refused for" {

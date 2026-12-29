@@ -53,9 +53,9 @@ pub fn materialLibraryOf(allocator: std.mem.Allocator, vm: *VM, solids: []const 
         defer allocator.free(mesh.vert_props);
         defer allocator.free(mesh.tri_verts);
         var tri: usize = 0;
-        while (tri < mesh.tri_verts.len) : (tri += 3) _ = try used.numberOf(allocator, material_groups.slotOf(mesh, tri, vm.materials.items.len));
+        while (tri < mesh.tri_verts.len) : (tri += 3) _ = try used.numberOf(allocator, material_groups.slotOf(mesh, tri, vm.dag_builder.materials.items.len));
     }
-    return obj_exporter.buildMaterialLibrary(allocator, vm.materials.items, used.inOrder());
+    return obj_exporter.buildMaterialLibrary(allocator, vm.dag_builder.materials.items, used.inOrder());
 }
 
 /// Where an OBJ's material library goes: beside it, named after it (part.obj's is
@@ -187,7 +187,7 @@ fn pathShapeOf(allocator: std.mem.Allocator, vm: *const VM, path_val: value.Valu
     const outlines = try allocator.alloc(drawing_mod.Outline, 1);
     errdefer allocator.free(outlines);
     outlines[0] = .{ .start = p.start, .edges = try allocator.dupe(drawing_mod.Edge, p.segments), .closed = false };
-    const material: ?MaterialDef = if (p.material_id) |id| (if (id < vm.materials.items.len) vm.materials.items[id] else null) else null;
+    const material: ?MaterialDef = if (p.material_id) |id| (if (id < vm.dag_builder.materials.items.len) vm.dag_builder.materials.items[id] else null) else null;
     return .{ .name = name, .rgb = if (material) |m| m.rgb else null, .alpha = if (material) |m| m.alpha else 1.0, .tolerance = vm.config().tolerance, .outlines = outlines };
 }
 
@@ -228,7 +228,7 @@ fn exportSolids(
             var parts = try namedParts(allocator, vm, solids, ghosts, false);
             defer parts.deinit();
             for (parts.items) |part| try vm.requireFeature(part.handle.engine, .mesh);
-            return obj_exporter.build(allocator, parts.items, vm.materials.items, title, options.mtl_name);
+            return obj_exporter.build(allocator, parts.items, vm.dag_builder.materials.items, title, options.mtl_name);
         },
         .svg, .dxf => unreachable, // 2D: exportDrawing
         .step => {
@@ -254,7 +254,7 @@ fn exportSolids(
             defer parts.deinit();
             for (parts.items) |part| try vm.requireFeature(part.handle.engine, .mesh);
             const container: gltf_exporter.Container = if (format == .gltf) .gltf else .glb;
-            return gltf_exporter.buildGltfBuffer(allocator, vm.materials.items, parts.items, if (options.draco) options.draco_bits else null, container);
+            return gltf_exporter.buildGltfBuffer(allocator, vm.dag_builder.materials.items, parts.items, if (options.draco) options.draco_bits else null, container);
         },
     }
 }
@@ -297,7 +297,7 @@ fn threemfOf(allocator: std.mem.Allocator, vm: *VM, solids: []const value.Value,
     const items = try allocator.alloc(threemf_exporter.Item, grouping.copies.len);
     defer allocator.free(items);
     for (grouping.copies, items) |copy, *item| item.* = .{ .part = copy.part, .placement = copy.placement };
-    return threemf_exporter.build(allocator, parts, items, vm.materials.items, title);
+    return threemf_exporter.build(allocator, parts, items, vm.dag_builder.materials.items, title);
 }
 
 /// The parts of a glTF or an OBJ: `ghosts`, unnamed, then `solids`, evaluated and named as

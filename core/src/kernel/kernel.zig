@@ -29,7 +29,7 @@ const vec3 = @import("../core/vec3.zig");
 pub const MAX_COORDINATE: f64 = 1e100;
 
 /// Material slots carried on solids (the Manifold engine stores them as a vertex property).
-/// Slot 0 is the default material and user material `id` (an index into VM.materials) is
+/// Slot 0 is the default material and user material `id` (an index into DAGBuilder.materials) is
 /// slot `id + 1`, so parts without a material never alias the first user material.
 pub const DEFAULT_MATERIAL_SLOT: u32 = 0;
 

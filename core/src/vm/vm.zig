@@ -22,7 +22,6 @@ const host_mod = @import("host.zig");
 const geom = @import("../core/geometry_handle.zig");
 const dag_evaluator = @import("dag_evaluator.zig");
 const profiler_mod = @import("profiler.zig");
-const material_mod = @import("../core/material.zig");
 const kernel = @import("../kernel/kernel.zig");
 const Vfs = @import("../vfs/vfs.zig").Vfs;
 const LineIndex = @import("../core/line_index.zig").LineIndex;
@@ -311,7 +310,6 @@ pub const VM = struct {
     /// import caches those its run made, a parameter declared again among them.
     param_declarations: std.ArrayList(usize) = .empty,
 
-    materials: std.ArrayList(material_mod.MaterialDef) = .empty,
     display_list: std.ArrayList(geom.GeometryHandle) = .empty,
     /// The files the run read as data (`import_json`, `import_stl`), by the paths they were
     /// read by, each once and owned: a host that rebuilds when a file changes (`kupcad
@@ -480,7 +478,6 @@ pub const VM = struct {
                 .param_lookup = .empty,
                 .param_declarations = .empty,
                 .host = .{},
-                .materials = .empty,
                 .display_list = .empty,
                 .dag_builder = dag.DAGBuilder.init(allocator),
                 .dag_cache = .empty,
@@ -554,7 +551,6 @@ pub const VM = struct {
         self.config_stack.deinit(self.allocator);
         self.unwind_stack.deinit(self.allocator);
         self.report.deinit(self.allocator);
-        self.materials.deinit(self.allocator);
         self.display_list.deinit(self.allocator);
         self.files_read.deinit(self.allocator);
         self.scratch_arena.deinit();
@@ -2169,17 +2165,16 @@ pub const VM = struct {
     }
 
     /// Forgets what a run left: the ghosts it put on display (display_list owns its
-    /// handles, clones taken by ghost(), see materials.zig), its materials, the files it
-    /// read, its report, the parameters it declared and the settings it put in force. A
-    /// session running a script again and again kept them all, so every viewport export
-    /// carried every material ever made and every ghost ever shown. The materials stay while
-    /// the import cache keeps a module, whose Solids name them by id (the table cleared,
-    /// an imported red part turned the colour of the run's first material); a run made
-    /// again adds none (material.intern).
+    /// handles, clones taken by ghost(), see materials.zig), the files it read, its report,
+    /// the parameters it declared and the settings it put in force. A session running a
+    /// script again and again kept them all, so every viewport export carried every ghost
+    /// ever shown. The materials stay, with the graph (DAGBuilder.materials): the Solids
+    /// the import cache keeps and the results held from run to run name them by id (the
+    /// table cleared, a red part turned the colour of the run's first material). A run made
+    /// again adds none, and a file holds only those its parts use (material_groups.zig).
     pub fn resetRunOutput(self: *VM) void {
         for (self.display_list.items) |h| kernel.destruct(h);
         self.display_list.clearRetainingCapacity();
-        if (self.modules.count() == 0) self.materials.clearRetainingCapacity();
         self.forgetFilesRead();
         self.report.clear(self.allocator);
         self.warned_features = .empty;

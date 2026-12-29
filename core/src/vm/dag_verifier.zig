@@ -52,7 +52,9 @@ pub fn problem(b: *const dag.DAGBuilder, node: dag.DAGNode) ?[]const u8 {
         .target_numbers => |n| targetAndNumbers(b, node.data, kind, n),
         .target_value => {
             if (!fits(node.data, 2, extra.len)) return "its operand and value are outside extra_data";
-            if ((node.tag == .set_name or node.tag == .cs_set_name) and extra[node.data + 1] >= b.part_names.items.len) return "its part name is outside the name table";
+            const named = node.tag == .set_name or node.tag == .cs_set_name;
+            if (named and extra[node.data + 1] >= b.part_names.items.len) return "its part name is outside the name table";
+            if (!named and extra[node.data + 1] >= b.materials.items.len) return "its material is outside the material table";
             return operands(b, node.data, 1, kind);
         },
         .loft => {

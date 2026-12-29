@@ -170,7 +170,7 @@ test "DAG: operandsOf gives each node's operands, whatever its layout" {
         .{ .node = try b.addBatchUnion(&.{ ball, cube }), .operands = &.{ ball, cube } },
         .{ .node = try b.addHull(ball), .operands = &.{ball} },
         .{ .node = try b.addTranslate(cube, 1, 2, 3), .operands = &.{cube} },
-        .{ .node = try b.addSetMaterial(ball, 1), .operands = &.{ball} },
+        .{ .node = try b.addSetMaterial(ball, try b.internMaterial(.{})), .operands = &.{ball} },
         .{ .node = try b.addLoft(small, big, 4), .operands = &.{ small, big } },
         .{ .node = try b.addExtrude(big, 2, 0, 0, 1, 1), .operands = &.{big} },
         .{ .node = try b.addPolygon(@constCast(&[_][2]f64{ .{ 0, 0 }, .{ 1, 0 }, .{ 0, 1 } })), .operands = &.{} },
@@ -196,7 +196,7 @@ test "DAG: compaction keeps the live nodes with their payloads, hashes and meshe
     const cut = try b.addBinary(.difference_op, cube, ball);
     const many = try b.addBatchUnion(&.{ cube, ball, cut });
     const moved = try b.addTranslate(many, 1, 2, 3);
-    const tinted = try b.addSetMaterial(moved, 2);
+    const tinted = try b.addSetMaterial(moved, try b.internMaterial(.{ .rgb = .{ 0xFF, 0, 0 } }));
     const named = try b.addSetName(tinted, try b.internPartName("frame"));
     const hulled = try b.addHull(named);
     const small = try b.addSquare(1, 1, true);
@@ -207,8 +207,8 @@ test "DAG: compaction keeps the live nodes with their payloads, hashes and meshe
     const holed = try b.addPolygonsEvenOdd(&two, &.{});
     const shifted = try b.addCrossSectionTransform(holed, .{ 1, 0, 0, 1, 5, 5 });
     const tetra = try b.addPolyhedron(&.{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 1 } }, &.{ .{ 0, 1, 2 }, .{ 0, 3, 1 }, .{ 0, 2, 3 }, .{ 1, 3, 2 } });
-    const dead_leaf = try b.addConcrete(kernel.cube(&.{}, 1, 1, 1, false) orelse return error.KernelFailed);
-    const leaf = try b.addConcrete(kernel.cube(&.{}, 2, 2, 2, false) orelse return error.KernelFailed);
+    const dead_leaf = try b.addConcrete(kernel.cube(&.{}, 1, 1, 1, false) orelse return error.KernelFailed, .{ .made_by = .decompose, .source = 7, .detail = 0 });
+    const leaf = try b.addConcrete(kernel.cube(&.{}, 2, 2, 2, false) orelse return error.KernelFailed, .{ .made_by = .decompose, .source = 7, .detail = 1 });
     const empty = try b.addEmpty(true);
     _ = dead_leaf;
 
@@ -237,7 +237,8 @@ test "DAG: compaction keeps the live nodes with their payloads, hashes and meshe
         try std.testing.expectEqual(hashes_before[old], try b.recomputedHash(new));
     }
     try std.testing.expectEqual(@as(dag.SettingsId, 1), b.nodes.items[renumbered[ball]].settings);
-    // The part names stay, as the settings do
+    // The part names and the materials stay, as the settings do
+    try std.testing.expectEqual([3]u8{ 0xFF, 0, 0 }, b.materials.items[b.getMaterialPayload(b.nodes.items[renumbered[tinted]]).material_id].rgb);
     try std.testing.expectEqualStrings("frame", b.partName(b.getNamePayload(b.nodes.items[renumbered[named]]).name_id));
     // An identical node is still found, at its new index.
     try std.testing.expectEqual(renumbered[cube], try b.addCube(1, 2, 3, true));
@@ -264,6 +265,10 @@ test "DAG: a node is found again exactly when every part of its payload matches"
     const bolt = try b.internPartName("bolt");
     const nut = try b.internPartName("nut");
     try std.testing.expectEqual(bolt, try b.internPartName("bolt"));
+    const red = try b.internMaterial(.{ .rgb = .{ 0xFF, 0, 0 } });
+    const blue = try b.internMaterial(.{ .rgb = .{ 0, 0, 0xFF } });
+    const dense = try b.internMaterial(.{ .rgb = .{ 0xFF, 0, 0 }, .density = 7.8 });
+    try std.testing.expectEqual(red, try b.internMaterial(.{ .rgb = .{ 0xFF, 0, 0 } }));
     const moved_contours = [_][]const [2]f64{ &tri, &moved_tri };
     const curve = bezier.Flattened{ .contour = 0, .first = 0, .count = 2, .cubic = .{ .c1 = .{ 0.3, 0.1 }, .c2 = .{ 0.6, 0.1 } } };
     const bent_curve = bezier.Flattened{ .contour = 0, .first = 0, .count = 2, .cubic = .{ .c1 = .{ 0.3, 0.2 }, .c2 = .{ 0.6, 0.1 } } };
@@ -273,8 +278,8 @@ test "DAG: a node is found again exactly when every part of its payload matches"
         .{ .layout = "operands", .first = try b.addBinary(.difference_op, cube, ball), .again = try b.addBinary(.difference_op, cube, ball), .changed = &.{try b.addBinary(.difference_op, ball, cube)} },
         .{ .layout = "operand_list", .first = try b.addBatchUnion(&.{ cube, ball }), .again = try b.addBatchUnion(&.{ cube, ball }), .changed = &.{try b.addBatchUnion(&.{ cube, ball, cube })} },
         .{ .layout = "target_numbers", .first = try b.addTranslate(cube, 1, 2, 3), .again = try b.addTranslate(cube, 1, 2, 3), .changed = &.{ try b.addTranslate(ball, 1, 2, 3), try b.addTranslate(cube, 1, 2, 4), try b.addRotate(cube, 1, 2, 3) } },
-        .{ .layout = "target_value", .first = try b.addSetMaterial(cube, 1), .again = try b.addSetMaterial(cube, 1), .changed = &.{try b.addSetMaterial(cube, 2)} },
-        .{ .layout = "target_value (a name)", .first = try b.addSetName(cube, bolt), .again = try b.addSetName(cube, bolt), .changed = &.{ try b.addSetName(cube, nut), try b.addSetMaterial(cube, bolt) } },
+        .{ .layout = "target_value (a material)", .first = try b.addSetMaterial(cube, red), .again = try b.addSetMaterial(cube, red), .changed = &.{ try b.addSetMaterial(cube, blue), try b.addSetMaterial(cube, dense), try b.addSetMaterial(ball, red) } },
+        .{ .layout = "target_value (a name)", .first = try b.addSetName(cube, bolt), .again = try b.addSetName(cube, bolt), .changed = &.{ try b.addSetName(cube, nut), try b.addSetMaterial(cube, red) } },
         .{ .layout = "loft", .first = try b.addLoft(small, big, 3), .again = try b.addLoft(small, big, 3), .changed = &.{ try b.addLoft(small, big, 4), try b.addLoft(big, small, 3) } },
         .{ .layout = "polygon", .first = try b.addPolygon(@constCast(&tri)), .again = try b.addPolygon(@constCast(&tri)), .changed = &.{try b.addPolygon(@constCast(&moved_tri))} },
         .{ .layout = "polygons", .first = try b.addPolygonsEvenOdd(&contours, &.{}), .again = try b.addPolygonsEvenOdd(&contours, &.{}), .changed = &.{ try b.addPolygonsEvenOdd(&moved_contours, &.{}), try b.addPolygonsEvenOdd(contours[0..1], &.{}), try b.addPolygonsEvenOdd(&contours, &.{curve}) } },
@@ -287,11 +292,74 @@ test "DAG: a node is found again exactly when every part of its payload matches"
         try std.testing.expectEqual(case.first, case.again);
         for (case.changed) |changed| try std.testing.expect(changed != case.first and b.node_hashes.items[changed] != b.node_hashes.items[case.first]);
     }
-    // Two leaves are two nodes, even of one mesh's copies.
+    // A label that names nothing is no node: its hash is read from the name or material
+    try std.testing.expectError(error.InvalidDAGNode, b.addSetName(cube, 99));
+    try std.testing.expectError(error.InvalidDAGNode, b.addSetMaterial(cube, 99));
+    // A leaf is known by where its mesh came from, each part of it
     const mesh = kernel.cube(&.{}, 1, 1, 1, false) orelse return error.KernelFailed;
-    const leaf = try b.addConcrete(mesh);
-    const other = try b.addConcrete(kernel.clone(mesh) orelse return error.KernelFailed);
-    try std.testing.expect(leaf != other and b.node_hashes.items[leaf] != b.node_hashes.items[other]);
+    const leaf = try b.addConcrete(mesh, .{ .made_by = .decompose, .source = 1, .detail = 0 });
+    const others = [_]dag.LeafOrigin{
+        .{ .made_by = .simplify, .source = 1, .detail = 0 },
+        .{ .made_by = .decompose, .source = 2, .detail = 0 },
+        .{ .made_by = .decompose, .source = 1, .detail = 1 },
+    };
+    for (others) |origin| {
+        const other = try b.addConcrete(kernel.clone(mesh) orelse return error.KernelFailed, origin);
+        try std.testing.expect(leaf != other and b.node_hashes.items[leaf] != b.node_hashes.items[other]);
+    }
+}
+
+test "DAG: a leaf made again from the same result is the leaf it was" {
+    // Each was a node and a mesh of its own, hashed by a serial: `part.simplify` in a loop
+    // kept a mesh per turn, and nothing built on one was found again
+    const kernel = @import("../kernel/kernel.zig");
+    var b = dag.DAGBuilder.init(std.testing.allocator);
+    defer b.deinit();
+    const origin: dag.LeafOrigin = .{ .made_by = .simplify, .source = 42, .detail = @bitCast(@as(f64, 0.1)) };
+    const leaf = try b.addConcrete(kernel.cube(&.{}, 1, 1, 1, false) orelse return error.KernelFailed, origin);
+    try std.testing.expectEqual(leaf, try b.addConcrete(kernel.cube(&.{}, 1, 1, 1, false) orelse return error.KernelFailed, origin));
+    try std.testing.expectEqual(@as(usize, 1), b.held_leaves);
+    try std.testing.expectEqual(@as(usize, 1), b.concrete_leaves.items.len);
+
+    // Released (no live shape was made from it), it takes the mesh it is made with again
+    var live = try b.liveNodes(std.testing.allocator, &.{});
+    defer live.deinit(std.testing.allocator);
+    b.releaseUnreachableLeaves(&live);
+    try std.testing.expectEqual(@as(usize, 0), b.leafBytes());
+    try std.testing.expectEqual(leaf, try b.addConcrete(kernel.cube(&.{}, 1, 1, 1, false) orelse return error.KernelFailed, origin));
+    try std.testing.expectEqual(@as(usize, 1), b.held_leaves);
+    try std.testing.expect(b.concrete_leaves.items[b.nodes.items[leaf].data].handle != null);
+    try std.testing.expect(b.leafBytes() > 0);
+}
+
+test "DAG: a node's hash is what it is made of, not the ids its builder gave" {
+    // A name and a material were hashed by their ids and a leaf by its serial, each
+    // counted by its builder: the same model had another hash wherever anything else had
+    // been named, coloured or decomposed first, so no result could be known by it
+    // outside the VM that built it
+    const kernel = @import("../kernel/kernel.zig");
+    var hashes: [2]u64 = undefined;
+    for (&hashes, 0..) |*hash, round| {
+        var b = dag.DAGBuilder.init(std.testing.allocator);
+        defer b.deinit();
+        if (round == 1) {
+            // What another script made before: the ids below are all others
+            _ = try b.internPartName("lid");
+            _ = try b.internMaterial(.{ .rgb = .{ 0, 0xFF, 0 } });
+            _ = try b.addConcrete(kernel.cube(&.{}, 3, 3, 3, false) orelse return error.KernelFailed, .{ .made_by = .simplify, .source = 5, .detail = 0 });
+        }
+        const cube = try b.addCube(1, 2, 3, true);
+        const part = try b.addConcrete(kernel.cube(&.{}, 1, 2, 3, true) orelse return error.KernelFailed, .{ .made_by = .decompose, .source = try b.hashOf(cube), .detail = 0 });
+        const tinted = try b.addSetMaterial(part, try b.internMaterial(.{ .rgb = .{ 0xFF, 0, 0 }, .density = 7.8 }));
+        const named = try b.addSetName(tinted, try b.internPartName("frame"));
+        const square = try b.addSquare(2, 2, true);
+        const drawn = try b.addSketchName(try b.addSketchMaterial(square, try b.internMaterial(.{ .alpha = 0.5 })), try b.internPartName("plate"));
+        var hasher = std.hash.Wyhash.init(0);
+        hasher.update(std.mem.asBytes(&(try b.hashOf(named))));
+        hasher.update(std.mem.asBytes(&(try b.hashOf(drawn))));
+        hash.* = hasher.final();
+    }
+    try std.testing.expectEqual(hashes[0], hashes[1]);
 }
 
 test "DAG: a transform that moves nothing is its target" {
