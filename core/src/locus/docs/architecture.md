@@ -625,6 +625,7 @@ and Hoffmann both expect, with an explicit edge record, and a body that owns its
 ```
 Vertex  { point: PointIndex, gap: f64, coedge: CoedgeIndex /* one leaving it */, tag }
 Edge    { curve: CurveRef, t0, t1: f64, start, end: VertexIndex, gap: f64,
+          off_face: f64 /* how far its maker knows it lies off a face, §6 */,
           coedge: CoedgeIndex /* first of its two */, flags: {degenerate, seam, approx},
           regularity: {c0, g1, g2} /* how its two faces meet */, tag }
 Coedge  { edge: EdgeIndex, same_sense: bool, partner: CoedgeIndex /* NULL on a sheet edge */,
@@ -763,7 +764,22 @@ Per-vertex and per-edge `gap` record how far a construction missed (an approxima
 deviation, a welded vertex's move). They are written by constructions and read by the
 checker; nothing grows a tolerance silently to make a check pass (SMLib's 1.0.1 bug: an
 edge given tolerance 16 broke the next boolean). A result whose gaps exceed `zone` is an
-error with the entity and the measured value. OCCT's invariant `gap(vertex) ≥ gap(edge)
+error with the entity and the measured value.
+
+A gap is what passes the tolerance, and it widens what the next operation takes as touching. An
+edge that lies off its face *within* the tolerance has no gap, and says so in a record of its
+own, `Edge.off_face`: the whole distance, nothing past the rounding where the edge was put on
+its faces. Nothing but the checker reads it (§9.1). Whoever makes the edge says how far when it
+chooses the line or the surface: a plane taken for several faces' corners within the zone
+(`Builder.Facing.off`), a vertex a sheet keeps beside its arc's circle (`sew.EdgeSpec.off`). The
+record is what was said, or what the edge measures if that is less (`cover.Record.declared`), so
+a maker that puts an edge elsewhere than it said is caught. A boolean and `simplify` record what
+the edge measures (`accepted`): they keep their operands' lines (D28) and have decided each
+corner within the tolerance, so for their edges the rule is no stricter than that tolerance. A
+map carries the record, times what it stretches. OCCT keeps one tolerance for both
+(`BRepLib::SameParameter`, `CorrectCurveOnSurface` measure it, `BRepCheck` holds the edge to it),
+and every later operation reaches as far as it; two fields keep a boolean from reaching farther
+because a hull's face was a plane shared within the zone. OCCT's invariant `gap(vertex) ≥ gap(edge)
 ≥ gap(face)` holds by construction: a vertex's ball encloses the ends of its edges' balls,
 which enclose their faces' (`BRepLib::UpdateTolerances`). The part of an edge outside its
 two vertex balls is its *shrunk range*; an edge whose shrunk range is shorter than `2·xsect`
@@ -1534,7 +1550,8 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   line and the vector (not the line and the sheet's normal, which holds the swept copy only
   when the sweep runs along that normal: a square swept along (0, 3, 3) had its sides 3
   off their top edges, 2026-11-22, audit), an arc a
-  cylinder, any other curve a linear-extrusion surface; around an axis a line parallel to
+  cylinder, one for each circle of the profile (`Sides.ofArc`; looked up by the zone, two
+  outlines' circles half a zone apart swept one, find pm), any other curve a linear-extrusion surface; around an axis a line parallel to
   it gives a cylinder, oblique a cone, an arc a torus or sphere, any other curve a
   revolution surface; a generator vertex on the axis gives a degenerate edge and no face.
   An edge along the axis gives no face either: one whose ends are on the axis and whose
@@ -1576,8 +1593,9 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   least and the greatest. A run past the zone from end to end, or through two such fixed places
   that differ, stays as drawn, each line a cone through its own two rims. Each side takes a
   surface kept for its generator's record only where that holds its rims to rounding (`Sides`),
-  and a cylinder's or a cone's generator passes through its own ends (`Builder.sweptLines`), not
-  along another's line within the zone, as an edge between planes may.
+  and every generator off the axis passes through its own ends (`Builder.sweptLines`), not
+  along another's line within the zone: one between planes too, which taken for another
+  outline's beside it lay up to half a zone off its own planes (find pl, 2026-12-29).
   Taken for a cylinder through the middle of its ends, and shared by sameness within the zone,
   a side leaning part of the zone, or a second outline's half a zone farther out, had its rims
   off its face with nothing said; two cones of one apex, 1e-6 of angle apart, were one, the
@@ -1606,7 +1624,10 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   axis was refused by three codes and in 5 frames of 96 made (find nr, 2026-12-27). A generator's copy of a circle
   is a record of its own at each split angle, one for each record of the sheet's
   (`CopiedConics`), as OCCT's sweep moves the curve itself: which arcs are of one circle the
-  sheet decided (`weldCircles`), and no copy is looked up among the others. An arc centred on
+  sheet decided (`weldCircles`), and no copy is looked up among the others. An arc centred
+  within the zone of the axis sweeps a sphere about it, and is drawn anew first about a point of
+  the axis, through the two vertices its run lies between (`centreArcs`): as drawn, beside the
+  sphere, it and its rims lay up to the zone off their faces. An arc centred on
   the axis sweeps a sphere, and every copy of it lies on one circle about its centre, turned:
   looked up by the zone, the far cap's and the near one's were one record wherever the turn was
   within a zone at the rim of a half, though their arcs are the circle's two halves and meet on
@@ -4154,7 +4175,10 @@ a body with a fault of its own is named for that; the rounding the largest of an
 tolerance takes, `canonical.largestBand`, for an end carries what it was rounded at where it was made
 and wherever the body was since, and by the body's size a solid turned about an axis named
 1000 along it, or moved out and back, was refused); edge curves on both
-adjacent surfaces within `xsect`; pcurves lift onto their edges within `approx`, tested at
+adjacent surfaces within `xsect` and the gap, and no farther off them than was recorded of the
+edge (`Edge.off_face`, §6) and that same rounding (`check.offFace`; 2026-12-29, the sister of the
+rule for its ends, asked last as it is: within `xsect` alone a side taken for a cylinder with its
+rims half a zone off it passed, finds sa, rb, og and oz, each found by its volume); pcurves lift onto their edges within `approx`, tested at
 a fixed number of samples along the edge (OCCT uses 23); `t0 < t1` inside the curve's
 domain; edge length > `δ`; a planar face's area more than `zone` times half its
 perimeter (`sliver_face`, a verdict as the edge length's is, `check.sliverVerdict`: its width, the area over half its perimeter, the zone to rounding at the body's size is `at_tolerance`, D27, and the windings read the same one; by the plain comparison a triangle the zone wide was made in 120 of 240 turns, and a disc of a radius of one zone and an ulp refused by its seam's place, finds nr and no, 2026-12-27; on the polygon `integrals.planarFace` measures a face's area on, each curve from its own start to its own end and a straight step across each gap, D28, the same whichever way the loop runs and so for a mirror image, 2026-11-22: walked from each curve's start and never its end, the measure went by the face's handedness; no strip narrower than the zone, nor a face a couple of zones

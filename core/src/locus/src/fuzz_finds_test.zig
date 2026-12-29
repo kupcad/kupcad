@@ -8913,6 +8913,8 @@ test "Fuzz solids: a vertex inside a face whose foot on the face's plane is at i
     {
         var found = try @import("io/body_json.zig").load(talloc.allocator(), IE_FOUND);
         defer found.deinit();
+        // Written before an edge's distance off its faces was recorded
+        @import("topology/cover.zig").tests.recordOff(&found);
         var moved = try transform.transform(talloc.allocator(), &found, &ieMove(), .{}, &diag);
         defer moved.deinit();
         try testing.expectError(error.Degenerate, solid_overlap.check(talloc.allocator(), &moved, .{}, &diag));

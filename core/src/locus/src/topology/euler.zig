@@ -187,7 +187,7 @@ pub fn mevSplitEdge(body: *Body, coedge: CoedgeIndex, t: f64, point: geometry.Po
     const e = body.edge(edge);
     const vertex = body.addVertex(.{ .point = point, .gap = e.gap }) catch unreachable;
     const far = e.end;
-    const edge2 = body.addEdge(.{ .curve = e.curve, .t0 = t, .t1 = e.t1, .start = vertex, .end = e.end, .gap = e.gap, .flags = e.flags, .regularity = e.regularity, .tag = e.tag }) catch unreachable;
+    const edge2 = body.addEdge(.{ .curve = e.curve, .t0 = t, .t1 = e.t1, .start = vertex, .end = e.end, .gap = e.gap, .off_face = e.off_face, .flags = e.flags, .regularity = e.regularity, .tag = e.tag }) catch unreachable;
     e.t1 = t;
     e.end = vertex;
     var f2: CoedgeIndex = .none;

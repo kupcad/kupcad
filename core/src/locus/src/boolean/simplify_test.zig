@@ -259,7 +259,7 @@ fn chainCubeOn(splits: [2]Vec3, records: ?[3]curves.Line, mirrored: bool, top_fi
             const l = frame.toLocal(corners[c]);
             uv.grow(.{ l[0], l[1] });
         }
-        faces[f] = .{ .surface = plane.surface, .same_sense = plane.same_sense, .loops = &loops[f], .uv_box = uv };
+        faces[f] = .{ .surface = plane.surface, .same_sense = plane.same_sense, .loops = &loops[f], .uv_box = uv, .off = plane.off };
     }
     return b.finish(&faces, .outer);
 }
@@ -280,8 +280,9 @@ fn ownLine(b: *primitives.Builder, own: *std.AutoHashMapUnmanaged([2]u32, geomet
     const l = b.body.geometry.curve(entry.value_ptr.*).line;
     const t_lo = l.project(p_lo);
     const t_hi = l.project(p_hi);
-    if (t_lo > t_hi) return .{ .start = a, .end = z, .curve = entry.value_ptr.*, .t0 = t_hi, .t1 = t_lo, .forward = @backingInt(a) == hi };
-    return .{ .start = a, .end = z, .curve = entry.value_ptr.*, .t0 = t_lo, .t1 = t_hi, .forward = @backingInt(a) == lo };
+    const off = @max(vec.distance(l.eval(t_lo), p_lo), vec.distance(l.eval(t_hi), p_hi));
+    if (t_lo > t_hi) return .{ .start = a, .end = z, .curve = entry.value_ptr.*, .t0 = t_hi, .t1 = t_lo, .forward = @backingInt(a) == hi, .off = off };
+    return .{ .start = a, .end = z, .curve = entry.value_ptr.*, .t0 = t_lo, .t1 = t_hi, .forward = @backingInt(a) == lo, .off = off };
 }
 
 /// The chain's cube simplified in place and moved whole: the same counts, its edges two
@@ -960,7 +961,8 @@ fn shortCornerBox(length: f64, move: *const Affine) !Body {
     const new_vertex = body.coedgeStart(up);
     if (up_edge.start == new_vertex) up_edge.t0 = up_line.project(p) else up_edge.t1 = up_line.project(p);
     try cover.coverLine(&body, new_vertex, up_line, .of(.vertex, @backingInt(new_vertex)), "the test's", &diag);
-    try cover.coverEdge(&body, body.coedge(up).edge, &diag);
+    try cover.coverEdge(&body, body.coedge(up).edge, .accepted, &diag);
+    cover.tests.recordOff(&body);
     return body;
 }
 
@@ -1117,7 +1119,7 @@ fn planeFace(b: *primitives.Builder, o: Vec3, x_to: Vec3, n: Vec3, loops: []cons
         const l = frame.toLocal(p);
         uv.grow(.{ l[0], l[1] });
     }
-    return .{ .surface = plane.surface, .same_sense = plane.same_sense, .loops = loops, .uv_box = uv };
+    return .{ .surface = plane.surface, .same_sense = plane.same_sense, .loops = loops, .uv_box = uv, .off = plane.off };
 }
 
 test "simplify: a closed chain's runs are decided over every start, not from its least vertex: the same count started anywhere, turned a quarter and mirrored (audit W, W4)" {
@@ -1242,7 +1244,7 @@ fn twoChainsCube() !Body {
             const l = frame.toLocal(corners[c]);
             uv.grow(.{ l[0], l[1] });
         }
-        faces[f] = .{ .surface = plane.surface, .same_sense = plane.same_sense, .loops = &loops[f], .uv_box = uv };
+        faces[f] = .{ .surface = plane.surface, .same_sense = plane.same_sense, .loops = &loops[f], .uv_box = uv, .off = plane.off };
     }
     var body = try b.finish(&faces, .outer);
     errdefer body.deinit();

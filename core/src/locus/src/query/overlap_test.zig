@@ -426,6 +426,8 @@ test "overlap: faces meeting at a merged vertex touch within its gap, its edges 
     for ([_][]const u8{ @embedFile("../fixtures/strip_union.json"), @embedFile("../fixtures/strip_union_moved.json") }) |text| {
         var body = try @import("../io/body_json.zig").load(testing.allocator, text);
         defer body.deinit();
+        // Written before an edge's distance off its faces was recorded
+        cover.tests.recordOff(&body);
         try expectSound(&body);
     }
 }
@@ -939,7 +941,7 @@ fn tiedApexBody(allocator: std.mem.Allocator, out: f64) !Body {
             const l = frame.toLocal(points[c]);
             uv.grow(.{ l[0], l[1] });
         }
-        faces[f] = .{ .surface = facing.surface, .same_sense = facing.same_sense, .loops = &loops[f], .uv_box = uv };
+        faces[f] = .{ .surface = facing.surface, .same_sense = facing.same_sense, .loops = &loops[f], .uv_box = uv, .off = facing.off };
     }
     return b.finish(&faces, .outer);
 }

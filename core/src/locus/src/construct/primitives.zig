@@ -132,8 +132,9 @@ const EndsContext = struct {
     }
 };
 
-/// A generator line as an edge from one point to another: see `Builder.generator`.
-pub const Generator = struct { curve: geometry.CurveRef, t0: f64, t1: f64, forward: bool, pcurve: geometry.PCurveRef };
+/// A generator line as an edge from one point to another, `off` how far the line kept for it
+/// passes them by: see `Builder.generator`.
+pub const Generator = struct { curve: geometry.CurveRef, t0: f64, t1: f64, forward: bool, pcurve: geometry.PCurveRef, off: f64 };
 
 const HALF_PI = std.math.pi / 2.0;
 pub const DEGENERATE: types.EdgeFlags = .{ .degenerate = true };
@@ -351,10 +352,14 @@ pub const Builder = struct {
     pub fn facingPlane(self: *Builder, frame: Frame, holds: []const Vec3) Error!Facing {
         const surface = if (self.decided_planes != null and holds.len > 0) self.decided_planes.?.get(holds).? else try self.plane(frame, holds);
         const record = self.body.geometry.planes.items[surface.index];
-        return .{ .surface = surface, .same_sense = vec.dot(record.frame.z, frame.z) > 0 };
+        var off: f64 = 0;
+        for (holds) |p| off = @max(off, @abs(record.height(p)));
+        return .{ .surface = surface, .same_sense = vec.dot(record.frame.z, frame.z) > 0, .off = off };
     }
 
-    pub const Facing = struct { surface: geometry.SurfaceRef, same_sense: bool };
+    /// `off`: how far the farthest of the corners the plane was asked to hold lies off it, no
+    /// more than the zone (`canonical.planeHolds`), which the face's edges record.
+    pub const Facing = struct { surface: geometry.SurfaceRef, same_sense: bool, off: f64 = 0 };
 
     /// The straight edge from vertex `a` to `b`, in a loop's direction. The line is
     /// interned, so it may run the other way: the edge's own range follows the line, and
@@ -374,7 +379,8 @@ pub const Builder = struct {
         const l = self.body.geometry.curve(ref).line;
         const ta = l.project(pa);
         const tb = l.project(pb);
-        return .{ .start = a, .end = b, .curve = ref, .t0 = @min(ta, tb), .t1 = @max(ta, tb), .forward = ta < tb };
+        const off = @max(vec.distance(l.eval(ta), pa), vec.distance(l.eval(tb), pb));
+        return .{ .start = a, .end = b, .curve = ref, .t0 = @min(ta, tb), .t1 = @max(ta, tb), .forward = ta < tb, .off = off };
     }
 
     /// The line from `a` to `b` interned, as the curve, range and direction of an edge from
@@ -388,7 +394,10 @@ pub const Builder = struct {
         // v(t) = s·(t − ta), s the line's direction relative to a → b
         const sign: f64 = if (tb > ta) 1 else -1;
         const pcurve = self.body.geometry.addLine2(self.allocator, .{ .o = .{ u, -ta * sign }, .d = .{ 0, sign } }) catch |e| return self.fail(e);
-        return .{ .curve = ref, .t0 = @min(ta, tb), .t1 = @max(ta, tb), .forward = tb > ta, .pcurve = pcurve };
+        // Two generators of a cone so low that they are one line within the zone: it was drawn
+        // for the first, and passes the second's ends by
+        const off = @max(vec.distance(l.eval(ta), a), vec.distance(l.eval(tb), b));
+        return .{ .curve = ref, .t0 = @min(ta, tb), .t1 = @max(ta, tb), .forward = tb > ta, .pcurve = pcurve, .off = off };
     }
 
     /// A zero-radius circle at `p`: the curve of a degenerate edge (a pole, an apex), whose
@@ -456,7 +465,7 @@ pub const Builder = struct {
         }
         for (self.body.edges.items, 0..) |e, i| {
             if (e.flags.tombstone) continue;
-            try cover.coverEdge(&self.body, types.EdgeIndex.of(i), self.diag);
+            try cover.coverEdge(&self.body, types.EdgeIndex.of(i), .declared, self.diag);
         }
     }
 
@@ -702,16 +711,16 @@ pub fn cone(allocator: std.mem.Allocator, tol: Tolerance, r1: f64, r2: f64, heig
     // Face A: u in [0, π], counter-clockwise in UV
     const a_edges = [4]sew.EdgeSpec{
         .{ .start = bottom_0, .end = bottom_pi, .curve = bottom_curve, .t0 = 0, .t1 = PI, .pcurve = pc_bottom, .flags = bottom_flags },
-        .{ .start = bottom_pi, .end = top_pi, .curve = gen_pi.curve, .t0 = gen_pi.t0, .t1 = gen_pi.t1, .forward = gen_pi.forward, .pcurve = gen_pi.pcurve },
+        .{ .start = bottom_pi, .end = top_pi, .curve = gen_pi.curve, .t0 = gen_pi.t0, .t1 = gen_pi.t1, .forward = gen_pi.forward, .pcurve = gen_pi.pcurve, .off = gen_pi.off },
         .{ .start = top_pi, .end = top_0, .curve = top_curve, .t0 = 0, .t1 = PI, .forward = false, .pcurve = pc_top, .flags = top_flags },
-        .{ .start = top_0, .end = bottom_0, .curve = gen_0.curve, .t0 = gen_0.t0, .t1 = gen_0.t1, .forward = !gen_0.forward, .pcurve = gen_0.pcurve },
+        .{ .start = top_0, .end = bottom_0, .curve = gen_0.curve, .t0 = gen_0.t0, .t1 = gen_0.t1, .forward = !gen_0.forward, .pcurve = gen_0.pcurve, .off = gen_0.off },
     };
     // Face B: u in [π, 2π]
     const b_edges = [4]sew.EdgeSpec{
         .{ .start = bottom_pi, .end = bottom_0, .curve = bottom_curve, .t0 = PI, .t1 = TWO_PI, .pcurve = pc_bottom, .flags = bottom_flags },
-        .{ .start = bottom_0, .end = top_0, .curve = gen_2pi.curve, .t0 = gen_2pi.t0, .t1 = gen_2pi.t1, .forward = gen_2pi.forward, .pcurve = gen_2pi.pcurve },
+        .{ .start = bottom_0, .end = top_0, .curve = gen_2pi.curve, .t0 = gen_2pi.t0, .t1 = gen_2pi.t1, .forward = gen_2pi.forward, .pcurve = gen_2pi.pcurve, .off = gen_2pi.off },
         .{ .start = top_0, .end = top_pi, .curve = top_curve, .t0 = PI, .t1 = TWO_PI, .forward = false, .pcurve = pc_top, .flags = top_flags },
-        .{ .start = top_pi, .end = bottom_pi, .curve = gen_pi.curve, .t0 = gen_pi.t0, .t1 = gen_pi.t1, .forward = !gen_pi.forward, .pcurve = gen_pi.pcurve },
+        .{ .start = top_pi, .end = bottom_pi, .curve = gen_pi.curve, .t0 = gen_pi.t0, .t1 = gen_pi.t1, .forward = !gen_pi.forward, .pcurve = gen_pi.pcurve, .off = gen_pi.off },
     };
     // The caps, as the cylinder's: the bottom clockwise seen from above, the top counter-
     // clockwise
@@ -734,7 +743,10 @@ pub fn cone(allocator: std.mem.Allocator, tol: Tolerance, r1: f64, r2: f64, heig
         n += 1;
     }
     if (r2 > 0) {
-        specs[n] = .{ .surface = try b.plane(Frame.init(.{ 0, 0, z1 }, vec.X3, vec.Z3), &.{}), .loops = &.{.{ .edges = &top_edges }}, .uv_box = .{ .min = .{ -r2, -r2 }, .max = .{ r2, r2 } } };
+        // Two caps nearer than the zone are on one plane, the bottom's
+        const plane = try b.plane(Frame.init(.{ 0, 0, z1 }, vec.X3, vec.Z3), &.{});
+        const off = @abs(b.body.geometry.surface(plane).plane.height(.{ 0, 0, z1 }));
+        specs[n] = .{ .surface = plane, .loops = &.{.{ .edges = &top_edges }}, .uv_box = .{ .min = .{ -r2, -r2 }, .max = .{ r2, r2 } }, .off = off };
         n += 1;
     }
     return b.finish(specs[0..n], .outer);
@@ -969,7 +981,7 @@ pub fn polyhedron(allocator: std.mem.Allocator, tol: Tolerance, points: []const 
             const l = given.toLocal(b.body.point(vertices[k]));
             uv.grow(.{ l[0], l[1] });
         }
-        specs[f] = .{ .surface = facing.surface, .same_sense = facing.same_sense, .loops = &loops[f], .uv_box = uv };
+        specs[f] = .{ .surface = facing.surface, .same_sense = facing.same_sense, .loops = &loops[f], .uv_box = uv, .off = facing.off };
     }
     // Its triangles may still pass through each other far from any feature, which no rule
     // gated on near features sees: the caller's to check, as OCCT's makers leave it to the

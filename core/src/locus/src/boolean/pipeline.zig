@@ -876,7 +876,7 @@ fn assemble(allocator: std.mem.Allocator, paves: *const pave.Paves, fragments: *
 fn coverFaces(body: *Body, diag: *Diagnostics) Error!void {
     for (body.edges.items, 0..) |edge, i| {
         if (edge.flags.tombstone) continue;
-        try cover.coverEdge(body, types.EdgeIndex.of(i), diag);
+        try cover.coverEdge(body, types.EdgeIndex.of(i), .accepted, diag);
     }
 }
 

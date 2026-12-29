@@ -21,6 +21,7 @@ const primitives = @import("primitives.zig");
 const sweep = @import("sweep.zig");
 const bbox = @import("../topology/bbox.zig");
 const test_helpers = @import("../test_helpers.zig");
+const test_moves = @import("../test_moves.zig");
 const expectValid = test_helpers.expectValid;
 const expectVec = test_helpers.expectVec;
 const expectCounts = test_helpers.expectCounts;
@@ -1404,7 +1405,6 @@ test "revolve: a profile's point the zone from the axis, a line's ends the zone 
     // swept a pole in place and a hole 2e-5 across moved 3e5 out whole, and a bottom whose
     // far end lay 1e-5 up swept a plane in place and a cone far out: one model, two solids
     const transform = @import("transform.zig");
-    const test_moves = @import("../test_moves.zig");
     const Code = @import("../diagnostics.zig").Code;
     for (std.enums.values(AxisCase)) |case| for (AXIS_ZONES) |zones| {
         errdefer std.debug.print("{t}, {d} zones\n", .{ case, zones });
@@ -3737,16 +3737,16 @@ test "revolve: a ball turned near a half turn has each cap's arcs on their own c
             if (e.flags.tombstone or e.flags.degenerate or e.curve.kind != .circle) continue;
             const circle = solid.geometry.curve(e.curve);
             for ([_]f64{ e.t0, e.t1 }, [_]@TypeOf(e.start){ e.start, e.end }) |t, v| {
-                try testing.expect(vec.distance(circle.eval(t), solid.point(v)) <= BALL_ARC_END * tol.zone + behind);
+                try testing.expect(vec.distance(circle.eval(t), solid.point(v)) <= BALL_ARC_END * tol.zone);
             }
         }
         // The arc's two pieces, split at its circle's seam, on one record at each angle it is
-        // copied at: the caps', and a long turn's middle; a whole turn's two are one circle
-        // where its centre is on the axis
+        // copied at: the caps', and a long turn's middle; a whole turn's two are one circle,
+        // about a point of the axis wherever the arc's own centre was (`centreArcs`)
         const axis = offAxisFrame(k).map.vector(vec.Y3);
         var copies: usize = 0;
         for (solid.geometry.circles.items) |c| copies += @intFromBool(c.r > 0 and @abs(vec.dot(c.normal(), axis)) < 0.5);
-        try testing.expectEqual(@as(usize, if (degrees > 180 and degrees < 360) 3 else if (degrees == 360 and off == 0) 1 else 2), copies);
+        try testing.expectEqual(@as(usize, if (degrees > 180 and degrees < 360) 3 else if (degrees == 360) 1 else 2), copies);
         // The half disc less the strip behind the axis
         const segment = r * r * std.math.acos(behind / r) - behind * half;
         const moment = 2.0 / 3.0 * half * half * half - behind * segment;
@@ -4128,8 +4128,7 @@ fn expectLevelOutlines(drawn: Tolerance, contours: []const []const primitives.Ou
 }
 
 /// Every edge of `body` lies on both the faces it bounds, to the rounding at the largest
-/// coordinate the tolerance takes; but a line on a plane, which may be one near it within the
-/// zone (`Builder.decideLines`).
+/// coordinate the tolerance takes.
 fn expectOnFaces(body: *const Body) !void {
     const traverse = @import("../topology/traverse.zig");
     const g = &body.geometry;
@@ -4139,7 +4138,6 @@ fn expectOnFaces(body: *const Body) !void {
             if (c == .none) continue;
             const coedge = body.coedge(c);
             const surface = g.surface(body.face(body.loop(coedge.loop).face).surface);
-            if (e.curve.kind == .line and surface == .plane) continue;
             for ([_]f64{ e.t0, (e.t0 + e.t1) / 2, e.t1 }) |t| {
                 const p = g.curve(e.curve).eval(t);
                 const uv = if (coedge.pcurve.isNone()) surface.project(p, tol.approx, geometry.PROJECT_STEPS) else g.pcurve(coedge.pcurve).eval(t);
@@ -4277,4 +4275,156 @@ test "revolve: a cone all but upright, its apex past the largest coordinate, and
     const z = tol.zone;
     try expectLevelSides(level_fine, &.{&.{ .{ 1e4, 0 }, .{ 1e4 + 1, 0 }, .{ 1e4 + 1 + 3 * z, 0.1 }, .{ 1e4, 0.1 } }}, .{ .planes = 2, .cylinders = 1, .cones = 1 });
     try expectLevelSides(level_fine, &.{&.{ .{ 10, 0 }, .{ 1e4, 1.5 * z }, .{ 1e4, 1 }, .{ 10, 1 } }}, .{ .planes = 1, .cylinders = 2, .cones = 1 });
+}
+
+test "revolve: lines across the axis of two outlines part of the zone apart along it lie each on its own planes (find pl: one line for both, up to half the zone off a plane, by the rounding of how they lay)" {
+    const z = tol.zone;
+    for ([_]f64{ 0.2, 0.5, 0.9 }) |off| for ([_]f64{ 1e-2, 1, 100 }) |width| {
+        const d = off * z;
+        const h = width / 10;
+        const r = 20 * width;
+        const inner = [_]vec.Vec2{ .{ r, 0 }, .{ r + width, 0 }, .{ r + width, h }, .{ r, h } };
+        const outer = [_]vec.Vec2{ .{ r + 2 * width, d }, .{ r + 3 * width, d }, .{ r + 3 * width, h + d }, .{ r + 2 * width, h + d } };
+        try expectLevelSides(level_fine, &.{ &inner, &outer }, .{ .planes = 4, .cylinders = 4 });
+    };
+}
+
+test "extrude: two outlines on circles part of the zone apart have a cylinder each, their edges on it, straight up and leaning (find pm: the second's arcs up to half the zone off the first's)" {
+    const z = tol.zone;
+    const E = primitives.OutlineEdge;
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const half: primitives.OutlineArc = .{ .c = .{ 0, 0 }, .r = 2, .ccw = true };
+    const over = [_]E{ .{ .a = .{ 2, 0 }, .b = .{ -2, 0 }, .arc = half }, .{ .a = .{ -2, 0 }, .b = .{ 2, 0 } } };
+    for ([_]f64{ 0.2, 0.5, 0.9 }) |off| for (test_moves.MOVES) |move| for ([_]f64{ 0, 0.5 }) |lean| {
+        errdefer std.debug.print("{d} zones apart, {s}, leaning {d}: {f}\n", .{ off, move.name, lean, diag });
+        const r = 2 + off * z;
+        const other: primitives.OutlineArc = .{ .c = .{ 0, 0 }, .r = r, .ccw = true };
+        const under = [_]E{ .{ .a = .{ -r * @cos(0.5), -r * @sin(0.5) }, .b = .{ r * @cos(0.5), -r * @sin(0.5) }, .arc = other }, .{ .a = .{ r * @cos(0.5), -r * @sin(0.5) }, .b = .{ -r * @cos(0.5), -r * @sin(0.5) } } };
+        var drawn = try levelSheet(level_fine, &.{ &over, &under }, &diag);
+        defer drawn.deinit();
+        var sheet = try @import("transform.zig").transform(talloc.allocator(), &drawn, &move.affine, .{}, &diag);
+        defer sheet.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &sheet, move.affine.vector(.{ lean, 0, 1 }), .{}, &diag);
+        defer solid.deinit();
+        try testing.expectEqual(0, try test_helpers.expectRecords(&solid));
+        try expectOnFaces(&solid);
+        if (lean == 0) try testing.expectEqual(2, solid.geometry.cylinders.items.len);
+    };
+}
+
+/// How far off the axis, in zones, the centres of the arcs `centreArcs` puts on it lie.
+const BESIDE = [_]f64{ -0.9, -0.3, 0.05, 0.5, 0.99 };
+
+test "revolve: an arc about a centre part of the zone beside the axis sweeps a sphere about the axis its copies and rims lie on, between vertices that stay, from pole to pole, to one pole or neither (they lay up to the zone off it, nothing saying so)" {
+    const z = tol.zone;
+    const E = primitives.OutlineEdge;
+    const Kind = enum { ball, dome, bore };
+    for (BESIDE) |off| for ([_]f64{ 0.01, 1, 1000 }) |r| for ([_]Kind{ .ball, .dome, .bore }) |kind| for (LEVEL_TURNS ++ [_]f64{4}) |angle| for (HALF_FRAMES) |k| {
+        errdefer std.debug.print("{t} of {d}, its centre {d} zones beside the axis, turned {d}, frame {d}\n", .{ kind, r, off, angle, k });
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const x = off * z;
+        // Where the circle crosses the axis, over and under its centre
+        const pole = @sqrt(r * r - x * x);
+        const low = vec.Vec2{ x + r * @cos(0.9), -r * @sin(0.9) };
+        const high = vec.Vec2{ x + r * @cos(0.7), r * @sin(0.7) };
+        const arc: primitives.OutlineArc = .{ .c = .{ x, 0 }, .r = r, .ccw = true };
+        const ball = [_]E{ .{ .a = .{ 0, -pole }, .b = .{ 0, pole }, .arc = arc }, .{ .a = .{ 0, pole }, .b = .{ 0, -pole } } };
+        const dome = [_]E{ .{ .a = low, .b = .{ 0, pole }, .arc = arc }, .{ .a = .{ 0, pole }, .b = .{ 0, low[1] } }, .{ .a = .{ 0, low[1] }, .b = low } };
+        const bore = [_]E{ .{ .a = low, .b = high, .arc = arc }, .{ .a = high, .b = low } };
+        var profile = try primitives.outlines(talloc.allocator(), tol, &.{switch (kind) {
+            .ball => &ball,
+            .dome => &dome,
+            .bore => &bore,
+        }}, &diag);
+        defer profile.deinit();
+        var solid = try revolvedInFrame(&profile, k, angle, &diag);
+        defer solid.deinit();
+        try expectValid(&solid);
+        try expectOnFaces(&solid);
+        // About the axis exactly, through the corners the profile gave it
+        const frame = offAxisFrame(k).map;
+        const axis = frame.vector(vec.Y3);
+        const foot = frame.point(vec.ZERO3);
+        for (solid.geometry.spheres.items) |s| {
+            const c = vec.sub(s.frame.origin, foot);
+            try testing.expect(vec.length(vec.sub(c, vec.scale(axis, vec.dot(c, axis)))) <= canonical.largestBand(tol));
+            const corner = switch (kind) {
+                .ball => vec.Vec2{ 0, pole },
+                .dome, .bore => low,
+            };
+            const along = vec.dot(c, axis) * vec.dot(axis, frame.vector(vec.Y3));
+            try testing.expectApproxEqAbs(s.r, std.math.hypot(corner[0], corner[1] - along), canonical.largestBand(tol));
+        }
+    };
+}
+
+test "extrude and revolve: a corner a sheet keeps part of the zone beside its arc is recorded on the upright or the rim it sweeps" {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const off = 0.4 * tol.zone;
+    // The far corner that much out from the circle its arc is on
+    const arc: primitives.OutlineArc = .{ .c = .{ 0, 0 }, .r = 2, .ccw = true };
+    const edges = [_]primitives.OutlineEdge{ .{ .a = .{ 2, 0 }, .b = .{ 0, 2 + off }, .arc = arc }, .{ .a = .{ 0, 2 + off }, .b = .{ 0, 0 } }, .{ .a = .{ 0, 0 }, .b = .{ 2, 0 } } };
+    for (test_moves.MOVES) |move| {
+        errdefer std.debug.print("{s}: {f}\n", .{ move.name, diag });
+        var drawn = try primitives.outlines(talloc.allocator(), tol, &.{&edges}, &diag);
+        defer drawn.deinit();
+        var sheet = try @import("transform.zig").transform(talloc.allocator(), &drawn, &move.affine, .{}, &diag);
+        defer sheet.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &sheet, move.affine.vector(vec.Z3), .{}, &diag);
+        defer solid.deinit();
+        try testing.expectEqual(1, try test_helpers.expectRecords(&solid));
+        // About an axis five out, the profile on the side it turns from, fully and partway: the
+        // corner's rims
+        for (LEVEL_TURNS) |angle| {
+            var ring = try sweep.revolve(talloc.allocator(), &sheet, move.affine.point(.{ -5, 0, 0 }), vec.scale(move.affine.vector(vec.Y3), if (move.mirrored) -1 else 1), angle, .{}, &diag);
+            defer ring.deinit();
+            try testing.expect(try test_helpers.expectRecords(&ring) > 0);
+        }
+    }
+}
+
+test "extrude and revolve: a side's line a sheet shares within the zone is recorded on what is swept from it" {
+    // Two squares side by side, the second's lower side 0.6 zones over the first's: one line
+    // of the sheet, up to half that off their corners
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const d = 0.6 * tol.zone;
+    const E = primitives.OutlineEdge;
+    const first = [_]E{ .{ .a = .{ 0, 0 }, .b = .{ 1, 0 } }, .{ .a = .{ 1, 0 }, .b = .{ 1, 1 } }, .{ .a = .{ 1, 1 }, .b = .{ 0, 1 } }, .{ .a = .{ 0, 1 }, .b = .{ 0, 0 } } };
+    const second = [_]E{ .{ .a = .{ 2, d }, .b = .{ 3, d } }, .{ .a = .{ 3, d }, .b = .{ 3, 2 } }, .{ .a = .{ 3, 2 }, .b = .{ 2, 2 } }, .{ .a = .{ 2, 2 }, .b = .{ 2, d } } };
+    for (test_moves.MOVES) |move| for ([_]f64{ 0, 0.5 }) |lean| {
+        errdefer std.debug.print("{s}, leaning {d}: {f}\n", .{ move.name, lean, diag });
+        var drawn = try primitives.outlines(talloc.allocator(), tol, &.{ &first, &second }, &diag);
+        defer drawn.deinit();
+        var sheet = try @import("transform.zig").transform(talloc.allocator(), &drawn, &move.affine, .{}, &diag);
+        defer sheet.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &sheet, move.affine.vector(.{ lean, lean, 1 }), .{}, &diag);
+        defer solid.deinit();
+        try testing.expect(try test_helpers.expectRecords(&solid) > 0);
+        for (LEVEL_TURNS) |angle| {
+            var ring = try sweep.revolve(talloc.allocator(), &sheet, move.affine.point(.{ -5, 0, 0 }), vec.scale(move.affine.vector(vec.Y3), if (move.mirrored) -1 else 1), angle, .{}, &diag);
+            defer ring.deinit();
+            _ = try test_helpers.expectRecords(&ring);
+        }
+    };
+}
+
+test "extrude: a sheet whose edges lie part of the zone off its plane, and say so, is swept into a solid whose caps' edges say so" {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const arc: primitives.OutlineArc = .{ .c = .{ 0, 0 }, .r = 2, .ccw = true };
+    const edges = [_]primitives.OutlineEdge{ .{ .a = .{ 2, 0 }, .b = .{ 0, 2 }, .arc = arc }, .{ .a = .{ 0, 2 }, .b = .{ 0, 0 } }, .{ .a = .{ 0, 0 }, .b = .{ 2, 0 } } };
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&edges}, &diag);
+    defer sheet.deinit();
+    // The plane leaning from the corners at x = 0
+    const lean = vec.normalized(Vec3{ 0.2 * tol.zone, 0, 1 }).?;
+    for (sheet.geometry.planes.items) |*plane| plane.frame = geometry.Frame.init(vec.ZERO3, vec.Y3, vec.scale(lean, if (plane.frame.z[2] > 0) 1 else -1));
+    @import("../topology/cover.zig").tests.recordOff(&sheet);
+    try testing.expect(try test_helpers.expectRecords(&sheet) > 0);
+    var solid = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, 1 }, .{}, &diag);
+    defer solid.deinit();
+    try testing.expect(try test_helpers.expectRecords(&solid) > 0);
 }

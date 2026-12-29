@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const geometry = @import("../geometry/types.zig");
+const canonical = @import("../geometry/canonical.zig");
 const types = @import("../topology/types.zig");
 const body_mod = @import("../topology/body.zig");
 const smooth = @import("../topology/smooth.zig");
@@ -55,6 +56,10 @@ pub const EdgeSpec = struct {
     /// share of its ends' distances from its line their own gaps do not hold,
     /// `cover.coverLine`).
     gap: f64 = 0,
+    /// How far the edge lies off this use's face by what the maker decided of the edge (its
+    /// line not through its ends, its vertex beside the arc its face is swept from), its face's
+    /// own share (`FaceSpec.off`) apart; the edge records the larger of its uses' (`Edge.off_face`).
+    off: f64 = 0,
 };
 
 pub const LoopSpec = struct {
@@ -69,6 +74,9 @@ pub const FaceSpec = struct {
     uv_box: geometry.Box2 = geometry.Box2.empty,
     tag: types.Tag = .untagged,
     attribute: u32 = 0,
+    /// How far off the surface the face's corners were taken to lie, where the surface was
+    /// chosen for more than this face (`Builder.Facing.off`).
+    off: f64 = 0,
 };
 
 /// What identifies an edge: its curve, its vertices, its range (two halves of a circle
@@ -113,7 +121,7 @@ pub fn sew(body: *Body, faces: []const FaceSpec, kind: types.ShellKind) Error!ty
                 if (!existing) {
                     const start = if (e.forward) e.start else e.end;
                     const end = if (e.forward) e.end else e.start;
-                    edge = try body.addEdge(.{ .curve = e.curve, .t0 = e.t0, .t1 = e.t1, .start = start, .end = end, .flags = e.flags, .regularity = e.regularity, .gap = e.gap });
+                    edge = try body.addEdge(.{ .curve = e.curve, .t0 = e.t0, .t1 = e.t1, .start = start, .end = end, .flags = e.flags, .regularity = e.regularity, .gap = e.gap, .off_face = offOf(body, spec, e) });
                     if (found) |entry| entry.value_ptr.* = edge;
                 } else {
                     edge = found.?.value_ptr.*;
@@ -124,6 +132,7 @@ pub fn sew(body: *Body, faces: []const FaceSpec, kind: types.ShellKind) Error!ty
                     // sides said so (find mz)
                     if (rec.flags != e.flags or rec.regularity != e.regularity) return error.UsesDisagree;
                     rec.gap = @max(rec.gap, e.gap);
+                    rec.off_face = @max(rec.off_face, offOf(body, spec, e));
                 }
                 // Whether this use runs the edge from its start to its end: told by the
                 // vertices, or by `forward` when they are one (a closed edge)
@@ -168,6 +177,12 @@ pub fn sew(body: *Body, faces: []const FaceSpec, kind: types.ShellKind) Error!ty
     }
     try splitComponents(body, shell, kind);
     return shell;
+}
+
+/// How far edge `e` of face `spec` is said to lie off the face, none within the rounding.
+fn offOf(body: *const Body, spec: FaceSpec, e: EdgeSpec) f64 {
+    const off = spec.off + e.off;
+    return if (canonical.tieToRounding(body.tol, off, 0)) 0 else off;
 }
 
 /// Gives every connected set of the shell's faces (faces joined through shared edges) a

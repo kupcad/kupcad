@@ -859,7 +859,7 @@ fn joinRun(body: *Body, chain: *const Chain, r: Run, absorbed: *Absorbed, diag: 
     taken.deinit(body.allocator);
     if (joined) for (edges) |e| if (!body.edge(e).flags.tombstone) {
         body.edge(e).gap = gap;
-        try cover.coverEdge(body, e, diag);
+        try cover.coverEdge(body, e, .accepted, diag);
     };
     return joined;
 }
@@ -1098,7 +1098,7 @@ fn collapseCluster(body: *Body, cluster: Cluster, settled: Settled, diag: *Diagn
         };
         if (other.start == keep) other.t0 = line.project(at) else other.t1 = line.project(at);
         try cover.coverLine(body, keep, line, .of(.vertex, @backingInt(keep)), "a vertex a short edge collapsed into, off the line of an edge moved to it past the intersection tolerance by", diag);
-        try cover.coverEdge(body, types.EdgeIndex.of(j), diag);
+        try cover.coverEdge(body, types.EdgeIndex.of(j), .accepted, diag);
     }
     return keep;
 }

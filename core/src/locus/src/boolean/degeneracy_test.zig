@@ -23,6 +23,7 @@ const primitives = @import("../construct/primitives.zig");
 const mass = @import("../measure/mass.zig");
 const decompose = @import("../construct/decompose.zig");
 const check = @import("../topology/check.zig");
+const cover = @import("../topology/cover.zig");
 const pipeline = @import("pipeline.zig");
 const point_in_body = @import("../query/point_in_body.zig");
 const raycast = @import("../query/raycast.zig");
@@ -2783,6 +2784,7 @@ test "degeneracy: an edge between corners with gaps, crossed by an edge of a fac
         if (e.curve.kind != .line or p0[1] != 1.00005 or p1[1] != 1.00005 or p0[2] > 0 or p1[2] > 0) continue;
         a.geometry.lines.items[e.curve.index].o[2] = -5e-5;
     }
+    cover.tests.recordOff(&a);
     var report = try check.run(talloc.allocator(), &a, .global);
     defer report.deinit(talloc.allocator());
     try testing.expect(report.first() == null);

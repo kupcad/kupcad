@@ -363,3 +363,21 @@ test "load refuses a frame, axes or a direction not orthonormal, and takes them 
         }
     }
 }
+
+test "body json: an edge's record of how far it lies off its faces is written where it has one, read back the same, and none where a file has no such field" {
+    const tol = Tolerance.fromZone(1e-5);
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var body = try primitives.box(testing.allocator, tol, 1, 1, 1, false, &diag);
+    defer body.deinit();
+    const plain = try body_json.dump(testing.allocator, &body);
+    defer testing.allocator.free(plain);
+    try testing.expect(std.mem.indexOf(u8, plain, "off_face") == null);
+    body.edges.items[3].off_face = 0.3 * tol.zone;
+    const text = try body_json.dump(testing.allocator, &body);
+    defer testing.allocator.free(text);
+    try testing.expectEqual(1, std.mem.count(u8, text, "off_face"));
+    var back = try body_json.load(testing.allocator, text);
+    defer back.deinit();
+    for (body.edges.items, back.edges.items) |a, b| try testing.expectEqual(a.off_face, b.off_face);
+}
