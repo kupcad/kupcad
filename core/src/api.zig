@@ -19,7 +19,9 @@ const ReadOnlyVfs = @import("vfs/readonly.zig").ReadOnlyVfs;
 const NativeVfs = @import("vfs/native.zig").NativeVfs;
 const Formatter = @import("tools/fmt/formatter.zig").Formatter;
 const equivalence = @import("tools/fmt/equivalence.zig");
-const Linter = @import("tools/lint/linter.zig").Linter;
+const linter_mod = @import("tools/lint/linter.zig");
+const Linter = linter_mod.Linter;
+const limits = @import("core/limits.zig");
 const format_mod = @import("exporters/format.zig");
 const model_mod = @import("exporters/model.zig");
 const export_mod = @import("exporters/export.zig");
@@ -127,6 +129,7 @@ pub fn checkDocument(allocator: std.mem.Allocator, io: std.Io, doc: *const Docum
             return x.loc.offset < y.loc.offset;
         }
     }.before);
+    try linter_mod.keepFirst(allocator, &linter.diagnostics, limits.MAX_DIAGNOSTICS);
     return linter.diagnostics.toOwnedSlice(allocator);
 }
 

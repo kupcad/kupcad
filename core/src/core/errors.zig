@@ -56,6 +56,7 @@ pub const Code = enum {
     @"too-many-constants",
     @"too-many-calls",
     @"too-many-global-uses",
+    @"too-many-problems",
     // Not the script's fault
     @"out-of-memory",
     @"internal-error",
@@ -101,6 +102,7 @@ pub const Code = enum {
             .@"too-many-constants" => "A function with more literals and names than the limit, or a map literal with more entries.",
             .@"too-many-calls" => "A script with more method calls than the limit.",
             .@"too-many-global-uses" => "A script with more uses of top-level variables than the limit.",
+            .@"too-many-problems" => "A file with more problems than a check lists.",
             .@"out-of-memory" => "Memory ran out while compiling.",
             .@"internal-error" => "A bug in KupCAD's compiler; please report it with the script.",
         };

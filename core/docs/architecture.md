@@ -464,6 +464,7 @@ KupCAD evaluates untrusted scripts in three places — the CLI, the LSP (just by
 | Limit (`core/limits.zig`, `pkg/limits.zig`) | Value | Guards |
 |---|---|---|
 | `MAX_SOURCE_BYTES` | 10 MiB | `Document.parse`, CLI file reads |
+| `MAX_DIAGNOSTICS` | 1000 | Problems a check lists for one file (`api.checkDocument`, so `kupcad check` and the editor): the first in the file, then one `too-many-problems` saying how many were left out, an error if any of them was (`linter.keepFirst`) |
 | `MAX_JSON_BYTES`, `MAX_JSON_DEPTH` | 64 MiB / 256 | A JSON file `import_json` reads, and how deep its objects and arrays nest (the reader and `JsonObject#to_h` recurse per level) |
 | `MAX_TOKENS` | 2²⁴ − 2 | u24 token indices in the parser |
 | `MAX_AST_DEPTH` | 1500 | Parser and compiler recursion; counted for statements, blocks and `a.b.c` / `a + b + …` chains |

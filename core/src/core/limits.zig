@@ -36,6 +36,12 @@ pub const DEFAULT_INSTRUCTION_LIMIT: usize = if (builtin.target.cpu.arch == .was
 else
     0;
 
+/// Most problems a check lists for one file (syntax errors, lint findings), the first in
+/// the file; one more says how many it left out. A file that is no script (a binary, another
+/// language) gave one for nearly every line: 100,000 of them were 21 MB of output and, in
+/// the editor, of messages at every keystroke.
+pub const MAX_DIAGNOSTICS: usize = 1000;
+
 // Geometry input limits
 // Upper bound for any user-supplied tessellation count (segments, sides, slices,
 // CAD.config resolution segments). Chosen so that MAX_SEGMENTS^2 (~4.2M) stays under the default

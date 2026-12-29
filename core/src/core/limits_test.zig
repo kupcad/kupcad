@@ -35,6 +35,7 @@ const CASES = .{
     .INTERACTIVE_INSTRUCTION_LIMIT = instructionBudget,
     .INTERACTIVE_MEMORY_LIMIT = memoryBudget,
     .DEFAULT_INSTRUCTION_LIMIT = defaultInstructionLimit,
+    .MAX_DIAGNOSTICS = diagnostics,
     .MAX_SEGMENTS = segments,
     .MAX_PATTERN_COUNT = patternCount,
     .MAX_SWEEP_POINTS = sweepPoints,
@@ -140,6 +141,33 @@ fn defaultInstructionLimit() !void {
     var vm = try VM.init(testing.allocator, testing.io);
     defer vm.deinit();
     try testing.expectEqual(limits.DEFAULT_INSTRUCTION_LIMIT, vm.hooks.limit);
+}
+
+fn diagnostics() !void {
+    const api = @import("../api.zig");
+    const line = "x = 1 +* 2 )\n";
+    // One problem short of the limit's worth of lines with two each, then past it
+    inline for (.{ limits.MAX_DIAGNOSTICS / 2, limits.MAX_DIAGNOSTICS }) |lines| {
+        const found = try api.checkCode(testing.allocator, testing.io, comptime support.repeat(line, lines), .{});
+        defer api.freeDiagnostics(testing.allocator, found);
+        const expected = @min(2 * lines, limits.MAX_DIAGNOSTICS + 1);
+        try testing.expectEqual(@as(usize, expected), found.len);
+        const last = found[found.len - 1];
+        if (2 * lines > limits.MAX_DIAGNOSTICS) {
+            try testing.expectEqualStrings("too-many-problems", last.code());
+            try testing.expectEqual(.@"error", last.severity);
+            try testing.expectEqualStrings(std.fmt.comptimePrint("{d} more problems aren't listed, {d} of them errors: fix the ones above and check again", .{ 2 * lines - limits.MAX_DIAGNOSTICS, 2 * lines - limits.MAX_DIAGNOSTICS }), last.message);
+            // The first left out is where the note stands
+            try testing.expect(last.loc.offset > found[found.len - 2].loc.offset);
+        } else try testing.expect(!std.mem.eql(u8, "too-many-problems", last.code()));
+    }
+    // Findings alone, none of them an error: the note is a warning, and the check passes
+    const unused = comptime support.repeat("def f(a, b)\n  a\nend\n", limits.MAX_DIAGNOSTICS + 5);
+    const warned = try api.checkCode(testing.allocator, testing.io, unused, .{});
+    defer api.freeDiagnostics(testing.allocator, warned);
+    try testing.expectEqual(limits.MAX_DIAGNOSTICS + 1, warned.len);
+    try testing.expectEqual(.warning, warned[warned.len - 1].severity);
+    try testing.expect(std.mem.endsWith(u8, warned[warned.len - 1].message, " more problems aren't listed: fix the ones above and check again"));
 }
 
 fn segments() !void {

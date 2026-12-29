@@ -104,6 +104,28 @@ pub const LinterDiagnostic = struct {
     }
 };
 
+/// Keeps the first `most` of `diagnostics` (in the order given: the file's) and replaces the
+/// rest by one that says how many they were, an error if any of them was.
+pub fn keepFirst(allocator: std.mem.Allocator, diagnostics: *std.ArrayList(LinterDiagnostic), most: usize) !void {
+    if (diagnostics.items.len <= most) return;
+    const left_out = diagnostics.items[most..];
+    var errors: usize = 0;
+    for (left_out) |d| errors += @intFromBool(d.severity == .@"error");
+    const message = if (errors == 0)
+        try allocator.print("{d} more problems aren't listed: fix the ones above and check again", .{left_out.len})
+    else
+        try allocator.print("{d} more problems aren't listed, {d} of them errors: fix the ones above and check again", .{ left_out.len, errors });
+    const note: LinterDiagnostic = .{
+        .loc = left_out[0].loc,
+        .severity = if (errors == 0) .warning else .@"error",
+        .origin = .{ .error_code = .@"too-many-problems" },
+        .message = message,
+    };
+    for (left_out) |d| d.deinit(allocator);
+    diagnostics.shrinkRetainingCapacity(most);
+    diagnostics.appendAssumeCapacity(note);
+}
+
 /// Every rule, each field named by its id; `.kupcad.json` sets each one's level by the same
 /// name (config.Config).
 pub const RuleSet = struct {
