@@ -603,7 +603,7 @@ test "overlap: a vertex its gap covers at its edges' lines to rounding is on its
                 if (e.end == types.VertexIndex.of(i)) e.t1 = line.project(body.point(e.end));
             }
         }
-        try cover.coverBody(&body, &diag);
+        try cover.coverBody(&body, .declared, &diag);
         try expectSound(&body);
         const far = mat.Affine.translate(CORNER_FAR).compose(&mat.Affine.rotate(vec.normalized(CORNER_TURN_AXIS).?, CORNER_TURN));
         const moves = [_]mat.Affine{ far, mat.Affine.mirror(vec.X3), mat.Affine.mirror(vec.Y3), mat.Affine.mirror(vec.Z3) };

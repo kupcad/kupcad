@@ -44,6 +44,8 @@ const LOW_APART = [_]f64{ 2.5, 3, 5 };
 /// the least two features lie apart: the needle's three corners, listed from any of them.
 const NEEDLE_LONG = [_]f64{ 1e2, 1e4, 1e5, 1e6 };
 const NEEDLE_TURNS = 12;
+/// How often a body is moved to see that no number of moves adds up to a fault.
+const REPEATED_MOVES = 30;
 const NEEDLE_APART = [_]f64{ 1.9, 2, 2.1 };
 const NEEDLE_TOPS = [_][3]u32{ .{ 0, 1, 2 }, .{ 1, 2, 0 }, .{ 2, 0, 1 } };
 const NEEDLE_REST = [_][3]u32{ .{ 3, 5, 4 }, .{ 0, 4, 1 }, .{ 0, 3, 4 }, .{ 1, 5, 2 }, .{ 1, 4, 5 }, .{ 2, 3, 0 }, .{ 2, 5, 3 }, .{ 6, 7, 9 }, .{ 6, 9, 8 }, .{ 6, 10, 7 }, .{ 6, 11, 10 }, .{ 8, 10, 11 }, .{ 8, 9, 10 }, .{ 6, 8, 11 }, .{ 7, 10, 9 } };
@@ -1101,18 +1103,135 @@ test "polyhedron and hull: a corner part of the zone off the plane its triangles
     };
 }
 
-test "transform: a corner off its faces' plane within the rounding has no record, and stretched past it has one" {
+test "transform: a corner off its faces' plane within half of what the checker lets pass has no record and past it has one, and either is made wherever it is moved, moved again, and stretched (a corner just under the whole of it had no record, and moved was refused edge_off_surface)" {
+    const transform = @import("transform.zig");
+    const band = check.offUnrecorded(tol);
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    // Shares of what the checker lets pass, up to all but a rounding of it. The top's plane is
+    // through the raised corner itself in the hull, and by its triangles' choice in the other
+    for ([_]bool{ false, true }) |hulled| for ([_]f64{ 0.3, 0.9, 1 - 1e-4, 1 - 1e-6 }) |share| {
+        errdefer std.debug.print("a hull {}, {d} of the rounding: {f}\n", .{ hulled, share, diag });
+        var body = try nearFlat(hulled, 7, offLift(hulled, share * band, &diag), &mat.Affine.identity, &diag);
+        defer body.deinit();
+        try testing.expectEqual(share > 0.5, try test_helpers.expectRecords(&body) > 0);
+        // As a file with no record of it says, or a maker that said it lay on its faces
+        for ([_]bool{ true, false }) |said| {
+            var from = try body.clone(testing.allocator);
+            defer from.deinit();
+            if (!said) for (from.edges.items) |*e| {
+                e.off_face = 0;
+            };
+            var out = try transform.transform(testing.allocator, &from, &mat.Affine.scaleBy(.{ 1, 1, 50 }), .{}, &diag);
+            defer out.deinit();
+            try testing.expect(try test_helpers.expectRecords(&out) > 0);
+            for (0..REPEATED_MOVES) |k| {
+                const angle = 0.7 * @as(f64, @floatFromInt(k + 1));
+                var move = mat.Affine.rotate(vec.normalized(Vec3{ @cos(angle), @sin(2 * angle), 0.5 }).?, angle);
+                move.translation = .{ 3e5 * @cos(3 * angle), -4e5 * @sin(angle), 2e5 * @cos(angle) };
+                const next = try transform.transform(testing.allocator, &from, &move, .{}, &diag);
+                from.deinit();
+                from = next;
+                _ = try test_helpers.expectRecords(&from);
+            }
+        }
+    };
+}
+
+test "transform: a body whose edges lie part of the zone off a face with no record of it is refused wherever it is moved, as its own check refuses it" {
     const transform = @import("transform.zig");
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
     for ([_]bool{ false, true }) |hulled| {
-        var body = try nearFlat(hulled, 7, 0.9 * canonical.largestBand(tol), &mat.Affine.identity, &diag);
+        var body = try nearFlat(hulled, 7, 0.3 * tol.zone, &mat.Affine.identity, &diag);
         defer body.deinit();
-        try testing.expectEqual(0, try test_helpers.expectRecords(&body));
-        var out = try transform.transform(testing.allocator, &body, &mat.Affine.scaleBy(.{ 1, 1, 50 }), .{}, &diag);
-        defer out.deinit();
-        try testing.expect(try test_helpers.expectRecords(&out) > 0);
+        for (body.edges.items) |*e| e.off_face = 0;
+        for (test_moves.MOVES) |move| for ([_]f64{ 1, 20 }) |scale| {
+            diag.clear();
+            const map = move.affine.compose(&mat.Affine.scaleBy(.{ scale, scale, scale }));
+            try testing.expectError(error.NotValid, transform.transform(testing.allocator, &body, &map, .{}, &diag));
+            try testing.expectEqual(@import("../diagnostics.zig").Code.edge_off_surface, diag.first().?.code);
+        };
     }
+}
+
+test "Builder: a line or a plane nobody shares is said to pass nothing by, whatever was made of it, and a shared one by as much as it does" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const off = 0.6 * tol.zone;
+    // Two pieces on one line within the zone, and one elsewhere; two faces likewise
+    const pieces = [_][2]Vec3{ .{ .{ 0, 0, 0 }, .{ 1, 0, 0 } }, .{ .{ 2, off, 0 }, .{ 3, off, 0 } }, .{ .{ 0, 5, 0 }, .{ 1, 5, 0 } } };
+    const corners = [_][3]Vec3{ .{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 } }, .{ .{ 2, 0, off }, .{ 3, 0, off }, .{ 2, 1, off } }, .{ .{ 0, 0, 5 }, .{ 1, 0, 5 }, .{ 0, 1, 5 } } };
+    for ([_]bool{ true, false }) |as_set| {
+        var b = try primitives.Builder.init(testing.allocator, tol, .solid, &diag);
+        defer b.deinit();
+        defer b.body.deinit();
+        var faces: [3]@import("../spatial/intern_set.zig").Face = undefined;
+        for (&faces, &corners) |*face, *c| face.* = .{ .frame = geometry.Frame.init(c[0], vec.X3, vec.Z3), .holds = c };
+        if (as_set) {
+            try b.decideLines(&pieces);
+            try b.decidePlanes(&faces);
+        }
+        var lines: [3]f64 = undefined;
+        var planes: [3]f64 = undefined;
+        // Each from both of its ends, as an edge's two faces ask for it
+        for (pieces, &lines) |piece, *l| for ([_]bool{ false, true }) |back| {
+            const from = piece[@intFromBool(back)];
+            const to = piece[@intFromBool(!back)];
+            const on = try b.onLine(from, to, @import("../geometry/curves.zig").Line.through(from, to));
+            l.* = @max(on.off[0], on.off[1]);
+        };
+        for (faces, &planes) |face, *p| p.* = (try b.facingPlane(face.frame, face.holds)).off;
+        for ([_][3]f64{ lines, planes }) |said| {
+            // As the set or the first kept lies between the two
+            try testing.expect(@max(said[0], said[1]) >= 0.3 * off and @max(said[0], said[1]) <= off * (1 + 1e-9));
+            try testing.expectEqual(0, said[2]);
+        }
+        // The records put elsewhere: the alone still say what they were asked for
+        for (b.body.geometry.lines.items) |*l| l.o = vec.add(l.o, .{ 0, 0.3 * tol.zone, 0 });
+        for (b.body.geometry.planes.items) |*p| p.frame.origin[2] += 0.3 * tol.zone;
+        const on = try b.onLine(pieces[2][0], pieces[2][1], null);
+        try testing.expectEqual([2]f64{ 0, 0 }, on.off);
+        // A plane asked for once, by its one face
+        if (as_set) try testing.expectEqual(0, (try b.facingPlane(faces[2].frame, faces[2].holds)).off);
+    }
+}
+
+test "Builder: a plane asked for again with no corners, as an extrusion asks for its caps, is the first asker's, and another within the zone of it shares it" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var b = try primitives.Builder.init(testing.allocator, tol, .solid, &diag);
+    defer b.deinit();
+    defer b.body.deinit();
+    const off = 0.6 * tol.zone;
+    const frame = geometry.Frame.init(vec.ZERO3, vec.X3, vec.Z3);
+    for (0..2) |_| {
+        const cap = try b.facingPlane(frame, &.{});
+        try testing.expect(!cap.shared);
+        try testing.expectEqual(0, cap.off);
+        // The record put elsewhere: the one who asked still says what was asked for
+        b.body.geometry.planes.items[cap.surface.index].frame.origin[2] = 0.1 * tol.zone;
+    }
+    const near = try b.facingPlane(geometry.Frame.init(.{ 0, 0, off }, vec.X3, vec.Z3), &.{});
+    try testing.expect(near.shared);
+    try testing.expectApproxEqAbs(off - 0.1 * tol.zone, near.off, 1e-12);
+}
+
+/// How far to raise the corner of `nearFlat` for its edges to lie `off` their faces.
+fn offLift(hulled: bool, off: f64, diag: *Diagnostics) f64 {
+    var least: f64 = 0;
+    var most = 4 * off;
+    for (0..60) |_| {
+        const lift = (least + most) / 2;
+        var body = nearFlat(hulled, 7, lift, &mat.Affine.identity, diag) catch unreachable;
+        defer body.deinit();
+        var farthest: f64 = 0;
+        for (body.coedges.items, 0..) |c, i| {
+            if (!c.tombstone) farthest = @max(farthest, check.offFace(&body, .of(i)));
+        }
+        if (farthest <= off) least = lift else most = lift;
+    }
+    return least;
 }
 
 test "polyhedron: two edges part of the zone off one line share it, and say how far off it each face's corners are, though their faces are on planes of their own" {

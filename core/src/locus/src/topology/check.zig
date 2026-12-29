@@ -46,6 +46,9 @@ const ShellIndex = types.ShellIndex;
 /// by up to `EDGE_SAMPLES / (EDGE_SAMPLES - 1)` of it (`bbox.Held.offSurface`).
 pub const EDGE_SAMPLES = 7;
 
+/// The choices a maker makes for one edge that may each put it off its face unsaid (`unsaid`).
+const UNSAID_CHOICES = 2;
+
 /// Points per coedge of a loop's sampled polygon.
 const LOOP_SAMPLES: usize = 4;
 
@@ -189,11 +192,39 @@ pub fn assertStructural(body: *const Body) void {
     }
 }
 
+/// The most an edge may lie off its face past what its maker recorded (`Edge.off_face`): the
+/// rounding, the largest wherever the tolerance lets a model lie, as `endsAtVertices` reads it.
+pub fn offUnrecorded(tol: Tolerance) f64 {
+    return canonical.largestBand(tol);
+}
+
+/// Whether an edge `off` its face by so much lies on it, with nothing to record. By half of what
+/// the checker lets pass unrecorded, so what is made of the edge next, or a map that rounds it
+/// anew, has the other half: with one bound for both, an edge made just under it with no record
+/// was over it moved, and a sound solid refused `edge_off_surface`.
+pub fn onFace(tol: Tolerance, off: f64) bool {
+    return off <= offUnrecorded(tol) / 2;
+}
+
+/// Whether a choice that puts an edge `off` its face by so much needs no saying. A maker makes
+/// two such choices for one edge, each a tie to rounding that refuses nothing: the record of the
+/// edge's own curve, and the record of the surface or how far that passes by the edge's ends
+/// (`Builder.sweptLines`; `sweep.Sides`, `Run.value`, `centreArcs`). Their offsets add up, so
+/// each has its share of what lies on the face (`onFace`), never the whole of it: with the whole
+/// for each, three outlines' sides, each 0.4 of the rounding from the last, and two of them 0.6
+/// apart, were turned into an edge past what the checker lets pass, and a sound solid refused
+/// `edge_off_surface`. A choice past its share is made exact, or said.
+pub fn unsaid(tol: Tolerance, off: f64) bool {
+    return onFace(tol, UNSAID_CHOICES * @abs(off));
+}
+
 /// How far coedge `c`'s pcurve lifts from its edge's curve, the most over the samples the
 /// checker holds it to `approx` plus the edge's gap at (`pcurve_off_edge`: the edge's
 /// `EDGE_SAMPLES` midpoints, and `PCURVE_SAMPLES` from the coedge's start to its end), the
 /// same parameters computed the same way: what a gap that carries a pcurve's lift covers
-/// (`cover.coverEdge`), measured as it is checked. 0 for a coedge with no pcurve.
+/// (`cover.coverEdge`), measured as it is checked. 0 for a coedge with no pcurve. No measure of how
+/// far the edge lies off its face (`offFace`), only a bound on it: a pcurve beside its edge along
+/// the face lifts as far off it as one whose edge stands over the face.
 pub fn pcurveLift(b: *const Body, c: CoedgeIndex) f64 {
     const coedge = b.coedge(c);
     if (coedge.pcurve.isNone()) return 0;
@@ -222,7 +253,7 @@ pub fn pcurveLift(b: *const Body, c: CoedgeIndex) f64 {
 /// How far coedge `c`'s edge lies off its face's surface: on a plane a line's greatest height
 /// at its two ends, which bound it, another curve's at the checker's samples (`EDGE_SAMPLES`);
 /// elsewhere the farthest sample from its nearest place on the surface. The one measure of it:
-/// what a maker records (`Edge.off_face`) and what the checker holds the edge to.
+/// what is recorded (`Edge.off_face`, `cover.coverEdge`) and what the checker holds the edge to.
 pub fn offFace(b: *const Body, c: CoedgeIndex) f64 {
     const coedge = b.coedge(c);
     const e = b.edge(coedge.edge);
@@ -233,9 +264,19 @@ pub fn offFace(b: *const Body, c: CoedgeIndex) f64 {
     for (0..EDGE_SAMPLES) |k| {
         const t = edgeSample(e.t0, e.t1, k);
         const p = curve.eval(t);
-        if (surface == .plane) {
-            most = @max(most, @abs(surface.plane.height(p)));
-            continue;
+        switch (surface) {
+            .plane => |plane| {
+                most = @max(most, @abs(plane.height(p)));
+                continue;
+            },
+            // As the nearest place on it is, by no angle: an extruded corner's upright has two
+            .cylinder => |cylinder| {
+                const out = vec.sub(p, cylinder.frame.origin);
+                const across = vec.addScaled(out, cylinder.frame.z, -vec.dot(out, cylinder.frame.z));
+                most = @max(most, @abs(vec.length(across) - cylinder.r));
+                continue;
+            },
+            .cone, .sphere, .torus, .extrusion, .revolution, .nurbs => {},
         }
         const uv = surface.project(p, canonical.largestBand(b.tol), geometry.PROJECT_STEPS);
         most = @max(most, vec.distance(surface.eval(uv[0], uv[1]), p));
@@ -857,13 +898,12 @@ const Checker = struct {
         var smooth = try Smooth.init(smooth_allocator, b);
         defer smooth.deinit(smooth_allocator);
         // An edge farther off its face than its maker recorded (`Edge.off_face`) and the
-        // rounding, the largest wherever the tolerance lets a model lie, as `endsAtVertices`
-        // reads it. Within the tolerance alone, a side taken for a cylinder with its rims half a
+        // rounding (`offUnrecorded`). Within the tolerance alone, a side taken for a cylinder with its rims half a
         // zone off it, or a line drawn beside its plane, passed, and the solid was open there:
         // valid to every rule, its volume wrong by the opening times how far out it lay (finds
         // sa, rb and oz, each found by accident). Named last, so a body with a fault of its own
         // is named for that
-        const rounding = canonical.largestBand(tol);
+        const rounding = offUnrecorded(tol);
         var unrecorded: std.ArrayList(Finding) = .empty;
         defer unrecorded.deinit(self.allocator);
         for (b.edges.items, 0..) |e, i| {

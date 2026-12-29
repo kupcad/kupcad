@@ -31,6 +31,16 @@ const Vec3 = vec.Vec3;
 const tol = Tolerance.fromZone(1e-5);
 /// The zone the level sides' profiles are drawn at, finer than they are turned at.
 const level_fine = Tolerance.fromZone(1e-7);
+/// The turns, and the placements, of the tests of what a sweep takes for one by the rounding. A
+/// mirror turns the axis round, which a profile lies on one side of.
+const TIED_TURNS = [_]f64{ 2 * std.math.pi, 1 };
+const TIED_MOVES = [_]struct { name: []const u8, map: @import("../math/mat.zig").Affine, mirrors: bool = false }{
+    .{ .name = "in place", .map = .identity },
+    .{ .name = "mirrored in x", .map = .mirror(.{ 1, 0, 0 }), .mirrors = true },
+    .{ .name = "mirrored in y", .map = .mirror(.{ 0, 1, 0 }), .mirrors = true },
+    .{ .name = "tilted", .map = .rotate(.{ 0.36, 0.48, 0.8 }, 2.1) },
+    .{ .name = "far out", .map = .translate(.{ 3e5, -2e5, 1e5 }) },
+};
 /// The angles the level sides' profiles are turned by: fully, and partway.
 const LEVEL_TURNS = [_]f64{ 2 * std.math.pi, 2 };
 /// The widths, in zones, of the strip or the gap of a sheet in the tests of a sheet's
@@ -199,6 +209,12 @@ const ACROSS_STARTS = [_]f64{ 1, 3, 6, -1 };
 /// are the zone apart.
 const POLE_RADII = [_]f64{ 0.1, 1 };
 const POLE_CENTRES = [_]f64{ 0.3, -0.3, 0.9, -0.9 };
+/// Rods with a domed or a dished end about a centre beside the axis: the sphere's radius, and in
+/// zones the rod's radius, the centre's distance from the axis and where the arc ends by it.
+const ROD_SPHERES = [_]f64{ 1.25e-3, 0.02, 1, 4e4 };
+const ROD_RADII = [_]f64{ 2.6, 3, 5, 100, 3e4 };
+const ROD_CENTRES = [_]f64{ 0.3, -0.3, 0.9, -0.9, 0.999 };
+const ROD_ENDS = [_]f64{ 0, 0.9, -0.9 };
 /// The pies of the test of a cone's apex: their radii, and from what angle up to the axis
 /// they are cut of a ball about a point of it, `APEX_PIE_HEIGHTS` radii along it, their
 /// corner there off it by each of `APEX_PIE_ZONES` zones.
@@ -4000,6 +4016,82 @@ fn lineEdge(line: curves.Line, ref: geometry.CurveRef, start: types.VertexIndex,
     return .{ .start = start, .end = end, .curve = ref, .t0 = @min(t, u), .t1 = @max(t, u), .forward = t < u };
 }
 
+test "revolve: a rod's end domed or dished about a centre part of the zone beside the axis is made however large the sphere and however near the pole, in every placement (its centre on the axis was divided by the arc's rise, less than the rounding of a place: refused edge_coedge_count or gap_too_large turned one way)" {
+    const transform = @import("transform.zig").transform;
+    const Edge = primitives.OutlineEdge;
+    for (ROD_SPHERES) |r| for (ROD_RADII) |wide| for (ROD_CENTRES) |centre| for (ROD_ENDS) |end| for ([_]f64{ 1, -1 }) |dome| {
+        const rod = wide * tol.zone;
+        // Past the sphere, or an arc shorter than any edge
+        if (rod > 0.9 * r or wide - end < 2.05) continue;
+        const c = centre * tol.zone;
+        const inner = end * tol.zone;
+        // How far each end of the arc lies from the rod's far end, a rod's radius or more off
+        const long = @max(100 * tol.zone, 2 * rod);
+        const rise = struct {
+            fn of(x: f64, radius: f64) f64 {
+                return x * x / (radius + @sqrt((radius - x) * (radius + x)));
+            }
+        }.of;
+        const top: vec.Vec2 = .{ inner, -dome * rise(inner - c, r) };
+        const side: vec.Vec2 = .{ rod, -dome * rise(rod - c, r) };
+        const arc: primitives.OutlineArc = .{ .c = .{ c, -dome * r }, .r = r, .ccw = dome > 0 };
+        var sphere: ?f64 = null;
+        for (test_moves.MOVES) |move| {
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            errdefer std.debug.print("sphere {d}, rod {d}, centre {d}, end {d}, dome {d}, {s}: {f}\n", .{ r, wide, centre, end, dome, move.name, diag });
+            var drawn = try primitives.outlines(talloc.allocator(), tol, &.{&[_]Edge{
+                .{ .a = side, .b = top, .arc = arc },
+                .{ .a = top, .b = .{ inner, -long } },
+                .{ .a = .{ inner, -long }, .b = .{ rod, -long } },
+                .{ .a = .{ rod, -long }, .b = side },
+            }}, &diag);
+            defer drawn.deinit();
+            var profile = try transform(talloc.allocator(), &drawn, &move.affine, .{}, &diag);
+            defer profile.deinit();
+            for (LEVEL_TURNS) |angle| {
+                var solid = try sweep.revolve(talloc.allocator(), &profile, move.affine.point(vec.ZERO3), vec.scale(move.affine.vector(vec.Y3), if (move.mirrored) -1 else 1), angle, .{}, &diag);
+                defer solid.deinit();
+                // The one sphere wherever the profile lies, not as its places round there
+                const radius = solid.geometry.spheres.items[0].r;
+                try testing.expectApproxEqRel(sphere orelse radius, radius, 1e-3);
+                sphere = radius;
+                const measured = try mass.mass(&solid, .{}, &diag);
+                // The rod to the arc's mean height, r² falling as the height over the radius
+                const want = @abs(angle) * rod * rod / 2 * (long - dome * rod * rod / (4 * r));
+                try testing.expectApproxEqAbs(want, measured.volume, measured.area * tol.zone + want * (rod / r) * (rod / r));
+            }
+        }
+    };
+}
+
+test "revolve: an arc about a centre part of the zone beside the axis, an end of it kept by the sheet part of the zone off its circle, sweeps the sphere through both its ends" {
+    const Edge = primitives.OutlineEdge;
+    for (test_moves.MOVES) |move| for ([_]f64{ 0.4, -0.4 }) |centre| for ([_]f64{ 0.4, -0.4 }) |beside| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{s}, centre {d}, end off {d}: {f}\n", .{ move.name, centre, beside, diag });
+        const c = centre * tol.zone;
+        // Between the pole and halfway to the equator, where the rise is read off the circle
+        const low: vec.Vec2 = .{ c + 2 * @sin(1.0), 2 * @cos(1.0) };
+        const high: vec.Vec2 = .{ c + (2 + beside * tol.zone) * @sin(0.3), (2 + beside * tol.zone) * @cos(0.3) };
+        var drawn = try primitives.outlines(talloc.allocator(), tol, &.{&[_]Edge{
+            .{ .a = low, .b = high, .arc = .{ .c = .{ c, 0 }, .r = 2, .ccw = true } },
+            .{ .a = high, .b = .{ 0, high[1] } },
+            .{ .a = .{ 0, high[1] }, .b = .{ 0, low[1] } },
+            .{ .a = .{ 0, low[1] }, .b = low },
+        }}, &diag);
+        defer drawn.deinit();
+        var profile = try @import("transform.zig").transform(talloc.allocator(), &drawn, &move.affine, .{}, &diag);
+        defer profile.deinit();
+        for (LEVEL_TURNS) |angle| {
+            var solid = try sweep.revolve(talloc.allocator(), &profile, move.affine.point(vec.ZERO3), vec.scale(move.affine.vector(vec.Y3), if (move.mirrored) -1 else 1), angle, .{}, &diag);
+            defer solid.deinit();
+            try expectOnFaces(&solid);
+        }
+    };
+}
+
 test "revolve: an ellipse's or a spline's arc ending part of the zone beside the axis ends at its vertex put on it (splines refused vertex_off_curve since the checker holds an edge's ends to its vertices)" {
     // A spline at its own end, one weighted 3 throughout, one that runs on to the axis, its edge
     // ending inside it, and one that runs on half as far
@@ -4145,6 +4237,66 @@ fn expectOnFaces(body: *const Body) !void {
             }
         }
     }
+}
+
+test "revolve: a generator on the line of another outline's part of the zone beside it is named by the checker, across the axis, along it and oblique (finds pl and oz put back: the line they shared was recorded as said)" {
+    const E = primitives.OutlineEdge;
+    // Under the approximation tolerance, past which a pcurve off its edge is named instead
+    const d = 0.4 * tol.zone;
+    // The first outline's corners, the second's far from it but for one line both have within the
+    // zone: across the axis, along it, and oblique to it
+    const cases = [_][2][4]vec.Vec2{
+        .{ .{ .{ 2, 0 }, .{ 3, 0 }, .{ 3, 1 }, .{ 2, 1 } }, .{ .{ 4, d }, .{ 5, d }, .{ 5, 2 }, .{ 4, 2 } } },
+        .{ .{ .{ 2, 0 }, .{ 3, 0 }, .{ 3, 1 }, .{ 2, 1 } }, .{ .{ 2 + d, 3 }, .{ 4, 3 }, .{ 4, 4 }, .{ 2 + d, 4 } } },
+        .{ .{ .{ 4, 0 }, .{ 6, 0 }, .{ 6, 1 }, .{ 3.5, 1 } }, .{ .{ 3 + d, 2 }, .{ 5, 2 }, .{ 5, 3 }, .{ 2.5 + d, 3 } } },
+    };
+    for (cases, 0..) |outlines, which| for (LEVEL_TURNS) |angle| {
+        errdefer std.debug.print("case {d}, turned {d}\n", .{ which, angle });
+        // Whole rings on a plane have no line across them
+        if (which == 0 and angle == 2 * std.math.pi) continue;
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var edges: [2][4]E = undefined;
+        for (outlines, &edges) |outline, *es| for (es, 0..) |*e, i| {
+            e.* = .{ .a = outline[i], .b = outline[(i + 1) % 4] };
+        };
+        var sheet = try primitives.outlines(talloc.allocator(), tol, &.{ &edges[0], &edges[1] }, &diag);
+        defer sheet.deinit();
+        var solid = try sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, angle, .{}, &diag);
+        defer solid.deinit();
+        try expectValid(&solid);
+        // Each edge on another's line within the zone put on that line, its record as made
+        const g = &solid.geometry;
+        const made = g.lines.items.len;
+        var moved: usize = 0;
+        for (solid.edges.items) |*e| {
+            if (e.flags.tombstone or e.curve.kind != .line) continue;
+            const own = g.curve(e.curve).line;
+            const ends = [2]Vec3{ solid.point(e.start), solid.point(e.end) };
+            for (0..made) |k| {
+                var l = g.lines.items[k];
+                const off = @max(canonical.lineOffset(l, ends[0]), canonical.lineOffset(l, ends[1]));
+                if (k == e.curve.index or off > tol.zone or off < 0.1 * tol.zone) continue;
+                // Its parameter the edge's own line's, which its pcurves run by
+                if (vec.dot(l.d, own.d) < 0) l.d = vec.neg(l.d);
+                l.o = l.eval(l.project(own.o));
+                e.curve = try g.addLine(talloc.allocator(), l);
+                e.t0 = l.project(ends[0]);
+                e.t1 = l.project(ends[1]);
+                try testing.expectEqual(0, e.off_face);
+                moved += 1;
+                break;
+            }
+        }
+        errdefer std.debug.print("{d} edges moved\n", .{moved});
+        try testing.expect(moved > 0);
+        var report = try @import("../topology/check.zig").run(talloc.allocator(), &solid, .geometric);
+        defer report.deinit(talloc.allocator());
+        var named = false;
+        errdefer for (report.findings.items) |f| std.debug.print("{f}\n", .{f});
+        for (report.findings.items) |f| named = named or f.code == .edge_off_surface;
+        try testing.expect(named);
+    };
 }
 
 test "revolve: lines level with the axis or across it within the zone are a run on one value, each rim on its cylinder or plane; a run past the zone from end to end is cones through its own rims, at it refused (find oz: the rims kept their own places, up to half the zone off the face)" {
@@ -4409,6 +4561,167 @@ test "extrude and revolve: a side's line a sheet shares within the zone is recor
             defer ring.deinit();
             _ = try test_helpers.expectRecords(&ring);
         }
+    };
+}
+
+test "revolve: a sheet whose neck is narrower than the sweep's own coarser tolerance can hold is refused by its corners, not made with a side ending off its cylinder" {
+    const z = tol.zone;
+    // Two squares joined at a corner by a neck 2.5 zones wide, the sides at it leaning
+    const c = [_]vec.Vec2{ .{ 1 + 0.8 * z, 0 }, .{ 2, 0 }, .{ 2, 3 }, .{ 1 + 2.35 * z, 3 - 0.45 * z }, .{ 1 + 0.45 * z, 6 }, .{ 0.5, 6 }, .{ 0.5, 3 }, .{ 1 - 0.19 * z, 3 } };
+    var outline: [c.len]primitives.OutlineEdge = undefined;
+    for (c, 0..) |p, i| outline[i] = .{ .a = p, .b = c[(i + 1) % c.len] };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    errdefer std.debug.print("{f}\n", .{diag});
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
+    defer sheet.deinit();
+    for ([_]f64{ 2 * std.math.pi, 1 }) |angle| {
+        var solid = try sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, .{ 0, 1, 0 }, angle, .{}, &diag);
+        solid.deinit();
+        // The two sides, level by the zone they are given, come within it of each other
+        try testing.expectError(error.Degenerate, sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, .{ 0, 1, 0 }, angle, .{ .tolerance = .fromZone(2 * z) }, &diag));
+        try testing.expectEqual(@import("../diagnostics.zig").Code.vertices_too_close, diag.first().?.code);
+        diag.clear();
+    }
+}
+
+test "revolve: a neck 1.1 to 1.4 zones wide, which its two sides made level bring within the zone, is refused by its corners at the sheet's own tolerance" {
+    const z = tol.zone;
+    // Two squares joined at a corner by a neck, `x` across and `y` up
+    for ([_]vec.Vec2{ .{ 0.79, 0.94 }, .{ 0.8, 0.8 }, .{ 0.95, 0.95 } }) |neck| for (TIED_TURNS) |angle| {
+        const x = neck[0] * z;
+        const y = neck[1] * z;
+        const lean = 0.4 * z;
+        const c = [_]vec.Vec2{ .{ 1, 1 + y }, .{ 0.5, 1 + y + lean }, .{ 0.5, 2 }, .{ 1 + x, 2 }, .{ 1 + x, 1 }, .{ 2, 1 + lean }, .{ 2, 0 }, .{ 1, 0 } };
+        var outline: [c.len]primitives.OutlineEdge = undefined;
+        for (c, 0..) |p, i| outline[i] = .{ .a = p, .b = c[(i + 1) % c.len] };
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("neck {any}: {f}\n", .{ neck, diag });
+        var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
+        defer sheet.deinit();
+        try testing.expectError(error.Degenerate, sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, .{ 0, 1, 0 }, angle, .{}, &diag));
+        try testing.expectEqual(@import("../diagnostics.zig").Code.vertices_too_close, diag.first().?.code);
+    };
+}
+
+test "revolve: outlines side by side whose sides lie parts of the rounding off one line are made, in every placement (a line and a surface each held to the whole of it added up, and the solid was refused edge_off_surface)" {
+    const traverse = @import("../topology/traverse.zig");
+    const transform = @import("transform.zig");
+    const band = check.offUnrecorded(tol);
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for ([_]bool{ false, true }) |along| for ([_]f64{ 0.24, 0.26, 0.4, 0.49, 0.6, 0.999, 1.4 }) |step| for ([_]usize{ 2, 3 }) |count| {
+        var loops: [3][4]primitives.OutlineEdge = undefined;
+        for (loops[0..count], 0..) |*loop, i| {
+            // Each square's side climbs a step, from where the last one's ended
+            const at = 2 * @as(f64, @floatFromInt(i));
+            const low = @as(f64, @floatFromInt(i)) * step * band;
+            const high = low + step * band;
+            const c: [4]vec.Vec2 = if (along)
+                .{ .{ 3 + low, at }, .{ 3 + high, at + 1 }, .{ 2, at + 1 }, .{ 2, at } }
+            else
+                .{ .{ 2 + at, low }, .{ 3 + at, high }, .{ 3 + at, 1 }, .{ 2 + at, 1 } };
+            for (loop, 0..) |*e, k| e.* = .{ .a = c[k], .b = c[(k + 1) % 4] };
+        }
+        const outlines = [3][]const primitives.OutlineEdge{ &loops[0], &loops[1], &loops[2] };
+        var sheet = try primitives.outlines(talloc.allocator(), tol, outlines[0..count], &diag);
+        defer sheet.deinit();
+        for (TIED_MOVES) |move| for (TIED_TURNS) |angle| {
+            errdefer std.debug.print("along {}, steps of {d}, {d} outlines, {s}, turned {d}: {f}\n", .{ along, step, count, move.name, angle, diag });
+            var moved = try transform.transform(talloc.allocator(), &sheet, &move.map, .{}, &diag);
+            defer moved.deinit();
+            var solid = try sweep.revolve(talloc.allocator(), &moved, move.map.point(vec.ZERO3), move.map.vector(.{ 0, if (move.mirrors) -1 else 1, 0 }), angle, .{}, &diag);
+            defer solid.deinit();
+            try testing.expectEqual(0, try test_helpers.expectRecords(&solid));
+            // Each side a hair from level is level, no cone
+            try testing.expectEqual(0, solid.geometry.cones.items.len);
+            // All the choices together leave the other half of the rounding for a move
+            for (0..solid.edges.items.len) |e| for (traverse.coedgesOfEdge(&solid, .of(e))) |c| {
+                if (c != .none) try testing.expect(check.onFace(tol, check.offFace(&solid, c)));
+            };
+        };
+    };
+}
+
+test "revolve: a line off the axis is said to pass nothing by whatever line it was given, one along the axis by as much as it does" {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var b = try primitives.Builder.init(talloc.allocator(), tol, .solid, &diag);
+    defer b.deinit();
+    defer b.body.deinit();
+    const off = 0.6 * tol.zone;
+    const pieces = [_][2]Vec3{ .{ .{ 0, 0, 0 }, .{ 1, 0, 0 } }, .{ .{ 2, off, 0 }, .{ 3, off, 0 } } };
+    // One line for both, which finds pl and oz took for two generators
+    try b.decideLines(&pieces);
+    var most: f64 = 0;
+    for (pieces) |piece| {
+        const turned = try sweep.turnedLine(&b, piece[0], piece[1]);
+        const l = b.body.geometry.curve(turned.curve).line;
+        for (piece) |p| most = @max(most, canonical.lineOffset(l, p));
+        try testing.expectEqual([2]f64{ 0, 0 }, turned.off);
+    }
+    try testing.expect(most > 0.3 * off);
+}
+
+test "extrude: an arc swept part of the zone across its own normal has a cylinder for a side, its far rim off it and saying so; past the zone the oblique side it sweeps; at it to rounding refused" {
+    const transform = @import("transform.zig");
+    const arc: primitives.OutlineArc = .{ .c = .{ 1, 0 }, .r = 1, .ccw = true };
+    const edges = [_]primitives.OutlineEdge{ .{ .a = .{ 1, 0 }, .b = .{ 2, 0 } }, .{ .a = .{ 2, 0 }, .b = .{ 1, 1 }, .arc = arc }, .{ .a = .{ 1, 1 }, .b = .{ 1, 0 } } };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&edges}, &diag);
+    defer sheet.deinit();
+    for ([_]f64{ 0.3, 1, 40 }) |height| for ([_]f64{ 0.005, 0.03, 0.5, 0.9, 1.5, 3 }) |zones| for (TIED_MOVES) |move| {
+        errdefer std.debug.print("{d} up, {d} zones across, {s}: {f}\n", .{ height, zones, move.name, diag });
+        var moved = try transform.transform(talloc.allocator(), &sheet, &move.map, .{}, &diag);
+        defer moved.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &moved, move.map.vector(.{ zones * tol.zone, 0, height }), .{}, &diag);
+        defer solid.deinit();
+        const recorded = try test_helpers.expectRecords(&solid);
+        try testing.expectEqual(zones > 0.01 and zones < 1, recorded > 0);
+        try testing.expectEqual(@as(usize, if (zones < 1) 1 else 0), solid.geometry.cylinders.items.len);
+        try testing.expectEqual(@as(usize, if (zones < 1) 0 else 1), solid.geometry.extrusions.items.len);
+        // The volume of what is swept, but for the part of the zone a cylinder's rim is off by
+        const props = try mass.mass(&solid, .{}, &diag);
+        try testing.expectApproxEqAbs(std.math.pi / 4.0 * height, @abs(props.volume), tol.zone * height + 1e-9 * height);
+    };
+    try testing.expectError(error.Degenerate, sweep.extrude(talloc.allocator(), &sheet, .{ tol.zone, 0, 1 }, .{}, &diag));
+    try testing.expectEqual(@import("../diagnostics.zig").Code.at_tolerance, diag.first().?.code);
+}
+
+test "revolve: a sheet whose edges lie off its plane by more than the rounding is turned into a solid whose caps' edges say so" {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const arc: primitives.OutlineArc = .{ .c = .{ 1, 0 }, .r = 1, .ccw = true };
+    const edges = [_]primitives.OutlineEdge{ .{ .a = .{ 1, 0 }, .b = .{ 2, 0 } }, .{ .a = .{ 2, 0 }, .b = .{ 1, 1 }, .arc = arc }, .{ .a = .{ 1, 1 }, .b = .{ 1, 0 } } };
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&edges}, &diag);
+    defer sheet.deinit();
+    const lean = vec.normalized(Vec3{ 0.0071 * tol.zone, 0.0071 * tol.zone, 1 }).?;
+    for (sheet.geometry.planes.items) |*plane| plane.frame = geometry.Frame.init(vec.ZERO3, vec.Y3, vec.scale(lean, if (plane.frame.z[2] > 0) 1 else -1));
+    @import("../topology/cover.zig").tests.recordOff(&sheet);
+    try testing.expect(try test_helpers.expectRecords(&sheet) > 0);
+    var solid = try sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, .{ 0, 1, 0 }, 1, .{}, &diag);
+    defer solid.deinit();
+    try testing.expect(try test_helpers.expectRecords(&solid) > 0);
+}
+
+test "extrude: a sheet with an arc swept far along itself and less than the zone up is refused for its features, not for its upper cap's edges off the one plane both caps are on" {
+    const arc: primitives.OutlineArc = .{ .c = .{ 1, 0 }, .r = 1, .ccw = true };
+    const edges = [_]primitives.OutlineEdge{ .{ .a = .{ 1, 0 }, .b = .{ 2, 0 } }, .{ .a = .{ 2, 0 }, .b = .{ 1, 1 }, .arc = arc }, .{ .a = .{ 1, 1 }, .b = .{ 1, 0 } } };
+    for ([_]f64{ 0.01, 0.007 }) |size| for ([_]f64{ 0.7, 0.99 }) |zones| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("size {d}, {d} zones up: {f}\n", .{ size, zones, diag });
+        var scaled = edges;
+        for (&scaled) |*e| {
+            for ([_]*vec.Vec2{ &e.a, &e.b }) |p| p.* = .{ size * p[0], size * p[1] };
+            if (e.arc) |*c| c.* = .{ .c = .{ size, 0 }, .r = size, .ccw = true };
+        }
+        var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&scaled}, &diag);
+        defer sheet.deinit();
+        try testing.expectError(error.Degenerate, sweep.extrude(talloc.allocator(), &sheet, .{ 5 * size, size, zones * tol.zone }, .{}, &diag));
+        try testing.expectEqual(@import("../diagnostics.zig").Code.below_feature_size, diag.first().?.code);
     };
 }
 

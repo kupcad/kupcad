@@ -732,7 +732,7 @@ fn liftedBox(lift: f64, diag: *Diagnostics) !Body {
         const plane = &a.geometry.planes.items[f.surface.index];
         if (plane.frame.origin[2] == BAND_BOX[2] and @abs(plane.frame.z[2]) == 1) plane.frame.origin[2] += lift;
     }
-    try cover.coverBody(&a, diag);
+    try cover.coverBody(&a, .declared, diag);
     cover.tests.recordOff(&a);
     return a;
 }

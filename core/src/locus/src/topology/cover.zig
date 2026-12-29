@@ -135,7 +135,7 @@ pub fn carryLine(body: *Body, ends: [2]types.VertexIndex, line: curves.Line, edg
 }
 
 /// What `coverEdge` takes an edge's distance from its faces for.
-pub const Record = enum {
+pub const Record = union(enum) {
     /// The operation decided the edge lies on its faces by that distance, within the tolerance:
     /// the paves each corner of a boolean's faces, whose edges keep their sources' lines (D28),
     /// and simplification each edge it moves. The distance is the record.
@@ -144,7 +144,23 @@ pub const Record = enum {
     /// (`sew.EdgeSpec.off`, `sew.FaceSpec.off`): the record is the distance, no more than was said.
     /// One past it is a fault of the maker's, left to the checker to name.
     declared,
+    /// A move, which decides nothing, takes the edge from this body, its lengths times `factor`:
+    /// the record is the distance now, no more than it was there. An edge's record there is
+    /// `factor` of it already, and holds it but for the rounding, which was not recorded: that
+    /// edge is measured there, no farther than its record and the rounding let it lie. Each move
+    /// measures again, so no number of them adds up to a distance nothing records.
+    moved: struct { from: *const Body, factor: f64 },
 };
+
+/// How far edge `e` of `was` lay off its faces, no farther than it was recorded and the checker
+/// lets pass unrecorded.
+fn offBefore(was: *const Body, e: types.EdgeIndex) f64 {
+    var off: f64 = 0;
+    for (traverse.coedgesOfEdge(was, e)) |c| {
+        if (c != .none) off = @max(off, check.offFace(was, c));
+    }
+    return @min(off, was.edge(e).off_face + check.offUnrecorded(was.tol));
+}
 
 /// Edge `e`'s gap grown to cover its line's height over each of its faces' planes past the
 /// intersection tolerance, measured at its two ends (a line's height over a plane is
@@ -169,47 +185,53 @@ pub const Record = enum {
 /// the arc's end lifted onto the arc's surface, the vertex's offset away, and a valid
 /// sheet's sweep failed its check (batch E's probe, cr, 2026-11-22).
 ///
-/// The edge's record of how far it lies off its faces (`Edge.off_face`, `check.offFace`) is
-/// set by the same measure, as `record` says of what decided it.
+/// The edge's record of how far it lies off its faces (`Edge.off_face`) is what the checker
+/// measures (`check.offFace`), as `record` says of what decided it. The gap reads other measures,
+/// as the rules it answers do: an end's height with the rounding of that end, where the record is
+/// the farther end's, and a pcurve's lift, which is no less than the edge's distance from the face
+/// and may be more.
 pub fn coverEdge(body: *Body, e: types.EdgeIndex, record: Record, diag: *Diagnostics) Error!void {
     const tol = body.tol;
     const edge = body.edge(e);
     const curve = body.geometry.curve(edge.curve);
     var gap = edge.gap;
     var off: f64 = 0;
+    // Said to lie on its faces, but for the rounding a sweep's copy of a curve ends off it by, an
+    // edge is recorded so, whatever it measures
+    const measured = record != .declared or !check.onFace(tol, edge.off_face);
     for (traverse.coedgesOfEdge(body, e)) |c| {
         if (c == .none) continue;
         const coedge = body.coedge(c);
         const face = body.face(body.loop(coedge.loop).face);
+        const lift = check.pcurveLift(body, c);
+        // Within what the pcurve lifts by, where there is one: measured only where that is a
+        // distance to record
+        if (measured and (coedge.pcurve.isNone() or !check.onFace(tol, lift))) off = @max(off, check.offFace(body, c));
         switch (face.surface.kind) {
-            .plane => if (curve != .line) {
-                off = @max(off, check.offFace(body, c));
-            } else {
+            .plane => if (curve == .line) {
                 const line = curve.line;
                 const plane = body.geometry.planes.items[face.surface.index];
                 for ([_]f64{ edge.t0, edge.t1 }) |t| {
                     const end = line.eval(t);
                     const height = @abs(plane.height(end));
-                    off = @max(off, height);
                     const rounding = canonical.Comparison.distance(height, tol.xsect, canonical.magnitude(&.{ line.o, end, plane.frame.origin })).band;
                     gap = @max(gap, height + rounding - tol.xsect);
                 }
             },
             .cylinder, .cone, .sphere, .torus, .extrusion, .revolution, .nurbs => if (!coedge.pcurve.isNone()) {
-                const apart = check.pcurveLift(body, c);
-                off = @max(off, apart);
-                const rounding = canonical.Comparison.distance(apart, tol.approx, canonical.magnitude(&.{ curve.eval(edge.t0), curve.eval(edge.t1) })).band;
-                gap = @max(gap, apart + rounding - tol.approx);
+                const rounding = canonical.Comparison.distance(lift, tol.approx, canonical.magnitude(&.{ curve.eval(edge.t0), curve.eval(edge.t1) })).band;
+                gap = @max(gap, lift + rounding - tol.approx);
             },
         }
     }
     if (gap > tol.zone) return diag.fail(error.Degenerate, .{ .code = .gap_too_large, .entity = .of(.edge, @backingInt(e)), .label = "an edge whose line leaves its faces' planes past the intersection tolerance by", .measured = gap, .threshold = tol.zone });
     edge.gap = gap;
-    // Within the rounding it lies on them, and has no record (`Edge.off_face`)
-    edge.off_face = if (canonical.tieToRounding(tol, off, 0)) 0 else switch (record) {
+    const recorded = if (check.onFace(tol, off)) 0 else switch (record) {
         .accepted => off,
         .declared => @min(edge.off_face, off),
+        .moved => |m| if (off <= edge.off_face) off else @min(m.factor * offBefore(m.from, e), off),
     };
+    edge.off_face = if (check.onFace(tol, recorded)) 0 else recorded;
     for ([_]types.VertexIndex{ edge.start, edge.end }) |v| body.vertex(v).gap = @max(body.vertex(v).gap, gap);
 }
 
@@ -224,7 +246,9 @@ pub fn coverEdge(body: *Body, e: types.EdgeIndex, record: Record, diag: *Diagnos
 /// its geometry, and re-validates its tolerances where an edit changes geometry (ShapeFix);
 /// a map here rewrites the coordinates, so it re-measures, with the band at the size it
 /// left them. Gaps only grow; past the zone, refused (`gap_too_large`).
-pub fn coverBody(body: *Body, diag: *Diagnostics) Error!void {
+///
+/// `record` says what is known of the edges' distances from their faces, as `coverEdge` takes it.
+pub fn coverBody(body: *Body, record: Record, diag: *Diagnostics) Error!void {
     for (body.edges.items, 0..) |edge, i| {
         if (edge.flags.tombstone) continue;
         const e = types.EdgeIndex.of(i);
@@ -233,7 +257,7 @@ pub fn coverBody(body: *Body, diag: *Diagnostics) Error!void {
             const ends = [2]types.VertexIndex{ edge.start, edge.end };
             body.edge(e).gap = try carryLine(body, ends, line, edge.gap, .{ .of(.vertex, @backingInt(ends[0])), .of(.vertex, @backingInt(ends[1])) }, "a vertex the map left off its edge's line past the intersection tolerance and both gaps by", diag);
         }
-        try coverEdge(body, e, .declared, diag);
+        try coverEdge(body, e, record, diag);
     }
 }
 

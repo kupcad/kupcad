@@ -768,18 +768,46 @@ error with the entity and the measured value.
 
 A gap is what passes the tolerance, and it widens what the next operation takes as touching. An
 edge that lies off its face *within* the tolerance has no gap, and says so in a record of its
-own, `Edge.off_face`: the whole distance, nothing past the rounding where the edge was put on
-its faces. Nothing but the checker reads it (§9.1). Whoever makes the edge says how far when it
-chooses the line or the surface: a plane taken for several faces' corners within the zone
-(`Builder.Facing.off`), a vertex a sheet keeps beside its arc's circle (`sew.EdgeSpec.off`). The
-record is what was said, or what the edge measures if that is less (`cover.Record.declared`), so
-a maker that puts an edge elsewhere than it said is caught. A boolean and `simplify` record what
-the edge measures (`accepted`): they keep their operands' lines (D28) and have decided each
-corner within the tolerance, so for their edges the rule is no stricter than that tolerance. A
-map carries the record, times what it stretches. OCCT keeps one tolerance for both
-(`BRepLib::SameParameter`, `CorrectCurveOnSurface` measure it, `BRepCheck` holds the edge to it),
-and every later operation reaches as far as it; two fields keep a boolean from reaching farther
-because a hull's face was a plane shared within the zone. OCCT's invariant `gap(vertex) ≥ gap(edge)
+own, `Edge.off_face`: the whole distance, 0 where the edge was put on its faces. The checker
+holds the edge to it (§9.1), and no operation decides anything by it. OCCT keeps one tolerance
+for both (`BRepLib::SameParameter`, `CorrectCurveOnSurface` measure it, `BRepCheck` holds the
+edge to it), and every later operation reaches as far as it; two fields keep a boolean from
+reaching farther because a hull's face was a plane shared within the zone.
+
+Whoever makes the edge says how far when it takes the line or the surface. A line or a plane
+that one edge or face alone has was made as that one asked, and says so whatever the record
+turns out to be (`Builder.Chosen.shared`): a line 0, a plane how far the face's corners lie off
+the plane asked for, 0 for three of them; so does every line off the axis that a revolution
+turns (`Builder.sweptLines`). Where one record stands for several within the zone (a
+hull's face over many corners, a line of several edges, a sheet's vertex beside its arc's
+circle, one plane for the two caps near a half turn), the maker says how far each lies off the
+record it chose (`Builder.Facing.off`, `sew.EdgeSpec.off`). The record is what was said, or what
+the edge measures if that is less (`cover.Record.declared`). A boolean and `simplify` record
+what the edge measures (`accepted`): they keep their operands' lines (D28) and have decided each
+corner within the tolerance.
+
+So the rule finds an edge that lies elsewhere than its maker said, and there are two faults it
+cannot find. One is a record shared within the zone that was the wrong one to share, or lies
+farther from its edges than it had to: what is said is measured off the record chosen, and only
+the tolerance bounds it. The other is an edge a boolean or `simplify` leaves off its faces
+within the tolerance, for whatever reason. Both are for an independent measure to find: a volume
+or an area against the drawing.
+
+Two choices are made for one edge that say nothing at all, being ties to rounding: which kept
+line a turned generator takes, and which kept surface, or whether a side a hair from level is a
+cylinder or a plane, or an arc's centre a hair off the axis on it. What they put the edge off its
+face by adds up, so each has a share, a quarter of what the checker lets pass (`check.unsaid`):
+together they stay within the half that needs no record. A choice past its share is made exact (a
+side put level, an arc drawn anew about the axis, a record of the edge's own) or said (an arc
+swept part of the zone across its own normal has a cylinder for its side, and its far rim says how
+far off).
+
+A map carries the record, times what it stretches. A distance is recorded from half the rounding
+the checker lets pass unrecorded (`check.onFace`, `check.offUnrecorded`), so the other half is
+left for what is made of the edge next, and a move measures the edge again where it was and
+where it is (`cover.Record.moved`), so no number of moves adds up to a distance nothing records.
+
+OCCT's invariant `gap(vertex) ≥ gap(edge)
 ≥ gap(face)` holds by construction: a vertex's ball encloses the ends of its edges' balls,
 which enclose their faces' (`BRepLib::UpdateTolerances`). The part of an edge outside its
 two vertex balls is its *shrunk range*; an edge whose shrunk range is shorter than `2·xsect`

@@ -109,7 +109,8 @@ pub const Edge = struct {
     /// How far the maker knows the edge to lie off a face it bounds, the whole distance, where
     /// it chose to (a plane shared within the zone, a line a boolean kept, D28); 0 where it put
     /// the edge on its faces. The checker refuses an edge farther off than this
-    /// (`edge_off_surface`), and nothing else reads it: how near is near enough goes by `gap`.
+    /// (`edge_off_surface`); a sweep and a map carry it on to what they make of the edge, and
+    /// no operation decides anything by it: how near is near enough goes by `gap`.
     off_face: f64 = 0,
     /// The first of its coedges (the other is its partner); `none` only mid-construction.
     coedge: CoedgeIndex = .none,

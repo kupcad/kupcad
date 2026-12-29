@@ -51,7 +51,12 @@ pub const Schema = struct {
 
     pub const Ref = struct { kind: []const u8, index: u32 };
     pub const Vertex = struct { point: u32, gap: f64, coedge: ?u32, tag: u32 };
-    /// `off_face` is new since 2026-12-29 (`Edge.off_face`), written only where it is not 0.
+    /// `off_face` is `Edge.off_face`, written only where it is not 0. A file from before
+    /// 2026-12-29 has none, which reads as edges put on their faces: where one lies part of the
+    /// zone off, as a hull's or a boolean's may, the body reads as it was and a boolean takes it,
+    /// but its check, and a move or a scaling, which check what they make, refuse it
+    /// `edge_off_surface`. Such a body is to be made again; the version is not raised, since
+    /// every other body is read as it was meant.
     pub const Edge = struct {
         curve: Ref,
         t0: f64,

@@ -9,7 +9,6 @@ const testing = std.testing;
 const talloc = @import("test_alloc.zig");
 const vec = @import("math/vec.zig");
 const check = @import("topology/check.zig");
-const canonical = @import("geometry/canonical.zig");
 const traverse = @import("topology/traverse.zig");
 const mass = @import("measure/mass.zig");
 const diagnostics = @import("diagnostics.zig");
@@ -39,10 +38,10 @@ pub fn expectValidAt(body: *const Body, level: check.Level) !void {
 }
 
 /// The body passes the checker, and each edge's record of how far it lies off its faces
-/// (`Edge.off_face`) is how far it does, none within the rounding. How many have one.
+/// (`Edge.off_face`) is how far it does, none where it lies on them. How many have one.
 pub fn expectRecords(body: *const Body) !usize {
     try expectValid(body);
-    const band = canonical.largestBand(body.tol);
+    const band = check.offUnrecorded(body.tol);
     var recorded: usize = 0;
     for (body.edges.items, 0..) |e, i| {
         if (e.flags.tombstone) continue;
@@ -51,7 +50,7 @@ pub fn expectRecords(body: *const Body) !usize {
             off = @max(off, check.offFace(body, c));
         };
         errdefer std.debug.print("edge {d}: off {e}, recorded {e}\n", .{ i, off, e.off_face });
-        try testing.expect(e.off_face == 0 or e.off_face > band);
+        try testing.expect(e.off_face == 0 or !check.onFace(body.tol, e.off_face));
         try testing.expectApproxEqAbs(off, e.off_face, band);
         recorded += @intFromBool(e.off_face != 0);
     }

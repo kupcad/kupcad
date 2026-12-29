@@ -98,6 +98,23 @@ pub fn Kept(comptime Key: type, comptime Ref: type) type {
     };
 }
 
+/// A line's or a plane's record as `Builder` chose it, and whether it was chosen for more than
+/// the one who asks: such a record passes by what asked for it, within the zone. One nobody
+/// shares was made as it was asked for, and passes nothing by, whatever it is found to do.
+pub fn Chosen(comptime Ref: type) type {
+    return struct { ref: Ref, shared: bool };
+}
+
+/// The records `refs` a set gave its pieces, the set's own after the first `before`, into
+/// `chosen`: those more than one piece has are shared.
+fn sharedOf(comptime Ref: type, allocator: std.mem.Allocator, refs: []const Ref, before: usize, after: usize, chosen: []Chosen(Ref)) error{OutOfMemory}!void {
+    const takers = try allocator.alloc(u32, after - before);
+    defer allocator.free(takers);
+    @memset(takers, 0);
+    for (refs) |ref| takers[ref.index - before] += 1;
+    for (refs, chosen) |ref, *c| c.* = .{ .ref = ref, .shared = takers[ref.index - before] > 1 };
+}
+
 /// A decided line's key (`Builder.decideLines`): its two ends' bits, the lesser first, so
 /// either way round is one key.
 fn endsKey(a: Vec3, b: Vec3) [6]u64 {
@@ -169,8 +186,14 @@ pub const Builder = struct {
     /// The lines and the planes the construction decided as sets (`decideLines`,
     /// `decidePlanes`), which `line` and `facingPlane` then read: a line by its two ends
     /// either way round, a plane by the corners it was asked with.
-    decided_lines: ?std.HashMapUnmanaged([6]u64, geometry.CurveRef, EndsContext, std.hash_map.default_max_load_percentage) = null,
-    decided_planes: ?std.HashMapUnmanaged([]const Vec3, geometry.SurfaceRef, HoldsContext, std.hash_map.default_max_load_percentage) = null,
+    decided_lines: ?std.HashMapUnmanaged([6]u64, Chosen(geometry.CurveRef), EndsContext, std.hash_map.default_max_load_percentage) = null,
+    decided_planes: ?std.HashMapUnmanaged([]const Vec3, Chosen(geometry.SurfaceRef), HoldsContext, std.hash_map.default_max_load_percentage) = null,
+    /// The lines asked for one at a time (`chosenLine`), by their two ends: the two faces of an
+    /// edge ask for one line, which that edge has alone.
+    asked_lines: std.HashMapUnmanaged([6]u64, Chosen(geometry.CurveRef), EndsContext, std.hash_map.default_max_load_percentage) = .empty,
+    /// The planes asked for with no corners (`facingPlane`), by their frames: what is asked for
+    /// again as it was is the one asked for, with nobody else on it for that.
+    asked_planes: std.AutoHashMapUnmanaged([9]u64, Chosen(geometry.SurfaceRef)) = .empty,
     /// The corners the decided planes were asked with, which their keys are slices of.
     plane_holds: []Vec3 = &.{},
 
@@ -186,6 +209,8 @@ pub const Builder = struct {
     pub fn deinit(self: *Builder) void {
         self.interner.deinit(self.allocator);
         if (self.decided_lines) |*t| t.deinit(self.allocator);
+        self.asked_lines.deinit(self.allocator);
+        self.asked_planes.deinit(self.allocator);
         if (self.decided_planes) |*t| t.deinit(self.allocator);
         self.allocator.free(self.plane_holds);
     }
@@ -197,7 +222,7 @@ pub const Builder = struct {
     /// a mirror, reversing loops, kept the other first (2026-12-09). Once.
     pub fn decideLines(self: *Builder, pieces: []const intern_set.Piece) Error!void {
         std.debug.assert(self.decided_lines == null);
-        var table: std.HashMapUnmanaged([6]u64, geometry.CurveRef, EndsContext, std.hash_map.default_max_load_percentage) = .empty;
+        var table: std.HashMapUnmanaged([6]u64, Chosen(geometry.CurveRef), EndsContext, std.hash_map.default_max_load_percentage) = .empty;
         errdefer table.deinit(self.allocator);
         // Each piece once, whichever way round it comes
         var unique: std.ArrayList(intern_set.Piece) = .empty;
@@ -212,8 +237,12 @@ pub const Builder = struct {
         }
         const refs = try self.allocator.alloc(geometry.CurveRef, unique.items.len);
         defer self.allocator.free(refs);
+        const before = self.body.geometry.lines.items.len;
         self.interner.lineSet(self.body.allocator, &self.body.geometry, unique.items, refs) catch |e| return self.fail(e);
-        for (unique.items, refs) |piece, ref| table.getPtr(endsKey(piece[0], piece[1])).?.* = ref;
+        const chosen = try self.allocator.alloc(Chosen(geometry.CurveRef), refs.len);
+        defer self.allocator.free(chosen);
+        try sharedOf(geometry.CurveRef, self.allocator, refs, before, self.body.geometry.lines.items.len, chosen);
+        for (unique.items, chosen) |piece, c| table.getPtr(endsKey(piece[0], piece[1])).?.* = c;
         self.decided_lines = table;
     }
 
@@ -226,8 +255,15 @@ pub const Builder = struct {
             const entry = try table.getOrPut(self.allocator, endsKey(piece[0], piece[1]));
             if (entry.found_existing) continue;
             errdefer table.removeByPtr(entry.key_ptr);
-            self.interner.lineSet(self.body.allocator, &self.body.geometry, &.{piece}, entry.value_ptr[0..1]) catch |e| return self.fail(e);
+            entry.value_ptr.* = .{ .ref = try self.ownLine(piece), .shared = false };
         }
+    }
+
+    /// The line through `piece`'s ends, a record of its own.
+    fn ownLine(self: *Builder, piece: intern_set.Piece) Error!geometry.CurveRef {
+        var ref: [1]geometry.CurveRef = undefined;
+        self.interner.lineSet(self.body.allocator, &self.body.geometry, &.{piece}, &ref) catch |e| return self.fail(e);
+        return ref[0];
     }
 
     /// An edge of a curved face swept from a line: its ends, the line's record in what is swept
@@ -235,9 +271,11 @@ pub const Builder = struct {
     pub const SweptLine = struct { ends: intern_set.Piece, line: geometry.CurveRef, copy: u32 };
 
     /// The lines of `edges`, after `decideLines`: one record per line swept and copy, taken
-    /// where it passes an edge's own ends to rounding, else one of its own. Which edges are on
+    /// where it passes an edge's own ends to its share of the rounding (`check.unsaid`), else one
+    /// of its own. Which edges are on
     /// one line what is swept decided, so none is asked against another by the zone: a face on a
     /// plane holds any line near it by its height, a cylinder or a cone its own generator alone.
+    /// None passes its edges by, and none is said to (`Chosen.shared`).
     pub fn sweptLines(self: *Builder, edges: []const SweptLine) Error!void {
         const table = &self.decided_lines.?;
         const Key = struct { line: geometry.CurveRef, copy: u32 };
@@ -252,16 +290,17 @@ pub const Builder = struct {
             const held = while (records.next()) |ref| {
                 const line_of = self.body.geometry.curve(ref).line;
                 for (edge.ends) |end| {
-                    if (!canonical.tieToRounding(self.body.tol, canonical.lineOffset(line_of, end), 0)) break;
+                    if (!check.unsaid(self.body.tol, canonical.lineOffset(line_of, end))) break;
                 } else break ref;
             } else null;
             if (held) |ref| {
-                entry.value_ptr.* = ref;
+                entry.value_ptr.* = .{ .ref = ref, .shared = false };
                 continue;
             }
             if (curves.Line.through(edge.ends[0], edge.ends[1]) == null) return self.diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "an edge" });
-            self.interner.lineSet(self.body.allocator, &self.body.geometry, &.{edge.ends}, entry.value_ptr[0..1]) catch |e| return self.fail(e);
-            try kept.add(self.allocator, key, entry.value_ptr.*);
+            const own = try self.ownLine(edge.ends);
+            entry.value_ptr.* = .{ .ref = own, .shared = false };
+            try kept.add(self.allocator, key, own);
         }
     }
 
@@ -273,7 +312,7 @@ pub const Builder = struct {
         var count: usize = 0;
         for (faces) |face| count += face.holds.len;
         self.plane_holds = try self.allocator.alloc(Vec3, count);
-        var table: std.HashMapUnmanaged([]const Vec3, geometry.SurfaceRef, HoldsContext, std.hash_map.default_max_load_percentage) = .empty;
+        var table: std.HashMapUnmanaged([]const Vec3, Chosen(geometry.SurfaceRef), HoldsContext, std.hash_map.default_max_load_percentage) = .empty;
         errdefer table.deinit(self.allocator);
         var unique: std.ArrayList(intern_set.Face) = .empty;
         defer unique.deinit(self.allocator);
@@ -290,8 +329,12 @@ pub const Builder = struct {
         }
         const refs = try self.allocator.alloc(geometry.SurfaceRef, unique.items.len);
         defer self.allocator.free(refs);
+        const before = self.body.geometry.planes.items.len;
         self.interner.planeSet(self.body.allocator, &self.body.geometry, unique.items, refs) catch |e| return self.fail(e);
-        for (unique.items, refs) |face, ref| table.getPtr(face.holds).?.* = ref;
+        const chosen = try self.allocator.alloc(Chosen(geometry.SurfaceRef), refs.len);
+        defer self.allocator.free(chosen);
+        try sharedOf(geometry.SurfaceRef, self.allocator, refs, before, self.body.geometry.planes.items.len, chosen);
+        for (unique.items, chosen) |face, c| table.getPtr(face.holds).?.* = c;
         self.decided_planes = table;
     }
 
@@ -332,9 +375,35 @@ pub const Builder = struct {
     /// pcurve and a cylinder's seam read `t = 0` there. A line the construction decided as
     /// a set (`decideLines`) is that set's record.
     pub fn line(self: *Builder, a: Vec3, b: Vec3) Error!geometry.CurveRef {
+        return (try self.chosenLine(a, b, curves.Line.through(a, b))).ref;
+    }
+
+    /// The line from `a` to `b` as `line` finds it, asked alone drawn as `drawn` (null where the
+    /// two are one place).
+    fn chosenLine(self: *Builder, a: Vec3, b: Vec3, drawn: ?curves.Line) Error!Chosen(geometry.CurveRef) {
         if (self.decided_lines) |table| return table.get(endsKey(a, b)).?;
-        const l = curves.Line.through(a, b) orelse return self.diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "an edge" });
-        return self.interner.line(self.body.allocator, &self.body.geometry, l, a, b) catch |e| return self.fail(e);
+        const key = endsKey(a, b);
+        if (self.asked_lines.get(key)) |chosen| return chosen;
+        const l = drawn orelse return self.diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "an edge" });
+        const before = self.body.geometry.lines.items.len;
+        const ref = self.interner.line(self.body.allocator, &self.body.geometry, l, a, b) catch |e| return self.fail(e);
+        const chosen: Chosen(geometry.CurveRef) = .{ .ref = ref, .shared = self.body.geometry.lines.items.len == before };
+        try self.asked_lines.put(self.allocator, key, chosen);
+        return chosen;
+    }
+
+    /// The range of an edge from `a` to `b` on the line chosen for them, which way it runs it, and
+    /// how far each end lies off the line by what was chosen: none where nobody shares it.
+    pub const OnLine = struct { curve: geometry.CurveRef, t0: f64, t1: f64, forward: bool, off: [2]f64 };
+
+    /// The edge from `a` to `b` on the line `chosenLine` finds.
+    pub fn onLine(self: *Builder, a: Vec3, b: Vec3, drawn: ?curves.Line) Error!OnLine {
+        const chosen = try self.chosenLine(a, b, drawn);
+        const l = self.body.geometry.curve(chosen.ref).line;
+        const ta = l.project(a);
+        const tb = l.project(b);
+        const off: [2]f64 = if (chosen.shared) .{ vec.distance(l.eval(ta), a), vec.distance(l.eval(tb), b) } else .{ 0, 0 };
+        return .{ .curve = chosen.ref, .t0 = @min(ta, tb), .t1 = @max(ta, tb), .forward = ta < tb, .off = off };
     }
 
     /// The plane of `frame` interned for a face spanning `holds` (its corners; none for a
@@ -350,16 +419,31 @@ pub const Builder = struct {
     /// other way had made the record first (two sides of a sweep on one line, a groove's
     /// walls; `polyhedron` and the sweeps, 2026-11-12).
     pub fn facingPlane(self: *Builder, frame: Frame, holds: []const Vec3) Error!Facing {
-        const surface = if (self.decided_planes != null and holds.len > 0) self.decided_planes.?.get(holds).? else try self.plane(frame, holds);
-        const record = self.body.geometry.planes.items[surface.index];
-        var off: f64 = 0;
-        for (holds) |p| off = @max(off, @abs(record.height(p)));
-        return .{ .surface = surface, .same_sense = vec.dot(record.frame.z, frame.z) > 0, .off = off };
+        const chosen = try self.chosenPlane(frame, holds);
+        const record = self.body.geometry.planes.items[chosen.ref.index];
+        const passes: surfaces.Plane = if (chosen.shared) record else .{ .frame = frame };
+        // A face of exact geometry has its corners on the plane it asks for
+        var off: f64 = if (holds.len == 0) @abs(passes.height(frame.origin)) else 0;
+        for (holds) |p| off = @max(off, @abs(passes.height(p)));
+        return .{ .surface = chosen.ref, .same_sense = vec.dot(record.frame.z, frame.z) > 0, .off = off, .shared = chosen.shared };
+    }
+
+    /// The plane of `frame` for a face with the corners `holds`, as `facingPlane` finds it.
+    fn chosenPlane(self: *Builder, frame: Frame, holds: []const Vec3) Error!Chosen(geometry.SurfaceRef) {
+        if (holds.len > 0) if (self.decided_planes) |table| return table.get(holds).?;
+        const key: [9]u64 = @bitCast([3]Vec3{ frame.origin, frame.x, frame.z });
+        if (holds.len == 0) if (self.asked_planes.get(key)) |chosen| return chosen;
+        const before = self.body.geometry.planes.items.len;
+        const ref = try self.plane(frame, holds);
+        const chosen: Chosen(geometry.SurfaceRef) = .{ .ref = ref, .shared = self.body.geometry.planes.items.len == before };
+        if (holds.len == 0) try self.asked_planes.put(self.allocator, key, chosen);
+        return chosen;
     }
 
     /// `off`: how far the farthest of the corners the plane was asked to hold lies off it, no
-    /// more than the zone (`canonical.planeHolds`), which the face's edges record.
-    pub const Facing = struct { surface: geometry.SurfaceRef, same_sense: bool, off: f64 = 0 };
+    /// more than the zone (`canonical.planeHolds`), which the face's edges record; where nobody
+    /// shares it, off the plane that was asked for.
+    pub const Facing = struct { surface: geometry.SurfaceRef, same_sense: bool, off: f64 = 0, shared: bool = false };
 
     /// The straight edge from vertex `a` to `b`, in a loop's direction. The line is
     /// interned, so it may run the other way: the edge's own range follows the line, and
@@ -372,32 +456,22 @@ pub const Builder = struct {
     pub fn straight(self: *Builder, a: types.VertexIndex, b: types.VertexIndex) Error!sew.EdgeSpec {
         const pa = self.body.point(a);
         const pb = self.body.point(b);
-        const ref = if (self.decided_lines) |table| table.get(endsKey(pa, pb)).? else blk: {
-            const l = curves.Line.throughMiddle(pa, pb) orelse return self.diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "an edge" });
-            break :blk self.interner.line(self.body.allocator, &self.body.geometry, l, pa, pb) catch |e| return self.fail(e);
-        };
-        const l = self.body.geometry.curve(ref).line;
-        const ta = l.project(pa);
-        const tb = l.project(pb);
-        const off = @max(vec.distance(l.eval(ta), pa), vec.distance(l.eval(tb), pb));
-        return .{ .start = a, .end = b, .curve = ref, .t0 = @min(ta, tb), .t1 = @max(ta, tb), .forward = ta < tb, .off = off };
+        const on = try self.onLine(pa, pb, curves.Line.throughMiddle(pa, pb));
+        return .{ .start = a, .end = b, .curve = on.curve, .t0 = on.t0, .t1 = on.t1, .forward = on.forward, .off = @max(on.off[0], on.off[1]) };
     }
 
     /// The line from `a` to `b` interned, as the curve, range and direction of an edge from
     /// `a` to `b`, with its pcurve `(u, v)` on a surface whose `v` is the distance along the
     /// line from `a` (a cone's or an extrusion's generator).
     pub fn generator(self: *Builder, a: Vec3, b: Vec3, u: f64) Error!Generator {
-        const ref = try self.line(a, b);
-        const l = self.body.geometry.curve(ref).line;
-        const ta = l.project(a);
-        const tb = l.project(b);
+        const on = try self.onLine(a, b, curves.Line.through(a, b));
+        const ta = if (on.forward) on.t0 else on.t1;
         // v(t) = s·(t − ta), s the line's direction relative to a → b
-        const sign: f64 = if (tb > ta) 1 else -1;
+        const sign: f64 = if (on.forward) 1 else -1;
         const pcurve = self.body.geometry.addLine2(self.allocator, .{ .o = .{ u, -ta * sign }, .d = .{ 0, sign } }) catch |e| return self.fail(e);
         // Two generators of a cone so low that they are one line within the zone: it was drawn
         // for the first, and passes the second's ends by
-        const off = @max(vec.distance(l.eval(ta), a), vec.distance(l.eval(tb), b));
-        return .{ .curve = ref, .t0 = @min(ta, tb), .t1 = @max(ta, tb), .forward = tb > ta, .pcurve = pcurve, .off = off };
+        return .{ .curve = on.curve, .t0 = on.t0, .t1 = on.t1, .forward = on.forward, .pcurve = pcurve, .off = @max(on.off[0], on.off[1]) };
     }
 
     /// A zero-radius circle at `p`: the curve of a degenerate edge (a pole, an apex), whose
@@ -744,9 +818,8 @@ pub fn cone(allocator: std.mem.Allocator, tol: Tolerance, r1: f64, r2: f64, heig
     }
     if (r2 > 0) {
         // Two caps nearer than the zone are on one plane, the bottom's
-        const plane = try b.plane(Frame.init(.{ 0, 0, z1 }, vec.X3, vec.Z3), &.{});
-        const off = @abs(b.body.geometry.surface(plane).plane.height(.{ 0, 0, z1 }));
-        specs[n] = .{ .surface = plane, .loops = &.{.{ .edges = &top_edges }}, .uv_box = .{ .min = .{ -r2, -r2 }, .max = .{ r2, r2 } }, .off = off };
+        const top = try b.facingPlane(Frame.init(.{ 0, 0, z1 }, vec.X3, vec.Z3), &.{});
+        specs[n] = .{ .surface = top.surface, .loops = &.{.{ .edges = &top_edges }}, .uv_box = .{ .min = .{ -r2, -r2 }, .max = .{ r2, r2 } }, .off = top.off };
         n += 1;
     }
     return b.finish(specs[0..n], .outer);

@@ -204,7 +204,7 @@ pub fn transform(allocator: std.mem.Allocator, body: *const Body, input: *const 
     // Every gap re-measured where the map left the edges and vertices, with D27's band at
     // the size they are at now: set at the old size, a band does not cover the rounding
     // far out (`cover.coverBody`)
-    try cover.coverBody(&out, diag);
+    try cover.coverBody(&out, if (shape == .similarity) .{ .moved = .{ .from = body, .factor = factor } } else .declared, diag);
     try trace.phase(allocator, &options, &out, "transform", "mapped");
 
     var report = check.run(allocator, &out, if (out.kind == .sheet) .global else .geometric) catch return error.OutOfMemory;
@@ -229,7 +229,7 @@ fn stretchRecords(body: *const Body, out: *Body, affine: *const Affine) Error!vo
     const normals = affine.normalMatrix() orelse return;
     const lengths = affine.columnLengths();
     const most = vec.length(lengths);
-    const rounding = canonical.largestBand(body.tol);
+    const rounding = check.offUnrecorded(body.tol);
     for (body.edges.items, out.edges.items, 0..) |was, *e, i| {
         if (was.flags.tombstone) continue;
         e.off_face = 0;

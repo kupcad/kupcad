@@ -10,7 +10,7 @@
 
 const std = @import("std");
 const geometry = @import("../geometry/types.zig");
-const canonical = @import("../geometry/canonical.zig");
+const check = @import("../topology/check.zig");
 const types = @import("../topology/types.zig");
 const body_mod = @import("../topology/body.zig");
 const smooth = @import("../topology/smooth.zig");
@@ -179,10 +179,10 @@ pub fn sew(body: *Body, faces: []const FaceSpec, kind: types.ShellKind) Error!ty
     return shell;
 }
 
-/// How far edge `e` of face `spec` is said to lie off the face, none within the rounding.
+/// How far edge `e` of face `spec` is said to lie off the face, none where that is on it (`check.onFace`).
 fn offOf(body: *const Body, spec: FaceSpec, e: EdgeSpec) f64 {
     const off = spec.off + e.off;
-    return if (canonical.tieToRounding(body.tol, off, 0)) 0 else off;
+    return if (check.onFace(body.tol, off)) 0 else off;
 }
 
 /// Gives every connected set of the shell's faces (faces joined through shared edges) a

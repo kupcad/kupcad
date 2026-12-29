@@ -456,7 +456,7 @@ fn boxWithCornerOut(allocator: std.mem.Allocator, lo: Vec3, far: bool, by: f64, 
             if (e.end == types.VertexIndex.of(k)) e.t1 = line.project(body.point(e.end));
         }
     }
-    try cover.coverBody(&body, diag);
+    try cover.coverBody(&body, .declared, diag);
     return body;
 }
 

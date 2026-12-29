@@ -48,7 +48,7 @@ Lengths are in model units; KupCAD's default zone is 1e-5. Every limit comes fro
 | zone | How far a point may lie from where it should and still be there. |
 | `xsect` | 2 zones: nearer than this, two things meet; two points are distinct only past it. |
 | gap | How far a vertex or an edge was built off its place; recorded, never grown to pass a check. |
-| `off_face` | How far an edge's maker knows it lies off a face, within the tolerance too; only the checker reads it. |
+| `off_face` | How far an edge's maker knows it lies off a face, within the tolerance too; the checker holds it to that, and nothing is decided by it. |
 | band | The rounding of a comparison, read at the size of the numbers in it (`canonical.roundingAt`). |
 | seam | Where a round face or a circle is split, only because faces are never periodic. |
 | paves | The points where edges are cut, all decided before any face is split. |
@@ -89,7 +89,7 @@ exactly what it takes.
 | How far apart are a point and a segment, or two segments? | `incidence.segmentDistance`, `incidence.segmentsNearest` |
 | Where do a line and a circle, or two circles, cross? | `geometry/meeting.zig` |
 | Where does an edge end when its vertex is beside its curve's own point? | `topology/cover.zig`: `endsAtVertices`; `splineEndsAtVertices` for a spline whose control points may move |
-| How far does an edge lie off its face, and how far may it? | `topology/check.zig`: `offFace`; `Edge.off_face`, said by its maker (`sew.EdgeSpec.off`, `sew.FaceSpec.off`, `Builder.Facing.off`) and set by `cover.coverEdge` |
+| How far does an edge lie off its face, and how far may it? | `topology/check.zig`: `offFace`, and `onFace` for what needs no record; `Edge.off_face`, said by its maker (`sew.EdgeSpec.off`, `sew.FaceSpec.off`, `Builder.Facing.off`) and set by `cover.coverEdge` |
 | Does a revolution's axis lie in the profile's plane? | `construct/sweep.zig`: `ontoAxis`, by the axis's height beside the profile, never by an angle |
 | Is a profile's line level with a revolution's axis, or across it? Which surface does a side lie on? | `construct/sweep.zig`: `levelProfile`, a run of lines at once, before anything is swept; `Sides`, one record per generator, taken where it holds the side's own rims; `Builder.sweptLines` for the generator; `centreArcs` for an arc about a centre beside the axis |
 | Is a parameter at a closed curve's seam? | `Tolerance.atSeam` in `tolerance.zig` |

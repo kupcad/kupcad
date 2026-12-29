@@ -1838,11 +1838,33 @@ test "check: a plane leaning from an edge's line is found by the line's end, pas
     }
     // Said to lie on it, half as far off as it does, and farther
     for ([_]f64{ 0, high / 2, 2 * high }) |said| {
-        try cover.coverBody(withRecords(&box, said), &diag);
+        try cover.coverBody(withRecords(&box, said), .declared, &diag);
         var most: f64 = 0;
         for (box.edges.items) |e| most = @max(most, e.off_face);
         try testing.expectApproxEqAbs(@min(said, high), most, 1e-15);
         try testing.expectEqual(said >= high, (try offFaceFindings(&box)) == null);
+    }
+}
+
+test "cover: an edge's record is how far it lies off its face, not how far its pcurve lies beside it along the face, and is measured where it has no pcurve" {
+    const primitives = @import("../construct/primitives.zig");
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const off = 0.3 * tol.zone;
+    for ([_]bool{ false, true }) |beside| {
+        var can = try primitives.cylinder(testing.allocator, tol, 3, 1, false, &diag);
+        defer can.deinit();
+        if (beside) {
+            // Every pcurve turned about the axis by that much, its edges where they were
+            for (can.geometry.lines2.items) |*l| l.o[0] += off / 3;
+        } else {
+            can.geometry.cylinders.items[0].r += off;
+            for (can.coedges.items) |*c| c.pcurve = .none;
+        }
+        try cover.coverBody(&can, .accepted, &diag);
+        var most: f64 = 0;
+        for (can.edges.items) |e| most = @max(most, e.off_face);
+        try testing.expectApproxEqAbs(if (beside) 0 else off, most, 1e-12);
     }
 }
 

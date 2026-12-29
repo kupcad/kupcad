@@ -130,7 +130,7 @@ test "overlap rules: a tip whose vertex lies off its edges' lines within the tol
                 if (e.start == types.VertexIndex.of(k)) e.t0 = line.project(body.point(e.start));
                 if (e.end == types.VertexIndex.of(k)) e.t1 = line.project(body.point(e.end));
             }
-            try cover.coverBody(&body, &diag);
+            try cover.coverBody(&body, .declared, &diag);
         }
         try testing.expectEqual(@as(usize, 1), found);
         {
