@@ -112,7 +112,9 @@ fn nearBoundary(allocator: std.mem.Allocator, body: *const Body, index: *const F
         const uv = in_face.uvOf(body, f, p);
         const foot = body.geometry.surface(body.face(f).surface).eval(uv[0], uv[1]);
         if (vec.distance(foot, p) > zone) continue;
-        const place = try in_face.classifyIn(body, f, foot, uv, zone, edges, diag);
+        // By the loops, not within the zone of an edge: one within reach of the foot and not of the
+        // point is past the band, by up to √2 of it beside a square corner
+        const place = try in_face.byLoops(body, f, foot, edges, diag);
         if (place != .outside or past_loops and try in_face.runsPastLoops(allocator, body, f, foot, place, edges, diag)) return true;
     }
     return false;

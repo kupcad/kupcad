@@ -3678,7 +3678,7 @@ plane points two to three tolerances outside were inside in place (the edge matr
 face's boundary as on it and casts another line (`IntCurvesFace_Intersector`,
 `BRepClass3d_SClassifier`); its tolerance is a tube about the edge, not the sliver, which
 runs past the tube where the faces meet at a sharp angle. A point's own place, on the
-boundary within the zone, is read by the faces and their edges, never by the sliver,
+boundary within the zone, reads its foot by the faces' loops alone, never by the sliver,
 which nearly level faces run far off the body in (find ep); between a ray's meetings the sliver
 counts, as at them (`point_in_body.rayOnBoundary`). Candidates within the zone of one
 another are one place, and so are two in the sliver of one lifted edge their faces share
