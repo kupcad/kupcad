@@ -417,6 +417,15 @@ pub const VM = struct {
     /// past the limit the heap's cap is below the heap already, and the reserve the error is
     /// built in is counted from here (GC.memoryCap).
     raise_floor: usize = 0,
+    /// The cached results a session's last pass left that this pass hasn't used yet
+    /// (carryResults): no collection evicts them, though no shape of this pass is theirs
+    /// yet. A session forgets its script's variables before running it again, so the
+    /// results of the model before the edit belonged to nothing until the run had made its
+    /// shapes again, and a collection in between threw away what the edit hadn't touched.
+    carried_results: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    /// How many results the evaluator has built, a cache's hit not being one: what an edit
+    /// cost a session, for its tests.
+    results_built: usize = 0,
 
     const STACK_GROW_FACTOR: usize = 2;
     pub const MAX_IMPORT_DEPTH: u8 = 64;
@@ -520,6 +529,7 @@ pub const VM = struct {
         self.dag_cache.deinit(self.allocator);
         self.cs_cache.deinit(self.allocator);
         self.cached_sizes.deinit(self.allocator);
+        self.carried_results.deinit(self.allocator);
 
         self.allocator.free(self.stack);
         self.globals.deinit(self.allocator);
@@ -2210,6 +2220,61 @@ pub const VM = struct {
         self.cs_cache.clearRetainingCapacity();
         self.cached_sizes.clearRetainingCapacity();
         self.cached_bytes = 0;
+        self.carried_results.clearRetainingCapacity();
+    }
+
+    /// Whether a result is cached under `node_hash`: where an evaluation stops asking.
+    pub fn holds(self: *const VM, node_hash: u64) bool {
+        return self.dag_cache.contains(node_hash) or self.cs_cache.contains(node_hash);
+    }
+
+    /// The result cached under `node_hash`, if there is one, destroyed and no longer counted.
+    pub fn dropResult(self: *VM, node_hash: u64) void {
+        if (self.dag_cache.fetchRemove(node_hash)) |gone| kernel.destruct(gone.value);
+        if (self.cs_cache.fetchRemove(node_hash)) |gone| kernel.destructCrossSection(gone.value);
+        self.forgetCached(node_hash);
+        _ = self.carried_results.remove(node_hash);
+    }
+
+    /// Keeps every result cached now until releaseCarriedResults, whatever a collection
+    /// finds: a session calls it before a pass over its modules, whose runs make the same
+    /// shapes again where the edit left them alone. Without room to list them, none is
+    /// carried, as before.
+    pub fn carryResults(self: *VM) void {
+        self.carried_results.clearRetainingCapacity();
+        self.carried_results.ensureTotalCapacity(self.allocator, self.dag_cache.count() + self.cs_cache.count()) catch return;
+        var solids = self.dag_cache.keyIterator();
+        while (solids.next()) |key| self.carried_results.putAssumeCapacity(key.*, {});
+        var sketches = self.cs_cache.keyIterator();
+        while (sketches.next()) |key| self.carried_results.putAssumeCapacity(key.*, {});
+    }
+
+    /// The end of the pass carryResults began: the results are again kept by the shapes
+    /// that need them, and those the pass left needed by none go, in a collection. Not from
+    /// inside a native: a collection frees what one holds unrooted.
+    pub fn releaseCarriedResults(self: *VM) void {
+        if (self.carried_results.count() == 0) return;
+        self.carried_results.clearRetainingCapacity();
+        self.gc.collectGarbage(self, false);
+    }
+
+    /// The evaluator is about to use the result cached under `node_hash`: it is this pass's
+    /// from here, kept or evicted by a collection as any other, and not dropCarriedResults'.
+    pub fn useResult(self: *VM, node_hash: u64) void {
+        if (self.carried_results.count() != 0) _ = self.carried_results.remove(node_hash);
+    }
+
+    /// Destroys the results still carried from the last pass, which this one hasn't used:
+    /// nothing has borrowed them. Whether there was one.
+    fn dropCarriedResults(self: *VM) bool {
+        // dropResult takes each out of the set: the keys are copied first
+        const keys = self.allocator.alloc(u64, self.carried_results.count()) catch return false;
+        defer self.allocator.free(keys);
+        var carried = self.carried_results.keyIterator();
+        var count: usize = 0;
+        while (carried.next()) |key| : (count += 1) keys[count] = key.*;
+        for (keys) |key| self.dropResult(key);
+        return keys.len > 0;
     }
 
     /// The bytes of kernel memory this VM holds: its cached results' and the geometry graph's
@@ -2243,11 +2308,14 @@ pub const VM = struct {
     /// this VM holds are past it: `doing` says what made the geometry. The kernel can't
     /// refuse memory itself (it is built without exceptions), so a result is checked once it
     /// is made. No collection is forced here, in the middle of an evaluation, where it would
-    /// free the operands still to be used: as the geometry grows the heap's cap shrinks
-    /// (GC.memoryCap), so the script's next allocation collects what nothing uses.
+    /// free the operands still to be used: the geometry counts towards the next collection
+    /// as the heap does (GC.collectionThreshold), so the script's allocations collect what
+    /// nothing uses well before the limit. What a session carried from its last pass and
+    /// this one hasn't used is not the script's to be refused for: it goes first.
     pub fn requireGeometryBudget(self: *VM, doing: []const u8) error{RuntimeError}!void {
         const limit = self.gc.max_memory_limit orelse return;
         if (self.gc.countedBytes() <= limit) return;
+        if (self.dropCarriedResults() and self.gc.countedBytes() <= limit) return;
         return self.fail(.OutOfMemoryError, "the script exceeded its memory limit of {d} bytes ({s}: the model's geometry holds {d} bytes)", .{ limit, doing, self.geometryBytes() });
     }
 

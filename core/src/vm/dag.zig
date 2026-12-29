@@ -895,25 +895,34 @@ pub const DAGBuilder = struct {
         };
     }
 
-    /// The nodes the `roots` are made from, the roots included. A node's operands are
-    /// always earlier nodes, so one pass from the last node back finds them all.
+    /// The nodes the `roots` are made from, the roots included.
     pub fn liveNodes(self: *const DAGBuilder, set_allocator: std.mem.Allocator, roots: []const DAGNodeIndex) !std.bit_set.Dynamic {
-        var live = try std.bit_set.Dynamic.initEmpty(set_allocator, self.nodes.items.len);
+        const Whole = struct {
+            fn holds(_: @This(), _: u64) bool {
+                return false;
+            }
+        };
+        return self.nodesAskedFor(set_allocator, roots, Whole{});
+    }
+
+    /// The nodes that evaluating the `roots` asks for: the roots, and the operands of each
+    /// one asked for whose result isn't held already (`results.holds(node_hash)`), which is
+    /// where the evaluator stops too. A node's operands are always earlier nodes, so one
+    /// pass from the last node back finds them all.
+    pub fn nodesAskedFor(self: *const DAGBuilder, set_allocator: std.mem.Allocator, roots: []const DAGNodeIndex, results: anytype) !std.bit_set.Dynamic {
+        var asked = try std.bit_set.Dynamic.initEmpty(set_allocator, self.nodes.items.len);
         for (roots) |root| {
-            if (root < self.nodes.items.len) live.set(root);
+            if (root < self.nodes.items.len) asked.set(root);
         }
         var i = self.nodes.items.len;
         while (i > 0) {
             i -= 1;
-            if (!live.isSet(i)) continue;
-            for (self.operandsOf(self.nodes.items[i])) |operand| live.set(operand);
+            if (!asked.isSet(i) or results.holds(self.node_hashes.items[i])) continue;
+            for (self.operandsOf(self.nodes.items[i])) |operand| asked.set(operand);
         }
-        return live;
+        return asked;
     }
 
-    /// Destroys the meshes of the concrete leaves no `live` node is made from. Their nodes
-    /// stay, emptied: nothing can reach them again, since building on a node takes a live
-    /// shape made from it.
     /// The bytes the held leaves' meshes take, summed: the VM keeps the total
     /// (VM.leaf_bytes) and asks again when the leaves change.
     pub fn leafBytes(self: *const DAGBuilder) usize {
@@ -924,6 +933,9 @@ pub const DAGBuilder = struct {
         return total;
     }
 
+    /// Destroys the meshes of the concrete leaves no `live` node is made from. Their nodes
+    /// stay, emptied: nothing can reach them again, since building on a node takes a live
+    /// shape made from it.
     pub fn releaseUnreachableLeaves(self: *DAGBuilder, live: *const std.bit_set.Dynamic) void {
         for (self.nodes.items, 0..) |node, i| {
             if (node.tag != .concrete or live.isSet(i)) continue;

@@ -187,7 +187,7 @@ fn collectChainOperands(vm: *VM, chain: *std.ArrayList(dag.DAGNodeIndex), root: 
             const node = v.dag_builder.nodes.items[idx];
             if (node.tag != tag) return null;
             const hash = v.dag_builder.node_hashes.items[idx];
-            if (v.dag_cache.contains(hash) or v.cs_cache.contains(hash)) return null;
+            if (v.holds(hash)) return null;
             return node;
         }
     }.check;
@@ -396,13 +396,11 @@ fn evaluateInternal(vm: *VM, root_node_idx: dag.DAGNodeIndex) anyerror!ValueHand
 fn pushCached(vm: *VM, v_stack: *IntermediateStack, node_hash: u64) !bool {
     if (vm.dag_cache.get(node_hash)) |cached| {
         try v_stack.pushBorrowed(.{ .geometry = cached });
-        return true;
-    }
-    if (vm.cs_cache.get(node_hash)) |cached| {
+    } else if (vm.cs_cache.get(node_hash)) |cached| {
         try v_stack.pushBorrowed(.{ .cross_section = cached });
-        return true;
-    }
-    return false;
+    } else return false;
+    vm.useResult(node_hash);
+    return true;
 }
 
 /// Pushes the frames of `node`'s operands, in reverse so they are evaluated left to right.
@@ -902,10 +900,9 @@ fn cacheResult(vm: *VM, v_stack: *IntermediateStack, node: dag.DAGNode, node_has
     }
     // A result that takes the model past the memory limit is refused, and not kept: a
     // script that rescues the error holds what it held before
+    vm.results_built += 1;
     vm.requireGeometryBudget(dag.scriptName(tag)) catch |err| {
-        if (vm.dag_cache.fetchRemove(node_hash)) |gone| kernel.destruct(gone.value);
-        if (vm.cs_cache.fetchRemove(node_hash)) |gone| kernel.destructCrossSection(gone.value);
-        vm.forgetCached(node_hash);
+        vm.dropResult(node_hash);
         return err;
     };
 }

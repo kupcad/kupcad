@@ -412,6 +412,11 @@ pub const ScriptSession = struct {
     /// Evaluates the modules, dependencies first: those in `only` (by index), or all.
     fn evaluateModules(self: *ScriptSession, only: ?*const std.bit_set.Dynamic) !void {
         self.clearFailure();
+        // What the last pass evaluated is this one's to find: a run forgets its script's
+        // variables first, and their results would go at the first collection, before
+        // the run had made the shapes the edit left alone again
+        self.vm.carryResults();
+        defer self.vm.releaseCarriedResults();
 
         const sorted = try self.workspace.sortModules();
         defer self.allocator.free(sorted);

@@ -754,6 +754,84 @@ test "GC: a shape nothing holds any more gives its kernel memory back at the nex
     try std.testing.expectEqual(@as(usize, 0), vm.cached_bytes);
 }
 
+test "GC: a result a live shape is still to be built from is kept, though its own shape is gone" {
+    // Only a live shape's own result was: `ab` is measured through `cut` and dropped, and
+    // the model, which is built from it, found it gone after any collection
+    const support = @import("../test_support.zig");
+    var vm = try support.initVm();
+    defer vm.deinit();
+    const source =
+        \\ab = cube(4) + sphere(r: 3, segments: 32)
+        \\joined = ab.volume
+        \\cut = ab & cube(2)
+        \\model = ab + cube(1).translate(x: 5)
+        \\ab = nil
+    ;
+    try std.testing.expectEqual(.ok, try support.runOn(&vm, source));
+    const built = vm.results_built; // the cube, the sphere and their union
+    try std.testing.expectEqual(@as(usize, 3), built);
+    vm.gc.collectGarbage(&vm, false);
+    // The union stays for `cut` and `model`, neither built yet; its parts are no one's
+    try std.testing.expectEqual(@as(usize, 1), vm.dag_cache.count());
+    try std.testing.expectEqual(vm.cached_bytes, summedCachedSizes(&vm));
+
+    // The model finds it: the small cube, its move and the model itself are all it builds
+    try std.testing.expectEqual(.ok, try support.runOn(&vm, "v = model.volume"));
+    try std.testing.expectEqual(built + 3, vm.results_built);
+    // `cut` is still to be built from the union
+    vm.gc.collectGarbage(&vm, false);
+    try std.testing.expectEqual(@as(usize, 2), vm.dag_cache.count());
+    // With `cut` gone, nothing asks for it: the model has its own result
+    try std.testing.expectEqual(.ok, try support.runOn(&vm, "cut = nil"));
+    vm.gc.collectGarbage(&vm, false);
+    try std.testing.expectEqual(@as(usize, 1), vm.dag_cache.count());
+}
+
+test "GC: shapes made, measured and dropped are collected as they pile up" {
+    // The heap alone decided when to collect, and a shape is a small object with megabytes
+    // behind it in the kernel: 150 spheres measured in a loop held 1.1 GB until the run ended
+    const support = @import("../test_support.zig");
+    var vm = try support.initVm();
+    defer vm.deinit();
+    const source =
+        \\before = GC.bytes_allocated
+        \\total = sphere(r: 9, segments: 64).volume
+        \\one = GC.bytes_allocated - before
+        \\most = 0
+        \\40.times do |i|
+        \\  total += sphere(r: 10 + i, segments: 64).volume
+        \\  most = [most, GC.bytes_allocated - before].max
+        \\end
+    ;
+    try std.testing.expectEqual(.ok, try support.runOn(&vm, source));
+    try std.testing.expect(vm.globals.get("total").?.asNumber() > 0);
+    // The script never held more than a few of the 41 at once
+    const one = vm.globals.get("one").?.asNumber();
+    try std.testing.expect(one > 256 * 1024); // a mesh, not a heap object
+    try std.testing.expect(vm.globals.get("most").?.asNumber() < 8 * one);
+    try std.testing.expect(vm.dag_cache.count() < 8);
+    try std.testing.expectEqual(vm.cached_bytes, summedCachedSizes(&vm));
+}
+
+test "GC: under a memory limit, dropped shapes are collected before they are what is refused" {
+    // A result past the limit is refused where it is made, in the middle of an evaluation,
+    // where nothing can be collected: the collector has to have run before, halfway to
+    // the limit, or a loop that holds one shape at a time fails for the ones it dropped
+    const support = @import("../test_support.zig");
+    var vm = try support.initVm();
+    defer vm.deinit();
+    try std.testing.expectEqual(.ok, try support.runOn(&vm, "one = sphere(r: 10, segments: 64)\nv = one.volume"));
+    const one = vm.geometryBytes();
+    // Room for six such spheres; the loop makes forty, one at a time
+    vm.setMemoryLimit(vm.gc.countedBytes() + 6 * one);
+    const source =
+        \\total = 0
+        \\40.times { |i| total += sphere(r: 11 + i, segments: 64).volume }
+    ;
+    try std.testing.expectEqual(.ok, try support.runOn(&vm, source));
+    try std.testing.expect(vm.gc.countedBytes() <= vm.gc.max_memory_limit.?);
+}
+
 test "GC: geometry past the memory limit is an OutOfMemoryError that names it, and the result isn't kept" {
     const support = @import("../test_support.zig");
     var vm = try support.initVm();

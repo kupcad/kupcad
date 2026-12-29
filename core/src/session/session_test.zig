@@ -847,6 +847,61 @@ fn mainVolume(session: *ScriptSession) f64 {
     return kernel.volume(session.nodes.items[@backingInt(id)].cached_handle.?);
 }
 
+/// A model whose last line alone an edit changes: six balls united, and a cube of `side` on them.
+fn ballsAndCube(comptime side: comptime_int) []const u8 {
+    return std.fmt.comptimePrint("parts = (0...6).map {{ |i| sphere(r: 4, segments: 64).translate(x: i * 5) }}\nbase = union(parts)\nbase + cube({d})\n", .{side});
+}
+
+/// A session over main.kup alone, evaluated once.
+fn runMain(session: *ScriptSession, files: *MemoryVfs, source: []const u8) !void {
+    try files.vfs().writeFile("main.kup", source);
+    _ = try session.workspace.addModule("main.kup", source);
+    try session.workspace.linkDependencies();
+    try session.buildReverseGraph();
+    try session.evaluateWorkspace();
+}
+
+test "ScriptSession: an edit builds only what it changed, whenever the collector runs" {
+    // A run forgets its script's variables first, so what the last run evaluated belonged
+    // to nothing until this one had made its shapes again: the first collection in between
+    // threw it all away, and whether one fell there was the heap's chance
+    var files = MemoryVfs.init(testing.allocator);
+    defer files.deinit();
+    var session = try ScriptSession.init(testing.allocator, testing.io, files.vfs());
+    defer session.deinit();
+    try runMain(&session, &files, comptime ballsAndCube(1));
+    // The ball, its six copies, their union, the cube and the model
+    try testing.expectEqual(@as(usize, 10), session.vm.results_built);
+
+    // A collection at every allocation: none may cost the edit a result
+    session.vm.gc.stress = true;
+    try editMain(&session, comptime ballsAndCube(2));
+    try testing.expectEqual(@as(usize, 12), session.vm.results_built); // the cube and the model
+
+    // What the edit left behind is gone once the pass ends: the old cube and the old model
+    try testing.expectEqual(@as(usize, 0), session.vm.carried_results.count());
+    try editMain(&session, comptime ballsAndCube(1));
+    try testing.expectEqual(@as(usize, 14), session.vm.results_built);
+}
+
+test "ScriptSession: what the last run left is not what an edit is refused for" {
+    // Under a memory limit the model before the edit still counted, nothing of it being
+    // collected until the script allocated: a model of half the limit failed at its first
+    // edit with an OutOfMemoryError (`--watch` and the editor, at 1 GiB)
+    var files = MemoryVfs.init(testing.allocator);
+    defer files.deinit();
+    var session = try ScriptSession.init(testing.allocator, testing.io, files.vfs());
+    defer session.deinit();
+    try runMain(&session, &files, comptime ballsAndCube(1));
+    // Room for the model once, and little more
+    session.vm.setMemoryLimit(session.vm.gc.countedBytes() + 256 * 1024);
+
+    try editMain(&session, comptime ballsAndCube(2));
+    try testing.expect(session.failure == null);
+    try testing.expect(mainVolume(&session) > 8);
+    try testing.expect(session.vm.gc.countedBytes() <= session.vm.gc.max_memory_limit.?);
+}
+
 test "ScriptSession: an import from the VM's cache declares its module's parameters again" {
     var files = MemoryVfs.init(testing.allocator);
     defer files.deinit();

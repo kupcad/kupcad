@@ -100,6 +100,8 @@ pub const GC = struct {
     live_chunks: chunk.ChunkRegistry = .{},
 
     const HEAP_GROW_FACTOR: usize = 2;
+    /// What a VM may hold before its first collection.
+    const FIRST_GC_THRESHOLD: usize = 1024 * 1024;
 
     pub fn init(allocator: std.mem.Allocator) GC {
         return .{
@@ -107,7 +109,7 @@ pub const GC = struct {
             .builtins = std.heap.ArenaAllocator.init(allocator),
             .bytes_allocated = 0,
             .is_gc_running = false,
-            .next_gc_threshold = 1024 * 1024, // 1MB starting threshold
+            .next_gc_threshold = FIRST_GC_THRESHOLD,
             .max_memory_limit = null,
         };
     }
@@ -266,7 +268,26 @@ pub const GC = struct {
         }
 
         self.sweep(vm);
-        self.next_gc_threshold = self.bytes_allocated * HEAP_GROW_FACTOR;
+        self.next_gc_threshold = self.nextThreshold();
+    }
+
+    /// What a collection can free: the heap, and the kernel's memory for the shapes
+    /// evaluated, whose results go when no live shape needs them (evictUnneededResults).
+    fn collectable(self: *const GC) usize {
+        return self.bytes_allocated + self.geometryBytes();
+    }
+
+    /// How much there may be to collect before the next collection, taken after one: twice
+    /// what it left, and under a memory limit no more than halfway from there to the limit.
+    /// A result that takes the model past the limit is refused where it is made, in the
+    /// middle of an evaluation, where nothing can be collected (VM.requireGeometryBudget):
+    /// collecting at the halfway mark is what keeps garbage from being what is refused.
+    fn nextThreshold(self: *const GC) usize {
+        const held = self.collectable();
+        const doubled = held *| HEAP_GROW_FACTOR;
+        const limit = self.max_memory_limit orelse return doubled;
+        const room = limit -| self.graphBytes() -| held;
+        return @min(doubled, held + room / 2);
     }
 
     /// The most the heap may hold now: the memory limit (and the reserve on top while an
@@ -299,11 +320,14 @@ pub const GC = struct {
         return vm.dag_builder.tableBytes() -| self.graph_baseline;
     }
 
-    /// The heap size past which the next allocation collects first: the growth threshold, or
-    /// the memory cap when that is lower, so a script whose garbage reaches the limit has it
-    /// collected instead of stopping while it holds almost nothing.
+    /// The heap size past which the next allocation collects first: the growth threshold,
+    /// less the kernel's memory, which counts towards it as the heap does (a loop of shapes
+    /// made, measured and dropped allocates little and held every mesh until the heap
+    /// alone had doubled: 150 spheres, 1.1 GB); or the memory cap when that is lower, so a
+    /// script whose garbage reaches the limit has it collected instead of stopping while it
+    /// holds almost nothing.
     fn collectionThreshold(self: *const GC) usize {
-        return @min(self.next_gc_threshold, self.memoryCap() orelse std.math.maxInt(usize));
+        return @min(self.next_gc_threshold -| self.geometryBytes(), self.memoryCap() orelse std.math.maxInt(usize));
     }
 
     /// Generic allocator that appends directly to the specific tracking list
@@ -906,21 +930,36 @@ pub const GC = struct {
         self.sweepList(vm, value.ObjRandom, &self.randoms);
         sweepNamespaces(vm);
 
-        // --- CACHE EVICTION ---
-        // Results no live solid or sketch refers to. Without room to work it out, nothing
-        // is evicted this cycle: the next collection tries again.
-        var live: std.AutoHashMapUnmanaged(u64, void) = .empty;
-        defer live.deinit(self.allocator);
-        live.ensureTotalCapacity(self.allocator, @intCast(self.geometries.items.len + self.cross_sections.items.len)) catch return;
+        self.evictUnneededResults(vm);
+    }
+
+    /// Evicts the cached results that evaluating the live shapes would not ask for. A
+    /// shape with a result needs that one; a shape without needs those of what it is made
+    /// from, down to the first result on each way (DAGBuilder.nodesAskedFor), which are
+    /// often of shapes the script has dropped: `(a + b) & c` is measured, then `(a + b) + d`
+    /// is the model, and `a + b` was nobody's. Only a live shape's own result was kept, so
+    /// once the kernel's memory made collections frequent a model was built twice, once to
+    /// measure it and once to export it. Without room to work it out, nothing is evicted
+    /// this cycle: the next collection tries again.
+    fn evictUnneededResults(self: *GC, vm: *VM) void {
+        var roots: std.ArrayList(geom.DAGNodeIndex) = .empty;
+        defer roots.deinit(self.allocator);
+        roots.ensureTotalCapacity(self.allocator, self.geometries.items.len + self.cross_sections.items.len) catch return;
+        for (self.geometries.items) |shape| {
+            if (shape.dag_idx != CONCRETE_NODE_SENTINEL) roots.appendAssumeCapacity(shape.dag_idx);
+        }
+        for (self.cross_sections.items) |sketch| roots.appendAssumeCapacity(sketch.dag_idx);
+        var asked = vm.dag_builder.nodesAskedFor(self.allocator, roots.items, vm) catch return;
+        defer asked.deinit(self.allocator);
+
+        var needed: std.AutoHashMapUnmanaged(u64, void) = .empty;
+        defer needed.deinit(self.allocator);
+        needed.ensureTotalCapacity(self.allocator, @intCast(asked.count())) catch return;
         const hashes = vm.dag_builder.node_hashes.items;
-        for (self.geometries.items) |geom_ptr| {
-            if (geom_ptr.dag_idx != CONCRETE_NODE_SENTINEL and geom_ptr.dag_idx < hashes.len) live.putAssumeCapacity(hashes[geom_ptr.dag_idx], {});
-        }
-        for (self.cross_sections.items) |cs_ptr| {
-            if (cs_ptr.dag_idx < hashes.len) live.putAssumeCapacity(hashes[cs_ptr.dag_idx], {});
-        }
-        self.evictUnreferenced(geom.GeometryHandle, &vm.dag_cache, &live, kernel.destruct);
-        self.evictUnreferenced(geom.CrossSectionHandle, &vm.cs_cache, &live, kernel.destructCrossSection);
+        var nodes = asked.iterator(.{});
+        while (nodes.next()) |node| needed.putAssumeCapacity(hashes[node], {});
+        self.evictUnneeded(geom.GeometryHandle, &vm.dag_cache, &needed);
+        self.evictUnneeded(geom.CrossSectionHandle, &vm.cs_cache, &needed);
     }
 
     /// Frees the namespaces of the modules no live function is of, whose import isn't running:
@@ -945,22 +984,19 @@ pub const GC = struct {
         if (freed) vm.globalsChanged();
     }
 
-    /// Destroys the results in `cache` whose node isn't `live`, and drops them.
-    fn evictUnreferenced(self: *GC, comptime Handle: type, cache: *std.AutoHashMapUnmanaged(u64, Handle), live: *const std.AutoHashMapUnmanaged(u64, void), comptime destroy: anytype) void {
+    /// Drops the results in `cache` that aren't `needed`.
+    fn evictUnneeded(self: *GC, comptime Handle: type, cache: *const std.AutoHashMapUnmanaged(u64, Handle), needed: *const std.AutoHashMapUnmanaged(u64, void)) void {
+        const vm: *VM = @alignCast(@fieldParentPtr("gc", self));
         var stale: std.ArrayList(u64) = .empty;
         defer stale.deinit(self.allocator);
         stale.ensureTotalCapacity(self.allocator, cache.count()) catch return;
-        var it = cache.iterator();
-        while (it.next()) |entry| {
-            if (live.contains(entry.key_ptr.*)) continue;
-            destroy(entry.value_ptr.*);
-            stale.appendAssumeCapacity(entry.key_ptr.*);
+        var keys = cache.keyIterator();
+        while (keys.next()) |key| {
+            // What a session carries from its last pass stays until this one ends
+            if (needed.contains(key.*) or vm.carried_results.contains(key.*)) continue;
+            stale.appendAssumeCapacity(key.*);
         }
-        const vm: *VM = @alignCast(@fieldParentPtr("gc", self));
-        for (stale.items) |key| {
-            _ = cache.remove(key);
-            vm.forgetCached(key);
-        }
+        for (stale.items) |key| vm.dropResult(key);
     }
 
     inline fn destroyObject(self: *GC, comptime T: type, ptr: *T) void {
