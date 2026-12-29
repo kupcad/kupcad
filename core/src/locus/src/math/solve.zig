@@ -14,6 +14,9 @@ const Vec3 = vec.Vec3;
 /// How much farther from its target, in ulps of the two's size, a step of a projection may land
 /// and still count as no farther: the rounding of the distance, which at a nearest point is flat.
 const NO_FARTHER_ULPS: f64 = 64;
+/// The most rounds of `boxedStep`. Each stops one or lets one go, the model falling,
+/// so they end by themselves but where rounding lets one go that stops again where it was.
+const BOXED_ROUNDS = 8;
 
 /// How a Newton iteration ended.
 pub const Outcome = enum {
@@ -150,6 +153,12 @@ fn pushedOut(t: f64, f: f64, domain: CurveDomain) bool {
     return !domain.periodic and ((t <= domain.range[0] and f > 0) or (t >= domain.range[1] and f < 0));
 }
 
+/// How far `t` may step either way within `domain`.
+fn roomIn(t: f64, domain: CurveDomain) [2]f64 {
+    if (domain.periodic) return .{ -std.math.inf(f64), std.math.inf(f64) };
+    return .{ domain.range[0] - t, domain.range[1] - t };
+}
+
 /// Whether `p` is farther from `target` than `from`, at `dist` from it, past the rounding.
 fn farther(p: Vec3, from: Vec3, target: Vec3, dist: f64) bool {
     const rounding = NO_FARTHER_ULPS * std.math.floatEps(f64) * (vec.length(from) + vec.length(target));
@@ -194,8 +203,9 @@ pub const Projection2 = struct {
 /// no step farther from the target, as there: without the second derivatives where the Jacobian
 /// is not that of a nearest point, and halved while it lands farther. A parameter at its
 /// domain's end that the way to the target pushes out stays there, and the other steps by its
-/// own equation: by the two together it stepped for a move that wasn't made, and past the end of
-/// a skewed patch stopped up to 0.15 farther than the nearest point.
+/// own equation, as it does from where a step meets an end (`boxedStep`): by the two together it
+/// stepped for a move that wasn't made, and past the end of a skewed patch stopped up to 0.15
+/// farther than the nearest point.
 pub fn projectToSurface(
     ctx: anytype,
     comptime evaluate: fn (ctx: @TypeOf(ctx), u: f64, v: f64) SurfaceSample,
@@ -235,7 +245,8 @@ pub fn projectToSurface(
         }
         const det = j00 * j11 - j01 * j01;
         if (!(det > 0.0) or !(det - det == 0)) return .{ .uv = uv, .point = s.p, .distance = dist, .outcome = .singular };
-        var by: Vec2 = if (held[0]) .{ 0, -g / j11 } else if (held[1]) .{ -f / j00, 0 } else .{ -(j11 * f - j01 * g) / det, -(j00 * g - j01 * f) / det };
+        const room = [2][2]f64{ roomIn(uv[0], domain.u), roomIn(uv[1], domain.v) };
+        var by: Vec2 = boxedStep(&.{ .{ j00, j01 }, .{ j01, j11 } }, &.{ -f, -g }, &room) orelse return .{ .uv = uv, .point = s.p, .distance = dist, .outcome = .singular };
         while (true) : (by = .{ by[0] / 2, by[1] / 2 }) {
             const next = Vec2{ fitToDomain(uv[0] + by[0], domain.u), fitToDomain(uv[1] + by[1], domain.v) };
             const at = evaluate(ctx, next[0], next[1]);
@@ -272,9 +283,13 @@ pub const LeastSquares = struct {
 ///
 /// Every unknown is held to its `bounds` (infinite ones for a free unknown): nothing is asked of
 /// `residuals` outside them, where a clamped curve or surface stands still and has no slope to
-/// come back by. A step past a bound ends at it, and an unknown at its bound that the slope
+/// come back by (between bounds nearer than the difference step the slope is taken over the
+/// wider side). A step past a bound ends at it, and an unknown at its bound that the slope
 /// pushes further out is left out of the step, so the others' is their own and not the one that
-/// goes with a move that isn't made. `x` starts within the bounds.
+/// goes with a move that isn't made. `x` starts within the bounds. For residuals with a zero
+/// there, as the ray cast's: where they have none, a start a rounding inside a bound may stop
+/// short of the least, which a step like `boxedStep` would find (and for the ray cast finds no
+/// more crossings).
 /// Costs about `(n + 2) · steps` residual evaluations.
 pub fn levenbergMarquardt(
     comptime n: usize,
@@ -302,8 +317,15 @@ pub fn levenbergMarquardt(
         for (0..n) |j| {
             const saved = x[j];
             const size = @max(1e-7, 1e-7 * @abs(saved));
-            const h = if (saved + size > bounds[j][1] and saved - size >= bounds[j][0]) -size else size;
-            x[j] = saved + h;
+            const up = bounds[j][1] - saved;
+            const down = saved - bounds[j][0];
+            const h = if (saved + size <= bounds[j][1]) size else if (saved - size >= bounds[j][0]) -size else if (up >= down) up else -down;
+            if (h == 0) {
+                // Its bounds are one: no slope, and no step
+                for (0..m) |i| jac[i][j] = 0;
+                continue;
+            }
+            x[j] = std.math.clamp(saved + h, bounds[j][0], bounds[j][1]);
             var r_h: [m]f64 = undefined;
             residuals(ctx, x, &r_h);
             evaluations += 1;
@@ -387,6 +409,72 @@ fn maxAbs(r: []const f64) f64 {
     var s: f64 = 0;
     for (r) |v| s = @max(s, @abs(v));
     return s;
+}
+
+/// The step to the least of the quadratic model `½·x·a·x − b·x` (`a` positive definite) in a
+/// box: both unknowns step, each within its `room` (from 0 or less to 0 or more). Straight for the
+/// least until an unknown meets its end, which stops there, and on for the least of the other;
+/// there, one stopped that the slope brings back in is let go again (an active set: the model
+/// falls all the way). Each unknown cut to its room by itself instead, the other made the step
+/// that went with the whole move: from a rounding inside an end that step led nowhere nearer at
+/// any length, and the solver stopped there. Null when `a` is singular.
+fn boxedStep(a: *const [2][2]f64, b: *const [2]f64, room: *const [2][2]f64) ?[2]f64 {
+    const n = 2;
+    var at: [n]f64 = @splat(0);
+    var stopped: [n]bool = @splat(false);
+    for (0..BOXED_ROUNDS) |_| {
+        var left = a.*;
+        var to = b.*;
+        for (0..n) |k| if (stopped[k]) {
+            for (0..n) |i| to[i] -= a[i][k] * at[k];
+        };
+        for (0..n) |k| if (stopped[k]) {
+            for (0..n) |i| {
+                left[k][i] = 0;
+                left[i][k] = 0;
+            }
+            left[k][k] = 1;
+            to[k] = at[k];
+        };
+        if (!solveLinear(n, &left, &to)) return null;
+        // The first end met on the way there
+        var first: ?usize = null;
+        var share: f64 = 1;
+        for (0..n) |k| {
+            const end = std.math.clamp(to[k], room[k][0], room[k][1]);
+            if (stopped[k] or !(end != to[k])) continue;
+            const s = (end - at[k]) / (to[k] - at[k]);
+            if (first == null or s < share) {
+                first = k;
+                share = s;
+            }
+        }
+        if (first) |k| {
+            const end = std.math.clamp(to[k], room[k][0], room[k][1]);
+            for (0..n) |i| {
+                if (!stopped[i]) at[i] += share * (to[i] - at[i]);
+            }
+            at[k] = end;
+            stopped[k] = true;
+            continue;
+        }
+        at = to;
+        // The one stopped whose slope brings it back in most
+        var back: ?usize = null;
+        var most: f64 = 0;
+        for (0..n) |k| {
+            if (!stopped[k]) continue;
+            var slope = -b[k];
+            for (0..n) |i| slope += a[k][i] * at[i];
+            const inward = if (at[k] >= room[k][1]) slope else -slope;
+            if (inward > most) {
+                back = k;
+                most = inward;
+            }
+        }
+        stopped[back orelse return at] = false;
+    }
+    return at;
 }
 
 /// Solves `a·x = b` in place (`b` becomes `x`) by Gaussian elimination with partial

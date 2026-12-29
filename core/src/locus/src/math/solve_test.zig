@@ -8,6 +8,14 @@ const Vec3 = vec.Vec3;
 
 /// An unknown of the solver held by no bound.
 const FREE = [2]f64{ -std.math.inf(f64), std.math.inf(f64) };
+/// Where projections onto the unit square start: its ends, a rounding inside them, and within.
+const BOX_STARTS = [_]f64{ 0, std.math.floatEps(f64), 0.4, 1 - std.math.floatEps(f64) / 2.0, 1 };
+/// Where their targets are along each side of a skewed patch, 1 its length.
+const BOX_TARGETS = [_]f64{ -1.5, -0.3, 0.25, 0.7, 1.1, 2.2 };
+/// How far from level the slope at a nearest point may be.
+const BOX_SLOPE: f64 = 1e-6;
+/// How near an end is at it.
+const BOX_END: f64 = 1e-12;
 
 test "solve.newtonScalar: the square root of two, and a flat function is singular" {
     const Sqrt = struct {
@@ -157,12 +165,64 @@ test "solve.projectToSurface: past the end of a skewed patch the nearest point i
             .b = if (back_v) vec.neg(b) else b,
             .o = vec.add(if (back_u) a else vec.ZERO3, if (back_v) b else vec.ZERO3),
         };
-        for ([_]f64{ 0, 0.4, 1 }) |u| for ([_]f64{ 0, 0.4, 1 }) |v| {
+        for (BOX_STARTS) |u| for (BOX_STARTS) |v| {
             const r = solve.projectToSurface(patch, Skewed.sample, target, .{ u, v }, domain, 1e-12, 1e-12, 50);
             try testing.expectEqual(solve.Outcome.converged, r.outcome);
             try testing.expectApproxEqAbs(@as(f64, if (back_u) 0 else 1), r.uv[0], 1e-12);
             try testing.expectApproxEqAbs(@as(f64, if (back_v) 0.42 else 0.58), r.uv[1], 1e-9);
         };
+    };
+}
+
+test "solve.projectToSurface: the nearest point of a skewed patch, inside it, past an end or past a corner, is found from any start, a rounding inside an end too" {
+    // S(u, v) = u·a + v·b over the unit square. Judged by the slopes
+    // there: none along a parameter inside, and one at its end pushed out or level
+    const Patch = struct {
+        a: Vec3,
+        b: Vec3,
+        target: Vec3,
+        fn sample(self: @This(), u: f64, v: f64) solve.SurfaceSample {
+            return .{ .p = vec.addScaled(vec.scale(self.a, u), self.b, v), .du = self.a, .dv = self.b, .duu = vec.ZERO3, .duv = vec.ZERO3, .dvv = vec.ZERO3 };
+        }
+        fn expectNearest(self: @This(), uv: [2]f64) !void {
+            const r = vec.sub(self.sample(uv[0], uv[1]).p, self.target);
+            for ([_]Vec3{ self.a, self.b }, uv) |along, t| {
+                try testing.expect(t >= 0 and t <= 1);
+                const slope = vec.dot(along, r);
+                if (t < 1 - BOX_END) try testing.expect(slope > -BOX_SLOPE);
+                if (t > BOX_END) try testing.expect(slope < BOX_SLOPE);
+            }
+        }
+    };
+    const domain: solve.SurfaceDomain = .{ .u = .{ .range = .{ 0, 1 } }, .v = .{ .range = .{ 0, 1 } } };
+    for ([_]Vec3{ .{ 0.8, 0.6, 0 }, .{ -0.8, 0.6, 0 }, .{ 2.9, 0.7, 0 } }) |b| for (BOX_TARGETS) |s| for (BOX_TARGETS) |t| {
+        const a: Vec3 = .{ 1, 0, 0 };
+        const patch: Patch = .{ .a = a, .b = b, .target = vec.add(vec.addScaled(vec.scale(a, s), b, t), .{ 0, 0, 0.2 }) };
+        for (BOX_STARTS) |u| for (BOX_STARTS) |v| {
+            errdefer std.debug.print("b {any}, the target at {d}, {d}, from {d}, {d}\n", .{ b, s, t, u, v });
+            const r = solve.projectToSurface(patch, Patch.sample, patch.target, .{ u, v }, domain, 1e-12, 1e-12, 50);
+            try patch.expectNearest(r.uv);
+        };
+    };
+}
+
+test "solve.levenbergMarquardt: nothing is asked outside bounds nearer than the difference step, or that are one" {
+    const Asked = struct {
+        width: f64,
+        outside: *usize,
+        fn residuals(self: @This(), x: *const [2]f64, out: *[2]f64) void {
+            if (!(x[0] >= 1 and x[0] <= 1 + self.width)) self.outside.* += 1;
+            out.* = .{ x[0] + x[1] - 3, x[1] - 1.5 };
+        }
+    };
+    for ([_]f64{ 0, 1e-12, 3e-8, 9e-8 }) |width| for ([_]f64{ 0, 0.4, 1 }) |share| {
+        var outside: usize = 0;
+        var x = [2]f64{ 1 + share * width, 0 };
+        _ = solve.levenbergMarquardt(2, 2, Asked{ .width = width, .outside = &outside }, Asked.residuals, &x, &.{ .{ 1, 1 + width }, FREE }, 1e-12, 1e-14, 100);
+        try testing.expectEqual(0, outside);
+        // Held at its upper bound, 1, the other between the 2 and the 1.5 the two ask
+        try testing.expectApproxEqAbs(1 + width, x[0], 1e-12);
+        try testing.expectApproxEqAbs(1.75, x[1], 1e-6);
     };
 }
 
