@@ -265,6 +265,8 @@ pub const driver = struct {
     pub const polygonFn = polygonImpl;
     pub const numVertsFn = numVertsImpl;
     pub const numTrisFn = numTrisImpl;
+    pub const byteSizeFn = byteSizeImpl;
+    pub const crossSectionByteSizeFn = crossSectionByteSizeImpl;
     pub const simplifyFn = simplifyImpl;
     pub const cloneFn = cloneImpl;
     pub const cloneCrossSectionFn = cloneCrossSectionImpl;
@@ -1138,6 +1140,42 @@ fn withMaterials(allocator: std.mem.Allocator, body: *const Body, mesh: *const l
 
 fn numVertsImpl(handle: geom.GeometryHandle) usize {
     return solidOf(handle.ptr).body.counts().vertices;
+}
+
+/// The bytes the part's body takes, its tables as they are allocated, with the meshes and
+/// the index built for it so far (kernel.byteSize).
+fn byteSizeImpl(handle: geom.GeometryHandle) usize {
+    return bytesOf(solidOf(handle.ptr));
+}
+
+fn crossSectionByteSizeImpl(handle: geom.CrossSectionHandle) usize {
+    return bytesOf(solidOf(handle.ptr));
+}
+
+fn bytesOf(solid: *const BrepSolid) usize {
+    var total: usize = @sizeOf(BrepSolid) + listBytes(solid.body) + listBytes(solid.body.geometry) + listBytes(solid.body.tags);
+    if (solid.mesh) |m| total += meshBytes(m);
+    if (solid.preview) |m| total += meshBytes(m);
+    if (solid.index) |i| total += i.faces.len * @sizeOf(@TypeOf(i.faces[0]));
+    return total;
+}
+
+/// The bytes the lists among `tables`' fields hold, as they are allocated (their capacity):
+/// a body's entities, its geometry's records, its tags' rows.
+fn listBytes(tables: anytype) usize {
+    var total: usize = 0;
+    const Tables = @TypeOf(tables);
+    inline for (comptime @typeInfo(Tables).@"struct".field_names) |name| {
+        const T = @FieldType(Tables, name);
+        if (@typeInfo(T) == .@"struct" and @hasField(T, "items") and @hasField(T, "capacity")) {
+            total += @field(tables, name).capacity * @sizeOf(@typeInfo(@FieldType(T, "items")).pointer.child);
+        }
+    }
+    return total;
+}
+
+fn meshBytes(mesh: locus.mesh.tessellate.Mesh) usize {
+    return std.mem.sliceAsBytes(mesh.positions).len + std.mem.sliceAsBytes(mesh.triangles).len + std.mem.sliceAsBytes(mesh.faces).len + std.mem.sliceAsBytes(mesh.edges).len + std.mem.sliceAsBytes(mesh.edge_vertices).len;
 }
 
 /// A B-Rep solid has faces, not triangles: the count is its mesh's, built for the answer

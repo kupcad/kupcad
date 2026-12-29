@@ -381,7 +381,7 @@ fn evaluateInternal(vm: *VM, root_node_idx: dag.DAGNodeIndex) anyerror!ValueHand
                 0 => try executeNode(vm, &v_stack, node, config),
                 else => try executeChain(vm, &v_stack, config, node.tag, operands),
             }
-            try cacheResult(vm, &v_stack, node.tag, node_hash, config);
+            try cacheResult(vm, &v_stack, node, node_hash, config);
         }
     }
 
@@ -855,9 +855,20 @@ fn executeSketchHull(vm: *VM, v_stack: *IntermediateStack, tag: dag.DAGTag, coun
     try pushSketch(vm, v_stack, tag, kernel.crossSectionHull(vm.allocator, sketches));
 }
 
+/// What the first operand of `node` was counted as when it was cached (VM.cached_sizes), or a
+/// concrete leaf's mesh; 0 for one not counted.
+fn operandBytes(vm: *VM, node: dag.DAGNode) usize {
+    const operands = vm.dag_builder.operandsOf(node);
+    if (operands.len == 0) return 0;
+    const operand = vm.dag_builder.nodes.items[operands[0]];
+    if (operand.tag == .concrete) return vm.dag_builder.concrete_leaves.items[operand.data].bytes;
+    return vm.cached_sizes.get(vm.dag_builder.node_hashes.items[operands[0]]) orelse 0;
+}
+
 /// Moves the fresh result on top of `v_stack` into its cache, once checked. A borrowed
 /// one (a concrete leaf) already has an owner.
-fn cacheResult(vm: *VM, v_stack: *IntermediateStack, tag: dag.DAGTag, node_hash: u64, config: EngineConfig) !void {
+fn cacheResult(vm: *VM, v_stack: *IntermediateStack, node: dag.DAGNode, node_hash: u64, config: EngineConfig) !void {
+    const tag = node.tag;
     const top = &v_stack.handles.items[v_stack.handles.items.len - 1];
     if (!top.owned) return;
     switch (top.value) {
@@ -874,11 +885,29 @@ fn cacheResult(vm: *VM, v_stack: *IntermediateStack, tag: dag.DAGTag, node_hash:
             }
             // Ownership moves to the cache only once the put succeeds.
             try vm.dag_cache.put(vm.allocator, node_hash, solid);
+            top.owned = false;
+            // A Manifold solid moved shares its operand's mesh until something reads it (a
+            // boolean, a measure, an export), and holds a copy from then on: asking its size
+            // would make that copy now, so it is counted as its operand's, which it will be.
+            // One never read, in a chain of moves, is counted so until a collection drops it.
+            const lazy = solid.engine == .manifold and isPureTransform(tag);
+            try vm.countCached(node_hash, if (lazy) operandBytes(vm, node) else kernel.byteSize(solid));
         },
-        .cross_section => |sketch| try vm.cs_cache.put(vm.allocator, node_hash, sketch),
+        .cross_section => |sketch| {
+            try vm.cs_cache.put(vm.allocator, node_hash, sketch);
+            top.owned = false;
+            try vm.countCached(node_hash, kernel.crossSectionByteSize(sketch));
+        },
         .array => return,
     }
-    top.owned = false;
+    // A result that takes the model past the memory limit is refused, and not kept: a
+    // script that rescues the error holds what it held before
+    vm.requireGeometryBudget(dag.scriptName(tag)) catch |err| {
+        if (vm.dag_cache.fetchRemove(node_hash)) |gone| kernel.destruct(gone.value);
+        if (vm.cs_cache.fetchRemove(node_hash)) |gone| kernel.destructCrossSection(gone.value);
+        vm.forgetCached(node_hash);
+        return err;
+    };
 }
 
 /// Returns a geometry handle BORROWED from vm.dag_cache (the cache owns it and the

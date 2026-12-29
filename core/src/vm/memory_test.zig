@@ -680,3 +680,147 @@ test "GC: the classes the VM keeps at hand live once no global names them" {
     try testing.expectEqual(.ok, try support.runOn(&vm, "e = begin\n  {}.fetch(:a)\nrescue => e\n  e\nend\nr = [(1..2).class, -> { 1 }.class, 1.0.class, nil.class, e.class].inspect"));
     try support.expectValue(.{ .str = "[Range, Proc, Number, NilClass, KeyError]" }, vm.globals.get("r").?);
 }
+
+/// The sum of what each cached result was counted as, which `cached_bytes` must be.
+fn summedCachedSizes(vm: *const VM) usize {
+    var sum: usize = 0;
+    var it = vm.cached_sizes.valueIterator();
+    while (it.next()) |bytes| sum += bytes.*;
+    return sum;
+}
+
+test "GC: the kernel's memory for an evaluated shape is counted, a mesh by its vertices and triangles" {
+    // Only the script's heap was: a model of gigabytes read as a megabyte, and no limit saw it.
+    const support = @import("../test_support.zig");
+    const kernel = @import("../kernel/kernel.zig");
+    var vm = try support.initVm();
+    defer vm.deinit();
+    const source =
+        \\s = sphere(r: 10, segments: 64)
+        \\symbolic = GC.bytes_allocated
+        \\v = s.volume
+        \\evaluated = GC.bytes_allocated
+    ;
+    try std.testing.expectEqual(.ok, try support.runOn(&vm, source));
+    // A shape not yet evaluated is a node of the graph: no mesh, nothing of the kernel's
+    const symbolic = vm.globals.get("symbolic").?.asNumber();
+    const evaluated = vm.globals.get("evaluated").?.asNumber();
+    try std.testing.expectEqual(@as(usize, 1), vm.dag_cache.count());
+    var cached = vm.dag_cache.valueIterator();
+    const mesh = cached.next().?.*;
+    // What Manifold's own types take a vertex and a triangle, and the mesh object itself
+    const sizes = @import("../bindings/manifold.zig").sizes();
+    const expected = sizes.mesh + kernel.numVerts(mesh) * sizes.vertex + kernel.numTris(mesh).? * sizes.triangle;
+    try std.testing.expectEqual(expected, kernel.byteSize(mesh));
+    try std.testing.expectEqual(expected, vm.geometryBytes());
+    try std.testing.expectEqual(vm.cached_bytes, summedCachedSizes(&vm));
+    // GC.bytes_allocated is what the limit counts: the heap, the graph, and the geometry
+    try std.testing.expect(evaluated - symbolic >= @as(f64, @floatFromInt(expected)));
+    try std.testing.expectEqual(vm.gc.countedBytes(), vm.gc.bytes_allocated + vm.geometryBytes() + (vm.dag_builder.tableBytes() -| vm.gc.graph_baseline));
+}
+
+test "GC: a moved shape is counted as its operand's mesh, without being asked for it" {
+    // A Manifold shape moved shares its operand's mesh until something reads it, and holds
+    // a copy from then on: counted as nothing, a model of moved parts read as half its size.
+    const support = @import("../test_support.zig");
+    var vm = try support.initVm();
+    defer vm.deinit();
+    try std.testing.expectEqual(.ok, try support.runOn(&vm, "s = sphere(r: 10, segments: 64)\nv = s.volume\nt = s.translate(x: 1)\nw = t.volume"));
+    try std.testing.expectEqual(@as(usize, 2), vm.dag_cache.count());
+    var sizes = vm.cached_sizes.valueIterator();
+    const first = sizes.next().?.*;
+    try std.testing.expect(first > 100_000);
+    try std.testing.expectEqual(first, sizes.next().?.*);
+    try std.testing.expectEqual(2 * first, vm.geometryBytes());
+}
+
+test "GC: a shape nothing holds any more gives its kernel memory back at the next collection" {
+    const support = @import("../test_support.zig");
+    var vm = try support.initVm();
+    defer vm.deinit();
+    try std.testing.expectEqual(.ok, try support.runOn(&vm, "s = sphere(r: 10, segments: 64)\nv = s.volume\nsq = square(4)\na = sq.area"));
+    try std.testing.expect(vm.geometryBytes() > 100_000);
+    try std.testing.expect(vm.cs_cache.count() > 0);
+    try std.testing.expectEqual(.ok, try support.runOn(&vm, "s = nil\nsq = nil"));
+    vm.gc.collectGarbage(&vm, false);
+    try std.testing.expectEqual(@as(usize, 0), vm.dag_cache.count());
+    try std.testing.expectEqual(@as(usize, 0), vm.cs_cache.count());
+    try std.testing.expectEqual(@as(usize, 0), vm.geometryBytes());
+    try std.testing.expectEqual(@as(usize, 0), vm.cached_sizes.count());
+    // And clearing the caches counts nothing held
+    try std.testing.expectEqual(.ok, try support.runOn(&vm, "s = cube(3)\nv = s.volume"));
+    try std.testing.expect(vm.cached_bytes > 0);
+    vm.clearDagCache();
+    try std.testing.expectEqual(@as(usize, 0), vm.cached_bytes);
+}
+
+test "GC: geometry past the memory limit is an OutOfMemoryError that names it, and the result isn't kept" {
+    const support = @import("../test_support.zig");
+    var vm = try support.initVm();
+    defer vm.deinit();
+    const limit = vm.gc.bytes_allocated + 256 * 1024;
+    vm.setMemoryLimit(limit);
+    const source =
+        \\r = begin
+        \\  sphere(r: 10, segments: 256).volume
+        \\rescue OutOfMemoryError => e
+        \\  e.message
+        \\end
+        \\after = cube(2).volume
+    ;
+    try std.testing.expectEqual(.ok, try support.runOn(&vm, source));
+    var buf: [128]u8 = undefined;
+    const expected = try std.mem.print(&buf, "the script exceeded its memory limit of {d} bytes (sphere: the model's geometry holds ", .{limit});
+    try std.testing.expectStringStartsWith(vm.globals.get("r").?.asString().chars, expected);
+    // The sphere that crossed the limit was refused, not held: the script goes on under it
+    try support.expectValue(.{ .num = 8 }, vm.globals.get("after").?);
+    try std.testing.expect(vm.gc.countedBytes() <= limit);
+    try std.testing.expectEqual(vm.cached_bytes, summedCachedSizes(&vm));
+}
+
+test "GC: a model of many parts is stopped by the limit its heap alone never reached" {
+    // 40 spheres are 40 small objects on the heap and megabytes of meshes in the kernel
+    const support = @import("../test_support.zig");
+    for ([_]struct { limit_above: ?usize, outcome: @import("vm.zig").InterpretResult }{
+        .{ .limit_above = 2 * 1024 * 1024, .outcome = .runtime_error },
+        .{ .limit_above = null, .outcome = .ok },
+    }) |case| {
+        var vm = try support.initVm();
+        defer vm.deinit();
+        if (case.limit_above) |above| vm.setMemoryLimit(vm.gc.bytes_allocated + above);
+        const source = "parts = (0...40).map { |i| sphere(r: 5, segments: 64).translate(x: i * 12) }\nr = union(parts).volume > 0";
+        try std.testing.expectEqual(case.outcome, try support.runOn(&vm, source));
+        if (case.limit_above != null) {
+            try std.testing.expect(std.mem.indexOf(u8, vm.last_error orelse "", "the model's geometry holds") != null);
+            // The heap itself is far under the limit
+            try std.testing.expect(vm.gc.bytes_allocated < vm.gc.max_memory_limit.? / 2);
+        }
+    }
+}
+
+test "GC: the B-Rep engine's bodies count as Manifold's meshes do, and the graph's own shapes too" {
+    const support = @import("../test_support.zig");
+    var vm = try support.initVm();
+    defer vm.deinit();
+    try std.testing.expectEqual(.ok, try support.runOn(&vm, "CAD.config(engine: :brep)\nc = cube(10) - cube(4).translate(3, 3, -1)\nb = c.bbox"));
+    try std.testing.expect(vm.geometryBytes() > 1000);
+    try std.testing.expectEqual(vm.cached_bytes, summedCachedSizes(&vm));
+    // A body's limit, as a mesh's
+    vm.setMemoryLimit(vm.gc.countedBytes() + 128 * 1024);
+    try std.testing.expectEqual(.runtime_error, try support.runOn(&vm, "boxes = (0...60).map { |i| (cube(20) - cube(5).translate(3, 3, -1)).translate(x: i * 30) }\nboxes.each { |b| b.bbox }"));
+    try std.testing.expect(std.mem.indexOf(u8, vm.last_error orelse "", "the model's geometry holds") != null);
+    vm.setMemoryLimit(null);
+
+    // What decompose makes are shapes of the graph itself (concrete leaves), counted there
+    var other = try support.initVm();
+    defer other.deinit();
+    try std.testing.expectEqual(.ok, try support.runOn(&other, "two = union([cube(2), cube(2).translate(x: 5)])\nparts = two.decompose\nr = parts.size"));
+    try support.expectValue(.{ .num = 2 }, other.globals.get("r").?);
+    try std.testing.expect(other.leaf_bytes > 0);
+    var leaves: usize = 0;
+    for (other.dag_builder.concrete_leaves.items) |leaf| {
+        if (leaf.handle != null) leaves += leaf.bytes;
+    }
+    try std.testing.expectEqual(leaves, other.leaf_bytes);
+    try std.testing.expectEqual(other.cached_bytes + leaves, other.geometryBytes());
+}

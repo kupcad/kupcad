@@ -564,3 +564,28 @@ test "Manifold Driver: the empty solid's mesh is copied out as nothing, not from
     try testing.expectEqual(@as(usize, 0), mesh.vert_props.len);
     try testing.expectEqual(@as(usize, 0), mesh.tri_verts.len);
 }
+
+test "Manifold: what a mesh takes a vertex and a triangle, from Manifold's own types" {
+    // The memory limit counts a solid by these (byteSizeFn). They are computed from
+    // Manifold's types (bindings/manifold_sizes.cpp), so an update that resizes one moves
+    // them by itself; pinned here so that it also fails this test: read the arrays that file
+    // lists against vendor/manifold/src/impl.h again (one added or dropped isn't a size),
+    // then set these to what it gives.
+    const sizes = @import("../../../bindings/manifold.zig").sizes();
+    // A position and a normal, three doubles each
+    try std.testing.expectEqual(@as(usize, 48), sizes.vertex);
+    // Three halfedges of three ints (36), a face normal (24), a TriRef (16), and the
+    // collider's two boxes, two parents and pair of children (112)
+    try std.testing.expectEqual(@as(usize, 188), sizes.triangle);
+    try std.testing.expectEqual(@as(usize, 16), sizes.sketch_vertex);
+    // The object's own size is the platform's (its maps and pointers): only that it is one
+    try std.testing.expect(sizes.mesh >= 64 and sizes.mesh < 4096);
+
+    // A cube: 8 vertices and 12 triangles, and nothing else
+    const cube = driver.driver.cubeFn(&.{}, 2, 2, 2, false).?;
+    defer driver.driver.destructFn(cube);
+    try std.testing.expectEqual(sizes.mesh + 8 * sizes.vertex + 12 * sizes.triangle, driver.driver.byteSizeFn(cube));
+    const square = driver.driver.squareFn(&.{}, 2, 2, false).?;
+    defer driver.driver.destructCrossSectionFn(square);
+    try std.testing.expectEqual(sizes.mesh + 4 * sizes.sketch_vertex, driver.driver.crossSectionByteSizeFn(square));
+}

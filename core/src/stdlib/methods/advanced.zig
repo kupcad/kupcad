@@ -307,6 +307,9 @@ pub fn meshDecompose(vm: *VM, receiver: value.Value) !value.Value {
         idx.* = try vm.dag_builder.addConcrete(p);
         registered += 1;
     }
+    // The parts are the graph's now, and count against the memory limit
+    vm.recountLeaves();
+    try vm.requireGeometryBudget("decompose");
 
     const arr_obj = try vm.gc.allocateArray(vm);
     vm.push(value.Value.initObj(&arr_obj.obj)); // Protect during alloc
@@ -341,6 +344,8 @@ pub fn meshSimplify(vm: *VM, receiver: *value.ObjGeometry, args: []const value.V
         kernel.destruct(simplified_handle);
         return err;
     };
+    vm.recountLeaves();
+    try vm.requireGeometryBudget("simplify");
 
     return try vm.allocateGeometry(.{ .symbolic = leaf_idx });
 }

@@ -66,6 +66,8 @@ const manifold_sources = &[_][]const u8{
     "vendor/manifold/src/sort.cpp",
     "vendor/manifold/src/subdivision.cpp",
     "vendor/manifold/src/tree2d.cpp",
+    // Ours, among Manifold's to be compiled as they are: its types' sizes (the memory limit)
+    "src/bindings/manifold_sizes.cpp",
 };
 
 /// The vendored C and C++ libraries' symbols stay inside the binary: libkupcad exports the C

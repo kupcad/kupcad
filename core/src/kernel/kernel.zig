@@ -468,6 +468,19 @@ pub inline fn isEmpty(handle: geom.GeometryHandle) bool {
     return numVerts(handle) == 0;
 }
 
+/// The bytes of memory the solid's own data takes, for the memory limit (VM.geometry_bytes):
+/// its mesh's or its body's tables, worked out from what it holds, the same on every
+/// platform; not what the allocator rounds them to, nor what an operation uses while it
+/// runs. Of an evaluated solid: asking a lazy one would make it evaluate.
+pub inline fn byteSize(handle: geom.GeometryHandle) usize {
+    return dispatch("byteSizeFn", handle, .{});
+}
+
+/// byteSize, of a sketch.
+pub inline fn crossSectionByteSize(handle: geom.CrossSectionHandle) usize {
+    return dispatch("crossSectionByteSizeFn", handle, .{});
+}
+
 /// How many triangles the solid's mesh has, without building the mesh; null for an engine
 /// that has no mesh of its own (kernel.supports(engine, .mesh)).
 pub inline fn numTris(handle: geom.GeometryHandle) ?usize {

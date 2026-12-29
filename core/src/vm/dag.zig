@@ -299,6 +299,8 @@ pub const ConcreteLeaf = struct {
     /// Null once released: no live shape was made from the node any more.
     handle: ?geom.GeometryHandle,
     serial: u64,
+    /// What its mesh takes (kernel.byteSize), counted while held (DAGBuilder.leafBytes).
+    bytes: usize = 0,
 };
 
 pub const DAGBuilder = struct {
@@ -666,7 +668,8 @@ pub const DAGBuilder = struct {
     pub fn addConcrete(self: *DAGBuilder, handle: geom.GeometryHandle) !DAGNodeIndex {
         const snap = self.snapshot();
         const slot: u32 = @intCast(self.concrete_leaves.items.len);
-        try self.concrete_leaves.append(self.allocator(), .{ .handle = handle, .serial = self.next_leaf_serial });
+        const bytes = kernel.byteSize(handle);
+        try self.concrete_leaves.append(self.allocator(), .{ .handle = handle, .serial = self.next_leaf_serial, .bytes = bytes });
         errdefer self.concrete_leaves.items.len = slot;
         const idx = try self.appendNodeWithRollback(.{ .tag = .concrete, .flags = 0, .data = slot }, snap);
         self.next_leaf_serial += 1;
@@ -911,6 +914,16 @@ pub const DAGBuilder = struct {
     /// Destroys the meshes of the concrete leaves no `live` node is made from. Their nodes
     /// stay, emptied: nothing can reach them again, since building on a node takes a live
     /// shape made from it.
+    /// The bytes the held leaves' meshes take, summed: the VM keeps the total
+    /// (VM.leaf_bytes) and asks again when the leaves change.
+    pub fn leafBytes(self: *const DAGBuilder) usize {
+        var total: usize = 0;
+        for (self.concrete_leaves.items) |leaf| {
+            if (leaf.handle != null) total += leaf.bytes;
+        }
+        return total;
+    }
+
     pub fn releaseUnreachableLeaves(self: *DAGBuilder, live: *const std.bit_set.Dynamic) void {
         for (self.nodes.items, 0..) |node, i| {
             if (node.tag != .concrete or live.isSet(i)) continue;

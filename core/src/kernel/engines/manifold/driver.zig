@@ -16,6 +16,7 @@ const vec3 = @import("../../../core/vec3.zig");
 /// The fewest divisions Manifold revolves through: it reads 1 or 2 as 0, "choose your
 /// own", which for a small sweep at a small radius rounds down to none (an empty solid).
 const MIN_REVOLVE_DIVISIONS = 3;
+
 /// A sketch's mirror across the y axis (x to -x), as crossSectionTransform takes it.
 const MIRROR_X = [6]f64{ -1, 0, 0, 1, 0, 0 };
 
@@ -774,6 +775,20 @@ fn numTrisImpl(handle: geom.GeometryHandle) ?usize {
     return manifold.numTri(@ptrCast(@alignCast(handle.ptr)));
 }
 
+/// The bytes the mesh's arrays take, from its counts (kernel.byteSize).
+fn byteSizeImpl(handle: geom.GeometryHandle) usize {
+    std.debug.assert(handle.engine == .manifold);
+    const obj: ?*manifold.ManifoldObj = @ptrCast(@alignCast(handle.ptr));
+    // What a vertex and a triangle take are Manifold's own types' sizes (manifold.sizes)
+    const sizes = manifold.sizes();
+    return sizes.mesh + manifold.numVert(obj) * sizes.vertex + manifold.numTri(obj) * sizes.triangle;
+}
+
+fn crossSectionByteSizeImpl(handle: geom.CrossSectionHandle) usize {
+    const sizes = manifold.sizes();
+    return sizes.mesh + manifold.crossSectionNumVert(@ptrCast(@alignCast(handle.ptr))) * sizes.sketch_vertex;
+}
+
 // --- Copies ---
 
 fn cloneImpl(a: geom.GeometryHandle) ?geom.GeometryHandle {
@@ -903,6 +918,8 @@ pub const driver = struct {
     pub const polygonFn = polygonImpl;
     pub const numVertsFn = numVertsImpl;
     pub const numTrisFn = numTrisImpl;
+    pub const byteSizeFn = byteSizeImpl;
+    pub const crossSectionByteSizeFn = crossSectionByteSizeImpl;
     pub const simplifyFn = simplifyImpl;
     pub const setMaterialFn = setMaterialImpl;
     pub const cloneFn = cloneImpl;

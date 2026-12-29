@@ -170,6 +170,25 @@ pub fn cppAssertsEnabled() bool {
     return kupcad_cpp_asserts_enabled();
 }
 
+extern fn kupcad_manifold_vertex_bytes() usize;
+extern fn kupcad_manifold_triangle_bytes() usize;
+extern fn kupcad_manifold_mesh_bytes() usize;
+extern fn kupcad_manifold_sketch_vertex_bytes() usize;
+
+/// What a mesh's arrays take a vertex and a triangle, the mesh object itself, and a sketch's
+/// vertex, in bytes: the sizes of Manifold's own types (manifold_sizes.cpp), so they follow
+/// a Manifold update.
+pub const Sizes = struct { vertex: usize, triangle: usize, mesh: usize, sketch_vertex: usize };
+
+pub fn sizes() Sizes {
+    return .{
+        .vertex = kupcad_manifold_vertex_bytes(),
+        .triangle = kupcad_manifold_triangle_bytes(),
+        .mesh = kupcad_manifold_mesh_bytes(),
+        .sketch_vertex = kupcad_manifold_sketch_vertex_bytes(),
+    };
+}
+
 extern fn kupcad_set_max_threads(threads: usize) void;
 extern fn kupcad_release_workers() void;
 

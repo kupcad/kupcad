@@ -401,6 +401,23 @@ pub const VM = struct {
     /// op_inherit): an inline cache from an earlier epoch is stale (chunk.InlineCache).
     method_epoch: u32 = 0,
 
+    /// What each cached result's mesh or body takes (kernel.byteSize), by its node's hash,
+    /// as it was when cached, and their sum: the kernel's memory this VM holds, which counts
+    /// against the script's memory limit with its heap (geometryBytes). A Manifold solid
+    /// moved is counted as its operand's mesh (dag_evaluator's cacheResult). Declared last,
+    /// with `raise_floor`: fields put among the others moved the ones the run loop reads
+    /// (bench-language ran up to 11% slower).
+    cached_sizes: std.AutoHashMapUnmanaged(u64, usize) = .empty,
+    cached_bytes: usize = 0,
+    /// What the geometry graph's concrete leaves' meshes take (an imported or decomposed
+    /// shape, which the graph owns), kept here and taken again when they change
+    /// (recountLeaves).
+    leaf_bytes: usize = 0,
+    /// The heap's size when an OutOfMemoryError's raise began: where the geometry alone is
+    /// past the limit the heap's cap is below the heap already, and the reserve the error is
+    /// built in is counted from here (GC.memoryCap).
+    raise_floor: usize = 0,
+
     const STACK_GROW_FACTOR: usize = 2;
     pub const MAX_IMPORT_DEPTH: u8 = 64;
     /// How deep runs may nest. A block a built-in calls (`map`) and a raised class's
@@ -502,6 +519,7 @@ pub const VM = struct {
         self.clearDagCache();
         self.dag_cache.deinit(self.allocator);
         self.cs_cache.deinit(self.allocator);
+        self.cached_sizes.deinit(self.allocator);
 
         self.allocator.free(self.stack);
         self.globals.deinit(self.allocator);
@@ -688,6 +706,7 @@ pub const VM = struct {
         var live = self.dag_builder.liveNodes(self.allocator, roots.items) catch return;
         defer live.deinit(self.allocator);
         self.dag_builder.releaseUnreachableLeaves(&live);
+        defer self.recountLeaves();
         if (self.dag_builder.wantsCompaction()) {
             // Copying a graph that is mostly live frees little: wait until it doubles again.
             if (2 * live.count() <= self.dag_builder.nodes.items.len) self.compactGeometryGraph(&live) else self.dag_builder.postponeCompaction();
@@ -2173,6 +2192,47 @@ pub const VM = struct {
         var cs_it = self.cs_cache.valueIterator();
         while (cs_it.next()) |handle| kernel.destructCrossSection(handle.*);
         self.cs_cache.clearRetainingCapacity();
+        self.cached_sizes.clearRetainingCapacity();
+        self.cached_bytes = 0;
+    }
+
+    /// The bytes of kernel memory this VM holds: its cached results' and the geometry graph's
+    /// concrete leaves' (an imported mesh). It counts against the memory limit, and is what
+    /// `GC.bytes_allocated` adds to the heap's.
+    pub fn geometryBytes(self: *const VM) usize {
+        return self.cached_bytes + self.leaf_bytes;
+    }
+
+    /// Takes the geometry graph's concrete leaves' bytes again, after one was added or
+    /// released: they count against the memory limit with the cached results.
+    pub fn recountLeaves(self: *VM) void {
+        self.leaf_bytes = self.dag_builder.leafBytes();
+    }
+
+    /// Counts the result cached under `node_hash` as `bytes` of kernel memory.
+    pub fn countCached(self: *VM, node_hash: u64, bytes: usize) !void {
+        const entry = try self.cached_sizes.getOrPut(self.allocator, node_hash);
+        if (entry.found_existing) self.cached_bytes -|= entry.value_ptr.*;
+        entry.value_ptr.* = bytes;
+        self.cached_bytes += bytes;
+    }
+
+    /// The result cached under `node_hash` is gone: its bytes with it.
+    pub fn forgetCached(self: *VM, node_hash: u64) void {
+        const gone = self.cached_sizes.fetchRemove(node_hash) orelse return;
+        self.cached_bytes -|= gone.value;
+    }
+
+    /// Fails with the OutOfMemoryError that names the limit when the heap and the geometry
+    /// this VM holds are past it: `doing` says what made the geometry. The kernel can't
+    /// refuse memory itself (it is built without exceptions), so a result is checked once it
+    /// is made. No collection is forced here, in the middle of an evaluation, where it would
+    /// free the operands still to be used: as the geometry grows the heap's cap shrinks
+    /// (GC.memoryCap), so the script's next allocation collects what nothing uses.
+    pub fn requireGeometryBudget(self: *VM, doing: []const u8) error{RuntimeError}!void {
+        const limit = self.gc.max_memory_limit orelse return;
+        if (self.gc.countedBytes() <= limit) return;
+        return self.fail(.OutOfMemoryError, "the script exceeded its memory limit of {d} bytes ({s}: the model's geometry holds {d} bytes)", .{ limit, doing, self.geometryBytes() });
     }
 
     /// Raises the GeometryError for one operation given geometry of two engines.
@@ -4515,7 +4575,10 @@ pub const VM = struct {
         const msg = self.fmtScratch(fmt, args) catch "Out of memory while formatting an error message";
         // The error that says the heap is full needs a little of it (gc.OUT_OF_MEMORY_RESERVE).
         const was_raising = self.gc.raising_out_of_memory;
-        if (kind == .OutOfMemoryError) self.gc.raising_out_of_memory = true;
+        if (kind == .OutOfMemoryError and !was_raising) {
+            self.gc.raising_out_of_memory = true;
+            self.raise_floor = self.gc.bytes_allocated;
+        }
         defer self.gc.raising_out_of_memory = was_raising;
 
         const message = self.allocateString(msg) catch return self.raisingOutOfMemory();

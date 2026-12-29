@@ -274,8 +274,22 @@ pub const GC = struct {
     /// which count against it too though no collection frees them; null without a limit.
     fn memoryCap(self: *const GC) ?usize {
         const limit = self.max_memory_limit orelse return null;
-        const cap = if (self.raising_out_of_memory) limit +| OUT_OF_MEMORY_RESERVE else limit;
-        return cap -| self.graphBytes();
+        const cap = limit -| self.graphBytes() -| self.geometryBytes();
+        if (!self.raising_out_of_memory) return cap;
+        const vm: *const VM = @alignCast(@fieldParentPtr("gc", self));
+        return @max(cap, vm.raise_floor) +| OUT_OF_MEMORY_RESERVE;
+    }
+
+    /// The kernel's memory the VM holds for the shapes it has evaluated (VM.geometryBytes).
+    fn geometryBytes(self: *const GC) usize {
+        const vm: *const VM = @alignCast(@fieldParentPtr("gc", self));
+        return vm.geometryBytes();
+    }
+
+    /// Everything the memory limit counts: the heap, the geometry graph's tables this run has
+    /// grown, and the kernel's memory for the shapes evaluated. `GC.bytes_allocated`.
+    pub fn countedBytes(self: *const GC) usize {
+        return self.bytes_allocated + self.graphBytes() + self.geometryBytes();
     }
 
     /// The geometry graph's table bytes the current script has grown. A GC lives in its VM,
@@ -942,7 +956,11 @@ pub const GC = struct {
             destroy(entry.value_ptr.*);
             stale.appendAssumeCapacity(entry.key_ptr.*);
         }
-        for (stale.items) |key| _ = cache.remove(key);
+        const vm: *VM = @alignCast(@fieldParentPtr("gc", self));
+        for (stale.items) |key| {
+            _ = cache.remove(key);
+            vm.forgetCached(key);
+        }
     }
 
     inline fn destroyObject(self: *GC, comptime T: type, ptr: *T) void {

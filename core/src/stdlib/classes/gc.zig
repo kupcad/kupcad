@@ -13,7 +13,7 @@ pub fn gcCollect(vm: *VM, receiver: value.Value) !value.Value {
 
 pub fn gcBytesAllocated(vm: *VM, receiver: value.Value) !value.Value {
     _ = receiver;
-    return value.Value.initNumber(@floatFromInt(vm.gc.bytes_allocated));
+    return value.Value.initNumber(@floatFromInt(vm.gc.countedBytes()));
 }
 
 pub const methods = [_]common.MethodDef{
