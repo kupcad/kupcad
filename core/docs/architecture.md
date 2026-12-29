@@ -154,6 +154,8 @@ flowchart TD
 
 A `Value` is 8 bytes, NaN-boxed (`core/value.zig`): a number is its IEEE 754 bits, and nil, the booleans and heap pointers live in the quiet-NaN space `QNAN` marks (a pointer with the sign bit set too). So a number must never look like that space: `initNumber` turns every NaN into one canonical NaN (and -0.0 into 0.0). Otherwise a NaN with payload bit 50 set, which an f32 NaN widened to f64 can carry (an STL coordinate), would read as nil, a boolean or, with the sign bit, a pointer.
 
+An Array's items are a `FrontList(Value)` (`core/front_list.zig`), one allocation with free slots on both sides of the items, and `std.ArrayList`'s method names: `shift` and `unshift` take and give a slot at the front as `pop` and `push` do at the back, where a plain list moved every item (a queue of 100,000 drained by `shift` took a second). Items move only when one side runs out while the other has room to spare, by no more slots than there are items, so both ends are constant time on average and a queue that keeps its length keeps its allocation.
+
 ### Segregated DOD Object Tracking
 
 Instead of a single heterogeneous linked list, `memory.GC` keeps one `std.ArrayList` per object type (`strings`, `geometries`, `closures`, `instances`, and so on, as the diagram groups them; `workplanes` stays though the scripts can't make one yet).

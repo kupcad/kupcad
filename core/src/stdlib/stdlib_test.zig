@@ -2095,6 +2095,24 @@ test "Stdlib: revolve takes segments and sizes them to the profile" {
     });
 }
 
+test "Stdlib: an Array gives and takes at its front as at its back" {
+    // `shift` and `unshift` moved every item (a queue of 100,000 drained by `shift` took a
+    // second); the Array now keeps room at its front, so what follows mixes both ends with
+    // everything else that changes an Array
+    try expectScripts(&.{
+        // A queue: in at the back, out at the front, far past its first allocation
+        .{ .src = "q = [0]\nn = 1\nsum = 0\nwhile q.length > 0\n  x = q.shift\n  sum += x\n  if n < 5000\n    q.push(n)\n    q.push(n + 1)\n    n += 2\n  end\nend\nr = [sum, q.length, n]", .expected = .{ .nums = &.{ 12502500, 0, 5001 } } },
+        // Filled from the front, read from both ends
+        .{ .src = "a = []\n3000.times { |i| a.unshift(i) }\nr = [a.length, a[0], a[-1], a.shift, a.pop, a.length]", .expected = .{ .nums = &.{ 3000, 2999, 0, 2999, 0, 2998 } } },
+        // After the front gave items: index, assign, insert, delete, concatenate, sort
+        .{ .src = "a = [5, 4, 3, 2, 1, 0]\na.shift\na.shift\na[0] = 30\na.push(9)\na.unshift(7)\nb = a.dup\na.shift\nr = [a, b, a + [8], a.sort, a.reverse, a.include?(7), a.index(9)].inspect", .expected = .{ .str = "[[30, 2, 1, 0, 9], [7, 30, 2, 1, 0, 9], [30, 2, 1, 0, 9, 8], [0, 1, 2, 9, 30], [9, 0, 1, 2, 30], false, 4]" } },
+        // Emptied from the front and used again, at each end
+        .{ .src = "a = [1, 2]\na.shift\na.shift\nx = a.shift\na.push(3)\na.unshift(2)\nr = [x.nil?, a].inspect", .expected = .{ .str = "[true, [2, 3]]" } },
+        // The items are still the collector's to find, and the ones taken out are not kept
+        .{ .src = "a = (0...40).map { |i| [i] }\n30.times { a.shift }\n5.times { |i| a.unshift([-i]) }\nr = a.map { |v| v[0] }.sum", .expected = .{ .num = 335 }, .gc_stress = true },
+    });
+}
+
 test "Stdlib: the class methods no script had called answer as documented" {
     try expectScripts(&.{
         // Array: shift and unshift change the Array and answer the item or the Array

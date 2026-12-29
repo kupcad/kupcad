@@ -55,14 +55,14 @@ pub fn arrayPop(vm: *VM, arr: *value.ObjArray) !value.Value {
 pub fn arrayShift(vm: *VM, arr: *value.ObjArray) !value.Value {
     _ = vm;
     if (arr.items.items.len > 0) {
-        return arr.items.orderedRemove(0);
+        return arr.items.removeFirst();
     }
     return value.Value.initNil();
 }
 
 /// Array#unshift(val)
 pub fn arrayUnshift(vm: *VM, arr: *value.ObjArray, val: value.Value) !value.Value {
-    try arr.items.insert(vm.gc.trackingAllocator(), 0, val);
+    try arr.items.prepend(vm.gc.trackingAllocator(), val);
     return value.Value.initObj(&arr.obj);
 }
 

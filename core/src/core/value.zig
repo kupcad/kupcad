@@ -8,6 +8,7 @@ const owned_keys = @import("owned_keys.zig");
 const path_mod = @import("path.zig");
 const identifier = @import("identifier.zig");
 const LineIndex = @import("line_index.zig").LineIndex;
+const FrontList = @import("front_list.zig").FrontList;
 
 /// Below this magnitude plain notation prints a long run of zeros (0.0000001), so numbers
 /// print in scientific notation instead (1e-7), as in JavaScript.
@@ -147,7 +148,9 @@ pub const ObjSymbol = struct {
 
 pub const ObjArray = struct {
     obj: Obj,
-    items: std.ArrayList(Value),
+    /// A list that gives and takes at its front as cheaply as at its back: `shift` and
+    /// `unshift` moved every item of the Array.
+    items: FrontList(Value),
 };
 
 /// How a Map finds its keys: as `==` compares them. An Array, a Map, a JsonObject or a Range
