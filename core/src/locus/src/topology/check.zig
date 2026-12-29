@@ -29,6 +29,7 @@ const Smooth = smooth_mod.Smooth;
 const integrals = @import("integrals.zig");
 const signed_area = @import("../math/area.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
+const Surface = @import("../geometry/surfaces.zig").Surface;
 const Body = body_mod.Body;
 const Finding = diagnostics.Finding;
 const EntityRef = diagnostics.EntityRef;
@@ -61,6 +62,10 @@ const PCURVE_SAMPLES: usize = 9;
 /// fraction of at most 1, and the sum with the first are each rounded once, within a few
 /// such units of the edge's span; twice that, so the box is never short.
 const POLYGON_ROUNDING: f64 = 16;
+/// What of an entity is at its limit to rounding (`Checker.tied`).
+const EDGE_LENGTH = "the length of an edge, the minimum feature size,";
+const FACE_WIDTH = "the width of a face, the zone,";
+const VERTEX_DISTANCE = "the distance between two vertices, the zone,";
 /// The bytes on the stack a body's smooth vertices are tallied in before the heap (three
 /// `u32` a vertex: a primitive's or a small sweep's check allocates nothing for them).
 const SMOOTH_STACK_BYTES = 1024;
@@ -214,6 +219,11 @@ pub fn onFace(tol: Tolerance, off: f64) bool {
 /// for each, three outlines' sides, each 0.4 of the rounding from the last, and two of them 0.6
 /// apart, were turned into an edge past what the checker lets pass, and a sound solid refused
 /// `edge_off_surface`. A choice past its share is made exact, or said.
+///
+/// A third, on a partial turn's caps alone, has no share, being the placement's rounding itself:
+/// an axis off the profile's plane by no more than coordinates of the model's size round by
+/// (`canonical.roundingAt`) is taken as in it (`sweep.ontoAxis`), and the caps, laid through the
+/// axis, pass the profile's edges by as much.
 pub fn unsaid(tol: Tolerance, off: f64) bool {
     return onFace(tol, UNSAID_CHOICES * @abs(off));
 }
@@ -507,6 +517,12 @@ const Checker = struct {
 
     fn add(self: *Checker, rule: Rule, entity: EntityRef, measured: f64, threshold: f64) Error!void {
         try self.report.findings.append(self.allocator, .{ .code = rule, .entity = entity, .measured = measured, .threshold = threshold });
+    }
+
+    /// A size of `entity`, `what`, at its limit to rounding (D27): the label says which, since
+    /// the code is every limit's.
+    fn tied(self: *Checker, entity: EntityRef, what: []const u8, c: canonical.Comparison) Error!void {
+        try self.report.findings.append(self.allocator, .{ .code = .at_tolerance, .entity = entity, .label = what, .measured = c.measured, .threshold = c.limit });
     }
 
     fn warn(self: *Checker, rule: Rule, entity: EntityRef) Error!void {
@@ -946,7 +962,7 @@ const Checker = struct {
                 } else chordLength(curve, e.t0, e.t1);
                 switch (lengthVerdict(len, extent, tol)) {
                     .same => try self.add(.edge_too_short, .of(.edge, i), len, shortest(tol)),
-                    .at_tolerance => |c| try self.add(.at_tolerance, .of(.edge, i), c.measured, c.limit),
+                    .at_tolerance => |c| try self.tied(.of(.edge, i), EDGE_LENGTH, c),
                     .apart => {},
                 }
             }
@@ -1088,7 +1104,7 @@ const Checker = struct {
             if (face_measure.none()) continue;
             switch (sliverVerdict(face_measure.width(), extent, b.tol)) {
                 .same => try self.add(.sliver_face, .of(.face, i), face_measure.area, face_measure.sliverLimit(b.tol.zone)),
-                .at_tolerance => |c| try self.add(.at_tolerance, .of(.face, i), c.measured, c.limit),
+                .at_tolerance => |c| try self.tied(.of(.face, i), FACE_WIDTH, c),
                 .apart => {},
             }
         }
@@ -1172,7 +1188,7 @@ const Checker = struct {
                                 if (parted) switch (canonical.both(narrow, sliverVerdict(@abs(corners.width()), extent, b.tol))) {
                                     .same => continue,
                                     .at_tolerance => |c| {
-                                        if (!m.none() and m.area > 0) try self.add(.at_tolerance, .of(.face, @backingInt(f)), c.measured, c.limit);
+                                        if (!m.none() and m.area > 0) try self.tied(.of(.face, @backingInt(f)), FACE_WIDTH, c);
                                         continue;
                                     },
                                     .apart => {},
@@ -1310,7 +1326,8 @@ const Checker = struct {
     /// nothing of where a pcurve runs, by which the face is measured and meshed all the same:
     /// there the slack is the zone where the face is widest, and a period apart is no joint
     /// (`Slack`): a sphere's pole a turn along measured half its volume with no finding, and
-    /// with its degenerate edges left out none (find nq). A coedge without a pcurve (on a
+    /// with its degenerate edges left out none (find nq). A degenerate edge, and a joint
+    /// with one, is such a point by its flag, however far off it the metric is read. A coedge without a pcurve (on a
     /// plane) takes no part. A level-1 rule, which every solid
     /// an operation makes is held to: a face is measured and meshed over its box and its
     /// pcurves, and one whose pcurves ran a turn past its box was made and measured wrong,
@@ -1343,7 +1360,7 @@ const Checker = struct {
                         const uv = if (k == 0) start_uv else if (k == PCURVE_SAMPLES - 1) end_uv else pc.eval(pcurveSample(from, to, k));
                         // The metric is asked only of a point outside
                         if (inBox(face.uv_box, uv)) continue;
-                        const out = outsideBox(face.uv_box, uv, Slack.at(surface, face.uv_box, uv, tol.zone).by);
+                        const out = outsideBox(face.uv_box, uv, Slack.at(surface, face.uv_box, uv, tol.zone, e.flags.degenerate).by);
                         if (!(out <= 1)) {
                             try self.add(.pcurve_outside_box, .of(.coedge, @backingInt(c)), out * tol.zone, tol.zone);
                             break;
@@ -1360,12 +1377,14 @@ const Checker = struct {
     }
 
     /// Whether coedge `c`'s pcurve starts, at `start`, where the one before it ends, at `end`,
-    /// on a face over `box`.
+    /// on a face over `box`: at a point of the surface where either is degenerate.
     fn joined(self: *Checker, surface: anytype, box: geometry.Box2, end: Vec2, start: Vec2, periods: [2]?f64, c: CoedgeIndex) Error!void {
         if (end[0] == start[0] and end[1] == start[1]) return;
-        const slack = Slack.at(surface, box, start, self.body.tol.zone);
+        const b = self.body;
+        const pole = b.edge(b.coedge(c).edge).flags.degenerate or b.edge(b.coedge(b.coedge(c).prev).edge).flags.degenerate;
+        const slack = Slack.at(surface, box, start, b.tol.zone, pole);
         const gap = uvGap(end, start, slack.by, .{ if (slack.point[0]) null else periods[0], if (slack.point[1]) null else periods[1] });
-        if (!(gap <= 1)) try self.add(.pcurves_disjoint, .of(.coedge, @backingInt(c)), gap * self.body.tol.zone, self.body.tol.zone);
+        if (!(gap <= 1)) try self.add(.pcurves_disjoint, .of(.coedge, @backingInt(c)), gap * b.tol.zone, b.tol.zone);
     }
 
     /// The other half: every coedge's pcurve lifts onto its edge's curve within `approx`
@@ -1512,7 +1531,7 @@ const Checker = struct {
         const d = vec.distance(p, q);
         switch (canonical.verdict(&.{canonical.Comparison.distance(d, self.body.tol.zone, extent)})) {
             .same => try self.add(.vertices_too_close, .of(.vertex, j), d, self.body.tol.zone),
-            .at_tolerance => |c| try self.add(.at_tolerance, .of(.vertex, j), c.measured, c.limit),
+            .at_tolerance => |c| try self.tied(.of(.vertex, j), VERTEX_DISTANCE, c),
             .apart => {},
         }
     }
@@ -1637,15 +1656,26 @@ const Slack = struct {
     /// The slack `distance` gives at `uv` on a face of `surface` over `box`: the parameter it
     /// is worth there (`uvSlack`). Where that is the box's whole width the face is a point
     /// there, every parameter one place, and its neighbours tell which it is: the parameter
-    /// `distance` is worth where the face is widest, over `PCURVE_SAMPLES` places across the
-    /// box. Not the parametric tolerance, taken as radians: 1e-5 on a radius of 1000 is
-    /// 1000 zones.
-    fn at(surface: anytype, box: geometry.Box2, uv: Vec2, distance: f64) Slack {
+    /// `distance` is worth where the face is widest, in closed form (`Surface.widest`), or on a
+    /// surface without one over `PCURVE_SAMPLES` places across the box. Not the parametric
+    /// tolerance, taken as radians: 1e-5 on a radius of 1000 is 1000 zones.
+    ///
+    /// On a degenerate edge (`pole`) the face is a point in `u`, the angle about its axis,
+    /// whatever the metric says: its vertex is on the axis within the zone and so up to the
+    /// zone off the surface's own pole, and there the box's width is worth up to its angle in
+    /// zones. Read by the metric alone a lens's pole 1/π of the zone off the axis or more was
+    /// no point of a face half a turn wide, and its pcurve, held to a whole radian there,
+    /// passed 0.95 along, the volume 5.5 % off (find nw).
+    fn at(surface: Surface, box: geometry.Box2, uv: Vec2, distance: f64, pole: bool) Slack {
         var slack: Slack = .{ .by = uvSlack(surface, uv, distance) };
         if (box.isEmpty()) return slack;
         for (0..2) |k| {
-            if (!(slack.by[k] >= box.max[k] - box.min[k])) continue;
+            if (!(slack.by[k] >= box.max[k] - box.min[k]) and !(pole and k == 0)) continue;
             slack.point[k] = true;
+            if (k == 0) if (surface.widest(box.min[1], box.max[1])) |radius| {
+                slack.by[0] = @min(slack.by[0], distance / radius);
+                continue;
+            };
             var place: Vec2 = undefined;
             place[k] = (box.min[k] + box.max[k]) / 2;
             for (0..PCURVE_SAMPLES) |j| {

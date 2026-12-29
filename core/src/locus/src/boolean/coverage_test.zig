@@ -595,6 +595,8 @@ test "coverage: the result's checks are the checker's failures, every one" {
         at = end;
         raised.insert(std.meta.stringToEnum(Code, text[start..end]) orelse continue);
     }
+    // A size at its limit is failed by a call of its own, which names no code (`Checker.tied`)
+    if (std.mem.indexOf(u8, text, "self.tied(") != null) raised.insert(.at_tolerance);
     var listed: std.EnumSet(Code) = .empty;
     for (RESULT_CHECKS) |code| listed.insert(code);
     var it = raised.iterator();

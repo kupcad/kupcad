@@ -13,6 +13,7 @@ const curves = @import("../geometry/curves.zig");
 const surfaces = @import("../geometry/surfaces.zig");
 const pcurves = @import("../geometry/pcurves.zig");
 const arena = @import("../geometry/arena.zig");
+const canonical = @import("../geometry/canonical.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const topo = @import("../topology/types.zig");
 const body_mod = @import("../topology/body.zig");
@@ -28,6 +29,9 @@ pub const Error = error{
     /// The text is not a body: wrong version, a malformed document, an index past its
     /// table, a reference kind without a table.
     Malformed,
+    /// A surface of revolution's frame does not name the half-plane its generator lies in
+    /// (`Schema.Geometry.revolutions`).
+    GeneratorOffFrame,
 };
 
 /// The format's version: a change to the schema bumps it, and a fixture of another
@@ -123,6 +127,11 @@ pub const Schema = struct {
         spheres: []const struct { frame: Frame, r: f64 },
         tori: []const struct { frame: Frame, major: f64, minor: f64 },
         extrusions: []const struct { curve: Ref, d: Vec3 },
+        /// The frame's x names the half-plane the generator lies in, about its z, over the
+        /// range a face uses (`onFrameSide`), as every maker writes it. A file from before
+        /// 2026-12-29 may name any other: `load` refuses it `GeneratorOffFrame`, where a place
+        /// on the surface would be sought on the wrong side of the axis. Such a body is to be
+        /// made again.
         revolutions: []const struct { curve: Ref, frame: Frame },
         nurbs_surfaces: []const struct { degree_u: u8, degree_v: u8, knots_u: []const f64, knots_v: []const f64, count_u: u32, count_v: u32, points: []const Vec4 },
         lines2: []const struct { o: [2]f64, d: [2]f64 },
@@ -389,10 +398,7 @@ pub fn load(allocator: std.mem.Allocator, text: []const u8) Error!Body {
         try axes(g.surface(try g.addExtrusion(allocator, try curveRef(g, e.curve), e.d)));
     }
     for (s.geometry.revolutions) |r| {
-        const f = try frameFrom(r.frame);
-        const ref = try g.addRevolution(allocator, try curveRef(g, r.curve), f.origin, f.z);
-        g.revolutions.items[ref.index].frame = f;
-        try axes(g.surface(ref));
+        try axes(g.surface(try g.addRevolution(allocator, try curveRef(g, r.curve), try frameFrom(r.frame))));
     }
     for (s.geometry.nurbs_surfaces) |n| {
         const view = @import("../geometry/nurbs.zig").Surface{ .degree_u = n.degree_u, .degree_v = n.degree_v, .knots_u = n.knots_u, .knots_v = n.knots_v, .count_u = n.count_u, .count_v = n.count_v, .points = n.points };
@@ -479,8 +485,12 @@ pub fn load(allocator: std.mem.Allocator, text: []const u8) Error!Body {
     for (s.faces) |f| {
         if (f.tag > tag_count) return error.Malformed;
         if (f.uv_box) |b| try finite(.{b});
+        const surface = try surfaceRef(g, f.surface);
+        if (surface.kind == .revolution) if (f.uv_box) |b| {
+            if (!onFrameSide(g.surface(surface).revolution, .{ b[1], b[3] }, body.tol)) return error.GeneratorOffFrame;
+        };
         _ = try body.addFace(.{
-            .surface = try surfaceRef(g, f.surface),
+            .surface = surface,
             .same_sense = f.same_sense,
             .first_loop = try opt(topo.LoopIndex, f.first_loop, nl),
             .shell = try idx(topo.ShellIndex, f.shell, ns),
@@ -496,6 +506,15 @@ pub fn load(allocator: std.mem.Allocator, text: []const u8) Error!Body {
     }
     body.first_shell = try opt(topo.ShellIndex, s.first_shell, ns);
     return body;
+}
+
+/// Whether the generator of `r` over `range` lies in the half-plane its frame names, which
+/// `surfaces.Revolution.project` seeks a place's generator point in: within the zone, as a revolve
+/// takes a profile (`construct/sweep.zig`'s `profileFrame`), so on the axis too. At the zone to
+/// rounding it does: nothing is computed from which it is.
+fn onFrameSide(r: surfaces.Revolution, range: [2]f64, tol: Tolerance) bool {
+    const scale = (surfaces.Surface{ .revolution = r }).computedAt();
+    return canonical.verdict(&.{canonical.Comparison.distance(r.offHalfPlane(range[0], range[1]), tol.zone, scale)}) != .apart;
 }
 
 fn idx(comptime Index: type, i: u32, len: usize) Error!Index {

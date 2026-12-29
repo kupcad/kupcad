@@ -1639,7 +1639,7 @@ const Section = struct {
     /// The stretch of edge `e` between parameters `t`, at points `p`, all of it within the
     /// zone of the plane, run its way (`ahead`) or back: a circle's own arc where the circle
     /// lies in the plane within the zone, else straight, where it bends no more than that
-    /// seen from over the plane, else the arc it is seen as (`seenArc`). An arc standing on the
+    /// seen from over the plane, else the arc it is seen as (`Circle.seenArc`). An arc standing on the
     /// plane, short enough to lie within the zone of it, is no arc of the plane: drawn as
     /// one, 0.3 wide at the crown of a circle of radius 1e4, it gave a section of 3.14e8 for 0.3
     /// (find lk's review).
@@ -1660,7 +1660,16 @@ const Section = struct {
         const chord = vec.sub(p[1], p[0]);
         const across = vec.cross(chord, self.plane.n);
         const length = vec.length(across);
-        if (@abs(vec.dot(bow, across)) <= self.tol.zone * length) return self.straight(p[0], p[1], times);
+        // No comparison for ends that meet over the plane, which bound nothing straight. At the
+        // zone to rounding neither (D27): the two are drawn alike to the zone, but not an ellipse
+        // or a free-form edge, which only straight is drawn at all, nor a strip as narrow as the
+        // feature size, made by the one and refused by the other (find nw)
+        if (length == 0) return self.straight(p[0], p[1], times);
+        switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(vec.dot(bow, across)) / length, self.tol.zone, self.scale)})) {
+            .same => return self.straight(p[0], p[1], times),
+            .at_tolerance => |c| return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, @backingInt(e)), .label = "how far an edge lying in the slicing plane bows from its chord, seen from over the plane, the zone: drawn straight or bent, either could be computed; the bow", .measured = c.measured, .threshold = c.limit }),
+            .apart => {},
+        }
         if (curve == .circle) {
             // Past half a turn, in halves, as an arc is drawn (`round`)
             if (t[1] - t[0] > std.math.pi) {
@@ -1668,47 +1677,11 @@ const Section = struct {
                 try self.edgePiece(e, .{ t[0], middle }, .{ p[0], m }, ahead);
                 return self.edgePiece(e, .{ middle, t[1] }, .{ m, p[1] }, ahead);
             }
-            if (self.seenArc(curve.circle, t)) |arc| return self.round(arc.circle, 0, p[0], p[1], arc.ccw, 0, arc.span, times);
+            // Half a zone, for the arc's ends may lie half a zone off it too (`bent`): together a
+            // piece stays within the zone of its edge, as a straight one does
+            if (curve.circle.seenArc(t, SAME_RADIUS * self.tol.zone)) |arc| return self.round(curves.Circle.inPlane(.{ arc.c[0], arc.c[1], self.plane.d }, self.plane.n, arc.r), 0, p[0], p[1], arc.ccw, 0, arc.span, times);
         }
         return self.diag.fail(error.NotImplemented, .{ .code = .not_implemented, .entity = .of(.edge, @backingInt(e)), .label = "a section along an edge that is neither a line nor an arc", .threshold = NO_MILESTONE });
-    }
-
-    /// The arc the stretch `t` of `circle`, half a turn or less, is seen as from over the plane, an
-    /// ellipse's: the circle through its two ends and its middle, the way it runs and the angle
-    /// it turns through; null where the ellipse may leave it by more than `SAME_RADIUS` zones.
-    ///
-    /// How far a point `q` of the ellipse lies from the circle is bounded over the whole
-    /// stretch. With `f = |q - c|² - r²`, `f = |‖q - c‖ - r| · (‖q - c‖ + r)`, so `q` lies at
-    /// most `|f| / r` off. Along the ellipse's own parameter, its half axes `x` and `y` from
-    /// its centre and `c` at `o` from there, `f` is a constant and `(|x|² - |y|²)/2 · cos 2t +
-    /// x·y sin 2t - 2 o·x cos t - 2 o·y sin t`, and is 0 at the two ends and the middle: as the
-    /// remainder of a parabola through three points, `h` the half stretch, it is at most
-    /// `h³ / 9√3` of its third derivative's largest, `8 |(|x|² - |y|²)/2, x·y| + 2 |o·x, o·y|`.
-    ///
-    /// Half a zone, for the arc's ends may lie half a zone off it too (`bent`): together a
-    /// piece stays within the zone of its edge, as a straight one does.
-    fn seenArc(self: *const Section, circle: curves.Circle, t: [2]f64) ?struct { circle: curves.Circle, ccw: bool, span: f64 } {
-        const a = flat(circle.eval(t[0]));
-        const u = vec.sub2(flat(circle.eval((t[0] + t[1]) / 2)), a);
-        const v = vec.sub2(flat(circle.eval(t[1])), a);
-        const twice = 2 * vec.cross2(u, v);
-        if (twice == 0) return null;
-        const uu = vec.dot2(u, u);
-        const vv = vec.dot2(v, v);
-        const from = Vec2{ (v[1] * uu - u[1] * vv) / twice, (u[0] * vv - v[0] * uu) / twice };
-        const r = vec.length2(from);
-        const c = vec.add2(a, from);
-        const x = vec.scale2(flat(circle.x), circle.r);
-        const y = vec.scale2(flat(circle.y), circle.r);
-        const o = vec.sub2(c, flat(circle.c));
-        const bend = 8 * std.math.hypot((vec.dot2(x, x) - vec.dot2(y, y)) / 2, vec.dot2(x, y)) + 2 * std.math.hypot(vec.dot2(o, x), vec.dot2(o, y));
-        const h = (t[1] - t[0]) / 2;
-        if (!(bend * h * h * h <= 9 * @sqrt(3.0) * r * SAME_RADIUS * self.tol.zone)) return null;
-        // The angle at the centre from one end to the other, by the middle
-        const ends = [2]Vec2{ vec.scale2(from, -1), vec.sub2(v, from) };
-        const mid = vec.sub2(u, from);
-        const span = @abs(trig.atan2(vec.cross2(ends[0], mid), vec.dot2(ends[0], mid))) + @abs(trig.atan2(vec.cross2(mid, ends[1]), vec.dot2(mid, ends[1])));
-        return .{ .circle = curves.Circle.inPlane(.{ c[0], c[1], self.plane.d }, self.plane.n, r), .ccw = twice > 0, .span = span };
     }
 
     /// The straight piece from `a` to `b` as overlay edges on `z = 0`, `times` over, the

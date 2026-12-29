@@ -696,15 +696,15 @@ test "overlap: two faces' shared pieces are found alike whichever face comes fir
     };
 }
 
-/// The total area of the outer cycles of the overlay of face `f` alone, in its own plane's
-/// frame (`planar_faces.addFace`, as `coplanarOverlap` reads a face).
-fn overlaidArea(body: *const Body, f: types.FaceIndex, diag: *Diagnostics) !f64 {
+/// The total area of the outer cycles of the overlay of face `f` alone in `frame`'s plane
+/// (`planar_faces.addFace`, as `coplanarOverlap` reads a face).
+fn overlaidArea(body: *const Body, f: types.FaceIndex, frame: geometry.Frame, diag: *Diagnostics) !f64 {
     const planar_faces = @import("../intersect/planar_faces.zig");
     const overlay_mod = @import("../sketch/overlay.zig");
     var o = overlay_mod.Overlay.init(testing.allocator, body.tol);
     defer o.deinit();
     _ = try o.addInput();
-    try planar_faces.addFace(&o, body, f, planar_faces.frameOf(body, f).?, diag);
+    try planar_faces.addFace(&o, body, f, frame, diag);
     try o.run();
     var area: f64 = 0;
     for (o.cycles.items) |c| if (c.area > 0) {
@@ -713,43 +713,41 @@ fn overlaidArea(body: *const Body, f: types.FaceIndex, diag: *Diagnostics) !f64 
     return area;
 }
 
-test "overlap: a planar face with an arc is not overlaid in the plane of a face at an angle to it, where its circle is no circle (find is)" {
+test "overlap: a planar face with an arc is overlaid in the plane of a face at an angle to it as it is seen there, its area by the angle's cosine, none where it stands square to it (finds is, ps)" {
     // Find is: a lens's cap read in its flat side's plane (every edge within reach of it),
     // its arc's circle flattened there as it stood, its centre moved onto the side's plane
     // and its radius kept, the ends off it: the two faces read covering a region together
-    // in place and differing by their order with the circle's seam inside the lens. A
-    // circle the frame's plane is not parallel to is an ellipse there, or a segment square
-    // to it, which the overlay does not hold (M5): refused, never made up. The major
-    // segment of the H1 test below, extruded: its cap in its chord's side's frame
+    // in place and differing by their order with the circle's seam inside the lens. Refused
+    // since as not held, which refused a short rod turned near a half turn, its two caps
+    // each within reach of the other's plane (find ps); an ellipse there, drawn as arcs. The
+    // major segment of the H1 test below, extruded: its cap
     const s: f64 = @sqrt(3.0) / 2.0;
     const outline = [_]@import("../sketch/overlay.zig").InputEdge{
         .{ .a = .{ s, 0.5 }, .b = .{ -s, 0.5 } },
         .{ .a = .{ -s, 0.5 }, .b = .{ s, 0.5 }, .arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true } },
     };
-    const planar_faces = @import("../intersect/planar_faces.zig");
-    const overlay_mod = @import("../sketch/overlay.zig");
+    const area = 2.0 * std.math.pi / 3.0 + s / 2;
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
     var sheet = try @import("../sketch/boolean.zig").evenOddEdges(testing.allocator, tol, &.{&outline}, &diag);
     defer sheet.deinit();
     var solid = try sweep.extrude(testing.allocator, &sheet, .{ 0, 0, 1 }, .{}, &diag);
     defer solid.deinit();
-    var cap: ?types.FaceIndex = null;
-    var side: ?geometry.Frame = null;
+    const planar_faces = @import("../intersect/planar_faces.zig");
     for (solid.faces.items, 0..) |face, i| {
         if (face.flags.tombstone or face.surface.kind != .plane) continue;
-        const frame = solid.geometry.planes.items[face.surface.index].frame;
-        if (@abs(frame.z[2]) > 0.5) cap = types.FaceIndex.of(i) else side = frame;
+        const f = types.FaceIndex.of(i);
+        const own = planar_faces.frameOf(&solid, f).?;
+        if (@abs(own.z[2]) < 0.5) continue;
+        for ([_]f64{ 0, 0.02, 0.1, 0.3, std.math.pi / 2.0 }) |lean| for (0..7) |k| {
+            errdefer std.debug.print("face {d}, leaning {d} about {d} sevenths\n", .{ i, lean, k });
+            const way = std.math.pi * @as(f64, @floatFromInt(k)) / 7;
+            const turn = @import("../math/mat.zig").Affine.rotate(.{ @cos(way), @sin(way), 0 }, lean);
+            const frame = geometry.Frame.init(.{ 3, -2, 1 }, turn.vector(own.x), turn.vector(own.z));
+            const seen = try overlaidArea(&solid, f, frame, &diag);
+            try testing.expectApproxEqAbs(area * @cos(lean), seen, 0.1 * tol.zone);
+        };
     }
-    var o = overlay_mod.Overlay.init(testing.allocator, tol);
-    defer o.deinit();
-    _ = try o.addInput();
-    try testing.expectError(error.NotImplemented, planar_faces.addFace(&o, &solid, cap.?, side.?, &diag));
-    // In its own plane, an arc as before
-    var own = overlay_mod.Overlay.init(testing.allocator, tol);
-    defer own.deinit();
-    _ = try own.addInput();
-    try planar_faces.addFace(&own, &solid, cap.?, planar_faces.frameOf(&solid, cap.?).?, &diag);
 }
 
 test "overlap: a planar face with an arc is overlaid as itself mirrored in x, y or z, turned and moved far out" {
@@ -777,7 +775,7 @@ test "overlap: a planar face with an arc is overlaid as itself mirrored in x, y 
     var caps: usize = 0;
     for (solid.faces.items, 0..) |face, i| {
         if (face.flags.tombstone or face.surface.kind != .plane) continue;
-        const area = try overlaidArea(&solid, types.FaceIndex.of(i), &diag);
+        const area = try overlaidArea(&solid, types.FaceIndex.of(i), @import("../intersect/planar_faces.zig").frameOf(&solid, types.FaceIndex.of(i)).?, &diag);
         const cap = @abs(solid.geometry.planes.items[face.surface.index].frame.z[2]) > 0.5;
         try testing.expectApproxEqAbs(if (cap) segment else 2 * s, area, 1e-9);
         if (cap) caps += 1;
@@ -800,7 +798,7 @@ test "overlap: a planar face with an arc is overlaid as itself mirrored in x, y 
         var k: usize = 0;
         for (moved.faces.items, 0..) |face, i| {
             if (face.flags.tombstone or face.surface.kind != .plane) continue;
-            const area = try overlaidArea(&moved, types.FaceIndex.of(i), &diag);
+            const area = try overlaidArea(&moved, types.FaceIndex.of(i), @import("../intersect/planar_faces.zig").frameOf(&moved, types.FaceIndex.of(i)).?, &diag);
             errdefer std.debug.print("move {d}, face {d}: overlaid area {d}, as made {d}\n", .{ m, i, area, made.items[k] });
             // Far out the coordinates' rounding is 3e5 times larger
             try testing.expectApproxEqAbs(made.items[k], area, 1e-6);

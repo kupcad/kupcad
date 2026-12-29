@@ -3329,7 +3329,7 @@ const LyDimple = struct {
 test "slice: a ball cut flat with a dimple or a dome, the rim turning beside the plane, is cut along the rim there, whatever its size and tilt, in every frame (find ly)" {
     // The rim's stretch within the zone of the plane is an ellipse seen from over the plane, and
     // was refused `not_implemented` where it bends by more than the zone; it is an arc to
-    // under half a zone (`Section.seenArc`)
+    // under half a zone (`Circle.seenArc`)
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
@@ -4067,7 +4067,39 @@ test "slice: a ridge or a groove no wider than two zones at the plane is cut or 
     try testing.expect(refused > 0);
 }
 
-test "slice: a pyramid's corner cut where the section is the zone wide to rounding is refused at the tolerance in every frame, naming no entity of the sheet's (find nr)" {
+test "slice: a tilted hole's lip under which the plane passes is drawn straight while it bows less than the zone and bent past it, at the zone to rounding refused at the tolerance, in every frame (find nw)" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const outer = [_]primitives.OutlineEdge{ .{ .a = .{ -3, -3 }, .b = .{ 3, -3 } }, .{ .a = .{ 3, -3 }, .b = .{ 3, 3 } }, .{ .a = .{ 3, 3 }, .b = .{ -3, 3 } }, .{ .a = .{ -3, 3 }, .b = .{ -3, -3 } } };
+    const hole = [_]primitives.OutlineEdge{ .{ .a = .{ 1, 0 }, .b = .{ -1, 0 }, .arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = false } }, .{ .a = .{ -1, 0 }, .b = .{ 1, 0 }, .arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = false } } };
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{ &outer, &hole }, &diag);
+    defer sheet.deinit();
+    var plate = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, 3 }, .{}, &diag);
+    defer plate.deinit();
+    const tilt = Affine.rotate(vec.X3, 0.6);
+    // The hole's highest point, on the plate's upper face; the plane as far under it as the lip
+    // over the plane bows by the zone, seen from over it, times each share
+    const top = tilt.point(.{ 0, 1, 3 })[2];
+    for ([_]f64{ 0.5, 0.999, 1, 1.001, 1.2 }, [_]?usize{ 4, 4, null, 6, 6 }) |share, edges| for (0..6) |k| {
+        errdefer std.debug.print("{d} zones, frame {d}: {f}\n", .{ share, k, diag });
+        var moved = try turned(&plate, Affine.rotate(vec.Z3, 0.61 * @as(f64, @floatFromInt(k))).compose(&tilt));
+        defer moved.deinit();
+        diag.clear();
+        if (section.slice(talloc.allocator(), &moved, top - share * tol.zone * @tan(0.6), .{}, &diag)) |made| {
+            var cut = made;
+            defer cut.deinit();
+            try testing.expectEqual(edges, cut.edges.items.len);
+        } else |err| {
+            try testing.expectEqual(error.Degenerate, err);
+            try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
+            try testing.expectEqual(edges, null);
+        }
+    };
+}
+
+test "slice: a pyramid's corner cut where the section is the zone wide to rounding is refused at the tolerance in every frame, at the origin and off it, naming no entity of the sheet's (finds nr, nv)" {
     // The section's right triangle has legs of 2 + √2 zones, so its area is the zone times half
     // its perimeter: the sheet's sliver rule at its limit. A hundredth of a zone under, a
     // feature too small; a hundredth over, a face
@@ -4079,9 +4111,11 @@ test "slice: a pyramid's corner cut where the section is the zone wide to roundi
     const triangles = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 1, 2, 3 }, .{ 2, 0, 3 } };
     var pyramid = try primitives.polyhedron(talloc.allocator(), tol, &points, &triangles, &diag);
     defer pyramid.deinit();
-    for ([_]struct { off: f64, code: ?diagnostics.Code }{ .{ .off = -0.01, .code = .below_feature_size }, .{ .off = 0, .code = .at_tolerance }, .{ .off = 0.01, .code = null } }) |cut| for (0..12) |k| {
-        errdefer std.debug.print("{d} zones off, frame {d}\n", .{ cut.off, k });
-        var moved = try turned(&pyramid, Affine.rotate(vec.Z3, 0.61 * @as(f64, @floatFromInt(k))).compose(&Affine.translate(.{ 2, 1, 0 })));
+    for ([_]struct { off: f64, code: ?diagnostics.Code }{ .{ .off = -0.01, .code = .below_feature_size }, .{ .off = 0, .code = .at_tolerance }, .{ .off = 0.01, .code = null } }) |cut| for ([_]Vec3{ vec.ZERO3, .{ 2, 1, 0 } }) |place| for (0..12) |k| {
+        // At the origin the sheet is a few zones wide and its points the solid's still, rounded
+        // at the solid's size
+        errdefer std.debug.print("{d} zones off, at {any}, frame {d}\n", .{ cut.off, place, k });
+        var moved = try turned(&pyramid, Affine.rotate(vec.Z3, 0.61 * @as(f64, @floatFromInt(k))).compose(&Affine.translate(place)));
         defer moved.deinit();
         diag.clear();
         const legs = (2 + @sqrt(2.0) + cut.off) * tol.zone;

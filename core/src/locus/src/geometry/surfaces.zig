@@ -20,6 +20,8 @@ const Box2 = types.Box2;
 const Box3 = types.Box3;
 const Curve = curves.Curve;
 const Circle = curves.Circle;
+const Ellipse = curves.Ellipse;
+const Line = curves.Line;
 const TWO_PI = types.TWO_PI;
 const HALF_PI: f64 = std.math.pi / 2.0;
 /// How far along the generator a degenerate point's normal is taken from, as a fraction of
@@ -402,15 +404,14 @@ pub const Extrusion = struct {
     }
 };
 
-/// `rotate(C(v), axis, u)`: the generator turned about the axis through `origin` along
-/// unit `axis` by `u`, counter-clockwise seen from the axis's tip; `u` periodic.
+/// `rotate(C(v), axis, u)`: the generator turned about the axis `frame.z` through `frame.origin`
+/// by `u`, counter-clockwise seen from the axis's tip; `u` periodic. The generator lies in the
+/// plane through the axis and `frame.x`, and what the faces on the surface use of it on `x`'s side
+/// of the axis: what `project` finds a place by. The curve alone can't say: an ellipse about a
+/// centre on the axis is drawn on both sides of it, each a half turn of the other.
 pub const Revolution = struct {
     curve: Curve,
     frame: Frame,
-
-    pub fn init(curve: Curve, origin: Vec3, axis: Vec3) Revolution {
-        return .{ .curve = curve, .frame = Frame.fromAxis(origin, axis) };
-    }
 
     pub fn domainU(_: Revolution) Domain {
         return periodic_turn;
@@ -464,18 +465,35 @@ pub const Revolution = struct {
     }
 
     /// Seed and refine: `u` the angle of `p` about the axis, `v` the generator's nearest
-    /// point to `p` turned back into the generator's half-plane.
+    /// point to `p` turned back into the generator's half-plane, the frame's: a sweep makes it
+    /// so, and a file whose frame names another is refused (`body_json.load`). Read off the
+    /// generator's first point, the half-plane was any at all, by the rounding, where that
+    /// point is on the axis: an ellipse turned about its own long axis partway was refused
+    /// `edge_off_surface` in most frames (find pa).
     pub fn project(self: Revolution, p: Vec3, eps: f64, max_steps: u32) Vec2 {
         const l = self.frame.toLocal(p);
-        const angle = types.angleOf(l[0], l[1]);
-        const rho = @sqrt(l[0] * l[0] + l[1] * l[1]);
-        // The generator's own angle about the axis (its points are not all at angle 0)
-        const g = self.frame.toLocal(self.curve.anyPoint());
-        const phase = types.angleOf(g[0], g[1]);
-        const back = vec.add(self.frame.origin, self.frame.toWorldDir(.{ rho * @cos(phase), rho * @sin(phase), l[2] }));
+        const back = self.frame.toWorld(.{ std.math.hypot(l[0], l[1]), 0, l[2] });
         const v0 = self.curve.project(back, eps, max_steps);
-        const u_seed = types.angleOf(@cos(angle - phase), @sin(angle - phase));
-        return nurbs.refineSurfaceProjection(self, p, .{ u_seed, v0 }, eps, max_steps);
+        return nurbs.refineSurfaceProjection(self, p, .{ types.angleOf(l[0], l[1]), v0 }, eps, max_steps);
+    }
+
+    /// The most the generator between `v0` and `v1` lies off the half-plane its frame names, x
+    /// about z: out of their plane, or past the axis. A line's and a conic's exact, a conic's
+    /// range taken as its first turn; a NURBS one's bounded by its control points over the range.
+    pub fn offHalfPlane(self: Revolution, v0: f64, v1: f64) f64 {
+        const f = self.frame;
+        const box = switch (self.curve) {
+            .line => |c| (Line{ .o = f.toLocal(c.o), .d = f.toLocalDir(c.d) }).bounds(v0, v1),
+            .circle => |c| (Circle{ .c = f.toLocal(c.c), .x = f.toLocalDir(c.x), .y = f.toLocalDir(c.y), .r = c.r }).bounds(@mod(v0, TWO_PI), @mod(v0, TWO_PI) + @min(v1 - v0, TWO_PI)),
+            .ellipse => |c| (Ellipse{ .c = f.toLocal(c.c), .x = f.toLocalDir(c.x), .y = f.toLocalDir(c.y), .a = c.a, .b = c.b }).bounds(@mod(v0, TWO_PI), @mod(v0, TWO_PI) + @min(v1 - v0, TWO_PI)),
+            .nurbs => |c| {
+                const past = vec.dot(f.origin, f.x) - c.extentAlong(v0, v1, f.x)[0];
+                const off = c.extentAlong(v0, v1, f.y);
+                const at = vec.dot(f.origin, f.y);
+                return @max(past, at - off[0], off[1] - at);
+            },
+        };
+        return @max(-box.min[0], -box.min[1], box.max[1]);
     }
 
     /// The generator's box over the `v` range, each corner swept over the `u` range.
@@ -496,6 +514,19 @@ pub const Revolution = struct {
         return out;
     }
 };
+
+/// The largest of `|major + minor cos v|` for `v` from `v0` to `v1`: at an end, or where the
+/// tube turns between them, at a multiple of π (`Surface.widest`).
+fn widestTube(major: f64, minor: f64, v0: f64, v1: f64) f64 {
+    var most = @max(@abs(major + minor * @cos(v0)), @abs(major + minor * @cos(v1)));
+    const first = @ceil(v0 / std.math.pi);
+    // Two turns beside each other are the tube's both
+    for ([_]f64{ first, first + 1 }) |k| {
+        if (k * std.math.pi > v1) break;
+        most = @max(most, @abs(major + if (@mod(k, 2) == 0) minor else -minor));
+    }
+    return most;
+}
 
 /// A surface of any kind, as a view.
 pub const Surface = union(types.SurfaceKind) {
@@ -555,6 +586,20 @@ pub const Surface = union(types.SurfaceKind) {
             .extrusion => |s| s.curve.computedAt(),
             .revolution => |s| vec.length(s.frame.origin) + s.curve.computedAt(),
             .nurbs => |s| nurbs.largestPoint(s.points),
+        };
+    }
+
+    /// The largest radius about its axis the surface has between `v0` and `v1`, the most `du`
+    /// is long there: a cone's at an end, a sphere's and a torus's at an end or at a turn of
+    /// its tube between them. In closed form, so null for the kinds without one (a surface of
+    /// revolution's hangs on its generator) and those without an axis.
+    pub fn widest(self: Surface, v0: f64, v1: f64) ?f64 {
+        return switch (self) {
+            .cylinder => |s| s.r,
+            .cone => |s| @max(@abs(s.radiusAt(v0)), @abs(s.radiusAt(v1))),
+            .sphere => |s| widestTube(0, s.r, v0, v1),
+            .torus => |s| widestTube(s.major, s.minor, v0, v1),
+            .plane, .extrusion, .revolution, .nurbs => null,
         };
     }
 

@@ -2,6 +2,7 @@ const std = @import("std");
 const testing = std.testing;
 const vec = @import("../math/vec.zig");
 const geometry = @import("../geometry/types.zig");
+const curves = @import("../geometry/curves.zig");
 const nurbs = @import("../geometry/nurbs.zig");
 const types = @import("../topology/types.zig");
 const Body = @import("../topology/body.zig").Body;
@@ -12,6 +13,9 @@ const check_test = @import("../topology/check_test.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const primitives = @import("../construct/primitives.zig");
+const sweep = @import("../construct/sweep.zig");
+const sweep_test = @import("../construct/sweep_test.zig");
+const transform = @import("../construct/transform.zig");
 const Affine = @import("../math/mat.zig").Affine;
 
 /// How far off unit a corrupted axis is in the frame tests: past the 64 ulps of
@@ -178,7 +182,7 @@ test "every geometry kind survives the round trip" {
     _ = try g.addSphere(a, .{ .frame = geometry.Frame.world, .r = 2 });
     _ = try g.addTorus(a, .{ .frame = geometry.Frame.world, .major = 5, .minor = 1 });
     _ = try g.addExtrusion(a, circle, vec.Z3);
-    _ = try g.addRevolution(a, line, .{ 3, 0, 0 }, vec.Y3);
+    _ = try g.addRevolution(a, line, geometry.Frame.fromAxis(.{ 3, 0, 0 }, vec.Y3));
     var swept = try nurbs.extrusion(a, arc.view(), vec.Z3, 0, 5);
     defer swept.deinit(a);
     _ = try g.addNurbsSurface(a, swept.view());
@@ -255,8 +259,7 @@ fn framedRecords(move: *const Affine) !Body {
     _ = try g.addSphere(a, .{ .frame = frame, .r = 2 });
     _ = try g.addTorus(a, .{ .frame = frame, .major = 5, .minor = 1 });
     _ = try g.addExtrusion(a, circle, frame.z);
-    const rev = try g.addRevolution(a, line, frame.origin, frame.z);
-    g.revolutions.items[rev.index].frame = frame;
+    _ = try g.addRevolution(a, line, frame);
     return b;
 }
 
@@ -380,4 +383,62 @@ test "body json: an edge's record of how far it lies off its faces is written wh
     var back = try body_json.load(testing.allocator, text);
     defer back.deinit();
     for (body.edges.items, back.edges.items) |a, b| try testing.expectEqual(a.off_face, b.off_face);
+}
+
+test "load refuses a surface of revolution whose frame does not name its generator's side of the axis, and takes what a revolve makes, to the zone past the axis, moved, mirrored and scaled (review of m5-sweeps: a place on such a surface was sought on the wrong side)" {
+    const allocator = testing.allocator;
+    const tol = Tolerance.fromZone(1e-5);
+    const pi = std.math.pi;
+    const wave = [_]vec.Vec4{ .{ 1, 0, 0, 1 }, .{ 1.6, 0.5, 0, 1 }, .{ 0.7, 1.2, 0, 1 }, .{ 1.2, 2, 0, 1 } };
+    // From the axis to it, dipping a part of the zone past it first
+    const dip = [_]vec.Vec4{ .{ 0, 0, 0, 1 }, .{ -0.5 * tol.zone, 0.5, 0, 1 }, .{ 1.2, 1.5, 0, 1 }, .{ 0, 2, 0, 1 } };
+    const Kind = enum { on_axis, past_axis, short_of_axis, dipping, beside };
+    for (std.enums.values(Kind)) |kind| for ([_]f64{ 1, 2 * pi }) |angle| {
+        var diag = Diagnostics.init(allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("{t}, turned {d}: {f}\n", .{ kind, angle, diag });
+        // Half an ellipse from pole to pole, its poles on the axis or within the zone of it, or a
+        // spline, and the straight way back
+        const pole: f64 = switch (kind) {
+            .on_axis, .dipping, .beside => 0,
+            .past_axis => -0.9 * tol.zone,
+            .short_of_axis => 0.9 * tol.zone,
+        };
+        const oval: curves.Curve = .{ .ellipse = .{ .c = .{ pole, 0, 0 }, .x = vec.Y3, .y = vec.neg(vec.X3), .a = 1.5, .b = 0.8 } };
+        const knots = [_]f64{ 0, 0, 0, 0, 1, 1, 1, 1 };
+        var profile = switch (kind) {
+            .on_axis, .past_axis, .short_of_axis => try sweep_test.arcSheet(oval, pi, 2 * pi, &.{}, &diag),
+            .dipping => try sweep_test.arcSheet(.{ .nurbs = .{ .degree = 3, .knots = &knots, .points = &dip } }, 0, 1, &.{}, &diag),
+            .beside => try sweep_test.arcSheet(.{ .nurbs = .{ .degree = 3, .knots = &knots, .points = &wave } }, 0, 1, &.{.{ 0.5, 1, 0 }}, &diag),
+        };
+        defer profile.deinit();
+        var solid = try sweep.revolve(allocator, &profile, vec.ZERO3, vec.Y3, angle, .{}, &diag);
+        defer solid.deinit();
+        for ([_]Affine{
+            .identity,
+            Affine.scaleBy(@splat(1e3)),
+            Affine.scaleBy(@splat(0.5)),
+            Affine.translate(FAR).compose(&Affine.mirror(vec.Y3).compose(&Affine.rotateAbout(vec.ZERO3, vec.normalized(.{ 1, 2, 3 }).?, 0.7))),
+        }) |map| {
+            var moved = try transform.transform(allocator, &solid, &map, .{}, &diag);
+            defer moved.deinit();
+            const text = try body_json.dump(allocator, &moved);
+            defer allocator.free(text);
+            var back = try body_json.load(allocator, text);
+            defer back.deinit();
+            try testing.expect(back.geometry.revolutions.items.len > 0);
+            // The frame turned about its own axis: the same surface, its angles from elsewhere
+            for ([_]f64{ 1e-3, -0.3, pi / 2.0, pi }) |turned| {
+                errdefer std.debug.print("the frame turned {d}\n", .{turned});
+                const kept = moved.geometry.revolutions.items[0].frame;
+                defer moved.geometry.revolutions.items[0].frame = kept;
+                const by = Affine.rotateAbout(vec.ZERO3, kept.z, turned);
+                moved.geometry.revolutions.items[0].frame.x = by.vector(kept.x);
+                moved.geometry.revolutions.items[0].frame.y = by.vector(kept.y);
+                const other = try body_json.dump(allocator, &moved);
+                defer allocator.free(other);
+                try testing.expectError(error.GeneratorOffFrame, body_json.load(allocator, other));
+            }
+        }
+    };
 }

@@ -585,8 +585,7 @@ fn revolvedLine(diag: *Diagnostics) !Body {
     const g = &c.geometry;
     const cyl = g.cylinders.items[0];
     const line = try g.addLine(testing.allocator, .{ .o = cyl.frame.toWorld(.{ cyl.r, 0, 0 }), .d = cyl.frame.z });
-    const rev = try g.addRevolution(testing.allocator, line, cyl.frame.origin, cyl.frame.z);
-    g.revolutions.items[rev.index].frame = cyl.frame;
+    const rev = try g.addRevolution(testing.allocator, line, cyl.frame);
     for (c.faces.items) |*f| if (f.surface.kind == .cylinder) {
         f.surface = rev;
     };
