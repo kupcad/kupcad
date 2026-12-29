@@ -144,6 +144,12 @@ pub fn projectToCurve(
     }
 }
 
+/// Whether parameter `t` is at an end of its domain and the way down, against the slope `f`,
+/// leads out of it.
+fn pushedOut(t: f64, f: f64, domain: CurveDomain) bool {
+    return !domain.periodic and ((t <= domain.range[0] and f > 0) or (t >= domain.range[1] and f < 0));
+}
+
 /// Whether `p` is farther from `target` than `from`, at `dist` from it, past the rounding.
 fn farther(p: Vec3, from: Vec3, target: Vec3, dist: f64) bool {
     const rounding = NO_FARTHER_ULPS * std.math.floatEps(f64) * (vec.length(from) + vec.length(target));
@@ -186,7 +192,10 @@ pub const Projection2 = struct {
 /// `f = S_u·r, g = S_v·r` (`r = S − P`) with the Jacobian `[[|S_u|² + r·S_uu, S_u·S_v +
 /// r·S_uv], [S_u·S_v + r·S_uv, |S_v|² + r·S_vv]]`, the stopping tests as `projectToCurve`'s, and
 /// no step farther from the target, as there: without the second derivatives where the Jacobian
-/// is not that of a nearest point, and halved while it lands farther.
+/// is not that of a nearest point, and halved while it lands farther. A parameter at its
+/// domain's end that the way to the target pushes out stays there, and the other steps by its
+/// own equation: by the two together it stepped for a move that wasn't made, and past the end of
+/// a skewed patch stopped up to 0.15 farther than the nearest point.
 pub fn projectToSurface(
     ctx: anytype,
     comptime evaluate: fn (ctx: @TypeOf(ctx), u: f64, v: f64) SurfaceSample,
@@ -209,7 +218,8 @@ pub fn projectToSurface(
         const dv_len = vec.length(s.dv);
         const f = vec.dot(s.du, r);
         const g = vec.dot(s.dv, r);
-        if (du_len > 0.0 and dv_len > 0.0 and @abs(f) <= eps_cosine * du_len * dist and @abs(g) <= eps_cosine * dv_len * dist) {
+        const held = [2]bool{ pushedOut(uv[0], f, domain.u), pushedOut(uv[1], g, domain.v) };
+        if (du_len > 0.0 and dv_len > 0.0 and (held[0] or @abs(f) <= eps_cosine * du_len * dist) and (held[1] or @abs(g) <= eps_cosine * dv_len * dist)) {
             return .{ .uv = uv, .point = s.p, .distance = dist, .outcome = .converged };
         }
         if (step >= max_steps) return .{ .uv = uv, .point = s.p, .distance = dist, .outcome = .exhausted };
@@ -225,7 +235,7 @@ pub fn projectToSurface(
         }
         const det = j00 * j11 - j01 * j01;
         if (!(det > 0.0) or !(det - det == 0)) return .{ .uv = uv, .point = s.p, .distance = dist, .outcome = .singular };
-        var by = Vec2{ -(j11 * f - j01 * g) / det, -(j00 * g - j01 * f) / det };
+        var by: Vec2 = if (held[0]) .{ 0, -g / j11 } else if (held[1]) .{ -f / j00, 0 } else .{ -(j11 * f - j01 * g) / det, -(j00 * g - j01 * f) / det };
         while (true) : (by = .{ by[0] / 2, by[1] / 2 }) {
             const next = Vec2{ fitToDomain(uv[0] + by[0], domain.u), fitToDomain(uv[1] + by[1], domain.v) };
             const at = evaluate(ctx, next[0], next[1]);

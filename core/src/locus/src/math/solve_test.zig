@@ -136,6 +136,36 @@ test "solve.projectToSurface: no step goes farther from the target (beside the f
     };
 }
 
+test "solve.projectToSurface: past the end of a skewed patch the nearest point is the end's own, from any start" {
+    // S(u, v) = u·a + v·b over the unit square, a and b 37° apart, either way along each
+    const Skewed = struct {
+        a: Vec3,
+        b: Vec3,
+        o: Vec3,
+        fn sample(self: @This(), u: f64, v: f64) solve.SurfaceSample {
+            return .{ .p = vec.addScaled(vec.addScaled(self.o, self.a, u), self.b, v), .du = self.a, .dv = self.b, .duu = vec.ZERO3, .duv = vec.ZERO3, .dvv = vec.ZERO3 };
+        }
+    };
+    const domain: solve.SurfaceDomain = .{ .u = .{ .range = .{ 0, 1 } }, .v = .{ .range = .{ 0, 1 } } };
+    const a: Vec3 = .{ 1, 0, 0 };
+    const b: Vec3 = .{ 0.8, 0.6, 0 };
+    // Beside the edge u = 1: its foot at v = 0.58, where the plane's own foot has v = 0.5
+    const target: Vec3 = .{ 1.5, 0.3, 0.2 };
+    for ([_]bool{ false, true }) |back_u| for ([_]bool{ false, true }) |back_v| {
+        const patch: Skewed = .{
+            .a = if (back_u) vec.neg(a) else a,
+            .b = if (back_v) vec.neg(b) else b,
+            .o = vec.add(if (back_u) a else vec.ZERO3, if (back_v) b else vec.ZERO3),
+        };
+        for ([_]f64{ 0, 0.4, 1 }) |u| for ([_]f64{ 0, 0.4, 1 }) |v| {
+            const r = solve.projectToSurface(patch, Skewed.sample, target, .{ u, v }, domain, 1e-12, 1e-12, 50);
+            try testing.expectEqual(solve.Outcome.converged, r.outcome);
+            try testing.expectApproxEqAbs(@as(f64, if (back_u) 0 else 1), r.uv[0], 1e-12);
+            try testing.expectApproxEqAbs(@as(f64, if (back_v) 0.42 else 0.58), r.uv[1], 1e-9);
+        };
+    };
+}
+
 test "solve.levenbergMarquardt: where a circle meets a line, and a circle fitted to points" {
     const Meet = struct {
         radius: f64,
