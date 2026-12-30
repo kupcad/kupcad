@@ -887,6 +887,13 @@ const Couple = struct {
     }
 };
 
+/// Pieces of edges by their merged ends (`pieceKey`).
+const DroppedPieces = std.AutoHashMapUnmanaged([2]u32, void);
+
+fn pieceKey(u: u32, v: u32) [2]u32 {
+    return .{ @min(u, v), @max(u, v) };
+}
+
 /// Where the result's faces came from, for the side one lies on of another parallel to it
 /// within the angular tolerance (`pairByWedges`): each face's fragment (`face_fragment`),
 /// its class (`classes`) and whether it was kept flipped (`keeps`).
@@ -972,6 +979,60 @@ pub const Sides = struct {
         };
         std.mem.sort(u32, list, ByOperand{ .sides = self, .uses = uses }, ByOperand.lessThan);
         return first;
+    }
+
+    /// The two pairs of the uses `list` of one edge from vertex `lo` along `axis`, where
+    /// the result is what two solids share (an intersection, or a difference as the first
+    /// with the second's outside), each with two faces there, none dropped, and every one
+    /// of the four inside the other: the empty spaces about the edge touch along it, the
+    /// counterpart of `splitApart`, so the material between them runs from a face of the one
+    /// to a face of the other, each use with the other operand's that faces it. Null
+    /// elsewhere.
+    ///
+    /// The classes alone tell it, no turn: a thin tip along the edge inside a block, the
+    /// block's top 0.0115 rad under the tip's about the edge and over it everywhere else
+    /// (the edge the two share within the tolerance only), their normals 0.018 rad apart
+    /// and so not parallel, was sorted with the block's top inside the tip, and the
+    /// difference refused `edge_coedge_count` (find sn, 2026-12-30).
+    fn voidsApart(self: Sides, specs: []const sew.EdgeSpec, uses: []const Use, normals: []const Vec3, lo: u32, axis: Vec3, list: []const u32) ?[2][2]u32 {
+        if (list.len != 4) return null;
+        // Each operand's use with material ahead, turning about the axis, and its other
+        var ahead: [2]?u32 = @splat(null);
+        var behind: [2]?u32 = @splat(null);
+        for (list) |u| {
+            const i = self.face_fragment[uses[u].face];
+            switch (self.classes[i].class) {
+                .inside => {},
+                .outside => if (!self.differs(uses, list)) return null,
+                else => return null,
+            }
+            const slot = if (materialAhead(specs, uses, normals, lo, axis, u)) &ahead else &behind;
+            const operand = self.fragments.items.items[i].operand;
+            if (slot[operand] != null) return null;
+            slot[operand] = u;
+        }
+        return .{ .{ ahead[0].?, behind[1].? }, .{ ahead[1].?, behind[0].? } };
+    }
+
+    /// The pieces of edges, by their merged ends, that a dropped fragment runs along.
+    fn droppedPieces(self: Sides, allocator: std.mem.Allocator) error{OutOfMemory}!DroppedPieces {
+        var pieces: DroppedPieces = .empty;
+        errdefer pieces.deinit(allocator);
+        for (self.keeps, 0..) |keep, i| {
+            if (keep != .drop) continue;
+            for (self.fragments.loopsOf(i)) |loop| {
+                const vertices = self.fragments.loopVertices(loop);
+                for (vertices, 0..) |v, j| try pieces.put(allocator, pieceKey(v, vertices[(j + 1) % vertices.len]), {});
+            }
+        }
+        return pieces;
+    }
+
+    /// Whether one of the uses `list` is of a face kept turned over: a difference's.
+    fn differs(self: Sides, uses: []const Use, list: []const u32) bool {
+        return for (list) |u| {
+            if (self.flipped(uses[u].face)) break true;
+        } else false;
     }
 
     /// Whether the result's faces `x` and `y` are of one operand.
@@ -3120,17 +3181,24 @@ pub fn pairTouching(allocator: std.mem.Allocator, body: *const Body, specs: []se
     // its refusals gathered and the first by `Code.outranks` reported
     // (`diagnostics.Refusals`, architecture §4.1)
     var refusals: diagnostics.Refusals = .{};
+    var dropped: ?DroppedPieces = null;
+    defer if (dropped) |*d| d.deinit(allocator);
     for (groups.keys(), groups.values()) |key, *list| {
         if (list.items.len <= 2) continue;
+        const whole = if (sides) |s| whole: {
+            if (dropped == null) dropped = try s.droppedPieces(allocator);
+            break :whole !dropped.?.contains(pieceKey(s.merged_of[key.lo], s.merged_of[key.hi]));
+        } else false;
         const mark = diagnostics.Refusals.mark(diag);
-        pairEdge(allocator, body, specs, uses, normals, sides, .{ key.lo, key.hi }, list.items, angle_of, &in_plane, &across, diag) catch |err| try refusals.caught(diag, mark, err);
+        pairEdge(allocator, body, specs, uses, normals, sides, whole, .{ key.lo, key.hi }, list.items, angle_of, &in_plane, &across, diag) catch |err| try refusals.caught(diag, mark, err);
     }
     return refusals.settle(diag);
 }
 
 /// `pairTouching` at one edge, from vertex `ends[0]` to `ends[1]`, its uses `list`
-/// (`in_plane`, `across` and `angle_of` the working lists).
-fn pairEdge(allocator: std.mem.Allocator, body: *const Body, specs: []sew.EdgeSpec, uses: []const Use, normals: []const Vec3, sides: ?Sides, ends: [2]u32, list: []u32, angle_of: []f64, in_plane: *std.ArrayList(u32), across: *std.ArrayList(u32), diag: *Diagnostics) Error!void {
+/// (`in_plane`, `across` and `angle_of` the working lists); `whole` where no face of an
+/// operand along it was dropped.
+fn pairEdge(allocator: std.mem.Allocator, body: *const Body, specs: []sew.EdgeSpec, uses: []const Use, normals: []const Vec3, sides: ?Sides, whole: bool, ends: [2]u32, list: []u32, angle_of: []f64, in_plane: *std.ArrayList(u32), across: *std.ArrayList(u32), diag: *Diagnostics) Error!void {
     if (list.len % 2 != 0) return diag.fail(error.NotValid, .{ .code = .edge_coedge_count, .label = "an edge of a boolean's result", .measured = @floatFromInt(list.len) });
     const origin = body.point(types.VertexIndex.of(ends[0]));
     const axis = vec.normalized(vec.sub(body.point(types.VertexIndex.of(ends[1])), origin)) orelse return diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "an edge of a boolean's result" });
@@ -3192,8 +3260,18 @@ fn pairEdge(allocator: std.mem.Allocator, body: *const Body, specs: []sew.EdgeSp
     for (across.items) |u| if (!paired_uses.contains(u)) try in_plane.append(allocator, u);
     // The operands each outside the other all about the edge touch along it, and each one's
     // faces pair among themselves, as the operand has them: overlapping there by less than
-    // the tolerance, a face of the one can lie between two of the other by its turn
-    const first = if (sides) |s| s.splitApart(uses, in_plane.items) else 0;
+    // the tolerance, a face of the one can lie between two of the other by its turn. Only
+    // where every face of both there is kept: of two solids each of two wedges along the
+    // edge, crossing, one face of each wedge is dropped, and the four left are outside the
+    // other as well, each wedge of the union from a face of the one to a face of the other
+    const first = if (sides) |s| (if (whole) s.splitApart(uses, in_plane.items) else 0) else 0;
+    if (sides) |s| if (whole) if (s.voidsApart(specs, uses, normals, ends[0], axis, in_plane.items)) |couples_across| {
+        for (couples_across) |couple| {
+            for (couple) |u| specs[uses[u].spec].copy = copy;
+            copy += 1;
+        }
+        return;
+    };
     if (first > 0) try pairByWedges(allocator, body.tol, specs, uses, normals, sides, ends[0], axis, in_plane.items[0..first], angle_of, &copy, list.len, diag);
     try pairByWedges(allocator, body.tol, specs, uses, normals, sides, ends[0], axis, in_plane.items[first..], angle_of, &copy, list.len, diag);
 }
@@ -3261,11 +3339,7 @@ fn pairByWedges(allocator: std.mem.Allocator, tol: Tolerance, specs: []sew.EdgeS
     @memset(paired, false);
     for (0..n) |k| {
         const u = list[k];
-        const spec = specs[uses[u].spec];
-        const along = if (@backingInt(spec.start) == lo) axis else vec.neg(axis);
-        const into = vec.cross(normals[uses[u].face], along);
-        // Turning on about the axis from this face leaves it on its material side
-        if (vec.dot(vec.cross(axis, into), normals[uses[u].face]) >= 0) continue;
+        if (!materialAhead(specs, uses, normals, lo, axis, u)) continue;
         const next = (k + 1) % n;
         if (paired[k] or paired[next]) return diag.fail(error.NotValid, .{ .code = .edge_coedge_count, .label = "an edge of a boolean's result (its faces do not pair)", .measured = @floatFromInt(total) });
         paired[k] = true;
@@ -3275,6 +3349,14 @@ fn pairByWedges(allocator: std.mem.Allocator, tol: Tolerance, specs: []sew.EdgeS
         copy.* += 1;
     }
     for (paired) |p| if (!p) return diag.fail(error.NotValid, .{ .code = .edge_coedge_count, .label = "an edge of a boolean's result (its faces do not pair)", .measured = @floatFromInt(total) });
+}
+
+/// Whether turning on about `axis` from use `u`'s face, its edge from vertex `lo` along the
+/// axis, leaves the face on its material side.
+fn materialAhead(specs: []const sew.EdgeSpec, uses: []const Use, normals: []const Vec3, lo: u32, axis: Vec3, u: u32) bool {
+    const n = normals[uses[u].face];
+    const into = vec.cross(n, if (@backingInt(specs[uses[u].spec].start) == lo) axis else vec.neg(axis));
+    return vec.dot(vec.cross(axis, into), n) < 0;
 }
 
 /// The uses `list` of one edge (`pairByWedges`), asked which lie along one another.

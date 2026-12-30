@@ -3084,6 +3084,114 @@ test "degeneracy: a hull's short edge along a thin wedge's edge through its tip,
     };
 }
 
+/// A block with a tilted top whose short edge lies along a thin wedge's edge, the wedge
+/// inside the block there: the tilted face's four corners, the block a unit down or up from them.
+const TIP_INSIDE = [_]struct { wedge: [4]Vec3, face: [4]Vec3, up: f64 }{
+    .{
+        .wedge = .{ .{ 0, 0, 0 }, .{ 0.69, 2.93, 0 }, .{ 2.54, 0, 0 }, .{ 2.54, 2.93, 0.0495 } },
+        .face = .{ .{ -1.44e-5, 0, 2.87e-6 }, .{ 9.48e-5, 0, 4.41e-6 }, .{ 1.2495, 0.83, 0.02209 }, .{ 0.5548, 1.3936, 0.01532 } },
+        .up = -1,
+    },
+    .{
+        .wedge = .{ .{ 0, 0, 0 }, .{ 0.63, 1.77, 0 }, .{ 2.51, 0, 0 }, .{ 2.51, 1.77, 0.0748 } },
+        .face = .{ .{ -5.4e-6, 0, -2.88e-6 }, .{ 6.8e-5, 0, -3.89e-6 }, .{ 1.3113, 0.7283, -0.01349 }, .{ 0.866, 1.2248, -0.00426 } },
+        .up = 1,
+    },
+};
+
+test "degeneracy: a thin wedge cut from a block along a short edge of the block's tilted face, the turn between the two about it wrong and past the angular tolerance: each of the block's faces pairs with the wedge's that faces it" {
+    // Find sn (2026-12-30): the two share the edge within the tolerance only, and the block's
+    // face turns into the wedge about it, over it everywhere else. Sorted by the turn, the
+    // edge's four faces did not pair (`edge_coedge_count`, NotValid)
+    const transform = @import("../construct/transform.zig").transform;
+    const hull = @import("../construct/hull.zig");
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (TIP_INSIDE, 0..) |case, k| {
+        errdefer std.debug.print("block {d}: {f}\n", .{ k, diag });
+        var points: [8]Vec3 = undefined;
+        for (case.face, points[0..4], points[4..8]) |p, *near, *far| {
+            near.* = p;
+            far.* = .{ p[0], p[1], p[2] + case.up };
+        }
+        var wedge = try hull.hull(talloc.allocator(), tol, &case.wedge, &diag);
+        defer wedge.deinit();
+        var block = try hull.hull(talloc.allocator(), tol, &points, &diag);
+        defer block.deinit();
+        for (FLUSH_PLACES) |place| {
+            var a = try transform(talloc.allocator(), &wedge, &place, .{}, &diag);
+            defer a.deinit();
+            var b = try transform(talloc.allocator(), &block, &place, .{}, &diag);
+            defer b.deinit();
+            var cut = try sound(&b, &a, .difference);
+            defer cut.deinit();
+            var common = try sound(&b, &a, .intersection);
+            defer common.deinit();
+            try testing.expectApproxEqAbs(try volume(&block), try volume(&cut) + try volume(&common), 8 * tol.xsect);
+        }
+    }
+}
+
+test "degeneracy: two solids each of two wedges along one edge, crossing: four faces are left about it, a face of the one bounding a wedge with a face of the other, though each is outside the other or inside it" {
+    // The rules by the classes alone (`Sides.splitApart`, `Sides.voidsApart`) hold only where
+    // no face about the edge was dropped: the union was refused, its four faces outside the
+    // other paired each solid's own, and the slivers' intersection the other way round
+    // (2026-12-30, on 65ef212a and in find sn's first cure)
+    const transform = @import("../construct/transform.zig").transform;
+    const hull = @import("../construct/hull.zig");
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const degree = std.math.pi / 180.0;
+    const Sector = struct {
+        /// The area of the triangle from the edge to two points a unit off it.
+        fn area(from: f64, to: f64) f64 {
+            return 0.5 * @sin((to - from) * degree);
+        }
+
+        fn solid(allocator: std.mem.Allocator, from: f64, to: f64, d: *Diagnostics) !Body {
+            var points: [6]Vec3 = undefined;
+            for ([_]f64{ 0, 1 }, 0..) |z, i| {
+                points[3 * i] = .{ 0, 0, z };
+                for ([_]f64{ from, to }, 1..) |angle, j| points[3 * i + j] = .{ @cos(angle * degree), @sin(angle * degree), z };
+            }
+            return hull.hull(allocator, tol, &points, d);
+        }
+    };
+    // The second solid's wedges cross the first's one way round, and lie inside them
+    for ([_][2]f64{ .{ 20, 60 }, .{ 10, 30 } }) |second| {
+        errdefer std.debug.print("second {any}: {f}\n", .{ second, diag });
+        var bows: [2]Body = undefined;
+        for (&bows, [2][2]f64{ .{ 0, 40 }, second }) |*bow, w| {
+            var one = try Sector.solid(talloc.allocator(), w[0], w[1], &diag);
+            defer one.deinit();
+            var other = try Sector.solid(talloc.allocator(), w[0] + 180, w[1] + 180, &diag);
+            defer other.deinit();
+            bow.* = try sound(&one, &other, .@"union");
+        }
+        defer for (&bows) |*bow| bow.deinit();
+        const own = [2]f64{ 2 * Sector.area(0, 40), 2 * Sector.area(second[0], second[1]) };
+        for (FLUSH_PLACES) |place| {
+            var a = try transform(talloc.allocator(), &bows[0], &place, .{}, &diag);
+            defer a.deinit();
+            var b = try transform(talloc.allocator(), &bows[1], &place, .{}, &diag);
+            defer b.deinit();
+            var joined = try sound(&a, &b, .@"union");
+            defer joined.deinit();
+            var common = try sound(&a, &b, .intersection);
+            defer common.deinit();
+            var cut = try sound(&a, &b, .difference);
+            defer cut.deinit();
+            try testing.expect(try volume(&common) > 0.2);
+            try testing.expectApproxEqAbs(own[0] + own[1], try volume(&joined) + try volume(&common), 1e-4);
+            try testing.expectApproxEqAbs(own[0], try volume(&cut) + try volume(&common), 1e-4);
+        }
+    }
+}
+
 test "degeneracy: a thin wedge cut from a hull with a short edge along its edge, the hull's top parallel within the angular tolerance to the wedge's sides, is made, or refused where the hull would touch itself, alike in every frame, its faces paired: the top is on neither side of the two by its class" {
     // The same review: the hull under the wedge's edge, its top over the wedge there. The two
     // readings of the top against the wedge's sides contradict each other
