@@ -3564,8 +3564,11 @@ neither where the outline starts, nor a mirror, nor the operands' order, nor a q
 of a hull's ring (started at its least point) changes the count (merged greedily from the
 cycle's first half-edge, a side whose points lay 0.3, −0.9, −0.3 and −0.9 zones off its
 line kept two edges at one start and one at the others, and a hull's side 5 or 6 by
-quarter turns: audit W, W1 and W4, 2026-12-07; an exactly regular fine polygon, its ways
-sharing no vertex, is refused), and only while the cycle keeps the
+quarter turns: audit W, W1 and W4, 2026-12-07; ways that share no vertex have their vertices
+paired where the middles of the pairs hold the pieces between them, the shortest pairs of all
+such, `runs.Rounds`: a circle of 1,600 sides shrunk by 1, each corner of whose band has two
+vertices, one within the zone of either side, was refused, find se, 2026-12-30; an exactly
+regular fine polygon, no pairing of whose ways is shorter than another, is refused), and only while the cycle keeps the
 sense its half-edges give it, outer (positive area) or hole, as the overlay reads its own
 cycles (an outer cycle the merge would leave of no area, or a hole it would leave of
 positive area, keeps its half-edges; a hole merged to no area, a slit, is a hole still: a flat

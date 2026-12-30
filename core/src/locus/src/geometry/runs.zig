@@ -241,8 +241,9 @@ pub fn spansOf(comptime Line: type, allocator: std.mem.Allocator, n: usize, ctx:
 /// The spans of a closed chain of `n` pieces (`spansOf`), from a vertex every best way
 /// keeps, round to it again (`base + n`); the ways from each start a best way can have
 /// (`closedStarts`), the best of them and those as near to rounding. With no vertex every
-/// best way keeps (an exactly regular fine polygon, whose every way can be turned a step
-/// onto another as good), no span can be told from the next: refused.
+/// best way keeps, from the first of a span they agree on (`Rounds.paired`), if there is one:
+/// an exactly regular fine polygon, whose every way can be turned a step onto another as good,
+/// has none, no span told from the next, and is refused.
 pub fn spansClosed(comptime Line: type, allocator: std.mem.Allocator, n: usize, ctx: anytype, tol: Tolerance, spans: *std.ArrayList(Span)) !?Refusal {
     if (n < 3) {
         for (0..n + 1) |k| try spans.append(allocator, .{ .first = k, .last = k });
@@ -274,6 +275,8 @@ pub fn spansClosed(comptime Line: type, allocator: std.mem.Allocator, n: usize, 
     @memset(always, true);
     var found: std.ArrayList(Span) = .empty;
     defer found.deinit(allocator);
+    var rounds: Rounds = .{ .n = n };
+    defer rounds.deinit(allocator);
     for (ways, starts.items) |w, s| {
         if (w.count != ways[best].count or !ways[best].stray.tiesWith(w.stray, tol)) continue;
         found.clearRetainingCapacity();
@@ -285,8 +288,10 @@ pub fn spansClosed(comptime Line: type, allocator: std.mem.Allocator, n: usize, 
             if (sp.first == sp.last) alone[sp.first % n] = true;
         }
         for (always, alone) |*a, b| a.* = a.* and b;
+        try rounds.add(allocator, found.items);
     }
     const anchor = std.mem.indexOfScalar(bool, always, true) orelse {
+        if (try rounds.paired(allocator, ctx, tol, spans)) return null;
         // Another best way, its stray against the best's
         const other = for (ways, 0..) |w, k| {
             if (k != best and w.count == ways[best].count and ways[best].stray.tiesWith(w.stray, tol)) break w;
@@ -295,6 +300,124 @@ pub fn spansClosed(comptime Line: type, allocator: std.mem.Allocator, n: usize, 
     };
     return spansOf(Line, allocator, n, ctx, anchor, false, tol, spans);
 }
+
+/// The best ways round a closed chain of `n` pieces with no vertex they all keep, each as its
+/// spans (`Span`), and which spans of them are one. A fine circle shrunk has at each corner of its
+/// band two vertices, each within the zone of the corner's other side: to keep the first of
+/// every two is as good as to keep the second, by the circle's symmetry, and to keep some of each
+/// is worse, so the two ways share none, and it was refused from about 1,200 sides on (find se).
+const Rounds = struct {
+    n: usize,
+    /// How many spans a way has, and the ways' spans, way after way, each way's in order from
+    /// vertex 0 on (a span's first below `n`).
+    count: usize = 0,
+    spans: std.ArrayList(Span) = .empty,
+
+    const Item = struct { span: Span, way: usize };
+
+    fn deinit(self: *Rounds, allocator: std.mem.Allocator) void {
+        self.spans.deinit(allocator);
+    }
+
+    /// The way of `spans`, from a vertex round to it again; not one it has already.
+    fn add(self: *Rounds, allocator: std.mem.Allocator, spans: []const Span) !void {
+        const from = self.spans.items.len;
+        for (spans[0 .. spans.len - 1]) |s| {
+            const first = s.first % self.n;
+            try self.spans.append(allocator, .{ .first = first, .last = first + (s.last - s.first) });
+        }
+        self.count = spans.len - 1;
+        const way = self.spans.items[from..];
+        std.mem.sort(Span, way, {}, before);
+        var k: usize = 0;
+        while (k < from) : (k += self.count) {
+            for (self.spans.items[k..][0..self.count], way) |a, b| {
+                if (!std.meta.eql(a, b)) break;
+            } else return self.spans.shrinkRetainingCapacity(from);
+        }
+    }
+
+    fn before(_: void, a: Span, b: Span) bool {
+        return if (a.first != b.first) a.first < b.first else a.last < b.last;
+    }
+
+    /// The spans the ways have together, into `spans`, round from one of them to it again:
+    /// one of each way's in each, next to each other round the chain, whose middles hold the
+    /// pieces between them; of such pairings the one whose spans are the shortest in all, which
+    /// moves the vertices least. False when there is none, or two are as short to rounding.
+    fn paired(self: *const Rounds, allocator: std.mem.Allocator, ctx: anytype, tol: Tolerance, spans: *std.ArrayList(Span)) !bool {
+        if (self.count < 2) return false;
+        const ways = self.spans.items.len / self.count;
+        const items = try allocator.alloc(Item, self.spans.items.len);
+        defer allocator.free(items);
+        for (items, self.spans.items, 0..) |*item, s, i| item.* = .{ .span = s, .way = i / self.count };
+        std.mem.sort(Item, items, {}, struct {
+            fn lessThan(_: void, a: Item, b: Item) bool {
+                return if (std.meta.eql(a.span, b.span)) a.way < b.way else before({}, a.span, b.span);
+            }
+        }.lessThan);
+        const seen = try allocator.alloc(usize, ways);
+        defer allocator.free(seen);
+        const one = try allocator.alloc(Span, self.count);
+        defer allocator.free(one);
+        var chosen: ?usize = null;
+        var least: f64 = std.math.inf(f64);
+        var tied = false;
+        for (0..ways) |offset| {
+            if (!self.group(items, offset, seen, one) or !self.holds(ctx, one)) continue;
+            var length: f64 = 0;
+            for (one) |s| length += ctx.lengthOf(s);
+            if (chosen != null and canonical.tieToRounding(tol, length, least)) tied = true else if (length < least) {
+                chosen = offset;
+                tied = false;
+            }
+            least = @min(least, length);
+        }
+        if (tied) return false;
+        _ = self.group(items, chosen orelse return false, seen, one);
+        // From one that does not pass vertex 0: at most one does
+        const start: usize = if (one[0].last <= self.n) 0 else 1;
+        for (0..self.count + 1) |k| try spans.append(allocator, self.round(one, start + k));
+        const base = spans.items[spans.items.len - self.count - 1].first;
+        if (base >= self.n) for (spans.items[spans.items.len - self.count - 1 ..]) |*s| {
+            s.* = .{ .first = s.first - self.n, .last = s.last - self.n };
+        };
+        return true;
+    }
+
+    /// The `k`-th of `one` round the chain, numbered on past `n`.
+    fn round(self: *const Rounds, one: []const Span, k: usize) Span {
+        const s = one[k % one.len];
+        const on = self.n * (k / one.len);
+        return .{ .first = s.first + on, .last = s.last + on };
+    }
+
+    /// Each `ways` items from `offset` on as one span, into `one`: false when a way has two in
+    /// one, or two of them meet.
+    fn group(self: *const Rounds, items: []const Item, offset: usize, seen: []usize, one: []Span) bool {
+        @memset(seen, std.math.maxInt(usize));
+        for (one, 0..) |*s, k| {
+            for (0..seen.len) |i| {
+                const at = offset + k * seen.len + i;
+                const item = items[at % items.len];
+                const on = self.n * (at / items.len);
+                if (seen[item.way] == k) return false;
+                seen[item.way] = k;
+                const span: Span = .{ .first = item.span.first + on, .last = item.span.last + on };
+                s.* = if (i == 0) span else .{ .first = s.first, .last = @max(s.last, span.last) };
+            }
+        }
+        for (0..one.len) |k| if (one[k].last >= self.round(one, k + 1).first) return false;
+        return true;
+    }
+
+    /// Whether the middle of each span and of the next hold what lies between them, as the caller
+    /// draws them (`ctx.middlesHold`).
+    fn holds(self: *const Rounds, ctx: anytype, one: []const Span) bool {
+        for (0..one.len) |k| if (!ctx.middlesHold(one[k], self.round(one, k + 1))) return false;
+        return true;
+    }
+};
 
 /// A chain walked from its other end: run `lo` to `hi` is the caller's from `end − hi` to
 /// `end − lo`.

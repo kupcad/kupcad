@@ -219,9 +219,11 @@ const TENT_EDGES = [_]usize{ 5, 7, 9 };
 /// has its join's ends 0.75 zones from the other side's offset line, mirror images, a
 /// tie; one turning 120° 2.25 zones, none. A trapezoid, its top corners tied; a regular
 /// hexagon, every corner tied, the two best ways (every corner's first end kept, or
-/// every last) sharing no vertex to decide the cycle from: refused alike. The trapezoid
-/// grown keeps six edges: its base's two bevels or caps, and its sides to the middles.
+/// every last) sharing no vertex to decide the cycle from, their ends paired by which middles
+/// hold the pieces between (`chain_runs.Rounds`). Each keeps six edges: the trapezoid grown its
+/// base's two bevels or caps, and its sides to the middles.
 const CORNER_GROWTH: f64 = 1.5e-5;
+const CORNER_EDGES: usize = 6;
 const TRAPEZOID = [_]Vec2{ .{ -2, 0 }, .{ 2, 0 }, .{ 1, 1.7320508075688772 }, .{ -1, 1.7320508075688772 } };
 const HEXAGON = [_]Vec2{ .{ 1, 0 }, .{ 0.5, 0.8660254037844386 }, .{ -0.5, 0.8660254037844386 }, .{ -1, 0 }, .{ -0.5, -0.8660254037844386 }, .{ 0.5, -0.8660254037844386 } };
 const CORNER_SHAPES = [_][]const Vec2{ &TRAPEZOID, &HEXAGON };
@@ -1396,7 +1398,7 @@ test "even-odd fill: two ways of merging tied to rounding take their middle, ali
     };
 }
 
-test "offset: corners bevelled or capped at the zone, each join's merges tied, take their middles alike started anywhere, mirrored, turned and far out, or are refused alike with no vertex to start from (Leo 2026-12-07)" {
+test "offset: corners bevelled or capped at the zone, each join's merges tied, take their middles alike started anywhere, mirrored, turned and far out, with no vertex every way keeps too (Leo 2026-12-07, find se)" {
     talloc.begin();
     defer talloc.end();
     for (CORNER_SHAPES, 0..) |shape, which| for ([_]offset_mod.Join{ .bevel, .square }) |join| {
@@ -1411,21 +1413,15 @@ test "offset: corners bevelled or capped at the zone, each join's merges tied, t
             errdefer std.debug.print("{f}\n", .{&diag});
             var sheet = try boolean.evenOdd(talloc.allocator(), tol, &.{outline[0..n]}, &diag);
             defer sheet.deinit();
-            var grown = offset_mod.offset(talloc.allocator(), &sheet, CORNER_GROWTH, join, 2, .{}, &diag) catch |err| {
-                try testing.expect(shape.ptr == &HEXAGON);
-                try testing.expectEqual(error.Degenerate, err);
-                try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
-                continue;
-            };
+            var grown = try offset_mod.offset(talloc.allocator(), &sheet, CORNER_GROWTH, join, 2, .{}, &diag);
             defer grown.deinit();
-            try testing.expect(shape.ptr != &HEXAGON);
             const got = try expectTieSheet(&grown, start == 0 and !reversed, mirrored, quarter, shift, &diag);
             if (want) |x| {
                 try testing.expectEqual(x.edges, got.edges);
                 try testing.expectApproxEqAbs(x.area, got.area, TIE_SAME_AREA);
             } else want = .{ .edges = got.edges, .area = got.area };
         };
-        if (shape.ptr == &TRAPEZOID) try testing.expectEqual(@as(usize, 6), want.?.edges) else try testing.expect(want == null);
+        try testing.expectEqual(CORNER_EDGES, want.?.edges);
     };
 }
 

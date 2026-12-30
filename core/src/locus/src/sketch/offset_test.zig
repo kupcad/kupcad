@@ -71,6 +71,14 @@ const CUSP_MOVES = [_]struct { angle: f64, shift: Vec2 }{
     .{ .angle = 0.3, .shift = .{ 1e5, -2e5 } },
 };
 const CUSP_AREA_CLOSE: f64 = 1e-9;
+/// The fine circle's family (find se): a regular polygon's sides about `ROUND_RADIUS` and how far
+/// it is shrunk, each corner of whose band has two vertices within the zone of the corner's other
+/// side. The last's pairs lie a third of a side apart, and the other pairing of its vertices,
+/// across a side, is within the zone too. The outline's first point, and where it is.
+const ROUND_RADIUS: f64 = 20;
+const ROUND_SHRUNK = [_]struct { sides: usize, by: f64 }{ .{ .sides = 1200, .by = 0.5 }, .{ .sides = 1600, .by = 1 }, .{ .sides = 2000, .by = 2 }, .{ .sides = 3200, .by = 5 } };
+const ROUND_STARTS = [_]usize{ 0, 1, 777 };
+const ROUND_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 1e3, -2e3 } };
 /// The miter-limit family (a triangle whose apex miter, grown by 1 with the limit 2, reaches
 /// the limit, the zone and `MITER_STEPS` steps of `MITER_STEP` more): from far inside the
 /// band at 3e5 (4e-9) to past the band in place (2.8e-14); the places it is drawn at (a
@@ -1605,5 +1613,33 @@ test "offset: a bevel leaves the triangle between a sheet's cusps however far it
         var left = try grown(&sheet, -distance, join, &diag);
         defer left.deinit();
         try testing.expectApproxEqAbs(if (join == .bevel) CUSP_LEFT else 0, try areaOf(&left), 1e-4);
+    };
+}
+
+test "offset: a circle of many sides shrinks to one of as many, wherever its outline starts, mirrored and moved whole (find se)" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    for (ROUND_SHRUNK) |case| for (ROUND_STARTS) |start| for ([_]bool{ false, true }) |mirrored| for (ROUND_SHIFTS) |shift| {
+        errdefer std.debug.print("{d} sides, by {d}, start {d}, mirrored {}, shifted {any}\n", .{ case.sides, case.by, start, mirrored, shift });
+        var diag = Diagnostics.init(allocator);
+        defer diag.deinit();
+        const n: f64 = @floatFromInt(case.sides);
+        const pts = try allocator.alloc(Vec2, case.sides);
+        defer allocator.free(pts);
+        for (pts, 0..) |*p, i| {
+            const t = @as(f64, @floatFromInt((start + i) % case.sides)) * 2 * PI / n;
+            const x = ROUND_RADIUS * @cos(t);
+            p.* = .{ shift[0] + if (mirrored) -x else x, shift[1] + ROUND_RADIUS * @sin(t) };
+        }
+        var sheet = try boolean.evenOdd(allocator, tol, &.{pts}, &diag);
+        defer sheet.deinit();
+        var shrunk = try offset.offset(allocator, &sheet, -case.by, .round, 2, .{}, &diag);
+        defer shrunk.deinit();
+        try testing.expectEqual(case.sides, shrunk.counts().edges);
+        // The same polygon, its sides nearer the centre by the offset, each within the zone
+        const inner = ROUND_RADIUS * @cos(PI / n) - case.by;
+        const around = 2 * n * inner * @tan(PI / n);
+        try testing.expectApproxEqAbs(inner * around / 2, try areaOf(&shrunk), around * tol.zone);
     };
 }

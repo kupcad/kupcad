@@ -401,7 +401,7 @@ fn cycleArea(pts: *const Points, pieces: []const Piece) f64 {
 /// nearer any feature of the map than one of them does, and it is decided once from the
 /// overlay's own vertices, never from another middle. Refused `at_tolerance` where the
 /// middle lies past the zone of the pieces it stands for, or the pieces either side do not
-/// hold the vertices they pass (`CycleRuns.onPieces`, `holdsBetween`).
+/// hold the vertices they pass (`CycleRuns.offPieces`, `offBetween`).
 ///
 /// A whole circle, every piece an arc of it through vertices the boundary passes once, is
 /// one piece, made two halves by `wholeCircle` (D7). Returns how many pieces `out` got,
@@ -439,17 +439,19 @@ fn mergePieces(allocator: std.mem.Allocator, pts: *Points, halves: []const u32, 
     // Each span's point: its vertex, or the middle of its first and last
     const ends = try allocator.alloc(u32, spans.items.len);
     defer allocator.free(ends);
-    for (spans.items, ends) |span, *e| {
+    for (spans.items[0 .. ends.len - 1], ends[0 .. ends.len - 1]) |span, *e| {
         if (span.first == span.last) {
             e.* = o.origin(ctx.half(span.first));
             continue;
         }
-        // The two ends' sum halved: the same bits whichever way the cycle runs or is mirrored
-        const m = vec.scale2(vec.add2(ctx.point(span.first), ctx.point(span.last)), 0.5);
-        try ctx.onPieces(m, span.first, span.last, diag);
+        const m = ctx.middle(span);
+        const off = ctx.offPieces(m, span.first, span.last);
+        if (canonical.verdict(&.{off}) != .same) return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "the middle of two ways of merging a sketch's pieces, off them by the zone or more,", .measured = off.measured, .threshold = off.limit });
         e.* = @intCast(o.points.items.len + pts.middles.items.len);
         try pts.middles.append(allocator, m);
     }
+    // Round the cycle to its first point again
+    ends[ends.len - 1] = ends[0];
     var count: u32 = 0;
     for (spans.items[0 .. spans.items.len - 1], spans.items[1..], 0..) |sa, sb, i| {
         const h = ctx.half(sa.last);
@@ -457,7 +459,7 @@ fn mergePieces(allocator: std.mem.Allocator, pts: *Points, halves: []const u32, 
             // A run every best way takes, or a half-edge of its own
             out[count] = if (sb.first == sa.first + 1) halfPiece(o, h) else .{ .a = ends[i], .b = ends[i + 1], .arc = o.arcOf(h) };
         } else {
-            try ctx.holdsBetween(pts.at(ends[i]), pts.at(ends[i + 1]), sa, sb, diag);
+            if (ctx.offBetween(pts.at(ends[i]), pts.at(ends[i + 1]), sa, sb)) |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "the middle of two ways of merging a sketch's pieces, whose pieces it does not hold,", .measured = c.measured, .threshold = c.limit });
             out[count] = .{ .a = ends[i], .b = ends[i + 1], .arc = null };
         }
         count += 1;
@@ -620,22 +622,41 @@ const CycleRuns = struct {
         return self.o.sizeAt(@max(overlay_mod.magnitude2(a), overlay_mod.magnitude2(b)));
     }
 
-    /// A middle point `m` of a span from vertex `first` to `last` stays on the boundary: within
-    /// the zone of the pieces between them (D27's band), so no curve moves past the zone;
-    /// else refused at the tolerance.
-    fn onPieces(self: CycleRuns, m: Vec2, first: usize, last: usize, diag: *Diagnostics) Error!void {
+    /// The point a span's vertex is put at: its vertex, or the middle of its first and last, the
+    /// two's sum halved: the same bits whichever way the cycle runs or is mirrored.
+    fn middle(self: CycleRuns, span: chain_runs.Span) Vec2 {
+        if (span.first == span.last) return self.point(span.first);
+        return vec.scale2(vec.add2(self.point(span.first), self.point(span.last)), 0.5);
+    }
+
+    /// How far apart a span's first and last vertices lie.
+    pub fn lengthOf(self: CycleRuns, span: chain_runs.Span) f64 {
+        return vec.distance2(self.point(span.first), self.point(span.last));
+    }
+
+    /// How far a middle point `m` of a span from vertex `first` to `last` lies off the boundary:
+    /// within the zone of the pieces between them (D27's band) no curve moves past the zone.
+    fn offPieces(self: CycleRuns, m: Vec2, first: usize, last: usize) canonical.Comparison {
         var nearest = std.math.inf(f64);
         for (first..last) |k| nearest = @min(nearest, segmentDistance(m, self.point(k), self.point(k + 1)));
-        const c = canonical.Comparison.distance(nearest, self.tol.zone, self.scaleOf(self.point(first), self.point(last)));
-        if (canonical.verdict(&.{c}) != .same) return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "the middle of two ways of merging a sketch's pieces, off them by the zone or more,", .measured = c.measured, .threshold = c.limit });
+        return canonical.Comparison.distance(nearest, self.tol.zone, self.scaleOf(self.point(first), self.point(last)));
+    }
+
+    /// Whether spans `sa` and `sb`, next to each other round the cycle, may have their middles:
+    /// `sa`'s on its pieces, and the piece between the two holding what it passes. Asked of the
+    /// ways round a cycle with no vertex they all keep (`chain_runs.Rounds`).
+    pub fn middlesHold(self: CycleRuns, sa: chain_runs.Span, sb: chain_runs.Span) bool {
+        const p = self.middle(sa);
+        if (sa.first != sa.last and canonical.verdict(&.{self.offPieces(p, sa.first, sa.last)}) != .same) return false;
+        return self.offBetween(p, self.middle(sb), sa, sb) == null;
     }
 
     /// The piece from `p` to `q`, the points of spans `sa` and `sb` (a middle at least one),
     /// holds the vertices between them as a run must (`holdRun`): each piece forward along
     /// it, each vertex within the zone of it (D27's band). A span's own vertices go to the
     /// piece on their side of its middle, by their distance along the cycle (one at the
-    /// middle to both); else refused at the tolerance.
-    fn holdsBetween(self: CycleRuns, p: Vec2, q: Vec2, sa: chain_runs.Span, sb: chain_runs.Span, diag: *Diagnostics) Error!void {
+    /// middle to both); else what it does not hold them by.
+    fn offBetween(self: CycleRuns, p: Vec2, q: Vec2, sa: chain_runs.Span, sb: chain_runs.Span) ?canonical.Comparison {
         const along = vec.sub2(q, p);
         const length = vec.distance2(p, q);
         const scale = self.scaleOf(p, q);
@@ -666,12 +687,11 @@ const CycleRuns = struct {
         }
         forward = forward and vec.dot2(vec.sub2(q, before), along) > 0;
         const verdict = tally.verdict();
-        if (forward and verdict == .same) return;
-        const c: canonical.Comparison = switch (verdict) {
+        if (forward and verdict == .same) return null;
+        return switch (verdict) {
             .at_tolerance => |x| x,
             else => .{ .measured = length, .limit = self.tol.zone, .band = 0 },
         };
-        return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "the middle of two ways of merging a sketch's pieces, whose pieces it does not hold,", .measured = c.measured, .threshold = c.limit });
     }
 
     pub fn holdRun(self: CycleRuns, lo: usize, hi: usize) error{OutOfMemory}!chain_runs.Hold(void) {
