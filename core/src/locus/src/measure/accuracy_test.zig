@@ -4,7 +4,8 @@
 //! every move; and what is hard for a rule: ellipses all but flat, cusps, uneven knots and
 //! weights. Each volume and area is held to two things: it is off by no more than the error
 //! the measure gives, and that error is what `topology/integrals.zig` promises. So a measure
-//! that is off and says so fails as one that is off silently does.
+//! that is off and says so fails as one that is off silently does. A centre of mass is held to
+//! both alike, by a centroid of the profile that a rule of this file's own takes (`flatOf`).
 
 const std = @import("std");
 const testing = std.testing;
@@ -41,6 +42,9 @@ const AREA_SHARE = 1e-11;
 const ULPS = 64;
 /// How far a closed form's own value may be off, in ulps of it.
 const FORM_ULPS = 16;
+/// How many times what a volume may be off by, as a share of it, times the body's box's diagonal a
+/// centre's bound may be: a moment's along each of three directions, and the volume's own.
+const CENTRE_REACHES = 8;
 const SIZES = [_]f64{ 1e-2, 1, 1e3, 1e6 };
 /// The spans of the wavy splines: one, few and as many as a traced outline has.
 const SPANS = [_]usize{ 1, 7, 40, 252 };
@@ -61,7 +65,8 @@ const LENS_RISES = [_]f64{ 5e-5, 1e-2, 5 };
 /// What a body measures, and the length its free-form faces' control points round along
 /// (`integrals.foldLength`); how thick it is, over which the folds change its volume; and how far
 /// out a centre lies that its faces are computed from, where that is past its corners.
-const Form = struct { volume: f64, area: f64, folds: f64 = 0, thick: f64 = 0, reach: f64 = 0 };
+/// `centre` where the body balances, in place.
+const Form = struct { volume: f64, area: f64, folds: f64 = 0, thick: f64 = 0, reach: f64 = 0, centre: ?Vec3 = null };
 
 /// How much flatter than long the thinnest ellipse here is, and how many times apart the most
 /// uneven weights and knots are.
@@ -87,7 +92,9 @@ fn expectMoved(body: *const Body, form: Form, moves: []const Affine) !void {
         errdefer std.debug.print("{f}\n", .{diag});
         var moved = try transform.transform(a, body, &move, .{}, &diag);
         defer moved.deinit();
-        try expectInPlace(&moved, form);
+        var there = form;
+        if (form.centre) |c| there.centre = move.point(c);
+        try expectInPlace(&moved, there);
     }
 }
 
@@ -107,6 +114,82 @@ fn expectInPlace(body: *const Body, form: Form) !void {
     for (body.edges.items) |e| edges += 2 * check.edgeLength(body, e);
     try testing.expect(got.volume_error <= (ZONE_SHARE * tol.zone + ULPS * EPS * far) * form.area + ULPS * EPS * far * form.folds * form.thick);
     try testing.expect(got.area_error <= AREA_SHARE * form.area + ULPS * EPS * far * (edges + form.folds));
+    const want = form.centre orelse return;
+    const centre = (try mass.centre(body, .{}, &diag)).?;
+    errdefer std.debug.print("centre {any} for {any}, bound {e}\n", .{ centre.point, want, centre.off });
+    try testing.expect(vec.distance(centre.point, want) <= centre.off + FORM_ULPS * EPS * far);
+    // What the volume may be off by, moved from one end of the body to the other
+    const across = @import("../topology/bbox.zig").bodyBounds(body) catch unreachable;
+    const share = ((ZONE_SHARE * tol.zone + ULPS * EPS * far) * form.area + ULPS * EPS * far * form.folds * form.thick) / form.volume;
+    try testing.expect(centre.off <= CENTRE_REACHES * share * vec.distance(across.min, across.max));
+}
+
+/// A sheet's area on z = 0 and its moments about the origin: `∫ x`, `∫ y`, `∫ x²` and `∫ xy`.
+const Flat = struct {
+    area: f64,
+    x: f64,
+    y: f64,
+    xx: f64,
+    xy: f64,
+
+    /// Where the sheet balances extruded by `d`.
+    fn extruded(self: Flat, d: Vec3) Vec3 {
+        return vec.addScaled(.{ self.x / self.area, self.y / self.area, 0 }, d, 0.5);
+    }
+
+    /// The same turned by `angle` about the line along y at `axis`.
+    fn turned(self: Flat, axis: f64, angle: f64) Vec3 {
+        const moment = self.x - axis * self.area;
+        const y = (self.xy - axis * self.y) / moment;
+        if (angle > 6.25) return .{ axis, y, 0 };
+        const far = (self.xx - 2 * axis * self.x + axis * axis * self.area) / moment / angle;
+        const half = @sin(angle / 2);
+        return .{ axis + far * @sin(angle), y, -2 * far * half * half };
+    }
+};
+
+/// Of `sheet`, by Green's theorem along its edges about its first corner, by a rule over many parts
+/// of each: none of the kernel's.
+fn flatOf(sheet: *const Body) !Flat {
+    const nodes = [5]f64{ -0.9061798459386640, -0.5384693101056831, 0, 0.5384693101056831, 0.9061798459386640 };
+    const weights = [5]f64{ 0.2369268850561891, 0.4786286704993665, 0.5688888888888889, 0.4786286704993665, 0.2369268850561891 };
+    const PARTS = 32;
+    const from = sheet.point(sheet.coedgeStart(.of(0)));
+    var sums: [5]Compensated = @splat(.{});
+    var loops = traverse.Loops.init(sheet, .of(0));
+    while (try loops.next()) |l| {
+        var it = traverse.Coedges.init(sheet, l);
+        while (try it.next()) |c| {
+            const e = sheet.edge(sheet.coedge(c).edge);
+            const curve = sheet.geometry.curve(e.curve);
+            const way: f64 = if (sheet.coedge(c).same_sense) 1 else -1;
+            const spans: usize = if (curve == .nurbs) curve.nurbs.knots.len else 1;
+            for (0..spans) |i| {
+                const low = if (curve == .nurbs) @max(e.t0, curve.nurbs.knots[i]) else e.t0;
+                const high = if (curve == .nurbs) @min(e.t1, if (i + 1 < spans) curve.nurbs.knots[i + 1] else e.t1) else e.t1;
+                if (!(low < high)) continue;
+                const step = (high - low) / PARTS;
+                for (0..PARTS) |k| for (nodes, weights) |at, w| {
+                    const s = curve.sample(low + step * (@as(f64, @floatFromInt(k)) + (1 + at) / 2));
+                    const x = s.p[0] - from[0];
+                    const y = s.p[1] - from[1];
+                    const run = way * w * step / 2;
+                    const terms = [5]f64{ x * s.d1[1], x * x / 2 * s.d1[1], -y * y / 2 * s.d1[0], x * x * x / 3 * s.d1[1], x * x * y / 2 * s.d1[1] };
+                    for (&sums, terms) |*sum, term| sum.add(run * term);
+                };
+            }
+        }
+    }
+    const area = sums[0].value();
+    const x = sums[1].value();
+    const y = sums[2].value();
+    return .{
+        .area = area,
+        .x = x + from[0] * area,
+        .y = y + from[1] * area,
+        .xx = sums[3].value() + 2 * from[0] * x + from[0] * from[0] * area,
+        .xy = sums[4].value() + from[0] * y + from[1] * x + from[0] * from[1] * area,
+    };
 }
 
 /// The perimeter of an ellipse by the arithmetic–geometric mean, which no quadrature is in.
@@ -133,7 +216,7 @@ test "accuracy: planes: boxes and prisms with holes, upright and leaning, at eve
         defer diag.deinit();
         var box = try primitives.box(a, tol, 2 * s, 3 * s, 4 * s, false, &diag);
         defer box.deinit();
-        try expect(&box, .{ .volume = 24 * s * s * s, .area = 52 * s * s });
+        try expect(&box, .{ .volume = 24 * s * s * s, .area = 52 * s * s, .centre = .{ s, 1.5 * s, 2 * s } });
         const outer = [_]Vec2{ .{ 0, 0 }, .{ 4 * s, 0 }, .{ 4 * s, 4 * s }, .{ 0, 4 * s } };
         const hole = [_]Vec2{ .{ s, s }, .{ 2 * s, s }, .{ 2 * s, 3 * s }, .{ s, 3 * s } };
         var sheet = try primitives.polygonsEvenOdd(a, tol, &.{ &outer, &hole }, &diag);
@@ -141,7 +224,7 @@ test "accuracy: planes: boxes and prisms with holes, upright and leaning, at eve
         // Leaning along x: the sides along y are √2 longer
         var prism = try sweep.extrude(a, &sheet, .{ s, 0, s }, .{}, &diag);
         defer prism.deinit();
-        try expect(&prism, .{ .volume = 14 * s * s * s, .area = (28 + 10 + 12 * std.math.sqrt2) * s * s });
+        try expect(&prism, .{ .volume = 14 * s * s * s, .area = (28 + 10 + 12 * std.math.sqrt2) * s * s, .centre = .{ (2 * 16 - 1.5 * 2) / 14.0 * s + s / 2, 2 * s, s / 2 } });
     }
 }
 
@@ -154,19 +237,19 @@ test "accuracy: cylinders, cones, spheres and tori at every size" {
         const square = s * s;
         var cylinder = try primitives.cylinder(a, tol, s, 3 * s, false, &diag);
         defer cylinder.deinit();
-        try expect(&cylinder, .{ .volume = 3 * PI * cube, .area = 8 * PI * square });
+        try expect(&cylinder, .{ .volume = 3 * PI * cube, .area = 8 * PI * square, .centre = .{ 0, 0, 1.5 * s } });
         var cone = try primitives.cone(a, tol, 3 * s, 0, 4 * s, false, &diag);
         defer cone.deinit();
-        try expect(&cone, .{ .volume = 12 * PI * cube, .area = 24 * PI * square });
+        try expect(&cone, .{ .volume = 12 * PI * cube, .area = 24 * PI * square, .centre = .{ 0, 0, s } });
         var frustum = try primitives.cone(a, tol, 5 * s, 2 * s, 4 * s, false, &diag);
         defer frustum.deinit();
-        try expect(&frustum, .{ .volume = 52 * PI * cube, .area = (29 + 35) * PI * square });
+        try expect(&frustum, .{ .volume = 52 * PI * cube, .area = (29 + 35) * PI * square, .centre = .{ 0, 0, 57.0 / 39.0 * s } });
         var sphere = try primitives.sphere(a, tol, s, &diag);
         defer sphere.deinit();
-        try expect(&sphere, .{ .volume = 4 * PI / 3.0 * cube, .area = 4 * PI * square });
+        try expect(&sphere, .{ .volume = 4 * PI / 3.0 * cube, .area = 4 * PI * square, .centre = vec.ZERO3 });
         var torus = try primitives.torus(a, tol, 3 * s, s, &diag);
         defer torus.deinit();
-        try expect(&torus, .{ .volume = 6 * PI * PI * cube, .area = 12 * PI * PI * square });
+        try expect(&torus, .{ .volume = 6 * PI * PI * cube, .area = 12 * PI * PI * square, .centre = vec.ZERO3 });
     }
 }
 
@@ -181,7 +264,7 @@ test "accuracy: part turns of a square ring, and a ring's void in a cylinder" {
         var ring = try sweep.revolve(a, &square, vec.ZERO3, vec.Y3, angle, .{}, &diag);
         defer ring.deinit();
         const caps: f64 = if (angle < 6.25) 4 else 0;
-        try expect(&ring, .{ .volume = 8 * angle, .area = 24 * angle + caps });
+        try expect(&ring, .{ .volume = 8 * angle, .area = 24 * angle + caps, .centre = (try flatOf(&square)).turned(0, angle) });
     }
     // A square ring's void inside a cylinder
     const outer = [_]Vec2{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 4 }, .{ 0, 4 } };
@@ -191,7 +274,8 @@ test "accuracy: part turns of a square ring, and a ring's void in a cylinder" {
     var hollow = try sweep.revolve(a, &sheet, vec.ZERO3, vec.Y3, 2 * PI, .{}, &diag);
     defer hollow.deinit();
     try testing.expectEqual(2, hollow.shells.items.len);
-    try expect(&hollow, .{ .volume = 61 * PI, .area = 76 * PI });
+    // 64π at a height of 2, but for the void's 3π at 1.5
+    try expect(&hollow, .{ .volume = 61 * PI, .area = 76 * PI, .centre = .{ 0, (128 - 4.5) / 61.0, 0 } });
 }
 
 test "accuracy: a ring a thousandth thick and a million in radius, in every placement (find pk: tilted it measured up to seven times its volume)" {
@@ -210,7 +294,7 @@ test "accuracy: a ring a thousandth thick and a million in radius, in every plac
         defer ring.deinit();
         const middle = angle * (r + wide / 2);
         const caps: f64 = if (angle < 6) 2 * wide * w else 0;
-        try expect(&ring, .{ .volume = middle * wide * w, .area = 2 * middle * (wide + w) + caps });
+        try expect(&ring, .{ .volume = middle * wide * w, .area = 2 * middle * (wide + w) + caps, .centre = if (angle > 6) .{ 0, w / 2, 0 } else null });
     }
 }
 
@@ -277,7 +361,9 @@ test "accuracy: a lens turned about its chord, its arc's radius up to a million 
         defer sheet.deinit();
         var lens = try sweep.revolve(a, &sheet, vec.ZERO3, vec.Y3, angle, .{}, &diag);
         defer lens.deinit();
-        try expect(&lens, lensForm(rise, angle));
+        var form = lensForm(rise, angle);
+        form.centre = (try flatOf(&sheet)).turned(0, angle);
+        try expect(&lens, form);
     };
 }
 
@@ -290,15 +376,16 @@ test "accuracy: an ellipse extruded, upright and flat, and turned about a line b
         defer disc.deinit();
         const around = ellipsePerimeter(s, short * s);
         const area = PI * short * s * s;
+        const flat = try flatOf(&disc);
         var prism = try sweep.extrude(a, &disc, .{ 0, 0, 2 * s }, .{}, &diag);
         defer prism.deinit();
-        try expect(&prism, .{ .volume = 2 * s * area, .area = 2 * area + 2 * s * around });
+        try expect(&prism, .{ .volume = 2 * s * area, .area = 2 * area + 2 * s * around, .centre = .{ 0, 0, s } });
         // Pappus: the middle of the outline and of the region is the ellipse's own
         for ([_]f64{ 2, 2 * PI }) |angle| {
             var ring = try sweep.revolve(a, &disc, .{ -3 * s, 0, 0 }, vec.Y3, angle, .{}, &diag);
             defer ring.deinit();
             const caps = if (angle < 6) 2 * area else 0;
-            try expect(&ring, .{ .volume = 3 * s * angle * area, .area = 3 * s * angle * around + caps });
+            try expect(&ring, .{ .volume = 3 * s * angle * area, .area = 3 * s * angle * around + caps, .centre = flat.turned(-3 * s, angle) });
         }
     };
 }
@@ -333,19 +420,20 @@ test "accuracy: a wavy spline of up to 252 spans extruded and turned (find pf: 4
         var sheet = try test_bodies.longSplineSheet(a, tol, spans, &diag);
         defer sheet.deinit();
         const area, const length = splineForm(&sheet, spans);
+        const flat = try flatOf(&sheet);
         const folds: f64 = @floatFromInt(spans + 3);
         // A cap's folds each reach across the sheet, a wall's up the prism or round the ring
         const caps_folds = 2 * 20 * folds;
         var prism = try sweep.extrude(a, &sheet, .{ 0, 0, 2 }, .{}, &diag);
         defer prism.deinit();
-        try expectMoved(&prism, .{ .volume = 2 * area, .area = 2 * area + 2 * (length + 20), .folds = 2 * folds + caps_folds, .thick = 2 }, &moves);
+        try expectMoved(&prism, .{ .volume = 2 * area, .area = 2 * area + 2 * (length + 20), .folds = 2 * folds + caps_folds, .thick = 2, .centre = flat.extruded(.{ 0, 0, 2 }) }, &moves);
         // The outline is its own mirror image about x = 20 when its control points are odd
         if (spans % 2 == 1) continue;
         for ([_]f64{ 0.5, 2 * PI }) |angle| {
             var ring = try sweep.revolve(a, &sheet, vec.ZERO3, vec.Y3, angle, .{}, &diag);
             defer ring.deinit();
             const caps = if (angle < 6) 2 * area else 0;
-            try expectMoved(&ring, .{ .volume = 20 * angle * area, .area = 20 * angle * (length + 20) + caps, .folds = 30 * angle * folds + if (angle < 6) caps_folds else 0, .thick = 6 }, &moves);
+            try expectMoved(&ring, .{ .volume = 20 * angle * area, .area = 20 * angle * (length + 20) + caps, .folds = 30 * angle * folds + if (angle < 6) caps_folds else 0, .thick = 6, .centre = flat.turned(0, angle) }, &moves);
         }
     }
 }
@@ -373,13 +461,13 @@ test "accuracy: an ellipse as flat as a millionth, its wall and its ring measure
         const area = PI * flat * s * s;
         var prism = try sweep.extrude(a, &disc, .{ 0, 0, 2 * s }, .{}, &diag);
         defer prism.deinit();
-        try expect(&prism, .{ .volume = 2 * s * area, .area = 2 * area + 2 * s * around });
+        try expect(&prism, .{ .volume = 2 * s * area, .area = 2 * area + 2 * s * around, .centre = .{ 0, 0, s } });
         try expectKnownInsideOut(&prism);
         // Its ends are cut at, not halved down to
         _ = try mass.mass(&prism, .{ .limits = .{ .subdivision_depth = 3 } }, &diag);
         var ring = try sweep.revolve(a, &disc, .{ -3 * s, 0, 0 }, vec.Y3, 2 * PI, .{}, &diag);
         defer ring.deinit();
-        try expect(&ring, .{ .volume = 6 * PI * s * area, .area = 6 * PI * s * around });
+        try expect(&ring, .{ .volume = 6 * PI * s * area, .area = 6 * PI * s * around, .centre = .{ -3 * s, 0, 0 } });
         try expectKnownInsideOut(&ring);
     };
 }
@@ -396,7 +484,7 @@ fn expectQuarter(curve: nurbs.Curve) !void {
     const folds: f64 = @floatFromInt(4 * curve.points.len);
     var prism = try sweep.extrude(a, &sheet, .{ 0, 0, 2 }, .{}, &diag);
     defer prism.deinit();
-    try expect(&prism, .{ .volume = 2 * area, .area = 2 * area + 2 * around, .folds = folds });
+    try expect(&prism, .{ .volume = 2 * area, .area = 2 * area + 2 * around, .folds = folds, .centre = .{ (1.0 / 3.0 - 1.0 / 6.0) / area, (1.0 / 3.0 - 1.0 / 6.0) / area, 1 } });
     try expectKnownInsideOut(&prism);
 }
 
@@ -466,7 +554,7 @@ test "accuracy: a cusp and a curve that nearly has one, its wall and its caps" {
             defer sheet.deinit();
             var prism = try sweep.extrude(a, &sheet, .{ 0, 0, 2 }, .{}, &diag);
             defer prism.deinit();
-            try expect(&prism, .{ .volume = 2 * area, .area = 2 * area + 2 * (length + chord), .folds = @floatFromInt(8 * c.points.len) });
+            try expect(&prism, .{ .volume = 2 * area, .area = 2 * area + 2 * (length + chord), .folds = @floatFromInt(8 * c.points.len), .centre = (try flatOf(&sheet)).extruded(.{ 0, 0, 2 }) });
             try expectKnownInsideOut(&prism);
         }
     };
@@ -605,7 +693,7 @@ test "accuracy: arcs without an image are measured on the turn they run on, what
         // The profile's moment about the axis: a square from 4 to 5 and a triangle from 3 to 4
         const moment = 4.5 + 0.5 * (11.0 / 3.0);
         const walls = 8.0 + 5 + 4.5 + 3.5 * std.math.sqrt2;
-        try expect(&ring, .{ .volume = moment * angle, .area = walls * angle + 3 });
+        try expect(&ring, .{ .volume = moment * angle, .area = walls * angle + 3, .centre = (try flatOf(&sheet)).turned(0, angle) });
     };
 }
 
@@ -625,6 +713,7 @@ test "accuracy: a ring turned with a cone, a torus and a ball for walls measures
         // The quarter disc's area and its moment about the axis; its walls
         const area = 9 * PI / 4.0;
         const moment = area * x + 9;
+        const flat = try flatOf(&sheet);
         const walls = 3 * PI / 2.0 * x + 9 + 3 * x + ((x + 3) * (x + 3) - x * x) / 2;
         for (0..3) |every| for (test_moves.AFFINES ++ askew(), 0..) |move, m| {
             errdefer std.debug.print("{d} off the axis, turned {d}, every {d}, move {d}\n", .{ x, angle, every + 1, m });
@@ -633,7 +722,7 @@ test "accuracy: a ring turned with a cone, a torus and a ball for walls measures
             for (moved.coedges.items, 0..) |*c, i| {
                 if (i % (every + 1) == 0 and !moved.edge(c.edge).flags.degenerate) c.pcurve = .none;
             }
-            try expectInPlace(&moved, .{ .volume = moment * angle, .area = walls * angle + 2 * area });
+            try expectInPlace(&moved, .{ .volume = moment * angle, .area = walls * angle + 2 * area, .centre = move.point(flat.turned(0, angle)) });
         };
     };
 }
@@ -966,7 +1055,7 @@ test "accuracy: a NURBS surface: a box under a saddle" {
         var body = try test_bodies.patchTopBox(a, tol, lift, &diag);
         defer body.deinit();
         const top = saddleArea(2, 3, lift / 6);
-        const form: Form = .{ .volume = 6 * (16 + lift) / 4, .area = 6 + 8 + 12 + 2 * (4 + lift / 2) + 3 * (4 + lift / 2) + top, .folds = 2 * @sqrt(top) };
+        const form: Form = .{ .volume = 6 * (16 + lift) / 4, .area = 6 + 8 + 12 + 2 * (4 + lift / 2) + 3 * (4 + lift / 2) + top, .folds = 2 * @sqrt(top), .centre = vec.scale(.{ 24 + 2 * lift, 36 + 3 * lift, 48 + 6 * lift + lift * lift / 3 }, 1 / (24 + 1.5 * lift)) };
         try expect(&body, form);
         // The same patch by weights that only change how its parameters run
         const patch = body.geometry.surface(for (body.faces.items) |f| {
@@ -1081,4 +1170,60 @@ test "accuracy: a face turned askew takes no more halvings than in place, its si
         defer moved.deinit();
         _ = try mass.mass(&moved, .{ .limits = .{ .subdivision_depth = 4 } }, &diag);
     }
+}
+
+test "accuracy: the sums of waves a centre of mass takes are the integrals they stand for, at every angle and by either way they are worked out" {
+    const nodes = [5]f64{ -0.9061798459386640, -0.5384693101056831, 0, 0.5384693101056831, 0.9061798459386640 };
+    const weights = [5]f64{ 0.2369268850561891, 0.4786286704993665, 0.5688888888888889, 0.4786286704993665, 0.2369268850561891 };
+    const PARTS = 32;
+    for ([_]f64{ 1e-6, 1e-2, 0.5, std.math.nextAfter(f64, 1, 0), 1, 1.7, PI }) |x| {
+        errdefer std.debug.print("half a turn of {d}\n", .{x});
+        // No term below zero, so none lost: 1 − cos by its half angle's sine, and cos w − cos x
+        var sums: [5]f64 = @splat(0);
+        for (0..PARTS) |k| for (nodes, weights) |at, w| {
+            const angle = x * (@as(f64, @floatFromInt(k)) + (1 + at) / 2) / PARTS;
+            const sine = @sin(angle) * @sin(angle);
+            const bow = 2 * @sin(angle / 2) * @sin(angle / 2);
+            const over = 2 * @sin((x + angle) / 2) * @sin((x - angle) / 2);
+            for (&sums, [5]f64{ 2 * over * over * sine, 2.0 / 3.0 * sine * sine, 2 * bow * bow, 2 * bow * bow * bow, 2 * sine * bow }) |*sum, value| sum.* += value * w * x / PARTS / 2;
+        };
+        const got = [5]f64{ integrals.SEGMENT_ALONG.at(x), integrals.SEGMENT_ACROSS.at(x), integrals.BOWED_TWICE.at(x), integrals.BOWED_THRICE.at(x), integrals.BOWED_LEANT.at(x) };
+        for (sums, got) |want, value| try testing.expectApproxEqRel(want, value, 1e-12);
+        try testing.expectEqual(-got[0], integrals.SEGMENT_ALONG.at(-x));
+    }
+}
+
+test "accuracy: a centre of mass is refused where a moment does not come to its promise, and none where a solid holds no volume" {
+    var diag = Diagnostics.init(a);
+    defer diag.deinit();
+    var disc = try test_bodies.ellipseDisc(a, tol, vec.X3, vec.Y3, 100, 0.1, 0.4, 2.5, &diag);
+    defer disc.deinit();
+    try testing.expectEqual(null, try mass.centre(&disc, .{}, &diag));
+    var prism = try sweep.extrude(a, &disc, .{ 0, 0, 1 }, .{}, &diag);
+    defer prism.deinit();
+    // Inside out it encloses less than nothing
+    var turned = try prism.clone(a);
+    defer turned.deinit();
+    for (turned.faces.items) |*face| face.same_sense = !face.same_sense;
+    for (turned.coedges.items) |*c| {
+        std.mem.swap(@TypeOf(c.next), &c.next, &c.prev);
+        c.same_sense = !c.same_sense;
+    }
+    try testing.expectEqual(null, try mass.centre(&turned, .{}, &diag));
+    try testing.expectError(error.LimitExceeded, mass.centre(&prism, .{ .limits = .{ .subdivision_depth = 1 } }, &diag));
+    try testing.expectEqual(.limit_exceeded, diag.first().?.code);
+    diag.clear();
+    // Too large a number for a moment, not for the volume
+    var box = try primitives.box(a, tol, 1, 1, 1, false, &diag);
+    defer box.deinit();
+    for (box.geometry.points.items) |*p| p.* = vec.scale(p.*, 1e90);
+    for (box.geometry.planes.items) |*plane| plane.frame.origin = vec.scale(plane.frame.origin, 1e90);
+    for (box.geometry.lines.items) |*line| line.o = vec.scale(line.o, 1e90);
+    for (box.edges.items) |*e| {
+        e.t0 *= 1e90;
+        e.t1 *= 1e90;
+    }
+    try testing.expectApproxEqRel(1e270, (try mass.mass(&box, .{}, &diag)).volume, 1e-12);
+    try testing.expectError(error.LimitExceeded, mass.centre(&box, .{}, &diag));
+    try testing.expectEqualStrings("how near a first moment comes", diag.first().?.label);
 }

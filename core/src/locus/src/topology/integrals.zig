@@ -34,6 +34,15 @@
 //! pk). By the thinnest direction it is the ring's thickness, and what is open counts no more
 //! than an ulp all over the faces.
 //!
+//! **Where it balances.** A shell's three first moments (`moments`) are fluxes too, along the same
+//! loops and in the same walks: with `h` the height along `d` and `u`, `v` the ways along two
+//! directions square to it, all from the shell's middle, of the fields `h d` times `u`, times `v` and
+//! times `h / 2`, whose divergences are `u`, `v` and `h`. A moment is off by no more than what the
+//! volume may be times the shell's size, or is refused as the volume is. How many are summed is
+//! known when the program is built (`AREA_AND_FLUX`, `AND_MOMENTS`), so a volume costs and measures
+//! the same to the bit whether they are asked or not. A second integrator, the mesh's, gave half a
+//! ring from 5 to 7 its centre at 3.8427 for 3.8551 (find qg).
+//!
 //! **On the boundary.** Every face's two integrals are taken along its loops (Green's
 //! theorem), in one variable:
 //! * A planar face: the triangles from one of its corners to its edges' ends, and between a
@@ -140,6 +149,16 @@ const SPREAD_ROUNDING: f64 = 64 * std.math.floatEps(f64);
 /// Over a turn's half angle below this `segmentMoment` takes its series.
 const MOMENT_SERIES_BELOW: f64 = 0.7;
 const MOMENT_TERMS = 9;
+/// The same of the sums of waves the first moments take (`Waves`): of up to four times the angle.
+const WAVES_SERIES_BELOW: f64 = 1;
+const WAVES_TERMS = 18;
+/// What a face is measured for: its area and its flux; and, where the shell's first moments are
+/// asked, the three fluxes they are (`Field.moments`), after those two.
+const AREA_AND_FLUX = 2;
+const AND_MOMENTS = AREA_AND_FLUX + MOMENTS;
+const MOMENTS = 3;
+/// Simpson's rule, exact for the cubics the moments' fields are along a straight way.
+const SIMPSON = [3][2]f64{ .{ 0, 1.0 / 6.0 }, .{ 0.5, 4.0 / 6.0 }, .{ 1, 1.0 / 6.0 } };
 
 /// One shell's integrals: the volume it encloses (signed by its faces' outward sense:
 /// negative for a void's), its area, and how far each may be off (the module's estimate): what
@@ -154,9 +173,29 @@ pub const Integrals = struct {
 /// Shell `s` of `body`'s integrals. `error.LimitExceeded`, the face that ran out of halvings or
 /// the shell named, where they are not as near as the module promises.
 pub fn shell(body: *const Body, s: types.ShellIndex, options: diagnostics.Options, diag: *Diagnostics) Error!Integrals {
-    const total = try sums(body, s, options, diag);
+    const total = try sums(body, s, false, options, diag);
     if (total.miss(body, s)) |f| return diag.fail(error.LimitExceeded, f);
     return total.integrals();
+}
+
+/// A shell's volume with its first moments: `∫ (p − about) dV` over what it encloses, signed as
+/// the volume, and how far each coordinate of that may be off.
+pub const Moments = struct {
+    volume: f64,
+    volume_error: f64,
+    /// A point near the middle of the shell.
+    about: Vec3,
+    first: Vec3,
+    first_error: Vec3,
+};
+
+/// Shell `s` of `body`'s volume and first moments, refused as `shell` where the volume or a moment
+/// is not as near as the module promises. The volume is `shell`'s to its error, not to the bit:
+/// the rules are halved for the moments too.
+pub fn moments(body: *const Body, s: types.ShellIndex, options: diagnostics.Options, diag: *Diagnostics) Error!Moments {
+    const total = try sums(body, s, true, options, diag);
+    if (total.miss(body, s)) |f| return diag.fail(error.LimitExceeded, f);
+    return total.firstMoments();
 }
 
 /// Which way round a closed shell is wound, by the volume it encloses, signed by its faces'
@@ -175,18 +214,20 @@ pub const Sense = union(enum) {
 /// The sense of shell `s` of `body`: what tells a closed shell a void (`markVoids`) and one
 /// wound inward (the checker). A volume past its error has a sign, however large the error.
 pub fn shellSense(body: *const Body, s: types.ShellIndex, options: diagnostics.Options, diag: *Diagnostics) Error!Sense {
-    const total = try sums(body, s, options, diag);
+    const total = try sums(body, s, false, options, diag);
     const measured = total.integrals();
     if (@abs(measured.volume) > measured.volume_error) return if (measured.volume > 0) .{ .outward = measured.volume } else .{ .inward = measured.volume };
     if (total.miss(body, s)) |f| return .{ .unmeasured = f };
     return .{ .none = if (measured.area > measured.area_error) measured.area else 0 };
 }
 
-fn sums(body: *const Body, s: types.ShellIndex, options: diagnostics.Options, diag: *Diagnostics) Error!Totals {
+/// The sums over shell `s`'s faces, its first moments' too where `with_moments`.
+fn sums(body: *const Body, s: types.ShellIndex, with_moments: bool, options: diagnostics.Options, diag: *Diagnostics) Error!Totals {
     try options.checkCancel();
     const field = try Field.of(body, s, diag);
     var total: Totals = .{
         .field = field,
+        .with_moments = with_moments,
         .slack = SHARE * SLACK * body.tol.zone + SAME_ULPS * std.math.floatEps(f64) * field.reach,
         .budget = .{ .left = 0, .depth = @min(MAX_HALVINGS, options.limits.subdivision_depth) },
         .options = &options,
@@ -197,7 +238,12 @@ fn sums(body: *const Body, s: types.ShellIndex, options: diagnostics.Options, di
     while (faces.next() catch return corrupt(diag)) |f| {
         try options.checkCancel();
         total.begin(body, f);
-        if (body.face(f).surface.kind == .plane) try planarFace(body, f, &total, diag) else try curvedFace(body, f, &total, &scratch, diag);
+        switch (with_moments) {
+            inline else => |more| {
+                const n = if (more) AND_MOMENTS else AREA_AND_FLUX;
+                if (body.face(f).surface.kind == .plane) try planarFace(n, body, f, &total, diag) else try curvedFace(n, body, f, &total, &scratch, diag);
+            },
+        }
         // Set while a face was measured, which stopped there
         try options.checkCancel();
     }
@@ -207,10 +253,15 @@ fn sums(body: *const Body, s: types.ShellIndex, options: diagnostics.Options, di
 /// The running sums over a shell's faces.
 const Totals = struct {
     field: Field,
+    /// Whether the first moments are asked: `moments` is 0 where they are not.
+    with_moments: bool = false,
     volume: Compensated = .{},
     area: Compensated = .{},
+    /// By the field's own directions (`Field.moments`).
+    moments: [MOMENTS]Compensated = @splat(.{}),
     volume_off: f64 = 0,
     area_off: f64 = 0,
+    moments_off: [MOMENTS]f64 = @splat(0),
     /// The length the coordinates' rounding changes the area along: the edges', each once a
     /// face it bounds, and the folds' of free-form faces (`foldLength`).
     length: f64 = 0,
@@ -238,6 +289,30 @@ const Totals = struct {
             .volume_error = self.volume_off + ROUNDING_ULPS * ulp * @abs(area),
             .area_error = self.area_off + ROUNDING_ULPS * (ulp * self.length + std.math.floatEps(f64) * @abs(area)),
         };
+    }
+
+    /// The shell's first moments in the world's directions, each off by what the volume is times how
+    /// far from the field's middle the shell goes: as the first moment of a shell whose faces lie so
+    /// far off theirs is.
+    fn firstMoments(self: *const Totals) Moments {
+        const whole = self.integrals();
+        const ulp = std.math.floatEps(f64) * self.field.reach;
+        const field = self.field;
+        var out: Moments = .{ .volume = whole.volume, .volume_error = whole.volume_error, .about = field.centre, .first = vec.ZERO3, .first_error = vec.ZERO3 };
+        for ([MOMENTS]Vec3{ field.sides[0], field.sides[1], field.along }, self.moments, self.moments_off) |d, sum, off| {
+            out.first = vec.addScaled(out.first, d, sum.value());
+            const most = off + ROUNDING_ULPS * ulp * @abs(whole.area) * field.far;
+            for (&out.first_error, d) |*x, along| x.* += most * @abs(along);
+        }
+        return out;
+    }
+
+    /// Adds a face's fluxes after its area's and its volume's, and how far off each is.
+    fn addMoments(self: *Totals, values: [MOMENTS]f64, off: [MOMENTS]f64) void {
+        for (&self.moments, &self.moments_off, values, off) |*sum, *all, v, o| {
+            sum.add(v);
+            all.* += o;
+        }
     }
 
     /// Starts on face `f`, with a budget of its own.
@@ -276,6 +351,10 @@ const Totals = struct {
         for ([2]f64{ self.volume_off, self.area_off }, promised) |off, most| {
             if (!(off <= most)) return .{ .code = .limit_exceeded, .entity = .of(.shell, @backingInt(s)), .label = "how near a measure comes", .measured = off, .threshold = most };
         }
+        const apart = promised[0] * self.field.far;
+        if (self.with_moments) for (self.moments, self.moments_off) |sum, off| {
+            if (!(off <= apart) or !std.math.isFinite(sum.value())) return .{ .code = .limit_exceeded, .entity = .of(.shell, @backingInt(s)), .label = "how near a first moment comes", .measured = off, .threshold = apart };
+        };
         return null;
     }
 
@@ -318,7 +397,9 @@ fn rulesOf(surface: surfaces.Surface) u32 {
     return if (generator == .nurbs) SPAN_RULES *| std.math.lossyCast(u32, generator.nurbs.points.len) else 0;
 }
 
-/// The field a shell's volume is the flux of, `height(p) · along`.
+/// The field a shell's volume is the flux of, `height(p) · along`, and the three its first moments
+/// are: times the way along either of two directions square to it, whose divergence is that way,
+/// and half the height's square, whose is the height.
 const Field = struct {
     centre: Vec3,
     /// The direction the shell is thinnest in, unit.
@@ -327,6 +408,12 @@ const Field = struct {
     reach: f64,
     /// At least the field's largest value at the points it was taken from.
     most: f64,
+    /// Two directions that make an orthonormal three with `along`.
+    sides: [2]Vec3,
+    /// At least how far apart any two of those points lie: about how far from the centre the shell
+    /// goes in any direction. Along `along` too, where `most` can say nothing: a ball's points are
+    /// its poles and two between, all in one plane.
+    far: f64,
 
     /// By the spread of the shell's corners and of points inside its curved edges: the axis of
     /// coordinates they spread least along, or the direction they do, where that is many times
@@ -335,7 +422,8 @@ const Field = struct {
         var points: Spread = .{};
         const reach = try eachPoint(body, s, &points, diag);
         const along = points.thinnest();
-        var out: Field = .{ .centre = points.middle(), .along = along, .reach = reach, .most = 0 };
+        const side = vec.perpendicular(along);
+        var out: Field = .{ .centre = points.middle(), .along = along, .reach = reach, .most = 0, .sides = .{ side, vec.cross(along, side) }, .far = points.wide() };
         for (AXES) |axis| if (std.meta.eql(axis, along)) {
             out.most = points.across(along);
             return out;
@@ -386,6 +474,22 @@ const Field = struct {
     fn height(self: Field, p: Vec3) f64 {
         return vec.dot(vec.sub(p, self.centre), self.along);
     }
+
+    /// The moments' fields along `along` at a point whose ways along the two sides and height are
+    /// `at`.
+    fn products(at: [MOMENTS]f64) [MOMENTS]f64 {
+        return .{ at[0] * at[2], at[1] * at[2], at[2] * at[2] / 2 };
+    }
+
+    /// Of `p`: its ways along the two sides, and its height.
+    fn ways(self: *const Field, p: Vec3) [MOMENTS]f64 {
+        const q = vec.sub(p, self.centre);
+        return .{ vec.dot(q, self.sides[0]), vec.dot(q, self.sides[1]), vec.dot(q, self.along) };
+    }
+
+    fn moments(self: *const Field, p: Vec3) [MOMENTS]f64 {
+        return products(self.ways(p));
+    }
 };
 
 /// Points' first and second moments about the first of them.
@@ -416,6 +520,11 @@ const Spread = struct {
         if (self.count == 0) return 0;
         const size = vec.sub(self.box.max, self.box.min);
         return @abs(size[0] * d[0]) + @abs(size[1] * d[1]) + @abs(size[2] * d[2]);
+    }
+
+    /// At least how far any two of the points lie apart.
+    fn wide(self: *const Spread) f64 {
+        return if (self.count == 0) 0 else vec.distance(self.box.min, self.box.max);
     }
 
     fn thinnest(self: *const Spread) Vec3 {
@@ -798,10 +907,10 @@ const Reader = struct {
 /// other within the tolerance is that edge's line, off the face's plane by its distance.
 /// The region and the ribbons together meet the next face's along every edge. Where every
 /// edge lies in the plane (any face built, not merged), the ribbons are nothing.
-fn planarFace(body: *const Body, f: types.FaceIndex, total: *Totals, diag: *Diagnostics) Error!void {
+fn planarFace(comptime n: usize, body: *const Body, f: types.FaceIndex, total: *Totals, diag: *Diagnostics) Error!void {
     const face = body.face(f);
     const plane = body.geometry.planes.items[face.surface.index];
-    var walk: ?PlaneWalk = null;
+    var walk: ?PlaneWalk(n) = null;
     var loops = traverse.Loops.init(body, f);
     while (loops.next() catch return corrupt(diag)) |l| {
         // Where the loop's first curve starts and the last one so far ended, the coedges' way
@@ -816,7 +925,7 @@ fn planarFace(body: *const Body, f: types.FaceIndex, total: *Totals, diag: *Diag
             const to: f64 = if (coedge.same_sense) e.t1 else e.t0;
             const a = curve.eval(from);
             const b = curve.eval(to);
-            if (walk == null) walk = PlaneWalk.init(plane.frame.origin, plane.outward(face.same_sense), a, total);
+            if (walk == null) walk = PlaneWalk(n).init(plane.frame.origin, plane.outward(face.same_sense), a, total);
             const on = &walk.?;
             if (first == null) first = a else on.straight(last, a);
             if (curve == .line) on.straight(a, b) else on.curved(curve, from, to, a, b);
@@ -825,14 +934,14 @@ fn planarFace(body: *const Body, f: types.FaceIndex, total: *Totals, diag: *Diag
         if (first) |p| walk.?.straight(last, p);
     }
     if (walk) |*w| {
-        if (w.lifted > 0) try curvedRibbons(body, f, w, diag);
+        if (w.lifted > 0) try curvedRibbons(n, body, f, w, diag);
         w.finish();
     }
 }
 
 /// The ribbons down from the curved edges of planar face `f` that lie off its plane, once
 /// `walk` has the face's area: what their rules may leave is one share of it for them all.
-fn curvedRibbons(body: *const Body, f: types.FaceIndex, walk: *PlaneWalk, diag: *Diagnostics) Error!void {
+fn curvedRibbons(comptime n: usize, body: *const Body, f: types.FaceIndex, walk: *PlaneWalk(n), diag: *Diagnostics) Error!void {
     const allowed = walk.total.slack * @abs(walk.area.value()) / @as(f64, @floatFromInt(walk.lifted));
     var loops = traverse.Loops.init(body, f);
     while (loops.next() catch return corrupt(diag)) |l| {
@@ -848,139 +957,242 @@ fn curvedRibbons(body: *const Body, f: types.FaceIndex, walk: *PlaneWalk, diag: 
 }
 
 /// The sums round one planar face.
-const PlaneWalk = struct {
-    total: *Totals,
-    outward: Vec3,
-    /// A point of the loops the triangles are taken from, and how far over the plane it lies.
-    /// Every other height is taken from this one: the plane's own origin may be anywhere on it, and
-    /// by an origin 4e6 off a circle's height over its cap was steps of 1e-10, no curve. A
-    /// rounding in this one height is another plane, the face's and its ribbons' alike.
-    corner: Vec3,
-    lift: f64,
-    /// How much of the field's direction is the face's normal, and what is left of it.
-    up: f64,
-    slope: Vec3,
-    area: Compensated = .{},
-    /// The area's moment about `corner` along `slope`.
-    tilt: Compensated = .{},
-    ribbons: f64 = 0,
-    /// The curved edges off the plane by more than rounding, whose ribbons `curvedRibbons` adds.
-    lifted: usize = 0,
-    area_off: f64 = 0,
-    volume_off: f64 = 0,
+fn PlaneWalk(comptime n: usize) type {
+    return struct {
+        total: *Totals,
+        outward: Vec3,
+        /// A point of the loops the triangles are taken from, and how far over the plane it lies.
+        /// Every other height is taken from this one: the plane's own origin may be anywhere on it, and
+        /// by an origin 4e6 off a circle's height over its cap was steps of 1e-10, no curve. A
+        /// rounding in this one height is another plane, the face's and its ribbons' alike.
+        corner: Vec3,
+        lift: f64,
+        /// How much of the field's direction is the face's normal, and what is left of it.
+        up: f64,
+        slope: Vec3,
+        area: Compensated = .{},
+        /// The area's moment about `corner` along `slope`.
+        tilt: Compensated = .{},
+        ribbons: f64 = 0,
+        /// The curved edges off the plane by more than rounding, whose ribbons `curvedRibbons` adds.
+        lifted: usize = 0,
+        area_off: f64 = 0,
+        volume_off: f64 = 0,
+        /// What the first moments take besides, where they are asked.
+        more: if (n == AND_MOMENTS) More else void,
 
-    fn init(origin: Vec3, outward: Vec3, corner: Vec3, total: *Totals) PlaneWalk {
-        const up = vec.dot(total.field.along, outward);
-        return .{ .total = total, .outward = outward, .corner = corner, .lift = vec.dot(vec.sub(corner, origin), outward), .up = up, .slope = vec.addScaled(total.field.along, outward, -up) };
-    }
+        const Self = @This();
 
-    /// How far `p` lies over the plane.
-    fn over(self: *const PlaneWalk, p: Vec3) f64 {
-        return vec.dot(vec.sub(p, self.corner), self.outward) + self.lift;
-    }
+        const More = struct {
+            /// What the face's plane leaves of each of the field's directions, `slope` the last.
+            slopes: [MOMENTS]Vec3,
+            /// The area's moments about `corner` along the first two, and its second moments along
+            /// `slope` and each of the three.
+            first: [2]Compensated = @splat(.{}),
+            second: [MOMENTS]Compensated = @splat(.{}),
+            /// How far the bulges' may be off.
+            first_off: f64 = 0,
+            second_off: [MOMENTS]f64 = @splat(0),
+            ribbons: [MOMENTS]f64 = @splat(0),
+            ribbons_off: [MOMENTS]f64 = @splat(0),
+        };
 
-    fn triangle(self: *PlaneWalk, a: Vec3, b: Vec3) void {
-        const u = vec.sub(a, self.corner);
-        const v = vec.sub(b, self.corner);
-        const area = vec.dot(vec.cross(u, v), self.outward) / 2;
-        self.area.add(area);
-        self.tilt.add(area * vec.dot(vec.add(u, v), self.slope) / 3);
-    }
-
-    /// A straight piece from `a` to `b`: its triangle, and the ribbon down from it. Along it
-    /// the height over the plane and the field are linear.
-    fn straight(self: *PlaneWalk, a: Vec3, b: Vec3) void {
-        self.triangle(a, b);
-        self.total.length += vec.distance(a, b);
-        const ha = self.over(a);
-        const hb = self.over(b);
-        if (ha == 0 and hb == 0) return;
-        const fa = self.total.field.height(a) - ha * self.up / 2;
-        const fb = self.total.field.height(b) - hb * self.up / 2;
-        self.ribbons += vec.dot(self.total.field.along, vec.cross(self.outward, vec.sub(b, a))) * ((ha * fa + hb * fb) / 3 + (ha * fb + hb * fa) / 6);
-    }
-
-    /// A curved piece from `a` to `b`: its chord's triangle and what lies between the two.
-    fn curved(self: *PlaneWalk, curve: curves.Curve, from: f64, to: f64, a: Vec3, b: Vec3) void {
-        self.total.allow(curve);
-        self.triangle(a, b);
-        const part = bulgeWithin(curve, from, to, self.outward, self.total);
-        self.area.add(part.area);
-        self.tilt.add(vec.dot(part.moment, self.slope) + part.area * vec.dot(vec.sub(a, self.corner), self.slope));
-        self.area_off += part.area_off;
-        self.volume_off += @abs(self.up) * (part.moment_off * vec.length(self.slope) + part.area_off * @abs(vec.dot(vec.sub(a, self.corner), self.slope)));
-        self.total.length += part.length;
-        self.total.fold(part.folds);
-        if (self.isLifted(curve)) self.lifted += 1;
-    }
-
-    /// Whether `curve` leaves the plane by more than rounding, and its ribbon is something.
-    fn isLifted(self: *const PlaneWalk, curve: curves.Curve) bool {
-        return self.off(curve) > SAME_ULPS * std.math.floatEps(f64) * self.total.field.reach;
-    }
-
-    /// The ribbon down from `curve` between two parameters, its rules held to `allowed` in all.
-    fn ribbon(self: *PlaneWalk, curve: curves.Curve, from: f64, to: f64, allowed: f64) void {
-        const reader: Reader = .init(curve);
-        var pieces: Pieces = .of(curve, from, to);
-        while (pieces.next()) |piece| {
-            const r = self.total.integrate(1, PlaneRibbon{ .walk = self, .reader = &reader, .stretch = piece, .allowed_off = allowed * (piece.to - piece.from) / @abs(to - from) }, piece.from, piece.to);
-            self.ribbons += if (from < to) r.value[0] else -r.value[0];
-            self.volume_off += r.off[0];
+        fn init(origin: Vec3, outward: Vec3, corner: Vec3, total: *Totals) Self {
+            const up = vec.dot(total.field.along, outward);
+            const slope = vec.addScaled(total.field.along, outward, -up);
+            var self: Self = .{ .total = total, .outward = outward, .corner = corner, .lift = vec.dot(vec.sub(corner, origin), outward), .up = up, .slope = slope, .more = undefined };
+            if (n == AND_MOMENTS) {
+                self.more = .{ .slopes = .{ undefined, undefined, slope } };
+                for (self.more.slopes[0..2], total.field.sides) |*to, side| to.* = vec.addScaled(side, outward, -vec.dot(side, outward));
+            }
+            return self;
         }
-    }
 
-    /// A bound on how far `curve` leaves the plane.
-    fn off(self: *const PlaneWalk, curve: curves.Curve) f64 {
-        return switch (curve) {
-            .line => 0,
-            .circle => |c| @abs(self.over(c.c)) + c.r * (@abs(vec.dot(c.x, self.outward)) + @abs(vec.dot(c.y, self.outward))),
-            .ellipse => |e| @abs(self.over(e.c)) + e.a * @abs(vec.dot(e.x, self.outward)) + e.b * @abs(vec.dot(e.y, self.outward)),
-            .nurbs => |n| worst: {
-                var most: f64 = 0;
-                for (n.points) |q| most = @max(most, @abs(self.over(vec.project4(q))));
-                break :worst most;
-            },
-        };
-    }
+        /// How far `p` lies over the plane.
+        fn over(self: *const Self, p: Vec3) f64 {
+            return vec.dot(vec.sub(p, self.corner), self.outward) + self.lift;
+        }
 
-    fn finish(self: *PlaneWalk) void {
-        const total = self.total;
-        const area = self.area.value();
-        // On the plane under the corner
-        const level = total.field.height(self.corner) - self.over(self.corner) * self.up;
-        total.area.add(area);
-        total.volume.add(self.up * level * area);
-        total.volume.add(self.up * self.tilt.value());
-        total.volume.add(self.ribbons);
-        total.area_off += self.area_off;
-        total.volume_off += self.volume_off + @abs(self.up * level) * self.area_off;
-    }
-};
+        fn triangle(self: *Self, a: Vec3, b: Vec3) void {
+            const u = vec.sub(a, self.corner);
+            const v = vec.sub(b, self.corner);
+            const area = vec.dot(vec.cross(u, v), self.outward) / 2;
+            self.area.add(area);
+            self.tilt.add(area * vec.dot(vec.add(u, v), self.slope) / 3);
+            if (n != AND_MOMENTS) return;
+            const slopes = &self.more.slopes;
+            for (&self.more.first, slopes[0..2]) |*sum, slope| sum.add(area * vec.dot(vec.add(u, v), slope) / 3);
+            const high = [2]f64{ vec.dot(u, self.slope), vec.dot(v, self.slope) };
+            for (&self.more.second, slopes) |*sum, slope| {
+                const way = [2]f64{ vec.dot(u, slope), vec.dot(v, slope) };
+                sum.add(area * (high[0] * way[0] + high[1] * way[1] + (high[0] + high[1]) * (way[0] + way[1])) / 12);
+            }
+        }
 
-/// The flux through the ribbon from a curve down to its foot on a face's plane, by the
-/// curve's parameter: the height over the plane times the field at its middle.
-const PlaneRibbon = struct {
-    walk: *const PlaneWalk,
-    reader: *const Reader,
-    stretch: Stretch,
-    allowed_off: f64,
+        /// A straight piece from `a` to `b`: its triangle, and the ribbon down from it. Along it
+        /// the height over the plane and the field are linear.
+        fn straight(self: *Self, a: Vec3, b: Vec3) void {
+            self.triangle(a, b);
+            self.total.length += vec.distance(a, b);
+            const ha = self.over(a);
+            const hb = self.over(b);
+            if (ha == 0 and hb == 0) return;
+            const fa = self.total.field.height(a) - ha * self.up / 2;
+            const fb = self.total.field.height(b) - hb * self.up / 2;
+            const across = vec.dot(self.total.field.along, vec.cross(self.outward, vec.sub(b, a)));
+            self.ribbons += across * ((ha * fa + hb * fb) / 3 + (ha * fb + hb * fa) / 6);
+            if (n != AND_MOMENTS) return;
+            for (SIMPSON) |node| {
+                const h = ha + (hb - ha) * node[0];
+                for (&self.more.ribbons, self.down(vec.lerp(a, b, node[0]), h)) |*sum, field| sum.* += across * node[1] * h * field;
+            }
+        }
 
-    pub fn at(self: PlaneRibbon, past: f64) quadrature.Value(1) {
-        const field = self.walk.total.field;
-        const s = self.reader.at(self.stretch, past);
-        const over = self.walk.over(s.p);
-        const middle = field.height(s.p) - over * self.walk.up / 2;
-        const across = vec.dot(field.along, vec.cross(self.walk.outward, s.d1));
-        return .{
-            .value = .{over * middle * across},
-            .rough = .{(@abs(over) + @abs(middle)) * s.p_off * @abs(across) + @abs(over * middle) * s.d1_off},
-        };
-    }
-    pub fn allowed(self: PlaneRibbon, _: [1]f64) [1]f64 {
-        return .{self.allowed_off};
-    }
-};
+        /// The moments' fields' mean over the way from `p` down to the plane `h` under it.
+        fn down(self: *const Self, p: Vec3, h: f64) [MOMENTS]f64 {
+            var out: [MOMENTS]f64 = @splat(0);
+            for (SIMPSON) |node| {
+                for (&out, self.total.field.moments(vec.addScaled(p, self.outward, -node[0] * h))) |*x, field| x.* += node[1] * field;
+            }
+            return out;
+        }
+
+        /// A curved piece from `a` to `b`: its chord's triangle and what lies between the two.
+        fn curved(self: *Self, curve: curves.Curve, from: f64, to: f64, a: Vec3, b: Vec3) void {
+            self.total.allow(curve);
+            self.triangle(a, b);
+            const part = bulgeWithin(curve, from, to, self.outward, if (n == AND_MOMENTS) &self.more.slopes else null, self.total);
+            self.area.add(part.area);
+            const start = vec.sub(a, self.corner);
+            self.tilt.add(vec.dot(part.moment, self.slope) + part.area * vec.dot(start, self.slope));
+            self.area_off += part.area_off;
+            self.volume_off += @abs(self.up) * (part.moment_off * vec.length(self.slope) + part.area_off * @abs(vec.dot(start, self.slope)));
+            self.total.length += part.length;
+            self.total.fold(part.folds);
+            if (self.isLifted(curve)) self.lifted += 1;
+            if (n == AND_MOMENTS) self.bulged(part, start);
+        }
+
+        /// The moments of what a curved edge adds, `start` from the corner.
+        fn bulged(self: *Self, part: Bulge, start: Vec3) void {
+            const more = &self.more;
+            for (&more.first, more.slopes[0..2]) |*sum, slope| sum.add(vec.dot(part.moment, slope) + part.area * vec.dot(start, slope));
+            more.first_off += part.moment_off + part.area_off * vec.length(start);
+            const high = vec.dot(start, self.slope);
+            const moment = vec.dot(part.moment, self.slope);
+            for (&more.second, &more.second_off, more.slopes, part.second, part.second_off) |*sum, *all, slope, second, second_off| {
+                const way = vec.dot(start, slope);
+                sum.add(second + high * vec.dot(part.moment, slope) + way * moment + part.area * high * way);
+                all.* += second_off + (@abs(high) + @abs(way)) * part.moment_off + @abs(high * way) * part.area_off;
+            }
+        }
+
+        /// Whether `curve` leaves the plane by more than rounding, and its ribbon is something.
+        fn isLifted(self: *const Self, curve: curves.Curve) bool {
+            return self.off(curve) > SAME_ULPS * std.math.floatEps(f64) * self.total.field.reach;
+        }
+
+        /// The ribbon down from `curve` between two parameters, its rules held to `allowed` in all.
+        fn ribbon(self: *Self, curve: curves.Curve, from: f64, to: f64, allowed: f64) void {
+            const reader: Reader = .init(curve);
+            var pieces: Pieces = .of(curve, from, to);
+            while (pieces.next()) |piece| {
+                const r = self.total.integrate(n - 1, PlaneRibbon(n){ .walk = self, .reader = &reader, .stretch = piece, .allowed_off = allowed * (piece.to - piece.from) / @abs(to - from) }, piece.from, piece.to);
+                const way: f64 = if (from < to) 1 else -1;
+                self.ribbons += way * r.value[0];
+                self.volume_off += r.off[0];
+                if (n == AND_MOMENTS) for (&self.more.ribbons, &self.more.ribbons_off, r.value[1..], r.off[1..]) |*sum, *all, v, off_by| {
+                    sum.* += way * v;
+                    all.* += off_by;
+                };
+            }
+        }
+
+        /// A bound on how far `curve` leaves the plane.
+        fn off(self: *const Self, curve: curves.Curve) f64 {
+            return switch (curve) {
+                .line => 0,
+                .circle => |c| @abs(self.over(c.c)) + c.r * (@abs(vec.dot(c.x, self.outward)) + @abs(vec.dot(c.y, self.outward))),
+                .ellipse => |e| @abs(self.over(e.c)) + e.a * @abs(vec.dot(e.x, self.outward)) + e.b * @abs(vec.dot(e.y, self.outward)),
+                .nurbs => |free| worst: {
+                    var most: f64 = 0;
+                    for (free.points) |q| most = @max(most, @abs(self.over(vec.project4(q))));
+                    break :worst most;
+                },
+            };
+        }
+
+        fn finish(self: *Self) void {
+            const total = self.total;
+            const area = self.area.value();
+            // On the plane under the corner
+            const level = total.field.height(self.corner) - self.over(self.corner) * self.up;
+            total.area.add(area);
+            total.volume.add(self.up * level * area);
+            total.volume.add(self.up * self.tilt.value());
+            total.volume.add(self.ribbons);
+            total.area_off += self.area_off;
+            total.volume_off += self.volume_off + @abs(self.up * level) * self.area_off;
+            if (n == AND_MOMENTS) self.finishMoments(area, level);
+        }
+
+        /// The moments' fluxes: over the plane the field's height and its ways along the sides are
+        /// each a level and a slope.
+        fn finishMoments(self: *Self, area: f64, level: f64) void {
+            const total = self.total;
+            const more = &self.more;
+            const under = total.field.ways(vec.addScaled(self.corner, self.outward, -self.over(self.corner)));
+            const levels: [MOMENTS]f64 = .{ under[0], under[1], level };
+            const tilts: [MOMENTS]f64 = .{ more.first[0].value(), more.first[1].value(), self.tilt.value() };
+            for (0..MOMENTS) |k| {
+                const share = self.up * @as(f64, if (k < 2) 1 else 0.5);
+                const sum = &total.moments[k];
+                sum.add(share * level * levels[k] * area);
+                sum.add(share * (level * tilts[k] + levels[k] * tilts[2]));
+                sum.add(share * more.second[k].value());
+                sum.add(more.ribbons[k]);
+                const off_by = @abs(level * levels[k]) * self.area_off + (@abs(level) + @abs(levels[k])) * more.first_off + more.second_off[k];
+                total.moments_off[k] += @abs(share) * off_by + more.ribbons_off[k];
+            }
+        }
+    };
+}
+
+/// The fluxes through the ribbon from a curve down to its foot on a face's plane, by the
+/// curve's parameter: the height over the plane times the field at its middle, and times the
+/// moments' fields' means.
+fn PlaneRibbon(comptime n: usize) type {
+    return struct {
+        walk: *const PlaneWalk(n),
+        reader: *const Reader,
+        stretch: Stretch,
+        allowed_off: f64,
+
+        pub fn at(self: @This(), past: f64) quadrature.Value(n - 1) {
+            const field = &self.walk.total.field;
+            const s = self.reader.at(self.stretch, past);
+            const over = self.walk.over(s.p);
+            const middle = field.height(s.p) - over * self.walk.up / 2;
+            const across = vec.dot(field.along, vec.cross(self.walk.outward, s.d1));
+            var out: quadrature.Value(n - 1) = undefined;
+            out.value[0] = over * middle * across;
+            out.rough[0] = (@abs(over) + @abs(middle)) * s.p_off * @abs(across) + @abs(over * middle) * s.d1_off;
+            if (n == AND_MOMENTS) for (out.value[1..], out.rough[1..], self.walk.down(s.p, over)) |*v, *r, mean| {
+                v.* = over * mean * across;
+                r.* = out.rough[0] * field.far + @abs(over * middle * across) * s.p_off;
+            };
+            return out;
+        }
+        pub fn allowed(self: @This(), _: [n - 1]f64) [n - 1]f64 {
+            return allowedOf(n - 1, self.allowed_off, &self.walk.total.field);
+        }
+    };
+}
+
+/// What the rules may leave of a ribbon's fluxes, `off` of the volume's.
+fn allowedOf(comptime count: usize, off: f64, field: *const Field) [count]f64 {
+    return if (count == 1) .{off} else .{off} ++ @as([MOMENTS]f64, @splat(off * field.far));
+}
 
 /// What lies between a curved edge and its chord, in the plane with a given normal.
 pub const Bulge = struct {
@@ -992,6 +1204,10 @@ pub const Bulge = struct {
     /// What the quadrature left (`quadrature.Result.off`), 0 for a closed form.
     area_off: f64 = 0,
     moment_off: f64 = 0,
+    /// Its second moments about the edge's start along two directions, where they are asked: the
+    /// last of three given and each of the three (`PlaneWalk`).
+    second: [MOMENTS]f64 = @splat(0),
+    second_off: [MOMENTS]f64 = @splat(0),
     /// At least the edge's length, which only a bound is made of (`arcLength` measures it).
     length: f64 = 0,
     /// The length the rounding of a free-form edge's control points changes the area along
@@ -1008,7 +1224,7 @@ pub fn bulge(curve: curves.Curve, from: f64, to: f64, n: Vec3, slack: f64, diag:
 /// `bulge`, null where it is refused.
 pub fn bulgeOf(curve: curves.Curve, from: f64, to: f64, n: Vec3, slack: f64) ?Bulge {
     var total = alone(slack);
-    const out = bulgeWithin(curve, from, to, n, &total);
+    const out = bulgeWithin(curve, from, to, n, null, &total);
     return if (total.spent != null) null else out;
 }
 
@@ -1030,7 +1246,7 @@ pub fn arcLength(curve: curves.Curve, from: f64, to: f64) ?f64 {
 
 /// The sums of an edge measured by itself.
 fn alone(slack: f64) Totals {
-    return .{ .field = .{ .centre = vec.ZERO3, .along = vec.Z3, .reach = 0, .most = 0 }, .slack = slack, .budget = .{ .left = std.math.maxInt(u32), .depth = MAX_HALVINGS } };
+    return .{ .field = .{ .centre = vec.ZERO3, .along = vec.Z3, .reach = 0, .most = 0, .sides = .{ vec.X3, vec.Y3 }, .far = 0 }, .slack = slack, .budget = .{ .left = std.math.maxInt(u32), .depth = MAX_HALVINGS } };
 }
 
 const Speed = struct {
@@ -1052,13 +1268,14 @@ const Speed = struct {
 /// radius squared and cancel down to a shallow arc's cube: a cap of radius 4.9e6 and height
 /// 2.5e-5 measured 1.089e-3 for 5.217e-4 (find ll). By quadrature for a free-form curve,
 /// `½∮ q × dq` and `⅓∮ q (q × dq)`, `q` from the edge's start, about which a chord adds
-/// nothing.
-fn bulgeWithin(curve: curves.Curve, from: f64, to: f64, n: Vec3, total: *Totals) Bulge {
+/// nothing. The second moments, where asked `along` three directions in the plane, about the same
+/// middle by `SEGMENT_ALONG` and `SEGMENT_ACROSS`, and `¼∮ q q (q × dq)`.
+fn bulgeWithin(curve: curves.Curve, from: f64, to: f64, n: Vec3, along: ?*const [MOMENTS]Vec3, total: *Totals) Bulge {
     const conic: curves.Ellipse = switch (curve) {
         .line => return .{},
         .circle => |c| .{ .c = c.c, .x = c.x, .y = c.y, .a = c.r, .b = c.r },
         .ellipse => |e| e,
-        .nurbs => return freeBulge(curve, from, to, n, total),
+        .nurbs => return if (along) |ways| freeBulge(Swept.WITH_SECOND, curve, from, to, n, ways, total) else freeBulge(Swept.FIRST, curve, from, to, n, undefined, total),
     };
     const sweep = to - from;
     const square = vec.dot(conic.normal(), n) * conic.a * conic.b;
@@ -1067,24 +1284,39 @@ fn bulgeWithin(curve: curves.Curve, from: f64, to: f64, n: Vec3, total: *Totals)
     const start = conic.eval(from);
     const half_chord = vec.scale(vec.sub(conic.eval(to), start), 0.5);
     const area = square * curves.segmentTerm(sweep) / 2;
-    return .{
+    const up = square * segmentMoment(sweep / 2);
+    var bulged: Bulge = .{
         .area = area,
-        .moment = vec.addScaled(vec.scale(half_chord, area), out, square * segmentMoment(sweep / 2)),
+        .moment = vec.addScaled(vec.scale(half_chord, area), out, up),
         .length = @max(conic.a, conic.b) * @abs(sweep),
     };
+    if (along) |ways| {
+        const side = vec.addScaled(vec.scale(conic.x, -conic.a * @sin(middle)), conic.y, conic.b * @cos(middle));
+        const rising = square * SEGMENT_ALONG.at(sweep / 2);
+        const lying = square * SEGMENT_ACROSS.at(sweep / 2);
+        const w = ways[MOMENTS - 1];
+        const half = vec.dot(half_chord, w);
+        const high = vec.dot(out, w);
+        for (&bulged.second, ways) |*x, way| {
+            const h = vec.dot(half_chord, way);
+            const o = vec.dot(out, way);
+            x.* = rising * high * o + lying * vec.dot(side, w) * vec.dot(side, way) + up * (half * o + h * high) + area * half * h;
+        }
+    }
+    return bulged;
 }
 
-fn freeBulge(curve: curves.Curve, from: f64, to: f64, n: Vec3, total: *Totals) Bulge {
+fn freeBulge(comptime count: usize, curve: curves.Curve, from: f64, to: f64, n: Vec3, along: *const [MOMENTS]Vec3, total: *Totals) Bulge {
     const way: f64 = if (from < to) 1 else -1;
-    var sum: quadrature.Sum(5) = .{};
+    var sum: quadrature.Sum(count) = .{};
     const reader: Reader = .init(curve);
     const start = reader.on(from).p;
     var pieces: Pieces = .of(curve, from, to);
-    while (pieces.next()) |piece| sum.add(total.integrate(5, Swept{ .reader = &reader, .stretch = piece, .start = start, .n = n, .slack = total.slack }, piece.from, piece.to));
+    while (pieces.next()) |piece| sum.add(total.integrate(count, Swept.Of(count){ .reader = &reader, .stretch = piece, .start = start, .n = n, .slack = total.slack, .along = along, .far = total.field.far }, piece.from, piece.to));
     const r = sum.result();
     var far: f64 = 0;
     for (curve.nurbs.points) |q| far = @max(far, vec.distance(vec.project4(q), start));
-    return .{
+    var out: Bulge = .{
         .area = way * r.value[0],
         .moment = vec.scale(r.value[1..4].*, way),
         .area_off = r.off[0],
@@ -1092,35 +1324,122 @@ fn freeBulge(curve: curves.Curve, from: f64, to: f64, n: Vec3, total: *Totals) B
         .length = r.value[4],
         .folds = far * @as(f64, @floatFromInt(curve.nurbs.points.len)),
     };
+    if (count == Swept.WITH_SECOND) {
+        out.second = vec.scale(r.value[Swept.FIRST..].*, way);
+        out.second_off = r.off[Swept.FIRST..].*;
+    }
+    return out;
 }
 
 /// What a point running along a curve sweeps seen from `start`: the area, its moment, and the
-/// curve's length, which only a bound is made of.
+/// curve's length, which only a bound is made of; and the area's second moments where asked.
 const Swept = struct {
-    reader: *const Reader,
-    stretch: Stretch,
-    start: Vec3,
-    n: Vec3,
-    slack: f64,
+    const FIRST = 5;
+    const WITH_SECOND = FIRST + MOMENTS;
 
-    pub fn at(self: Swept, past: f64) quadrature.Value(5) {
-        const s = self.reader.at(self.stretch, past);
-        const q = vec.sub(s.p, self.start);
-        const twice = vec.dot(vec.cross(q, s.d1), self.n);
-        const speed = vec.length(s.d1);
-        const far = vec.length(q);
-        const rough = s.p_off * speed + far * s.d1_off;
-        const moment = (far * rough + s.p_off * @abs(twice)) / 3;
-        return .{
-            .value = .{ twice / 2, q[0] * twice / 3, q[1] * twice / 3, q[2] * twice / 3, speed },
-            .rough = .{ rough / 2, moment, moment, moment, s.d1_off },
+    fn Of(comptime count: usize) type {
+        return struct {
+            reader: *const Reader,
+            stretch: Stretch,
+            start: Vec3,
+            n: Vec3,
+            slack: f64,
+            /// The directions of the second moments (`Bulge.second`), given where they are asked, and
+            /// the size of the field they are parts of.
+            along: *const [MOMENTS]Vec3,
+            far: f64,
+
+            pub fn at(self: @This(), past: f64) quadrature.Value(count) {
+                const s = self.reader.at(self.stretch, past);
+                const q = vec.sub(s.p, self.start);
+                const twice = vec.dot(vec.cross(q, s.d1), self.n);
+                const speed = vec.length(s.d1);
+                const far = vec.length(q);
+                const rough = s.p_off * speed + far * s.d1_off;
+                const moment = (far * rough + s.p_off * @abs(twice)) / 3;
+                const first: quadrature.Value(FIRST) = .{
+                    .value = .{ twice / 2, q[0] * twice / 3, q[1] * twice / 3, q[2] * twice / 3, speed },
+                    .rough = .{ rough / 2, moment, moment, moment, s.d1_off },
+                };
+                if (count == FIRST) return first;
+                var out: quadrature.Value(count) = undefined;
+                out.value[0..FIRST].* = first.value;
+                out.rough[0..FIRST].* = first.rough;
+                const high = vec.dot(q, self.along[MOMENTS - 1]);
+                for (out.value[FIRST..], out.rough[FIRST..], self.along) |*v, *r, way| {
+                    v.* = high * vec.dot(q, way) * twice / 4;
+                    r.* = far * (far * rough + 2 * s.p_off * @abs(twice)) / 4;
+                }
+                return out;
+            }
+            pub fn allowed(self: @This(), size: [count]f64) [count]f64 {
+                const moment = self.slack * size[0];
+                const first = [FIRST]f64{ SHARE * AGREEMENT * size[0], moment, moment, moment, std.math.inf(f64) };
+                return if (count == FIRST) first else first ++ @as([MOMENTS]f64, @splat(moment * self.far));
+            }
         };
     }
-    pub fn allowed(self: Swept, size: [5]f64) [5]f64 {
-        const moment = self.slack * size[0];
-        return .{ SHARE * AGREEMENT * size[0], moment, moment, moment, std.math.inf(f64) };
+};
+
+/// `line·x + Σ sines[k−1]·sin(kx) + Σ cosines[k−1]·x·cos(kx)`, for sums whose terms cancel down to
+/// a power of `x`, `first`: by its series where `x` is small, so to a few roundings of itself at
+/// any angle.
+const Waves = struct {
+    line: comptime_float,
+    sines: [4]comptime_float,
+    cosines: [4]comptime_float = .{ 0, 0, 0, 0 },
+    first: comptime_int,
+
+    pub fn at(comptime self: Waves, x: f64) f64 {
+        if (@abs(x) >= WAVES_SERIES_BELOW) {
+            var sum: f64 = self.line * x;
+            inline for (self.sines, self.cosines, 1..) |a, b, k| {
+                const angle = @as(f64, k) * x;
+                if (a != 0) sum += a * @sin(angle);
+                if (b != 0) sum += b * x * @cos(angle);
+            }
+            return sum;
+        }
+        const series = comptime self.coefficients(WAVES_TERMS);
+        var sum: f64 = 0;
+        var k: usize = series.len;
+        while (k > 0) {
+            k -= 1;
+            sum = sum * x * x + series[k];
+        }
+        inline for (0..self.first) |_| sum *= x;
+        return sum;
+    }
+
+    /// Of `x^first`, and every second power on.
+    fn coefficients(comptime self: Waves, comptime terms: usize) [terms]f64 {
+        @setEvalBranchQuota(20_000);
+        var out: [terms]f64 = undefined;
+        for (&out, 0..) |*c, i| {
+            const n: comptime_int = 2 * i + self.first;
+            var factorial: comptime_float = 1;
+            for (1..n + 1) |k| factorial *= k;
+            var sum: comptime_float = 0;
+            for (self.sines, self.cosines, 1..) |a, b, k| {
+                var power: comptime_float = 1;
+                for (1..n) |_| power *= k;
+                sum += power * (a * @as(comptime_float, k) + b * n);
+            }
+            c.* = (if ((n - 1) / 2 % 2 == 0) sum else -sum) / factorial;
+        }
+        return out;
     }
 };
+
+/// The second moments of a unit circle's segment about its chord's middle, `x` half its sweep:
+/// `∫ (cos φ − cos x)² dA` along its own middle, and across it.
+pub const SEGMENT_ALONG: Waves = .{ .line = 3.0 / 4.0, .sines = .{ 0, -7.0 / 12.0, 0, -1.0 / 48.0 }, .cosines = .{ 0, 1.0 / 2.0, 0, 0 }, .first = 7 };
+pub const SEGMENT_ACROSS: Waves = .{ .line = 1.0 / 4.0, .sines = .{ 0, -1.0 / 6.0, 0, 1.0 / 48.0 }, .first = 5 };
+/// Over a turn of half `x` either side of its middle, with `k = 1 − cos w`: `∫ k² dw`, `∫ k³ dw`
+/// and `∫ k sin² w dw`. (`∫ k dw` and `∫ sin² w dw` are `curves.segmentTerm`'s.)
+pub const BOWED_TWICE: Waves = .{ .line = 3, .sines = .{ -4, 1.0 / 2.0, 0, 0 }, .first = 5 };
+pub const BOWED_THRICE: Waves = .{ .line = 5, .sines = .{ -15.0 / 2.0, 3.0 / 2.0, -1.0 / 6.0, 0 }, .first = 7 };
+pub const BOWED_LEANT: Waves = .{ .line = 1, .sines = .{ -1.0 / 2.0, -1.0 / 2.0, 1.0 / 6.0, 0 }, .first = 5 };
 
 /// The moment of a unit circle's segment about its chord's middle, `x` half its sweep:
 /// `sin x − sin³x/3 − x cos x`, by its series where the terms cancel down to `2x⁵/15`.
@@ -1215,11 +1534,11 @@ fn quarters(from: f64, to: f64) usize {
 /// sign is the flux's sign already, and the area's sign to undo. With the ribbons from the
 /// region's rim on the surface out to the loop's edges (`Rim`), as a planar face's
 /// (`planarFace`), so the shell's faces close whatever gap an edge has to its face.
-fn curvedFace(body: *const Body, f: types.FaceIndex, total: *Totals, scratch: *Scratch, diag: *Diagnostics) Error!void {
+fn curvedFace(comptime n: usize, body: *const Body, f: types.FaceIndex, total: *Totals, scratch: *Scratch, diag: *Diagnostics) Error!void {
     const face = body.face(f);
     const surface = body.geometry.surface(face.surface);
     var origin: ?Vec2 = null;
-    var sum: quadrature.Sum(2) = .{};
+    var sum: quadrature.Sum(n) = .{};
     scratch.sides.clearRetainingCapacity();
     var loops = traverse.Loops.init(body, f);
     while (loops.next() catch return corrupt(diag)) |l| {
@@ -1232,7 +1551,7 @@ fn curvedFace(body: *const Body, f: types.FaceIndex, total: *Totals, scratch: *S
         for (sides) |*side| {
             if (origin == null) origin = side.a;
             const along = side.forStrips(surface);
-            sum.add(try stripsOf(body.allocator, surface, &along, origin.?, total, scratch));
+            sum.add(try stripsOf(n, body.allocator, surface, &along, origin.?, total, scratch));
         }
     }
     const strips = sum.result();
@@ -1241,6 +1560,7 @@ fn curvedFace(body: *const Body, f: types.FaceIndex, total: *Totals, scratch: *S
     total.area_off += strips.off[0];
     total.volume.add(strips.value[1]);
     total.volume_off += strips.off[1];
+    if (n == AND_MOMENTS) total.addMoments(strips.value[AREA_AND_FLUX..].*, strips.off[AREA_AND_FLUX..].*);
     // One share of the face for all its ribbons
     const allowed = total.slack * @abs(strips.value[0]) / @as(f64, @floatFromInt(@max(scratch.sides.items.len, 1)));
     total.fold(foldLength(surface, @abs(strips.value[0])));
@@ -1248,7 +1568,7 @@ fn curvedFace(body: *const Body, f: types.FaceIndex, total: *Totals, scratch: *S
         if (side.edge.flags.degenerate) continue;
         total.length += side.length();
         if (onRim(surface, side, total.field.reach)) continue;
-        try rimRibbon(body.allocator, surface, side, allowed, total, scratch);
+        try rimRibbon(n - 1, body.allocator, surface, side, allowed, total, scratch);
     }
 }
 
@@ -1518,9 +1838,9 @@ fn ownOf(surface: surfaces.Surface) usize {
     return if (surface == .extrusion) 0 else 1;
 }
 
-/// The area and the flux between `side` and the line of constant `u` (an extrusion's `v`)
+/// The area and the fluxes between `side` and the line of constant `u` (an extrusion's `v`)
 /// through `origin`, by the surface's own kind.
-fn stripsOf(allocator: std.mem.Allocator, surface: surfaces.Surface, side: *const Side, origin: Vec2, total: *Totals, scratch: *Scratch) Error!quadrature.Result(2) {
+fn stripsOf(comptime n: usize, allocator: std.mem.Allocator, surface: surfaces.Surface, side: *const Side, origin: Vec2, total: *Totals, scratch: *Scratch) Error!quadrature.Result(n) {
     // Nothing where the side runs along the strips, or on the line they are taken from
     const own = ownOf(surface);
     if (side.straight and side.a[own] == side.b[own]) return .{};
@@ -1529,13 +1849,13 @@ fn stripsOf(allocator: std.mem.Allocator, surface: surfaces.Surface, side: *cons
     switch (surface) {
         .plane => return .{},
         .extrusion => |e| {
-            const strips: ExtrudedStrips = .{ .side = side, .surface = surface, .extrusion = e, .reader = .init(e.curve), .v_from = origin[1], .rise = vec.dot(e.d, total.field.along), .field = total.field, .slack = total.slack };
-            return sumOver(2, allocator, strips, total, scratch);
+            const strips: ExtrudedStrips(n) = .{ .side = side, .surface = surface, .extrusion = e, .reader = .init(e.curve), .v_from = origin[1], .rise = vec.dot(e.d, total.field.along), .field = &total.field, .slack = total.slack };
+            return sumOver(n, allocator, strips, total, scratch);
         },
-        .nurbs => |n| {
-            try scratch.row.resize(allocator, n.count_u);
-            var strips: FreeStrips = .{ .side = side, .surface = surface, .free = n, .u_from = origin[0], .u_to = null, .row = scratch.row.items, .even = n.evenWeights(), .off = std.math.floatEps(f64) * nurbs.largestPoint(n.points), .slack = total.slack, .total = total };
-            var sum: quadrature.Sum(4) = .{};
+        .nurbs => |net| {
+            try scratch.row.resize(allocator, net.count_u);
+            var strips: FreeStrips(n) = .{ .side = side, .surface = surface, .free = net, .u_from = origin[0], .u_to = null, .row = scratch.row.items, .even = net.evenWeights(), .off = std.math.floatEps(f64) * nurbs.largestPoint(net.points), .slack = total.slack, .total = total };
+            var sum: quadrature.Sum(2 * n) = .{};
             // Up to where the side comes nearest the line they are taken from the strips are one
             // knot span's after another, each halved only as it needs
             if (side.straight) {
@@ -1549,29 +1869,31 @@ fn stripsOf(allocator: std.mem.Allocator, surface: surfaces.Surface, side: *cons
                     strips.u_from = if (near > from) low else high;
                     strips.u_to = if (near > from) high else low;
                     strips.column = column.span.?;
-                    sum.add(try sumOver(4, allocator, strips, total, scratch));
+                    sum.add(try sumOver(2 * n, allocator, strips, total, scratch));
                 }
                 strips.u_from = near;
                 strips.u_to = null;
                 strips.column = null;
             }
-            if (!side.straight or side.a[0] != side.b[0]) sum.add(try sumOver(4, allocator, strips, total, scratch));
+            if (!side.straight or side.a[0] != side.b[0]) sum.add(try sumOver(2 * n, allocator, strips, total, scratch));
             const r = sum.result();
-            return .{ .value = r.value[0..2].*, .off = .{ r.off[0] + r.size[2], r.off[1] + r.size[3] }, .size = r.size[0..2].* };
+            var out: quadrature.Result(n) = .{ .value = r.value[0..n].*, .size = r.size[0..n].* };
+            for (&out.off, r.off[0..n], r.size[n..]) |*x, off, inner| x.* = off + inner;
+            return out;
         },
         .cylinder, .cone, .sphere, .torus, .revolution => {
-            const strips: TurnedStrips = .{ .side = side, .surface = surface, .u_from = origin[0], .turned = .of(surface, total.field), .slack = total.slack };
+            const strips: TurnedStrips(n) = .{ .side = side, .surface = surface, .u_from = origin[0], .turned = .of(surface, total.field), .field = &total.field, .slack = total.slack };
             // Up a line at one angle both are polynomials of the third degree at most
             if ((surface == .cylinder or surface == .cone) and side.straight and side.a[0] == side.b[0]) {
                 const whole: Stretch = .{ .from = @min(side.a[1], side.b[1]), .to = @max(side.a[1], side.b[1]) };
                 const run = whole.to - whole.from;
-                const ends = [2][2]f64{ strips.at(whole, whole.from).value, strips.at(whole, whole.to).value };
+                const ends = [2][n]f64{ strips.at(whole, whole.from).value, strips.at(whole, whole.to).value };
                 const middle = strips.at(whole, whole.from + run / 2).value;
-                var out: quadrature.Result(2) = .{};
+                var out: quadrature.Result(n) = .{};
                 for (&out.value, ends[0], middle, ends[1]) |*x, a, m, b| x.* = run * (a + 4 * m + b) / 6;
                 return out;
             }
-            return sumOver(2, allocator, strips, total, scratch);
+            return sumOver(n, allocator, strips, total, scratch);
         },
     }
 }
@@ -1606,7 +1928,7 @@ fn sumOver(comptime n: usize, allocator: std.mem.Allocator, strips: anytype, tot
     const turned = @abs(side.b[1 - own] - side.a[1 - own]);
     const whole = @abs(side.b[own] - side.a[own]);
     var kind = ownKind(strips.surface);
-    if (Strips == FreeStrips) if (strips.column) |span| {
+    if (@hasField(Strips, "column")) if (strips.column) |span| {
         kind.net.first = span - strips.free.degree_u;
         kind.net.last = span;
     };
@@ -1679,9 +2001,11 @@ fn sideCuts(allocator: std.mem.Allocator, surface: surfaces.Surface, side: *cons
     return scratch.ordered(allocator);
 }
 
-/// What the rules may differ by on a piece of a face, `size` its area and its flux.
-fn allowedOn(slack: f64, size: [2]f64) [2]f64 {
-    return .{ SHARE * AGREEMENT * size[0], slack * size[0] };
+/// What the rules may differ by on a piece of a face, `size` its area and its fluxes, and how far
+/// the shell goes (`Field.far`).
+fn allowedOn(comptime n: usize, slack: f64, size: [n]f64, field: *const Field) [n]f64 {
+    const first = [AREA_AND_FLUX]f64{ SHARE * AGREEMENT * size[0], slack * size[0] };
+    return if (n == AREA_AND_FLUX) first else first ++ @as([MOMENTS]f64, @splat(first[1] * field.far));
 }
 
 /// A surface of revolution under the field: a cylinder, a cone, a sphere, a torus, or a
@@ -1699,6 +2023,9 @@ const Turned = struct {
 
     /// One rounding of the field's height.
     reach: f64,
+    /// `along` and `base` of the field's two sides, for the first moments.
+    sides: [2]Vec3,
+    side_bases: [2]f64,
 
     fn of(surface: surfaces.Surface, field: Field) Turned {
         const frame = switch (surface) {
@@ -1721,6 +2048,8 @@ const Turned = struct {
                 .plane, .extrusion, .nurbs => unreachable,
             },
             .reach = std.math.floatEps(f64) * field.reach,
+            .sides = .{ frame.toLocalDir(field.sides[0]), frame.toLocalDir(field.sides[1]) },
+            .side_bases = field.ways(frame.origin)[0..2].*,
         };
     }
 
@@ -1765,8 +2094,9 @@ const Turned = struct {
     /// axis at the middle angle and `h = s + rise`, the field times the normal is
     /// `(s + rise)(z' s + flat)`, a constant, a cosine and its double. Its value at the middle
     /// angle times the turn, and what the cosines bow from that, in terms of the turn cubed:
-    /// so a narrow strip far from the axis is not the difference of two large ones.
-    fn strip(self: *const Turned, u_from: f64, at: Side.Place) quadrature.Value(2) {
+    /// so a narrow strip far from the axis is not the difference of two large ones. The moments'
+    /// fluxes, where asked, are three such factors' (`Leant`).
+    fn strip(self: *const Turned, comptime n: usize, u_from: f64, at: Side.Place) quadrature.Value(n) {
         const read = self.generator(at);
         const p = read.p;
         const d = read.d1;
@@ -1786,141 +2116,250 @@ const Turned = struct {
         // At most this over the turn: far from the axis its parts are large and cancel
         const field = @abs(across + rise) + @sqrt(most) * @min(@abs(turn) / 2, 2);
         const area_off = @abs(turn) * (@sqrt(square) * read.d1_off + vec.length(d) * read.p_off) + (at.p_off[0] + std.math.floatEps(f64) * @abs(u_from)) * wide;
-        return .{
+        const off = self.reach + read.p_off;
+        const both: quadrature.Value(AREA_AND_FLUX) = .{
             .value = .{ turn * wide, self.handed * flux },
-            .rough = .{ area_off, area_off * field + @abs(turn) * wide * (self.reach + read.p_off) },
+            .rough = .{ area_off, area_off * field + @abs(turn) * wide * off },
         };
+        if (n == AREA_AND_FLUX) return both;
+        var out: quadrature.Value(n) = undefined;
+        out.value[0..AREA_AND_FLUX].* = both.value;
+        out.rough[0..AREA_AND_FLUX].* = both.rough;
+        const height: Leant = .of(self.along, self.base, p, c, s);
+        const through: Leant = .{ .middle = d[2] * across + level, .rate = d[2] * height.rate, .bow = d[2] * across };
+        const over: Leant.Turn = .of(turn);
+        for (out.value[AREA_AND_FLUX..], out.rough[AREA_AND_FLUX..], 0..) |*v, *r, k| {
+            const other: Leant = if (k < 2) .of(self.sides[k], self.side_bases[k], p, c, s) else height;
+            const share: f64 = if (k < 2) 1 else 0.5;
+            const far = other.most(turn);
+            v.* = self.handed * share * over.product(height, other, through);
+            r.* = area_off * field * far + @abs(turn) * wide * off * (field + far);
+        }
+        return out;
     }
 };
 
-const TurnedStrips = struct {
-    side: *const Side,
-    surface: surfaces.Surface,
-    u_from: f64,
-    turned: Turned,
-    slack: f64,
+/// What is linear in the points of a turn, by the angle `w` from its middle:
+/// `middle + rate sin w − bow (1 − cos w)`.
+const Leant = struct {
+    middle: f64,
+    rate: f64,
+    bow: f64,
 
-    fn at(self: *const TurnedStrips, stretch: Stretch, past: f64) quadrature.Value(2) {
-        const uv = self.side.place(self.surface, 1, stretch, past);
-        const strip = self.turned.strip(self.u_from, uv);
-        const run = uv.d1[1];
+    /// The way along `d` from a base, of the generator's point `p` turned to where the cosine and
+    /// the sine are `c` and `s`.
+    fn of(d: Vec3, base: f64, p: Vec3, c: f64, s: f64) Leant {
+        const across = d[0] * (p[0] * c - p[1] * s) + d[1] * (p[0] * s + p[1] * c);
         return .{
-            .value = .{ strip.value[0] * run, strip.value[1] * run },
-            .rough = .{ strip.rough[0] * @abs(run) + @abs(strip.value[0]) * uv.d1_off[1], strip.rough[1] * @abs(run) + @abs(strip.value[1]) * uv.d1_off[1] },
+            .middle = across + base + d[2] * p[2],
+            .rate = d[1] * (p[0] * c - p[1] * s) - d[0] * (p[0] * s + p[1] * c),
+            .bow = across,
         };
     }
-    fn allowed(self: *const TurnedStrips, size: [2]f64) [2]f64 {
-        return allowedOn(self.slack, size);
+
+    /// At least its size over a turn.
+    fn most(self: Leant, turn: f64) f64 {
+        return @abs(self.middle) + (@abs(self.rate) + @abs(self.bow)) * @min(@abs(turn) / 2, 2);
     }
+
+    /// Over a turn, the integrals of `(1 − cos w)ʲ` and of `sin² w (1 − cos w)ʲ`: none a difference
+    /// of larger ones, so neither is what a narrow turn far from its axis comes to.
+    const Turn = struct {
+        bows: [4]f64,
+        leans: [2]f64,
+
+        fn of(turn: f64) Turn {
+            const half = turn / 2;
+            return .{
+                .bows = .{ turn, 2 * curves.segmentTerm(half), BOWED_TWICE.at(half), BOWED_THRICE.at(half) },
+                .leans = .{ curves.segmentTerm(turn) / 2, BOWED_LEANT.at(half) },
+            };
+        }
+
+        /// The integral of `a·b·c`; what is odd in the angle comes to nothing.
+        fn product(self: *const Turn, a: Leant, b: Leant, c: Leant) f64 {
+            const bows = self.bows;
+            return a.middle * b.middle * c.middle * bows[0] -
+                (a.middle * b.middle * c.bow + a.middle * b.bow * c.middle + a.bow * b.middle * c.middle) * bows[1] +
+                (a.middle * b.bow * c.bow + a.bow * b.middle * c.bow + a.bow * b.bow * c.middle) * bows[2] -
+                a.bow * b.bow * c.bow * bows[3] +
+                (a.rate * b.rate * c.middle + a.rate * b.middle * c.rate + a.middle * b.rate * c.rate) * self.leans[0] -
+                (a.rate * b.rate * c.bow + a.rate * b.bow * c.rate + a.bow * b.rate * c.rate) * self.leans[1];
+        }
+    };
 };
+
+fn TurnedStrips(comptime n: usize) type {
+    return struct {
+        side: *const Side,
+        surface: surfaces.Surface,
+        u_from: f64,
+        turned: Turned,
+        field: *const Field,
+        slack: f64,
+
+        fn at(self: *const @This(), stretch: Stretch, past: f64) quadrature.Value(n) {
+            const uv = self.side.place(self.surface, 1, stretch, past);
+            const strip = self.turned.strip(n, self.u_from, uv);
+            const run = uv.d1[1];
+            var out: quadrature.Value(n) = undefined;
+            for (&out.value, &out.rough, strip.value, strip.rough) |*v, *r, value, rough| {
+                v.* = value * run;
+                r.* = rough * @abs(run) + @abs(value) * uv.d1_off[1];
+            }
+            return out;
+        }
+        fn allowed(self: *const @This(), size: [n]f64) [n]f64 {
+            return allowedOn(n, self.slack, size, self.field);
+        }
+    };
+}
 
 /// An extrusion's strips along its direction: over a point of the generator the normal is one
-/// and the field linear.
-const ExtrudedStrips = struct {
-    side: *const Side,
-    surface: surfaces.Surface,
-    extrusion: surfaces.Extrusion,
-    reader: Reader,
-    v_from: f64,
-    /// How much the field grows along the direction.
-    rise: f64,
-    field: Field,
-    slack: f64,
+/// and the field linear, a moment's the product of two such.
+fn ExtrudedStrips(comptime n: usize) type {
+    return struct {
+        side: *const Side,
+        surface: surfaces.Surface,
+        extrusion: surfaces.Extrusion,
+        reader: Reader,
+        v_from: f64,
+        /// How much the field grows along the direction.
+        rise: f64,
+        field: *const Field,
+        slack: f64,
 
-    fn at(self: *const ExtrudedStrips, stretch: Stretch, past: f64) quadrature.Value(2) {
-        const uv = self.side.place(self.surface, 0, stretch, past);
-        const g = if (uv.near) |near| self.reader.read(near) else self.reader.on(uv.p[0]);
-        const n = vec.cross(g.d1, self.extrusion.d);
-        const wide = vec.length(n);
-        const long = uv.p[1] - self.v_from;
-        const field = self.field.height(g.p) + self.rise * (uv.p[1] + self.v_from) / 2;
-        const run = -long * uv.d1[0];
-        const area_off = @abs(uv.d1[0]) * ((uv.p_off[1] + std.math.floatEps(f64) * @abs(self.v_from)) * wide + @abs(long) * vec.length(self.extrusion.d) * g.d1_off) + @abs(long) * wide * uv.d1_off[0];
-        return .{
-            .value = .{ run * wide, run * field * vec.dot(n, self.field.along) },
-            .rough = .{ area_off, area_off * @abs(field) + @abs(run) * wide * (g.p_off + std.math.floatEps(f64) * self.field.reach) },
-        };
-    }
-    fn allowed(self: *const ExtrudedStrips, size: [2]f64) [2]f64 {
-        return allowedOn(self.slack, size);
-    }
-};
+        fn at(self: *const @This(), stretch: Stretch, past: f64) quadrature.Value(n) {
+            const uv = self.side.place(self.surface, 0, stretch, past);
+            const g = if (uv.near) |near| self.reader.read(near) else self.reader.on(uv.p[0]);
+            const normal = vec.cross(g.d1, self.extrusion.d);
+            const wide = vec.length(normal);
+            const long = uv.p[1] - self.v_from;
+            const field = self.field.height(g.p) + self.rise * (uv.p[1] + self.v_from) / 2;
+            const run = -long * uv.d1[0];
+            const through = vec.dot(normal, self.field.along);
+            const area_off = @abs(uv.d1[0]) * ((uv.p_off[1] + std.math.floatEps(f64) * @abs(self.v_from)) * wide + @abs(long) * vec.length(self.extrusion.d) * g.d1_off) + @abs(long) * wide * uv.d1_off[0];
+            const off = @abs(run) * wide * (g.p_off + std.math.floatEps(f64) * self.field.reach);
+            const both: quadrature.Value(AREA_AND_FLUX) = .{
+                .value = .{ run * wide, run * field * through },
+                .rough = .{ area_off, area_off * @abs(field) + off },
+            };
+            if (n == AREA_AND_FLUX) return both;
+            var out: quadrature.Value(n) = undefined;
+            out.value[0..AREA_AND_FLUX].* = both.value;
+            out.rough[0..AREA_AND_FLUX].* = both.rough;
+            const middle = self.field.ways(vec.addScaled(g.p, self.extrusion.d, (uv.p[1] + self.v_from) / 2));
+            const ways = [MOMENTS]f64{ vec.dot(self.extrusion.d, self.field.sides[0]), vec.dot(self.extrusion.d, self.field.sides[1]), self.rise };
+            for (out.value[AREA_AND_FLUX..], out.rough[AREA_AND_FLUX..], middle, ways, 0..) |*v, *r, way, grows, k| {
+                const share: f64 = if (k < 2) 1 else 0.5;
+                v.* = run * through * share * (field * way + self.rise * grows * long * long / 12);
+                const far = @abs(way) + @abs(grows * long) / 2;
+                const high = @abs(field) + @abs(self.rise * long) / 2;
+                r.* = area_off * high * far + off * (high + far);
+            }
+            return out;
+        }
+        fn allowed(self: *const @This(), size: [n]f64) [n]f64 {
+            return allowedOn(n, self.slack, size, self.field);
+        }
+    };
+}
 
 /// A NURBS surface's strips across `u`, themselves by quadrature along one row of it (`nurbs.Row`):
-/// the area, the flux, and what their rules were off by.
-const FreeStrips = struct {
-    side: *const Side,
-    surface: surfaces.Surface,
-    free: nurbs.Surface,
-    u_from: f64,
-    /// Where the strips end, one knot span's `column`; null where they end on the side.
-    u_to: ?f64,
-    column: ?usize = null,
-    row: [][2]vec.Vec4,
-    even: bool,
-    /// One rounding of a control point.
-    off: f64,
-    slack: f64,
-    total: *Totals,
+/// the area, the fluxes, and what their rules were off by.
+fn FreeStrips(comptime n: usize) type {
+    return struct {
+        side: *const Side,
+        surface: surfaces.Surface,
+        free: nurbs.Surface,
+        u_from: f64,
+        /// Where the strips end, one knot span's `column`; null where they end on the side.
+        u_to: ?f64,
+        column: ?usize = null,
+        row: [][2]vec.Vec4,
+        even: bool,
+        /// One rounding of a control point.
+        off: f64,
+        slack: f64,
+        total: *Totals,
 
-    /// The pieces of the surface's `u` between two places, along `row` where one is given.
-    fn along(self: *const FreeStrips, from: f64, to: f64, row: ?*const nurbs.Row) Pieces {
-        return .{ .kind = .{ .row = .{ .of = self.free, .at = row, .even = self.even } }, .at = @min(from, to), .to = @max(from, to) };
-    }
-
-    fn at(self: *const FreeStrips, stretch: Stretch, past: f64) quadrature.Value(4) {
-        // Out of budget or stopped, there is no use for the rest
-        if (self.total.budget.left == 0) return .{ .value = .{ 0, 0, std.math.inf(f64), std.math.inf(f64) } };
-        const uv = self.side.place(self.surface, 1, stretch, past);
-        const u = self.u_to orelse uv.p[0];
-        const at_v = uv.near orelse place: {
-            const n = self.free;
-            const inside = std.math.clamp(uv.p[1], n.domainV().t0, n.domainV().t1);
-            break :place nurbs.NearKnot{ .span = nurbs.findSpan(n.count_v - 1, n.degree_v, inside, n.knots_v), .base = inside, .past = 0 };
-        };
-        const p: usize = self.free.degree_u;
-        const first = if (self.column) |span| span - p else 0;
-        const row = self.free.row(at_v, first, if (self.column != null) self.row[0 .. p + 1] else self.row);
-        var line: FreeLine = .{ .row = row, .stretch = undefined, .field = self.total.field, .slack = self.total.slack, .off = self.off };
-        var sum: quadrature.Sum(2) = .{};
-        var pieces = self.along(self.u_from, u, &row);
-        while (pieces.next()) |piece| {
-            line.stretch = piece;
-            sum.add(self.total.integrate(2, line, piece.from, piece.to));
+        /// The pieces of the surface's `u` between two places, along `row` where one is given.
+        fn along(self: *const @This(), from: f64, to: f64, row: ?*const nurbs.Row) Pieces {
+            return .{ .kind = .{ .row = .{ .of = self.free, .at = row, .even = self.even } }, .at = @min(from, to), .to = @max(from, to) };
         }
-        const strip = sum.result();
-        const run = if (self.u_from < u) uv.d1[1] else -uv.d1[1];
-        const off = [2]f64{ @abs(run) * strip.off[0], @abs(run) * strip.off[1] };
-        return .{ .value = .{ run * strip.value[0], run * strip.value[1], off[0], off[1] }, .rough = .{ off[0], off[1], 0, 0 } };
-    }
-    fn allowed(self: *const FreeStrips, size: [4]f64) [4]f64 {
-        const face = allowedOn(self.slack, size[0..2].*);
-        return .{ face[0], face[1], std.math.inf(f64), std.math.inf(f64) };
-    }
-};
 
-const FreeLine = struct {
-    row: nurbs.Row,
-    stretch: Stretch,
-    field: Field,
-    slack: f64,
-    off: f64,
+        fn at(self: *const @This(), stretch: Stretch, past: f64) quadrature.Value(2 * n) {
+            // Out of budget or stopped, there is no use for the rest
+            if (self.total.budget.left == 0) return .{ .value = @as([n]f64, @splat(0)) ++ @as([n]f64, @splat(std.math.inf(f64))) };
+            const uv = self.side.place(self.surface, 1, stretch, past);
+            const u = self.u_to orelse uv.p[0];
+            const at_v = uv.near orelse place: {
+                const net = self.free;
+                const inside = std.math.clamp(uv.p[1], net.domainV().t0, net.domainV().t1);
+                break :place nurbs.NearKnot{ .span = nurbs.findSpan(net.count_v - 1, net.degree_v, inside, net.knots_v), .base = inside, .past = 0 };
+            };
+            const p: usize = self.free.degree_u;
+            const first = if (self.column) |span| span - p else 0;
+            const row = self.free.row(at_v, first, if (self.column != null) self.row[0 .. p + 1] else self.row);
+            var line: FreeLine(n) = .{ .row = row, .stretch = undefined, .field = &self.total.field, .slack = self.total.slack, .off = self.off };
+            var sum: quadrature.Sum(n) = .{};
+            var pieces = self.along(self.u_from, u, &row);
+            while (pieces.next()) |piece| {
+                line.stretch = piece;
+                sum.add(self.total.integrate(n, line, piece.from, piece.to));
+            }
+            const strip = sum.result();
+            const run = if (self.u_from < u) uv.d1[1] else -uv.d1[1];
+            var out: quadrature.Value(2 * n) = .{ .value = undefined };
+            for (strip.value, strip.off, 0..) |value, off, k| {
+                out.value[k] = run * value;
+                out.value[n + k] = @abs(run) * off;
+                out.rough[k] = @abs(run) * off;
+            }
+            return out;
+        }
+        fn allowed(self: *const @This(), size: [2 * n]f64) [2 * n]f64 {
+            return allowedOn(n, self.slack, size[0..n].*, &self.total.field) ++ @as([n]f64, @splat(std.math.inf(f64)));
+        }
+    };
+}
 
-    pub fn at(self: FreeLine, past: f64) quadrature.Value(2) {
-        const on = self.row.sample(self.stretch.near(past).?);
-        const n = vec.cross(on.du, on.dv);
-        const wide = vec.length(n);
-        const height = self.field.height(on.p);
-        const area_off = 2 * self.off * (on.swing_u * vec.length(on.dv) + on.swing_v * vec.length(on.du));
-        return .{
-            .value = .{ wide, height * vec.dot(n, self.field.along) },
-            .rough = .{ area_off, area_off * @abs(height) + wide * (self.off + std.math.floatEps(f64) * self.field.reach) },
-        };
-    }
-    pub fn allowed(self: FreeLine, size: [2]f64) [2]f64 {
-        return allowedOn(self.slack, size);
-    }
-};
+fn FreeLine(comptime n: usize) type {
+    return struct {
+        row: nurbs.Row,
+        stretch: Stretch,
+        field: *const Field,
+        slack: f64,
+        off: f64,
+
+        pub fn at(self: @This(), past: f64) quadrature.Value(n) {
+            const on = self.row.sample(self.stretch.near(past).?);
+            const normal = vec.cross(on.du, on.dv);
+            const wide = vec.length(normal);
+            const height = self.field.height(on.p);
+            const through = vec.dot(normal, self.field.along);
+            const area_off = 2 * self.off * (on.swing_u * vec.length(on.dv) + on.swing_v * vec.length(on.du));
+            const off = wide * (self.off + std.math.floatEps(f64) * self.field.reach);
+            const both: quadrature.Value(AREA_AND_FLUX) = .{
+                .value = .{ wide, height * through },
+                .rough = .{ area_off, area_off * @abs(height) + off },
+            };
+            if (n == AREA_AND_FLUX) return both;
+            var out: quadrature.Value(n) = undefined;
+            out.value[0..AREA_AND_FLUX].* = both.value;
+            out.rough[0..AREA_AND_FLUX].* = both.rough;
+            const ways = self.field.ways(on.p);
+            for (out.value[AREA_AND_FLUX..], out.rough[AREA_AND_FLUX..], Field.products(ways), ways) |*v, *r, field, way| {
+                v.* = field * through;
+                r.* = area_off * @abs(height * way) + off * (@abs(height) + @abs(way));
+            }
+            return out;
+        }
+        pub fn allowed(self: @This(), size: [n]f64) [n]f64 {
+            return allowedOn(n, self.slack, size, self.field);
+        }
+    };
+}
 
 /// Whether `side`'s edge runs along its image on the surface to rounding. A line's, a
 /// circle's and an ellipse's gap to it is a constant and one turn of its parameter where the
@@ -1977,49 +2416,61 @@ fn copyOnRim(surface: surfaces.Surface, side: *const Side, same: f64) bool {
 /// The flux through the ribbon from `side`'s image, lifted onto `surface`, out to its edge over
 /// the same stretch, its rules held to `allowed` in all. The step between two edges' ends at a
 /// vertex with a gap is left out, the gap squared.
-fn rimRibbon(allocator: std.mem.Allocator, surface: surfaces.Surface, side: *const Side, allowed: f64, total: *Totals, scratch: *Scratch) Error!void {
+fn rimRibbon(comptime count: usize, allocator: std.mem.Allocator, surface: surfaces.Surface, side: *const Side, allowed: f64, total: *Totals, scratch: *Scratch) Error!void {
     _ = try sideCuts(allocator, surface, side, scratch);
     if (side.straight) try scratch.pieces(allocator, side.curve, side.from, side.to);
     const cuts = try scratch.ordered(allocator);
-    var rim: Rim = .{ .surface = surface, .side = side, .reader = .init(side.curve), .field = total.field, .allowed_off = undefined };
-    var sum: quadrature.Sum(1) = .{};
+    var rim: Rim(count) = .{ .surface = surface, .side = side, .reader = .init(side.curve), .field = &total.field, .allowed_off = undefined };
+    var sum: quadrature.Sum(count) = .{};
     for (cuts[0 .. cuts.len - 1], cuts[1..]) |a, b| if (a < b) {
         rim.allowed_off = allowed * (b - a);
-        sum.add(total.integrate(1, &rim, a, b));
+        sum.add(total.integrate(count, &rim, a, b));
     };
     const r = sum.result();
     total.volume.add(r.value[0]);
     total.volume_off += r.off[0];
+    if (count > 1) total.addMoments(r.value[1..].*, r.off[1..].*);
 }
 
-/// The ribbon's flux by the way along the side: the field at the middle between the surface's
-/// point and the edge's, across the way from the one to the other.
-const Rim = struct {
-    surface: surfaces.Surface,
-    side: *const Side,
-    reader: Reader,
-    field: Field,
-    allowed_off: f64,
+/// The ribbon's fluxes by the way along the side: the field at the middle between the surface's
+/// point and the edge's, across the way from the one to the other; a moment's by its places there.
+fn Rim(comptime count: usize) type {
+    return struct {
+        surface: surfaces.Surface,
+        side: *const Side,
+        reader: Reader,
+        field: *const Field,
+        allowed_off: f64,
 
-    pub fn at(self: *const Rim, s: f64) quadrature.Value(1) {
-        const run = self.side.to - self.side.from;
-        const uv = self.side.at(self.surface, s);
-        const on = self.surface.sample(uv.p[0], uv.p[1]);
-        const e = self.reader.on(self.side.from + s * run);
-        const twice = vec.addScaled(vec.addScaled(vec.scale(on.du, uv.d1[0]), on.dv, uv.d1[1]), e.d1, run);
-        const middle = self.field.height(vec.scale(vec.add(on.p, e.p), 0.5));
-        const gap = vec.sub(e.p, on.p);
-        const eps = std.math.floatEps(f64);
-        const long = vec.length(twice);
-        return .{
-            .value = .{middle * vec.dot(self.field.along, vec.cross(gap, twice)) / 2},
-            .rough = .{@abs(middle) * (eps * self.field.reach * long + vec.length(gap) * (e.d1_off * @abs(run) + eps * long)) + eps * self.field.reach * vec.length(gap) * long},
-        };
-    }
-    pub fn allowed(self: *const Rim, _: [1]f64) [1]f64 {
-        return .{self.allowed_off};
-    }
-};
+        pub fn at(self: *const @This(), s: f64) quadrature.Value(count) {
+            const run = self.side.to - self.side.from;
+            const uv = self.side.at(self.surface, s);
+            const on = self.surface.sample(uv.p[0], uv.p[1]);
+            const e = self.reader.on(self.side.from + s * run);
+            const rim = vec.addScaled(vec.scale(on.du, uv.d1[0]), on.dv, uv.d1[1]);
+            const twice = vec.addScaled(rim, e.d1, run);
+            const middle = self.field.height(vec.scale(vec.add(on.p, e.p), 0.5));
+            const gap = vec.sub(e.p, on.p);
+            const eps = std.math.floatEps(f64);
+            const long = vec.length(twice);
+            var out: quadrature.Value(count) = undefined;
+            out.value[0] = middle * vec.dot(self.field.along, vec.cross(gap, twice)) / 2;
+            out.rough[0] = @abs(middle) * (eps * self.field.reach * long + vec.length(gap) * (e.d1_off * @abs(run) + eps * long)) + eps * self.field.reach * vec.length(gap) * long;
+            if (count > 1) {
+                out.value[1..].* = @splat(0);
+                for (SIMPSON) |node| {
+                    const across = vec.dot(self.field.along, vec.cross(gap, vec.lerp(rim, vec.scale(e.d1, run), node[0])));
+                    for (out.value[1..], self.field.moments(vec.addScaled(on.p, gap, node[0]))) |*v, field| v.* += node[1] * across * field;
+                }
+                for (out.rough[1..]) |*r| r.* = out.rough[0] * self.field.far + @abs(middle) * eps * self.field.reach * vec.length(gap) * long;
+            }
+            return out;
+        }
+        pub fn allowed(self: *const @This(), _: [count]f64) [count]f64 {
+            return allowedOf(count, self.allowed_off, self.field);
+        }
+    };
+}
 
 fn corrupt(diag: *Diagnostics) Error {
     return diagnostics.corrupt(diag, "the body");

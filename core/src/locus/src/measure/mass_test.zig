@@ -1,5 +1,5 @@
-//! Volumes and areas against closed forms, on every primitive and sweep, under moves and
-//! scales; genus by shells.
+//! Volumes, areas and centres of mass against closed forms, on every primitive and sweep, under
+//! moves and scales; genus by shells.
 
 const std = @import("std");
 const testing = std.testing;
@@ -190,6 +190,84 @@ test "mass: a boolean's result with gapped vertices measures the same beside a f
     const together = try mass.mass(&both, .{}, &diag);
     try testing.expectApproxEqAbs(alone.volume + 1, together.volume, CLOSE);
     try testing.expectApproxEqAbs(alone.area + 6, together.area, CLOSE);
+    // Two shells far apart balance as their volumes
+    const near = (try mass.centre(&gapped, .{}, &diag)).?;
+    const between = vec.scale(vec.addScaled(.{ 100.5, 100.5, 0.5 }, near.point, alone.volume), 1 / (alone.volume + 1));
+    const got = (try mass.centre(&both, .{}, &diag)).?;
+    try testing.expect(vec.distance(between, got.point) <= CLOSE);
+    try testing.expect(got.off <= CLOSE);
+}
+
+test "centre of mass: a room off the middle, a move and a scale" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const pipeline = @import("../boolean/pipeline.zig");
+    const helpers = @import("../boolean/pipeline_test.zig");
+    var block = try helpers.box(.{ 0, 0, 0 }, .{ 10, 10, 10 });
+    defer block.deinit();
+    var inside = try helpers.box(.{ 1, 2, 3 }, .{ 3, 6, 9 });
+    defer inside.deinit();
+    var room = try pipeline.boolean(testing.allocator, &block, &inside, .difference, .{}, &diag, null);
+    defer room.deinit();
+    try testing.expectEqual(2, room.shells.items.len);
+    const want: vec.Vec3 = .{ (5000.0 - 2 * 48) / 952.0, (5000.0 - 4 * 48) / 952.0, (5000.0 - 6 * 48) / 952.0 };
+    const turn = mat.Affine.rotate(vec.normalized(.{ 1, 2, 0.5 }).?, 0.7);
+    for ([_]mat.Affine{ .identity, turn, .mirror(vec.X3), .scaleBy(@splat(1e-1)), .scaleBy(@splat(1e5)), mat.Affine.translate(FAR).compose(&turn) }) |move| {
+        var moved = try transform.transform(testing.allocator, &room, &move, .{}, &diag);
+        defer moved.deinit();
+        const got = (try mass.centre(&moved, .{}, &diag)).?;
+        const size = 10 * vec.length(move.linear[0..3].*);
+        try testing.expect(vec.distance(move.point(want), got.point) <= got.off + 1e-15 * size);
+        // 4e5 out an ulp is 1e8 times the one at 1e-1
+        try testing.expect(got.off <= 100 * CLOSE * @max(size, 1));
+    }
+}
+
+test "centre of mass: a wall, a cap or a side half a zone off its edges moves it as far as the solid between the faces is moved, whichever way the shell is thinnest" {
+    // By its caps' planes and its wall alone a disc's or a rod's moments are open by the ribbons
+    // between, which carry as much as what the faces moved by
+    const gap = tol.zone / 2;
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const close = 20 * gap * gap;
+    for ([_]f64{ 1, 4 }) |high| for ([_]mat.Affine{ .identity, .rotate(.{ 0.36, 0.48, 0.8 }, 2.1) }) |turn| {
+        errdefer std.debug.print("{d} high\n", .{high});
+        var upright = try primitives.cylinder(testing.allocator, tol, 1, high, false, &diag);
+        defer upright.deinit();
+        var body = try transform.transform(testing.allocator, &upright, &turn, .{}, &diag);
+        defer body.deinit();
+        // The wall aside: a slanted ribbon from one rim out to the other, all round
+        const frame = &body.geometry.cylinders.items[0].frame;
+        const origin = frame.origin;
+        const aside = vec.scale(vec.normalized(vec.add(frame.x, vec.scale(frame.y, 0.4))).?, gap);
+        frame.origin = vec.add(origin, aside);
+        const wide = (try mass.centre(&body, .{}, &diag)).?;
+        try testing.expect(vec.distance(vec.add(turn.point(.{ 0, 0, high / 2 }), aside), wide.point) <= close);
+        frame.origin = origin;
+        // The upper cap over its rim
+        for (body.faces.items) |f| if (f.surface.kind == .plane) {
+            const plane = &body.geometry.planes.items[f.surface.index].frame;
+            const outward = if (f.same_sense) plane.z else vec.neg(plane.z);
+            if (vec.dot(outward, turn.vector(vec.Z3)) > 0) plane.origin = vec.addScaled(plane.origin, outward, gap);
+        };
+        const long = (try mass.centre(&body, .{}, &diag)).?;
+        try testing.expect(vec.distance(turn.point(.{ 0, 0, (high + gap) / 2 }), long.point) <= close);
+        // A box with one side out of its edges
+        for ([_]vec.Vec3{ vec.X3, vec.Y3, vec.Z3 }) |side| {
+            var given = try primitives.box(testing.allocator, tol, 2, 3, high, false, &diag);
+            defer given.deinit();
+            var box = try transform.transform(testing.allocator, &given, &turn, .{}, &diag);
+            defer box.deinit();
+            for (box.faces.items) |f| {
+                const plane = &box.geometry.planes.items[f.surface.index].frame;
+                const outward = if (f.same_sense) plane.z else vec.neg(plane.z);
+                if (vec.dot(outward, turn.vector(side)) > 0.9) plane.origin = vec.addScaled(plane.origin, outward, gap);
+            }
+            const got = (try mass.centre(&box, .{}, &diag)).?;
+            const want = turn.point(vec.addScaled(.{ 1, 1.5, high / 2 }, side, gap / 2));
+            try testing.expect(vec.distance(want, got.point) <= close);
+        }
+    };
 }
 
 test "mass: a boolean's result with a gapped vertex measures the same about any point: the plate it was merged onto, and the part outside" {

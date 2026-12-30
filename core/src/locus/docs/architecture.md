@@ -3734,6 +3734,18 @@ not, and not as near as promised either, nobody knows, and every reader says so:
 refuses the body, the checker names the shell, or a loop it cannot measure. As near as promised
 and within its error, the shell encloses nothing, which the checker names too.
 
+*Where it balances* (`moments`, `measure/mass.zig`'s `centre`; since 2026-12-30, find qg: the script's
+`center_of_mass` was the mesh's, half a ring's from 5 to 7 at 3.8427 for 3.8551). A shell's three first
+moments are fluxes too, along the same loops in the same walks: with `h` the height along the
+shell's thinnest direction `d` and `u`, `v` the ways along two directions square to it, all from the
+shell's middle, the fields `h·d` times `u`, times `v` and times `h/2`, whose divergences are `u`, `v`
+and `h`. So no other rule measures a solid, and the volume's own sums are the same to the bit
+whether the moments are asked or not. A moment is off by at most what the volume may be times the
+shell's size, or is refused as the volume is; the centre is then off by the moments' errors and the
+volume's at its distance from the middle, over the volume. A body's shells, voids counting against
+it, are summed about the first one's middle, so a body far out keeps its digits. A sheet, or a solid
+whose volume is within its error, balances nowhere (null).
+
 *The integrals.* Green's theorem takes each face's two integrals along its loops: across a turned
 face's turn and an extrusion's height in closed form, along the generator by quadrature, a NURBS
 surface by quadrature both ways, and what lies between a planar face's curved edge and its chord in

@@ -1,7 +1,8 @@
 //! Mass properties (docs/architecture.md §7.6): the volume and the area of a body, summed
 //! over its shells from the integrals over their faces (`topology/integrals.zig`, the one
-//! measure of what a shell encloses, which the checker and `markVoids` take too), and its
-//! genus by Euler–Poincaré over every shell, as the mesh engine counts it: `1 − χ/2`.
+//! measure of what a shell encloses, which the checker and `markVoids` take too), its centre of
+//! mass by the same, and its genus by Euler–Poincaré over every shell, as the mesh engine counts
+//! it: `1 − χ/2`.
 
 const std = @import("std");
 const diagnostics = @import("../diagnostics.zig");
@@ -9,6 +10,8 @@ const types = @import("../topology/types.zig");
 const body_mod = @import("../topology/body.zig");
 const traverse = @import("../topology/traverse.zig");
 const integrals = @import("../topology/integrals.zig");
+const vec = @import("../math/vec.zig");
+const Compensated = @import("../math/area.zig").Compensated;
 const Body = body_mod.Body;
 const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
@@ -40,6 +43,44 @@ pub fn mass(body: *const Body, options: diagnostics.Options, diag: *Diagnostics)
         .volume_error = if (body.kind == .sheet) 0 else total.volume_error,
         .area_error = total.area_error,
     };
+}
+
+/// Where a solid balances at a uniform density, and how far off that may be: an estimate made to
+/// err high, as a volume's.
+pub const Centre = struct { point: vec.Vec3, off: f64 };
+
+/// The centre of mass of the solid `body`: its shells' first moments over its volume, a void's
+/// taken away. It is the centre of a solid whose faces lie as near `body`'s as the volume promises
+/// (`integrals.moments`), so a thin wide plate's is known less well along it than across: by how
+/// far it reaches times what share of its thickness that is. Null where it encloses nothing, its
+/// volume no more than its error.
+pub fn centre(body: *const Body, options: diagnostics.Options, diag: *Diagnostics) Error!?Centre {
+    try options.checkCancel();
+    if (body.kind == .sheet) return null;
+    // About the first shell's middle: each shell's own is about its own
+    var about: ?vec.Vec3 = null;
+    var volume: Compensated = .{};
+    var volume_error: f64 = 0;
+    var first: [3]Compensated = @splat(.{});
+    var first_error: vec.Vec3 = vec.ZERO3;
+    var shells = traverse.Shells.init(body);
+    while (shells.next() catch return corrupt(diag)) |s| {
+        const shell = try integrals.moments(body, s, options, diag);
+        if (about == null) about = shell.about;
+        const way = vec.sub(shell.about, about.?);
+        volume.add(shell.volume);
+        volume_error += shell.volume_error;
+        for (&first, &first_error, shell.first, shell.first_error, way) |*sum, *all, moment, off, apart| {
+            sum.add(moment);
+            sum.add(shell.volume * apart);
+            all.* += off + shell.volume_error * @abs(apart);
+        }
+    }
+    const whole = volume.value();
+    if (!(whole > volume_error)) return null;
+    const from: vec.Vec3 = .{ first[0].value() / whole, first[1].value() / whole, first[2].value() / whole };
+    const off = vec.addScaled(first_error, .{ @abs(from[0]), @abs(from[1]), @abs(from[2]) }, volume_error);
+    return .{ .point = vec.add(about.?, from), .off = vec.length(off) / whole };
 }
 
 /// The genus of `body` as the mesh engine counts it over every shell at once: `1 − χ/2`
