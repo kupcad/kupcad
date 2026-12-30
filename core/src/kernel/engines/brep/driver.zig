@@ -238,6 +238,7 @@ pub const driver = struct {
     pub const crossSectionHullFn = crossSectionHullImpl;
     pub const crossSectionBatchBooleanFn = crossSectionBatchBooleanImpl;
     pub const erodeFn = erodeImpl;
+    pub const erodeVerticesFn = erodeVerticesImpl;
     pub const genusFn = genusImpl;
     pub const transformMatrixFn = transformMatrixImpl;
     pub const minkowskiFn = minkowskiImpl;
@@ -572,6 +573,13 @@ fn clipAtAxis(src: *const BrepSolid, diag: *locus.Diagnostics) !?Body {
     var half = try locus.construct.primitives.polygon(backend_allocator, tol, &.{ .{ 0, box.min[1] - margin }, .{ far, box.min[1] - margin }, .{ far, box.max[1] + margin }, .{ 0, box.max[1] + margin } }, diag);
     defer half.deinit();
     return try locus.sketch.boolean.boolean(backend_allocator, &.{ &src.body, &half }, .intersection, src.options(), diag);
+}
+
+/// None: this engine doesn't erode (erodeImpl).
+fn erodeVerticesImpl(a: geom.GeometryHandle, segments: i32) usize {
+    _ = a;
+    _ = segments;
+    return 0;
 }
 
 fn erodeImpl(a: geom.GeometryHandle, radius: f64, segments: i32) ?geom.GeometryHandle {

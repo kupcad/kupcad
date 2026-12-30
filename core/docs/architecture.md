@@ -480,9 +480,11 @@ KupCAD evaluates untrusted scripts in three places — the CLI, the LSP (just by
 | `MAX_PATTERN_COUNT` | 10 000 | `repeat_linear` / `repeat_polar` |
 | `MAX_RANGE_MATERIALIZE` | 10 000 000 | Arrays built from ranges (`to_a`, `map`'s result); block iteration (`each`, `times`) is bounded by the instruction budget instead |
 | `MAX_STRING_PAD` | 1 000 000 | Characters `rjust` / `ljust` add, and a `%` format's width, written in the native where the instruction budget doesn't reach |
+| `MAX_TEXT_CHARS` | 10 000 | Characters one `text()` draws: each outline is tens of kilobytes the memory limit doesn't count while it is drawn |
+| `MAX_MODEL_SHAPES` | 100 000 | Shapes a model's Arrays hold, one in several Arrays counted each time (`the model holds more than 100000 shapes`) |
 | `MAX_FACE_CORNERS` | 4 096 | Corners of a `polyhedron` face, which `core/triangulate.zig` ear-clips (O(n²)) in the native |
 | `MAX_NEWTON_TRIALS`, `MAX_MARCHING_STEPS` | 1000 / 100 000 | B-Rep solver budgets set via `CAD.config` |
-| `EngineConfig.max_vertices` | 5 M | Vertex budget (`RamBudgetExceeded`): estimated before Minkowski sums, extrusions and revolutions, and checked on every finished mesh |
+| `EngineConfig.max_vertices` | 5 M | Vertex budget (`RamBudgetExceeded`): estimated before Minkowski sums, a Solid's inward offset (`kernel.erodeVertices`), extrusions, revolutions and a chain of sketch booleans (its operands' vertices together), and checked on every finished mesh and sketch |
 | `MAX_ARCHIVE_DOWNLOAD_BYTES`, `MAX_EXTRACTED_TOTAL_BYTES`, `MAX_EXTRACTED_FILE_COUNT` | 256 MiB / 1 GiB / 50 000 | Package downloads and extraction |
 
 `core/limits_test.zig` meets every public limit in `core/limits.zig` with the script that crosses it and checks the error its author sees (or, for a limit with a fallback such as a large `case`, the right answer); a limit added without a case there fails to compile.

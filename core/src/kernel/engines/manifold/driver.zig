@@ -16,6 +16,8 @@ const vec3 = @import("../../../core/vec3.zig");
 /// The fewest divisions Manifold revolves through: it reads 1 or 2 as 0, "choose your
 /// own", which for a small sweep at a small radius rounds down to none (an empty solid).
 const MIN_REVOLVE_DIVISIONS = 3;
+/// The corners of the box erodeImpl cuts the solid out of.
+const BOX_CORNERS = 8;
 
 /// A sketch's mirror across the y axis (x to -x), as crossSectionTransform takes it.
 const MIRROR_X = [6]f64{ -1, 0, 0, 1, 0, 0 };
@@ -278,6 +280,20 @@ fn minkowskiImpl(a: geom.GeometryHandle, b: geom.GeometryHandle) ?geom.GeometryH
     return geom.GeometryHandle{ .engine = .manifold, .ptr = @ptrCast(ptr) };
 }
 
+/// About how many vertices erodeImpl's Minkowski sum has: those of the space around the
+/// solid (its own and the box's corners) times the sphere's, as a Minkowski sum is counted
+/// before it is made (dag_evaluator's checkEstimatedVertices).
+fn erodeVerticesImpl(a: geom.GeometryHandle, segments: i32) usize {
+    return (numVertsImpl(a) +| BOX_CORNERS) *| sphereVertices(segments);
+}
+
+/// How many vertices `manifold.sphere` gives one of `segments` (at least 1): an octahedron,
+/// each edge cut in n = ceil(segments / 4), which is 4n² + 2.
+pub fn sphereVertices(segments: i32) usize {
+    const n: usize = @intCast(@divFloor(segments + 3, 4));
+    return 4 *| n *| n +| 2;
+}
+
 /// What is left of the solid once the space around it, grown by a sphere of `radius` (a
 /// Minkowski sum), is cut away: the solid shrunk by `radius` on every side. The space is a
 /// box past the solid by twice the radius on each side, less the solid, so it reaches
@@ -286,6 +302,7 @@ fn erodeImpl(a: geom.GeometryHandle, radius: f64, segments: i32) ?geom.GeometryH
     if (a.engine != .manifold) return null;
     const solid: *manifold.ManifoldObj = @ptrCast(@alignCast(a.ptr));
     const bounds = manifold.boundingBox(solid);
+    // The box's corners are the BOX_CORNERS erodeVerticesImpl counts
     const margin = 2 * radius;
     const size = [3]f64{ bounds.max[0] - bounds.min[0] + 2 * margin, bounds.max[1] - bounds.min[1] + 2 * margin, bounds.max[2] - bounds.min[2] + 2 * margin };
     const block = manifold.cube(size[0], size[1], size[2], false) orelse return null;
@@ -893,6 +910,7 @@ pub const driver = struct {
     pub const genusFn = genusImpl;
     pub const minkowskiFn = minkowskiImpl;
     pub const erodeFn = erodeImpl;
+    pub const erodeVerticesFn = erodeVerticesImpl;
     pub const offsetFn = offsetImpl;
     pub const transformMatrixFn = transformMatrixImpl;
     pub const crossSectionTransformFn = crossSectionTransformImpl;

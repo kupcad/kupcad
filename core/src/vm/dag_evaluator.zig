@@ -260,6 +260,11 @@ fn executeChain(vm: *VM, v_stack: *IntermediateStack, config: EngineConfig, tag:
                 try vm.requireSameEngine(sketches[0].engine, cs.engine);
             }
             try vm.requireFeature(sketches[0].engine, .sketch_boolean);
+            // The kernel holds them all at once, and several times over: a circle of 2048
+            // segments repeated 10,000 times took gigabytes before there was a result to count
+            var verts: usize = 0;
+            for (sketches) |cs| verts +|= kernel.crossSectionNumVerts(cs);
+            try checkVertexLimit(vm, tag, verts, config.max_vertices, true);
             try pushSketch(vm, v_stack, tag, kernel.crossSectionBatchBoolean(vm.allocator, sketches, op));
         },
         else => unreachable,
@@ -634,6 +639,9 @@ fn executeSolidOp(vm: *VM, v_stack: *IntermediateStack, node: dag.DAGNode, confi
             const p = b.getErodePayload(node);
             const solid = try geometryOf(target);
             try vm.requireFeature(solid.engine, .minkowski);
+            // As a Minkowski sum is, which it is made with: unchecked, a cube shrunk with
+            // segments: 2048 took gigabytes before the finished mesh could be counted
+            try checkVertexLimit(vm, node.tag, kernel.erodeVertices(solid, p.segments), config.max_vertices, true);
             try pushSolid(vm, v_stack, node.tag, kernel.erode(solid, p.radius, p.segments));
         },
         .hull => {
@@ -892,6 +900,9 @@ fn cacheResult(vm: *VM, v_stack: *IntermediateStack, node: dag.DAGNode, node_has
             try vm.countCached(node_hash, if (lazy) operandBytes(vm, node) else kernel.byteSize(solid));
         },
         .cross_section => |sketch| {
+            // A sketch is within the vertex limit as a solid is: it had none, so nothing
+            // but memory stopped one of any size
+            if (!isPureTransform(tag)) try checkVertexLimit(vm, tag, kernel.crossSectionNumVerts(sketch), config.max_vertices, false);
             try vm.cs_cache.put(vm.allocator, node_hash, sketch);
             top.owned = false;
             try vm.countCached(node_hash, kernel.crossSectionByteSize(sketch));

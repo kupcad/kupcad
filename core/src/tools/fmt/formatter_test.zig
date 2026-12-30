@@ -1,5 +1,6 @@
 const std = @import("std");
 const testing = std.testing;
+const repeat = @import("../../test_support.zig").repeat;
 
 const FormatterConfig = @import("config.zig").Config;
 
@@ -1351,4 +1352,22 @@ test "Formatter: a literal whose text ends in a line break ends on its closing d
         errdefer std.debug.print("source:\n{s}\n", .{source});
         try expectStableFormat(source, source);
     }
+}
+
+test "Formatter: a list nested hundreds deep is laid out once, and the same when formatted again" {
+    // Each level asked for its items' tokens by walking all that is under it, at each try
+    // to fit it on a line: 1,400 levels took 12 s
+    const depth = 400;
+    const allocator = testing.allocator;
+    const source = try std.mem.concat(allocator, u8, &.{ "x = ", comptime repeat("[", depth), "1", comptime repeat("]", depth), "\n" });
+    defer allocator.free(source);
+    const once = try formatCodeLocal(allocator, source, .{ .sort_imports = false });
+    defer allocator.free(once);
+    const twice = try formatCodeLocal(allocator, once, .{ .sort_imports = false });
+    defer allocator.free(twice);
+    try testing.expectEqualStrings(once, twice);
+    // Its brackets and its one item, whatever lines they are on
+    try testing.expectEqual(depth, std.mem.count(u8, once, "["));
+    try testing.expectEqual(depth, std.mem.count(u8, once, "]"));
+    try testing.expectEqual(1, std.mem.count(u8, once, "1"));
 }

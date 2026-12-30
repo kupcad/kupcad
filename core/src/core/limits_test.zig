@@ -15,6 +15,7 @@ const NativeVfs = @import("../vfs/native.zig").NativeVfs;
 const InterpretResult = @import("../vm/vm.zig").InterpretResult;
 const support = @import("../test_support.zig");
 const zip = @import("../exporters/zip.zig");
+const model_mod = @import("../exporters/model.zig");
 
 /// The budget the runaway-loop and runaway-heap cases run under: the interactive limits
 /// themselves would take seconds of a Debug test run to reach, and the mechanism is the same.
@@ -41,6 +42,7 @@ const CASES = .{
     .MAX_SWEEP_POINTS = sweepPoints,
     .MAX_RANGE_MATERIALIZE = rangeMaterialize,
     .MAX_STRING_PAD = stringPad,
+    .MAX_TEXT_CHARS = textChars,
     .MAX_FACE_CORNERS = faceCorners,
     .MAX_NEWTON_TRIALS = newtonTrials,
     .MAX_MARCHING_STEPS = marchingSteps,
@@ -54,6 +56,7 @@ const CASES = .{
     .MAX_PLACED_VERTICES = placedVertices,
     .MAX_PLACED_MESHES = placedMeshes,
     .MAX_ASSEMBLY_SOLIDS = assemblySolids,
+    .MAX_MODEL_SHAPES = modelShapes,
     .MAX_MODEL_NESTING = modelNesting,
     .MAX_MESH_BYTES = meshBytes,
     .MAX_READ_BYTES = readBytes,
@@ -193,6 +196,13 @@ fn stringPad() !void {
     try expectRescued("\"a\".rjust(1_000_002)", "RangeError: rjust: a width of 1000002 would add more than 1000000 characters");
 }
 
+fn textChars() !void {
+    try expectRescued(std.fmt.comptimePrint("text((0...{d}).map {{ \"a\" }}.join(\"\"))", .{limits.MAX_TEXT_CHARS + 1}), std.fmt.comptimePrint("ValueError: text: the String is {d} characters; one text() draws at most {d} (draw it in pieces)", .{ limits.MAX_TEXT_CHARS + 1, limits.MAX_TEXT_CHARS }));
+    // Characters, not bytes: more than half as many no-break spaces (two bytes each, and
+    // nothing to draw) are within it
+    try support.expectScripts(&.{.{ .src = std.fmt.comptimePrint("r = text((0...{d}).map {{ \"\u{00A0}\" }}.join(\"\") + \"a\").is_a?(Sketch)", .{limits.MAX_TEXT_CHARS / 2 + 1}), .expected = .{ .boolean = true } }});
+}
+
 fn faceCorners() !void {
     try expectRescued("polyhedron([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], [(0...4097).map { |i| i % 3 }, [0, 1, 3], [1, 2, 3], [2, 0, 3]])", "ValueError: polyhedron face 0 has 4097 corners; a face has at most 4096");
 }
@@ -327,6 +337,24 @@ fn assemblySolids() !void {
     const src = "a = assemble(name: \"p\", parts: [cube(1)])\n17.times { a = assemble(name: \"n\", parts: [a, a]) }";
     const expected = std.fmt.comptimePrint("ValueError: assemble: its parts place 131072 Solids (an assembly among them counts each time it is placed); a script places at most {d}", .{limits.MAX_ASSEMBLY_SOLIDS});
     try support.expectScripts(&.{.{ .src = support.rescued(src), .expected = .{ .str = expected } }});
+}
+
+fn modelShapes() !void {
+    // Seventeen times `p = [p, p]`: 18 Arrays, and 131 072 cubes for an export to list (forty
+    // times took gigabytes no limit counted, before a shape was built)
+    var vm = try support.initVm();
+    defer vm.deinit();
+    try testing.expectEqual(InterpretResult.ok, try support.runOn(&vm, "p = [cube(1), square(1)]\n16.times { p = [p, p] }\np"));
+    try testing.expectError(error.RuntimeError, model_mod.collectModel(testing.allocator, &vm));
+    try testing.expectEqualStrings(std.fmt.comptimePrint("ValueError: the model holds more than {d} shapes (one held in several Arrays counts each time)", .{limits.MAX_MODEL_SHAPES}), vm.last_error.?);
+
+    // As many as the limit are a model
+    var fits = try support.initVm();
+    defer fits.deinit();
+    try testing.expectEqual(InterpretResult.ok, try support.runOn(&fits, std.fmt.comptimePrint("c = cube(1)\n(0...{d}).map {{ c }}", .{limits.MAX_MODEL_SHAPES})));
+    var model = try model_mod.collectModel(testing.allocator, &fits);
+    defer model.deinit(testing.allocator);
+    try testing.expectEqual(limits.MAX_MODEL_SHAPES, model.shapeCount());
 }
 
 fn modelNesting() !void {

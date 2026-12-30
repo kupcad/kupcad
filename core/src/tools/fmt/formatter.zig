@@ -36,6 +36,8 @@ pub const Formatter = struct {
     comments: []const token.Comment,
     config: Config,
 
+    /// The tokens each node of the tree being formatted spans (`format` works them out).
+    spans: token_span.Spans = .{ .firsts = &.{}, .lasts = &.{} },
     comment_idx: usize = 0,
     indent_level: usize = 0,
     /// Set while a construct is printed on one line to measure it (layOut): everything
@@ -63,9 +65,13 @@ pub const Formatter = struct {
 
     pub fn deinit(self: *Formatter) void {
         self.out.deinit(self.allocator);
+        self.spans.deinit(self.allocator);
     }
 
     pub fn format(self: *Formatter, tree: *const ast.Tree, root: ast.NodeIndex) ![]const u8 {
+        self.spans.deinit(self.allocator);
+        self.spans = .{ .firsts = &.{}, .lasts = &.{} };
+        self.spans = try .init(self.allocator, tree, root);
         try self.formatNode(tree, root);
         try self.flushLeadingComments(std.math.maxInt(u32)); // Flush EOF comments
         try self.ensureNewline();
@@ -89,8 +95,8 @@ pub const Formatter = struct {
 
     /// Whether code follows `node` on the line it ends on (`.m + c`, `.m[1]`, `.m.n`): a
     /// comment on that line runs to its end, so it comes after that code too.
-    fn codeFollows(self: *const Formatter, tree: *const ast.Tree, node: ast.NodeIndex) bool {
-        const next = token_span.last(tree, node) + 1;
+    fn codeFollows(self: *const Formatter, node: ast.NodeIndex) bool {
+        const next = self.spans.last(node) + 1;
         if (next >= self.token_starts.len) return false;
         return switch (self.token_tags[next]) {
             .newline, .eof => false,
@@ -139,8 +145,8 @@ pub const Formatter = struct {
 
     /// The line of a statement's last token, so comments trailing any of its lines stay
     /// with it, even after it is laid out over a different number of lines.
-    fn lastLine(self: *Formatter, tree: *const ast.Tree, node_idx: ast.NodeIndex) u32 {
-        const last = token_span.last(tree, node_idx);
+    fn lastLine(self: *Formatter, node_idx: ast.NodeIndex) u32 {
+        const last = self.spans.last(node_idx);
         if (last >= self.token_starts.len) return 0;
         return self.tokenEndLine(last);
     }
@@ -183,10 +189,10 @@ pub const Formatter = struct {
     /// when it is empty.
     fn blockFirstLine(self: *const Formatter, tree: *const ast.Tree, body: ast.NodeIndex) u32 {
         const node = tree.getNode(body) orelse return std.math.maxInt(u32);
-        if (node.tag != .block) return self.lineOf(token_span.first(tree, body));
+        if (node.tag != .block) return self.lineOf(self.spans.first(body));
         const b = tree.block(node);
         const stmts = tree.getNodes(b.stmts);
-        if (stmts.len > 0) return self.lineOf(token_span.first(tree, stmts[0]));
+        if (stmts.len > 0) return self.lineOf(self.spans.first(stmts[0]));
         return self.blockEndLine(b.end_token);
     }
 
@@ -200,13 +206,13 @@ pub const Formatter = struct {
 
     /// For each statement: whether a comment sits on its lines or between it and the
     /// statement before it (what import sorting must leave alone).
-    fn commentedStatements(self: *Formatter, allocator: std.mem.Allocator, tree: *const ast.Tree, stmts: []const ast.NodeIndex) Error![]const bool {
+    fn commentedStatements(self: *Formatter, allocator: std.mem.Allocator, stmts: []const ast.NodeIndex) Error![]const bool {
         const commented = try allocator.alloc(bool, stmts.len);
         var ci = self.comment_idx;
         var prev_last: ?u32 = null;
         for (stmts, commented) |stmt, *flag| {
-            const first = self.lineOf(token_span.first(tree, stmt));
-            const last = self.lastLine(tree, stmt);
+            const first = self.lineOf(self.spans.first(stmt));
+            const last = self.lastLine(stmt);
             flag.* = false;
             while (ci < self.comments.len and self.getCommentLine(self.comments[ci]) <= last) : (ci += 1) {
                 const line = self.getCommentLine(self.comments[ci]);
@@ -390,12 +396,12 @@ pub const Formatter = struct {
             .self_expr => try self.out.appendSlice(self.allocator, "self"),
             .identifier => try self.out.appendSlice(self.allocator, tree.getString(@fromBackingInt(node.data))),
             .array_literal => {
-                const items = try self.arrayItems(tree, tree.getNodes(tree.nodeSpan(node)));
+                const items = try self.arrayItems(tree.getNodes(tree.nodeSpan(node)));
                 defer self.allocator.free(items);
                 try self.formatList(tree, items, .{ .open = "[", .close = "]" }, node.main_token, tree.arrayLiteral(node).end_token);
             },
             .hash_literal => {
-                const items = try self.hashItems(tree, tree.getHashEntries(tree.nodeSpan(node)));
+                const items = try self.hashItems(tree.getHashEntries(tree.nodeSpan(node)));
                 defer self.allocator.free(items);
                 try self.formatList(tree, items, .{ .open = "{", .close = "}", .padded = true }, node.main_token, tree.hashEndToken(node));
             },
@@ -462,7 +468,7 @@ pub const Formatter = struct {
         defer temp_arena.deinit();
 
         const temp = temp_arena.allocator();
-        const print_stmts = if (self.config.sort_imports) try sort_imports.sortedImports(temp, tree, stmts, try self.commentedStatements(temp, tree, stmts)) else stmts;
+        const print_stmts = if (self.config.sort_imports) try sort_imports.sortedImports(temp, tree, stmts, try self.commentedStatements(temp, stmts)) else stmts;
 
         // Lines come from the statement at the same position in the source: sorting may
         // have swapped imports, and the comments and blank lines
@@ -501,7 +507,7 @@ pub const Formatter = struct {
             // of a chain used to move below it on each run. One on a line the next statement
             // starts on comes after that statement (a comment runs to the line's end), so it
             // is that one's: `a; b # c` became `a # c` and `b` below it.
-            prev_last_line = self.lastLine(tree, stmts[idx]);
+            prev_last_line = self.lastLine(stmts[idx]);
             const next_shares_line = idx + 1 < stmts.len and self.getNodeLine(tree.getNode(stmts[idx + 1]).?) == prev_last_line;
             if (!next_shares_line) {
                 try self.flushTrailingComments(stmt_line, prev_last_line);
@@ -664,26 +670,26 @@ pub const Formatter = struct {
         hug_last: bool = false,
     };
 
-    fn arrayItems(self: *Formatter, tree: *const ast.Tree, elements: []const ast.NodeIndex) Error![]ListItem {
+    fn arrayItems(self: *Formatter, elements: []const ast.NodeIndex) Error![]ListItem {
         const items = try self.allocator.alloc(ListItem, elements.len);
-        for (elements, items) |e, *item| item.* = .{ .first = token_span.first(tree, e), .last = token_span.last(tree, e), .value = .{ .element = e } };
+        for (elements, items) |e, *item| item.* = .{ .first = self.spans.first(e), .last = self.spans.last(e), .value = .{ .element = e } };
         return items;
     }
 
-    fn hashItems(self: *Formatter, tree: *const ast.Tree, entries: []const ast.HashEntry) Error![]ListItem {
+    fn hashItems(self: *Formatter, entries: []const ast.HashEntry) Error![]ListItem {
         const items = try self.allocator.alloc(ListItem, entries.len);
-        for (entries, items) |e, *item| item.* = .{ .first = token_span.first(tree, e.key), .last = token_span.last(tree, e.value), .value = .{ .entry = e } };
+        for (entries, items) |e, *item| item.* = .{ .first = self.spans.first(e.key), .last = self.spans.last(e.value), .value = .{ .entry = e } };
         return items;
     }
 
-    fn argItems(self: *Formatter, tree: *const ast.Tree, args: []const ast.NamedArg) Error![]ListItem {
+    fn argItems(self: *Formatter, args: []const ast.NamedArg) Error![]ListItem {
         const items = try self.allocator.alloc(ListItem, args.len);
         for (args, items) |arg, *item| {
-            var first = token_span.first(tree, arg.value);
+            var first = self.spans.first(arg.value);
             // The keyword (`size:` is two tokens) and a modifier (`*`) come before the value.
             if (arg.name != .none and first >= 2) first -= 2;
             if (arg.modifier != null and first >= 1) first -= 1;
-            item.* = .{ .first = first, .last = token_span.last(tree, arg.value), .value = .{ .arg = arg } };
+            item.* = .{ .first = first, .last = self.spans.last(arg.value), .value = .{ .arg = arg } };
         }
         return items;
     }
@@ -845,7 +851,7 @@ pub const Formatter = struct {
 
     /// A call's arguments in parentheses (its `(` is the token before the first argument).
     fn formatArgs(self: *Formatter, tree: *const ast.Tree, args: []const ast.NamedArg, close_token: ?u32) Error!void {
-        const items = try self.argItems(tree, args);
+        const items = try self.argItems(args);
         defer self.allocator.free(items);
         try self.formatList(tree, items, .{ .open = "(", .close = ")", .hug_last = true }, items[0].first -| 1, close_token);
     }
@@ -1221,8 +1227,8 @@ pub const Formatter = struct {
 
         // A line ends after the operator where the author ended it (a line can't start with
         // one), with the comments there kept: they used to move after the statement.
-        const op_line = self.lastLine(tree, b.left);
-        const right_line = self.lineOf(token_span.first(tree, b.right));
+        const op_line = self.lastLine(b.left);
+        const right_line = self.lineOf(self.spans.first(b.right));
         const broken = right_line > op_line;
         if (broken) {
             try self.flushTrailingComments(op_line, op_line);
@@ -1337,7 +1343,7 @@ pub const Formatter = struct {
             fn broken(c: @This(), f: *Formatter) Error!void {
                 try f.formatOperand(c.tree, c.root, .call);
                 f.indent_level += 1;
-                var prev_line = f.lastLine(c.tree, c.root);
+                var prev_line = f.lastLine(c.root);
                 for (c.links, 0..) |link, i| {
                     const link_line = f.lineOf(c.tree.methodCall(c.tree.getNode(link).?).name_token);
                     // A call stays on the line before where the author put it there, and the
@@ -1347,7 +1353,7 @@ pub const Formatter = struct {
                     const joins = unnamed or if (c.author_lines) link_line == prev_line else i == 0 and isBareName(c.tree, c.root);
                     if (joins) {
                         try f.formatLink(c.tree, link, calledNext(c.tree, c.links, i));
-                        prev_line = f.lastLine(c.tree, link);
+                        prev_line = f.lastLine(link);
                         continue;
                     }
                     try f.ensureNewline();
@@ -1355,11 +1361,11 @@ pub const Formatter = struct {
                     try f.flushCommentsBefore(link_line, prev_line, false);
                     try f.writeIndent();
                     try f.formatLink(c.tree, link, calledNext(c.tree, c.links, i));
-                    prev_line = f.lastLine(c.tree, link);
+                    prev_line = f.lastLine(link);
                     // A comment on the line stays after the code that follows the call there
                     // (`.m + c # x`): written after the call, it went before that code, and
                     // the program changed.
-                    if (!f.codeFollows(c.tree, link)) try f.flushTrailingComments(link_line, prev_line);
+                    if (!f.codeFollows(link)) try f.flushTrailingComments(link_line, prev_line);
                 }
                 f.indent_level -= 1;
             }
@@ -1380,10 +1386,10 @@ pub const Formatter = struct {
 
     /// Whether a call of the chain starts on a later line than its receiver ends.
     fn chainBroken(self: *Formatter, tree: *const ast.Tree, root: ast.NodeIndex, links: []const ast.NodeIndex) bool {
-        var prev_end = self.lastLine(tree, root);
+        var prev_end = self.lastLine(root);
         for (links) |link| {
             if (self.lineOf(tree.methodCall(tree.getNode(link).?).name_token) > prev_end) return true;
-            prev_end = self.lastLine(tree, link);
+            prev_end = self.lastLine(link);
         }
         return false;
     }

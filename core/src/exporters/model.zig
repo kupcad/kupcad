@@ -96,20 +96,29 @@ const ItemPath = struct {
     }
 };
 
+/// Adds `shape` to `list`, one of `model`'s; a ValueError once the model holds more than
+/// limits.MAX_MODEL_SHAPES.
+fn addShape(allocator: std.mem.Allocator, vm: *VM, model: *const Model, list: *std.ArrayList(value.Value), shape: value.Value) !void {
+    if (model.shapeCount() >= limits.MAX_MODEL_SHAPES) {
+        return vm.fail(.ValueError, "the model holds more than {d} shapes (one held in several Arrays counts each time)", .{limits.MAX_MODEL_SHAPES});
+    }
+    try list.append(allocator, shape);
+}
+
 /// Adds the shapes of `val` to `model`: a Solid, a Sketch, an Assembly's parts, or an
 /// Array's items (recursively). False for a value that is none of those at the top; inside
 /// an Array, such a value raises a TypeError naming its item.
 fn collectShapes(allocator: std.mem.Allocator, vm: *VM, model: *Model, val: value.Value, path: *ItemPath) !bool {
     if (val.isGeometry()) {
-        try model.solids.append(allocator, val);
+        try addShape(allocator, vm, model, &model.solids, val);
     } else if (val.isCrossSection()) {
-        try model.sketches.append(allocator, val);
+        try addShape(allocator, vm, model, &model.sketches, val);
     } else if (val.isPath()) {
-        try model.paths.append(allocator, val);
+        try addShape(allocator, vm, model, &model.paths, val);
     } else if (val.isAssembly()) {
         // Its Solids, and its assemblies' (assemble keeps them shallower than the limit)
         for (val.asAssembly().parts.items.items) |part| {
-            if (part.isAssembly()) _ = try collectShapes(allocator, vm, model, part, path) else try model.solids.append(allocator, part);
+            if (part.isAssembly()) _ = try collectShapes(allocator, vm, model, part, path) else try addShape(allocator, vm, model, &model.solids, part);
         }
     } else if (val.isArray()) {
         if (path.len >= limits.MAX_MODEL_NESTING * (ItemPath.ITEM_PATH_DIGITS - 1)) {

@@ -199,6 +199,7 @@ test {
     _ = @import("cli/check_output_test.zig");
     _ = @import("core/string_escape_test.zig");
     _ = @import("core/substring_test.zig");
+    _ = @import("core/token_span_test.zig");
     _ = @import("tools/fmt/sort_imports_test.zig");
 
     // Linter Tests

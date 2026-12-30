@@ -411,6 +411,12 @@ pub inline fn erode(handle: geom.GeometryHandle, radius: f64, segments: i32) ?ge
     return dispatch("erodeFn", handle, .{ radius, segments });
 }
 
+/// About how many vertices `erode` builds on the way (its Minkowski sum), to be checked
+/// against the vertex limit before it does.
+pub inline fn erodeVertices(handle: geom.GeometryHandle, segments: i32) usize {
+    return dispatch("erodeVerticesFn", handle, .{segments});
+}
+
 pub inline fn minkowski(a: geom.GeometryHandle, b: geom.GeometryHandle) ?geom.GeometryHandle {
     if (a.engine != b.engine) return null;
     return dispatch("minkowskiFn", a, .{b});

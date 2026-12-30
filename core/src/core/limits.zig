@@ -64,6 +64,9 @@ pub const MAX_RANGE_MATERIALIZE: usize = 10_000_000;
 // A label or a table column is far shorter, and the padding is written in the native,
 // where the instruction budget can't stop it.
 pub const MAX_STRING_PAD: usize = 1_000_000;
+// Most characters one `text()` draws: each one's outline is tens of kilobytes while it is
+// drawn, which the memory limit doesn't count (10,000 measured 500 MB).
+pub const MAX_TEXT_CHARS: usize = 10_000;
 // Most corners a polyhedron's face has. A face is triangulated by ear clipping in the native
 // (core/triangulate.zig), O(n²) in its corners, where the instruction budget can't stop it;
 // a cap of a cylinder drawn at the finest resolution has MAX_SEGMENTS.
@@ -110,6 +113,10 @@ pub const MAX_PLACED_MESHES: usize = 100_000;
 // placed twice in each of 25 levels places 2^25, which an export, a BOM or a translate
 // walks one by one; as many as a 3MF's build may place.
 pub const MAX_ASSEMBLY_SOLIDS: usize = MAX_PLACED_MESHES;
+// Most shapes a model's Arrays hold, one in several Arrays counted each time: forty levels
+// of `p = [p, p]` are 41 Arrays and 2^40 shapes, which an export listed one by one in memory
+// no limit counted; as many as an assembly may place.
+pub const MAX_MODEL_SHAPES: usize = MAX_ASSEMBLY_SOLIDS;
 // How deep a model's Arrays of shapes inside Arrays, and its assemblies inside assemblies, are
 // followed (an Array can hold itself): by the exporters, `assemble` and `kupcad dev bench`.
 pub const MAX_MODEL_NESTING: usize = 64;

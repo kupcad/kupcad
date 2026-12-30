@@ -589,3 +589,19 @@ test "Manifold: what a mesh takes a vertex and a triangle, from Manifold's own t
     defer driver.driver.destructCrossSectionFn(square);
     try std.testing.expectEqual(sizes.mesh + 4 * sizes.sketch_vertex, driver.driver.crossSectionByteSizeFn(square));
 }
+
+test "Manifold Driver: a sphere's vertices are counted before it is built, for an erosion's estimate" {
+    // Shrinking a solid builds a Minkowski sum with a sphere inside the engine: its size is
+    // checked against the vertex limit from this count, so it must be the sphere's own
+    for ([_]i32{ 1, 3, 4, 5, 8, 12, 31, 32, 33, 64, 100 }) |segments| {
+        const ball = driver.driver.sphereFn(&.{}, 2.0, segments) orelse return error.SphereFailed;
+        defer driver.driver.destructFn(ball);
+        try std.testing.expectEqual(driver.driver.numVertsFn(ball), driver.sphereVertices(segments));
+    }
+    const cube = driver.driver.cubeFn(&.{}, 1, 1, 1, false) orelse return error.CubeFailed;
+    defer driver.driver.destructFn(cube);
+    // The cube's corners and the box's around it, times the sphere's 18
+    try std.testing.expectEqual(@as(usize, (8 + 8) * 18), driver.driver.erodeVerticesFn(cube, 8));
+    // No count overflows: the largest segments a call could carry
+    try std.testing.expect(driver.driver.erodeVerticesFn(cube, std.math.maxInt(i32) - 3) > 1 << 60);
+}

@@ -656,6 +656,11 @@ pub fn nativeText(vm: *VM, args: []const value.Value) !value.Value {
         return vm.fail(.ArgumentError, "text() expects a String as its first argument", .{});
     }
     const text_str = args[0].asString().chars;
+    // Each character's outline is tens of kilobytes the memory limit doesn't count while
+    // it is drawn: 40,000 of them took 2 GB
+    if (args[0].asString().length > limits.MAX_TEXT_CHARS) {
+        return vm.fail(.ValueError, "text: the String is {d} characters; one text() draws at most {d} (draw it in pieces)", .{ args[0].asString().length, limits.MAX_TEXT_CHARS });
+    }
     const opts = parsed.opts;
     var size: f64 = 10.0;
     if (parsed.positional.len > 1) size = try arguments.requireNumber(vm, args[1], "text", "size");
