@@ -388,8 +388,8 @@ fn decideRevolved(b: *Builder, sheet: *const Body, along: []const bool, verts: [
 
 /// The sheet turned about the axis through `origin` along `axis`, which must lie in the
 /// sheet's plane, by `angle` radians (counter-clockwise seen from the axis's tip; negative
-/// the other way; a full turn at ±2π, or short of it by no more than the zone at the
-/// profile's largest radius): a solid. A partial turn whose caps come within the
+/// the other way; a full turn at ±2π, or short of it by no more than the angular tolerance
+/// and the zone at the profile's largest radius): a solid. A partial turn whose caps come within the
 /// intersection tolerance of each other at the profile's smallest radius off the axis is
 /// refused (`below_feature_size`, `Turn.of`). The sheet must lie on one side of
 /// the axis; a point on it is allowed (an apex, a pole), an edge along it too (it sweeps
@@ -680,8 +680,10 @@ const Turn = struct {
     middle: ?f64,
 
     /// `reach`: the profile's largest radius, at which a turn short of the full one by no
-    /// more than the zone is the full one; short of it by the zone to rounding refused
-    /// (`at_tolerance`, D27). A partial turn's caps, at an angle the turn or its shortfall,
+    /// more than the zone is the full one, its caps parallel within the angle too, as any two
+    /// planes that are one; either at its limit to rounding refused (`at_tolerance`, D27). By
+    /// the zone alone a needle of radius 2.66e-5 turned 0.3 short of full was closed, 5 % more
+    /// than was asked for (find qp). A partial turn's caps, at an angle the turn or its shortfall,
     /// whichever is less, come nearest at the profile's smallest radius off the axis
     /// (`Reach.least`), the chord across that angle there: no farther apart than the
     /// intersection tolerance the turn is below a solid's feature size
@@ -696,10 +698,11 @@ const Turn = struct {
     fn of(angle: f64, reach: Reach, tol: Tolerance, diag: *Diagnostics) Error!Turn {
         const shortfall = geometry.TWO_PI - @abs(angle);
         const short = shortfall * reach.radius;
-        const full = switch (canonical.verdict(&.{canonical.Comparison.distance(short, tol.zone, reach.scale)})) {
+        const caps = canonical.Comparison.angle(1 - @cos(@max(shortfall, 0)), tol.angle);
+        const full = switch (canonical.verdict(&.{ canonical.Comparison.distance(short, tol.zone, reach.scale), caps })) {
             .same => true,
             .apart => false,
-            .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .{ .kind = .argument }, .label = "a turn short of the full one by the zone at the profile's largest radius to rounding: full or not, either could be computed", .measured = c.measured, .threshold = c.limit }),
+            .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .{ .kind = .argument }, .label = "a turn short of the full one by the zone at the profile's largest radius, or by the angular tolerance, to rounding: full or not, either could be computed", .measured = c.measured, .threshold = c.limit }),
         };
         if (full) return .{ .start = 0, .end = geometry.TWO_PI, .full = true, .splits = 2, .middle = std.math.pi };
         const opening = @min(@abs(angle), shortfall);

@@ -1399,6 +1399,28 @@ test "revolve: a turn short of a full one by an opening within the zone at the p
     try testing.expectError(error.InvalidInput, sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Z3, 0, .{}, &diag));
 }
 
+test "revolve: a needle's turn short of a full one is closed only by less than the angular tolerance too, its caps within the zone of each other at any opening; past it refused, never grown (find qp)" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    // A cone 2.66 zones across at its foot: open by 0.3 its caps are 0.8 zones apart there
+    var flat = try primitives.polygon(talloc.allocator(), tol, &.{ .{ 0, 0 }, .{ 2.66e-5, 0 }, .{ 0, 10 } }, &diag);
+    defer flat.deinit();
+    var profile = try stoodUp(&flat, &diag);
+    defer profile.deinit();
+    const angle = std.math.acos(1.0 - tol.angle);
+    for ([_]f64{ 1, -1 }) |way| {
+        var whole = try revolved(&profile, way * (2.0 * std.math.pi - 0.9 * angle), &diag);
+        defer whole.deinit();
+        try expectValid(&whole);
+        for ([_]f64{ 1.1 * angle, 0.297 }) |short| {
+            try testing.expectError(error.Degenerate, revolved(&profile, way * (2.0 * std.math.pi - short), &diag));
+            try testing.expectEqual(@import("../diagnostics.zig").Code.below_feature_size, diag.findings.items[diag.findings.items.len - 1].code);
+        }
+    }
+}
+
 test "extrude: a disc swept askew along any direction is a valid solid of its volume, in place, far out and mirrored (the sweep's own check found a side 3.02 off its edge along (1, 0, 1))" {
     talloc.begin();
     defer talloc.end();

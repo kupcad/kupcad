@@ -1626,7 +1626,9 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   partial angle adds two planar end faces; a full turn is closed by exact face matching,
   never by stepping around the circle (S p.142, 758). The angle is read by what it opens,
   a length: a turn short of the full one by no more than the zone at the profile's
-  largest radius is the full one, and a partial turn whose caps come within the
+  largest radius is the full one, its caps parallel within the angular tolerance too, as any
+  two planes that are one (a needle 2.66 zones across turned 0.3 short was closed, 5 % more
+  than asked for: find qp), and a partial turn whose caps come within the
   intersection tolerance of each other at the profile's smallest radius off the axis is
   refused (`below_feature_size`), their gap the chord across the turn or its shortfall,
   whichever is less, there: one rule for a wedge near 0 and a slot near 2π (find ky's
