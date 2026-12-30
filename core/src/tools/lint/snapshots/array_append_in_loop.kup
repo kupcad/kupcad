@@ -1,0 +1,20 @@
+rows = [[1, 2], [3, 4]]
+cells = []
+rows.each do |row|
+  cells += [row[0] * row[1]]
+end
+total = 0
+rows.each { |row| total += row[0] }
+pairs = rows.map do |row|
+  pair = []
+  pair += [row[1], row[0]]
+  pair
+end
+i = 0
+while i < 3
+  cells = cells + rows[0].to_a
+  i += 1
+end
+kept = []
+rows.each { |row| kept.push(row[0]) }
+puts(cells, total, pairs, kept)
