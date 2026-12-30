@@ -1803,8 +1803,11 @@ test "check: a hole by the rim of an ellipse is in its outer loop, and one in a 
     const primitives = @import("../construct/primitives.zig");
     // An eighth of a half turn along, where the chords of four samples a half lie 0.924 out
     const u = std.math.pi / 8.0;
-    for ([_]bool{ false, true }) |in_hole| for ([_]bool{ false, true }) |oval| for ([_]f64{ 0.95, 1.05 }) |out| {
+    for ([_]bool{ false, true }) |in_hole| for ([_]bool{ false, true }) |oval| for ([_]f64{ 0.95, 1, 1.05 }) |out| {
         errdefer std.debug.print("in a hole {}, an ellipse {}, {d} out\n", .{ in_hole, oval, out });
+        // At 1 the triangle is outside the rim but for the corner its loop starts at, which an
+        // ellipse's rim holds to rounding (find st)
+        if (out == 1 and !oval) continue;
         var diag = Diagnostics.init(testing.allocator);
         defer diag.deinit();
         const disc: primitives.OutlineArc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true };
@@ -1833,6 +1836,7 @@ test "check: a hole by the rim of an ellipse is in its outer loop, and one in a 
             while (try it.next()) |c| {
                 const e = b.edge(b.coedge(c).edge);
                 if (moved) {
+                    if (vec.distance(b.point(b.coedgeStart(c)), .{ built[0], built[1], 0 }) == 0) b.loops.items[@backingInt(l)].first = c;
                     const at = b.vertex(b.coedgeStart(c)).point;
                     b.geometry.points.items[@backingInt(at)] = vec.add(b.geometry.point(at), away);
                     const line = &b.geometry.lines.items[e.curve.index];
@@ -1850,7 +1854,7 @@ test "check: a hole by the rim of an ellipse is in its outer loop, and one in a 
             try testing.expectEqual(check.Rule.hole_outside_outer, f.code);
             named += 1;
         };
-        const sound = if (in_hole) out > 1 else out < 1;
+        const sound = if (in_hole) out >= 1 else out < 1;
         try testing.expectEqual(@intFromBool(!sound), named);
     };
 }

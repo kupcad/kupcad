@@ -1260,6 +1260,16 @@ const Checker = struct {
         return @abs(turn orelse return null) > std.math.pi;
     }
 
+    /// Whether loop `l` holds loop `other`, which starts at `first`: by that point, or by the next of
+    /// its corners where that one is on `l` to rounding. By the first alone, a hole outside an
+    /// ellipse's rim but for that corner was not named (find st, 2026-12-31). Null where all are.
+    fn holdsLoop(self: *Checker, l: LoopIndex, other: LoopIndex, first: Vec2) ?bool {
+        if (self.loopHolds(l, first)) |holds| return holds;
+        var it = traverse.Coedges.init(self.body, other);
+        while (it.next() catch return null) |c| if (self.loopHolds(l, winding.startOf(self.body, c))) |holds| return holds;
+        return null;
+    }
+
     /// Whether loop `l`'s place in its face's UV is known: a coedge on a periodic surface without
     /// a pcurve may be a turn along.
     fn inPlace(self: *Checker, l: LoopIndex) bool {
@@ -1651,15 +1661,15 @@ const Checker = struct {
             }
             try holes.index(self.allocator);
             for (holes.loops.items, holes.points.items, holes.boxes.items, 0..) |l, first, box, i| {
-                if (self.loopHolds(face.first_loop, first) == false) try self.add(.hole_outside_outer, .of(.loop, @backingInt(l)), 0, 0);
+                if (self.holdsLoop(face.first_loop, l, first) == false) try self.add(.hole_outside_outer, .of(.loop, @backingInt(l)), 0, 0);
                 // Against each hole before it that may hold its first point or whose first
                 // point it may hold, in order (any other holds neither: its box does not)
                 work.add(.check_pairs, 1);
                 try holes.before(self.allocator, i, first, box);
                 for (holes.near.items) |j| {
                     work.add(.check_pairs, 1);
-                    const in_other = self.loopHolds(holes.loops.items[j], first) orelse false;
-                    const holds_other = self.loopHolds(l, holes.points.items[j]) orelse false;
+                    const in_other = self.holdsLoop(holes.loops.items[j], l, first) orelse false;
+                    const holds_other = self.holdsLoop(l, holes.loops.items[j], holes.points.items[j]) orelse false;
                     if (in_other or holds_other) try self.add(.hole_outside_outer, .of(.loop, @backingInt(l)), 0, 0);
                 }
             }
