@@ -152,6 +152,19 @@ pub fn decideClosed(comptime Line: type, allocator: std.mem.Allocator, n: usize,
     return null;
 }
 
+/// The first vertex of a closed chain of `n` pieces that no run passes, if there is one: a run
+/// past it holds its two pieces, and no line that may be longer does. Every way round has a
+/// vertex there, so the ways from it are all the ways: one programme. From the ends of the runs
+/// through vertex 0 it is one for each, and an outline whose flat side of hundreds of points
+/// happened to have vertex 0 in it took 20 s (2,600 points; find sa).
+fn corner(n: usize, ctx: anytype) !?usize {
+    for (1..n + 1) |k| {
+        work.add(.runs_holds, 1);
+        if (try ctx.holdRun(k - 1, k + 1) == .apart_beyond) return k % n;
+    }
+    return null;
+}
+
 /// The starts a best way round a closed chain of `n` pieces can have (`decideClosed`):
 /// vertex 0 (a way with a vertex there), and the ends of every run through it that a line
 /// holds, to rounding too; in order, each once.
@@ -251,7 +264,7 @@ pub fn spansClosed(comptime Line: type, allocator: std.mem.Allocator, n: usize, 
     }
     var starts: std.ArrayList(usize) = .empty;
     defer starts.deinit(allocator);
-    try closedStarts(allocator, n, ctx, &starts);
+    if (try corner(n, ctx)) |k| try starts.append(allocator, k) else try closedStarts(allocator, n, ctx, &starts);
     const ways = try allocator.alloc(Way(Line), starts.items.len);
     var made: usize = 0;
     defer {

@@ -405,6 +405,16 @@ test "index vs scan: a BVH query, segment and pairs are the scan's, boxes touchi
             for ([_]Vec3{ origin, vec.add(origin, .{ 0.3, -7, 0.1 }) }) |p| {
                 var near: [NEAREST]u32 = undefined;
                 try list.appendSlice(allocator, tree.nearest(p, NEAREST, &near));
+                // The nearest by a measure of the caller's, to the box's middle, within a reach
+                // that has some and one that has none
+                const Middle = struct {
+                    tree: *const bvh.Bvh,
+                    p: Vec3,
+                    fn distance(self: @This(), item: u32) f64 {
+                        return vec.distance(self.tree.boxes[item].center(), self.p);
+                    }
+                };
+                for ([_]f64{ 10, 1e-3 }) |within| try list.append(allocator, tree.nearestBy(p, within, Middle{ .tree = &tree, .p = p }, Middle.distance) orelse std.math.maxInt(u32));
             }
         };
         try testing.expectEqualSlices(u32, lists[1].items, lists[0].items);

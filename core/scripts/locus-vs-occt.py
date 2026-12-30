@@ -45,7 +45,7 @@ MEASURED = "measured"
 # ru_maxrss is bytes on macOS, kilobytes on Linux
 RSS_UNIT = 1e6 if sys.platform == "darwin" else 1e3
 
-TEETH = "an offset wider than the outline's teeth is an overlay of every tooth (find sa)"
+TEETH = "an offset is an overlay of a region for each side and corner, not of one moved outline"
 STAR = "a prism of many sides grows faster than its sides (not traced yet)"
 
 
@@ -278,9 +278,9 @@ CASES = {
     },
     "star shrunk": {
         "sizes": (400, 1600),
-        "time": 8.0,
-        "memory": 14.0,
-        "growth": 30,
+        "time": 1.5,
+        "memory": 2.5,
+        "growth": 10,
         "known": TEETH,
         "script": lambda n: f"puts polygon({listed(star(n))}).offset(-0.5).area",
     },

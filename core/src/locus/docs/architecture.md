@@ -222,7 +222,7 @@ locus/
     geometry/         types.zig curves.zig pcurves.zig surfaces.zig nurbs.zig arena.zig runs.zig (the fewest runs of a chain) meeting.zig (where a line and a circle, and two circles, cross)
     topology/         types.zig body.zig euler.zig traverse.zig check.zig tags.zig bbox.zig integrals.zig smooth.zig (the vertices that decide nothing) winding.zig (how far a loop turns about a point)
     spatial/          aabb.zig grid.zig (hashed welding grid) bvh.zig (preorder flat) treap.zig (ordered sequence, interval tree) scan.zig (the tests' reference scan)
-    sketch/           region.zig overlay.zig offset.zig hull.zig contours.zig
+    sketch/           region.zig overlay.zig offset.zig cells.zig (what each region of an offset is needed for) hull.zig contours.zig
     construct/        primitives.zig sweep.zig (extrude, revolve) loft.zig sew.zig
     intersect/        curve_surface.zig surface_surface.zig planar_faces.zig march.zig events.zig
     boolean/          pave.zig imprint.zig classify.zig select.zig simplify.zig pipeline.zig section.zig
@@ -3352,7 +3352,9 @@ importing only those before it, which the layering test holds):**
   exactly by dynamic programming over its vertices, `geometry/runs.zig`, the one
   programme the sketch's cycles take too, §7.5; a closed chain over every start a run
   through its vertex 0 can have, not from its vertex least in coordinates, which a turn
-  of the frame moves, audit W's W4 family, 2026-12-07; of runs as few, the ones whose lines
+  of the frame moves, audit W's W4 family, 2026-12-07; a sketch's from its first vertex no
+  run passes, where it has one, every way round having a vertex there: one programme and not
+  one for each start, 2026-12-30; of runs as few, the ones whose lines
   lie nearest the points they hold, the least sum of each run's points off its line, by
   the same programme, so the same runs whichever end the chain is walked from, and two
   ways as near to rounding refused, `at_tolerance`: the last run the longest, the chain's
@@ -3599,7 +3601,8 @@ decides nothing: swept apart, the ray between two arcs at a seam welded the corn
 round join's circle to the seam, which a turn moves, find km, 2026-12-17; a run back to
 the vertex it left, a whole circle through a pinch, split at the point opposite it, as the
 overlay takes a whole circle as two) and each opening corner's join (round, miter, bevel,
-square) a simple region the overlay counts as a second input (D25), a distance past the scale
+square) a simple region the overlay counts as a second input (D25), each cut first to what no
+nearer part of the boundary surely holds (`sketch/cells.zig`; below), a distance past the scale
 guard's refused `too_large_for_tolerance` before any of it is made and a sheet shrunk past its
 reach nothing, but for a bevel's band, which at a cusp leaves a part of the sheet at any distance
 and is computed up to the guard (`offset.nothingLeft`), a miter whose reach is
@@ -3623,7 +3626,36 @@ tangent to a round join, shrunk 1.5 square, took no cap at the touch in place an
 each tip moved 3.6e6 out, where the line crossed the circle by a rounding, two cusps
 1.76e-5 apart; fi, 2026-11-29; a touch missing by a few millionths, tilting the line's
 pieces by its weld, can leave the caps' sides and the pieces' bands a sliver apart,
-refused `edge_too_short`); hull is the exact convex hull of the vertices and the arcs
+refused `edge_too_short`).
+
+**The band's cells** (`sketch/cells.zig`, find sa, 2026-12-30). A side of an outline with teeth
+finer than the offset, moved, passes over dozens of other teeth, and all those crossings, as the
+square of the points, lie inside the band. A region may leave out any point some other part of
+the boundary is nearer to than the region's own element (its edge, corner or circle), if that part
+is within the offset: of all the elements the nearest one's region holds the point, the segment to
+it meeting the boundary nowhere else and meeting an edge square or a corner between its edges'
+normals, and never leaves it out itself. So what is left out never bounds the band, however many
+cuts are made, wherever they fall, and no region is asked about another. "Nearer" is by 32 zones,
+clear of what the overlay's welds and cuts move. For a sweep of an edge (against another edge, or a
+point of an arc) and for a join or the outside of a circle (against a point) the points so left out
+are a convex set, so a chord cuts off only such points when every corner it cuts off is one: the
+region's farthest corner is asked for the part of the boundary nearest it, the chord runs from the
+last such place one way round the region to the last the other way, and so on, sixteen at most.
+Neighbours are never asked, so a plain sketch's regions are given whole. A bevel's join holds its
+corner's points only up to its chord: nothing farther than the lowest chord of any corner is left
+out, so an outline with sharp opening corners keeps its bevelled regions whole. The regions swept
+inside a circle are kept whole too: their moved side is hollow, and a chord could pass outside
+them. The reflected pie of an arc whose centre the offset passes is a bevel's alone: a point of it
+is nearer an end of the arc than it is to the arc through the centre, so the nearest part's region
+has it. A side two regions share (a sweep's end and its corner's join) is cut by both at the shorter's
+end (`offset.Band.matchSides`), as only the other holds the band beyond it: cut apart, they took
+vertices half a zone either side of them, and a hole 1.1 zones wide stood between. OCCT trims the
+moved sides by the bisectors between them (`BRepFill_OffsetWire` over `MAT2d`), which decides the
+result by a second construction; Clipper keeps every crossing and fills by winding. Here the
+overlay still decides everything. A star of 3,200 points shrunk 0.5: 2.5 s and 756 MB, now 0.25 s
+and 99 MB.
+
+The hull is the exact convex hull of the vertices and the arcs
 (`sketch/hull.zig`; the walk of 2026-12-11, after `research/hull-of-arcs.md`, option (a)):
 the upper envelope of the elements' support functions over the circle of directions
 (Rappaport's hull of discs, Devillers and Golin's envelope), in four steps, each decision in
@@ -5060,7 +5092,8 @@ factors wait for the profiler.
 
 **Complexity guards** (2026-12-07, research brepkit-foundations idea 9). The hot loops
 count their steps in `work.zig`: the paves' candidate pairs and merge searches, the
-overlay's cut passes, pair tests, face gathering, nesting and smooth vertices, the weld
+overlay's cut passes, pair tests, curves asked where they meet, face gathering, nesting and
+smooth vertices, the corners of an offset's regions a nearer point is looked for, the weld
 set's neighbours, the chain programme's runs asked, the rays and the faces they meet, the
 triangulator's steps, the BVH's visits, the walks over a body's lists, the checker's
 pairs, the hull's steps. Counting is on in test builds only (`builtin.is_test`): elsewhere `work.add` is an
@@ -5090,7 +5123,10 @@ end to end where rings touch (Shamos–Hoey and a treap, `spatial/treap.zig`, wh
 removal goes by the edge, not by a search; the star from 3.3 million steps to 135,000). And the overlay's broad phase swept along x alone, a grid of rings asking every
 pair of a column (`boxPairs` and `vertexPairs` sweep along x with the boxes crossed in
 an interval tree on y, and sort the pairs found, so `cutPair` and `cutAt` are asked the
-same pairs in the same order as before, each bound compared as it was rounded). Each of these indexes is built only past 32 elements (`SCAN_MOST` in overlay.zig
+same pairs in the same order as before, each bound compared as it was rounded; since
+2026-12-30 less the pairs of two lines, or of a line and a vertex, of which one lies all to
+one side of the other's line, more than twice the reach from it: a star's long slanted sides
+have boxes that hold hundreds of others'). Each of these indexes is built only past 32 elements (`SCAN_MOST` in overlay.zig
 and triangulate.zig): under it the scan, which asks the same pairs in the same order
 (the tests compare the two), costs less than building them, and most overlays and faces
 are a few edges (the bench's pegs make 12,854 overlay passes of 5 edges on average; built

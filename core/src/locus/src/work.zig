@@ -26,6 +26,9 @@ pub const Counter = enum {
     overlay_passes,
     /// The overlay's broad phase: pairs of given edges, and vertex–edge pairs, asked.
     overlay_pairs,
+    /// The overlay's curves asked: pairs of given edges where they meet, and vertices near an
+    /// edge's box whether they cut it.
+    overlay_curves,
     /// The overlay's faces: edges a label's seed is looked for among, cycles a face's
     /// holes are gathered from, edges asked whether their input closes.
     overlay_faces,
@@ -35,6 +38,8 @@ pub const Counter = enum {
     /// looked at for them, the ends welded apart from the rest, and each pass's vertices
     /// and given edges their joins and yields visit. None where no input has an arc.
     overlay_smooth,
+    /// The offset's cells (sketch/cells.zig): corners of a region a nearer point is looked for.
+    offset_cuts,
     /// The weld set (spatial/weld_set.zig): neighbours a point's grid query handed out.
     weld_near,
     /// The chain programme (geometry/runs.zig): runs asked whether a line holds them.

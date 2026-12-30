@@ -7,6 +7,8 @@ const testing = std.testing;
 const talloc = @import("../test_alloc.zig");
 const test_reorder = @import("../test_reorder.zig");
 const vec = @import("../math/vec.zig");
+const predicates = @import("../math/predicates.zig");
+const incidence = @import("../geometry/incidence.zig");
 const trig = @import("../math/trig.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const overlay = @import("overlay.zig");
@@ -2889,7 +2891,7 @@ test "overlay: the broad phase's sweeps ask the pairs the scans along x asked, i
             if (boxes[j].min[1] > boxes[i].max[1] + reach or boxes[j].max[1] < boxes[i].min[1] - reach) continue;
             try expected.append(talloc.allocator(), .{ @intCast(k), @intCast(l) });
         };
-        var pairs = try Overlay.boxPairs(talloc.allocator(), order[0..n], boxes[0..n], lo[0..n], hi[0..n], reach);
+        var pairs = try Overlay.boxPairs(talloc.allocator(), order[0..n], boxes[0..n], lo[0..n], hi[0..n], reach, &.{});
         defer pairs.deinit(talloc.allocator());
         try testing.expectEqualSlices([2]u32, expected.items, pairs.items);
         total += pairs.items.len;
@@ -2903,12 +2905,71 @@ test "overlay: the broad phase's sweeps ask the pairs the scans along x asked, i
                 try expected.append(talloc.allocator(), .{ @intCast(k), @intCast(r) });
             }
         }
-        var near = try Overlay.vertexPairs(talloc.allocator(), order[0..n], boxes[0..n], lo[0..n], hi[0..n], reach, points[0..n], by_x[0..n]);
+        var near = try Overlay.vertexPairs(talloc.allocator(), order[0..n], boxes[0..n], lo[0..n], hi[0..n], reach, points[0..n], by_x[0..n], &.{});
         defer near.deinit(talloc.allocator());
         try testing.expectEqualSlices([2]u32, expected.items, near.items);
         total += near.items.len;
     }
     try testing.expect(total > BROAD_ROUNDS * 10);
+}
+
+test "overlay: the broad phase leaves out of its lines' pairs those apart by more than twice its reach alone, and nothing of an arc's (find sa)" {
+    var prng = std.Random.DefaultPrng.init(20261230);
+    const random = prng.random();
+    const allocator = talloc.allocator();
+    var left: usize = 0;
+    for (0..BROAD_ROUNDS) |round| {
+        // Long slanted lines, whose boxes hold others beside them; one in five no line
+        const n = BROAD_BOXES_MOST;
+        const reach: f64 = if (round % 2 == 0) 0.5 else 0.01;
+        var lines: [n][2]Vec2 = undefined;
+        var boxes: [n]Overlay.Box = undefined;
+        var points: [n]vec.Vec3 = undefined;
+        for (&lines, &boxes, &points) |*l, *b, *p| {
+            l.* = .{ randomPoint(random, round % 4 == 0), randomPoint(random, round % 4 == 0) };
+            b.* = .{ .min = .{ @min(l[0][0], l[1][0]), @min(l[0][1], l[1][1]) }, .max = .{ @max(l[0][0], l[1][0]), @max(l[0][1], l[1][1]) } };
+            const q = randomPoint(random, false);
+            p.* = .{ q[0], q[1], 0 };
+        }
+        var order: [n]u32 = undefined;
+        var by_x: [n]u32 = undefined;
+        for (&order, &by_x, 0..) |*o, *v, i| {
+            o.* = @intCast(i);
+            v.* = @intCast(i);
+        }
+        std.mem.sort(u32, &order, @as([]const Overlay.Box, &boxes), Overlay.byMinX);
+        std.mem.sort(u32, &by_x, @as([]const vec.Vec3, &points), Overlay.byPointX);
+        var lo: [n]f64 = undefined;
+        var hi: [n]f64 = undefined;
+        var given: [n]?[2]Vec2 = undefined;
+        for (order, &lo, &hi, &given) |i, *l, *h, *g| {
+            l.* = boxes[i].min[1] - reach;
+            h.* = boxes[i].max[1] + reach;
+            g.* = if (i % 5 == 0) null else lines[i];
+        }
+        for ([_]bool{ false, true }) |vertices| {
+            var all = if (vertices) try Overlay.vertexPairs(allocator, &order, &boxes, &lo, &hi, reach, &points, &by_x, &.{}) else try Overlay.boxPairs(allocator, &order, &boxes, &lo, &hi, reach, &.{});
+            defer all.deinit(allocator);
+            var kept = if (vertices) try Overlay.vertexPairs(allocator, &order, &boxes, &lo, &hi, reach, &points, &by_x, &given) else try Overlay.boxPairs(allocator, &order, &boxes, &lo, &hi, reach, &given);
+            defer kept.deinit(allocator);
+            var k: usize = 0;
+            for (all.items) |pair| {
+                if (k < kept.items.len and std.meta.eql(kept.items[k], pair)) {
+                    k += 1;
+                    continue;
+                }
+                left += 1;
+                const p = given[pair[0]].?;
+                const q: [2]Vec2 = if (vertices) @splat(points[by_x[pair[1]]][0..2].*) else given[pair[1]].?;
+                // Two segments that do not cross are as near as an end of one is to the other
+                try testing.expect((predicates.orient2d(p[0], p[1], q[0]) > 0) == (predicates.orient2d(p[0], p[1], q[1]) > 0) or (predicates.orient2d(q[0], q[1], p[0]) > 0) == (predicates.orient2d(q[0], q[1], p[1]) > 0));
+                for (q) |end| try testing.expect(incidence.segmentDistance2(p[0], p[1], end) > 2 * reach - 1e-12);
+                for (p) |end| try testing.expect(incidence.segmentDistance2(q[0], q[1], end) > 2 * reach - 1e-12);
+            }
+            try testing.expectEqual(kept.items.len, k);
+        }
+    }
+    try testing.expect(left > BROAD_ROUNDS * 10);
 }
 
 /// Curves leaving one vertex nearly along a line through it, either way, each a dangling

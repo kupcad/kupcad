@@ -2,7 +2,7 @@
 //! is the sheet united with the band its boundary sweeps; shrunk, the sheet less that
 //! band. The band is a union of simple regions: each edge's sweep (a line's rectangle; an
 //! arc's annular sector between it and its concentric offset, or, when the offset passes
-//! the centre, the pie to the centre and the reflected pie beyond it) and, at each corner
+//! the centre, the pie to the centre and for a bevel the reflected pie beyond it) and, at each corner
 //! that opens on the offset side, the join asked for (a pie about the corner, a chord, the
 //! offset lines' meeting point within the miter limit, or a cap at the offset distance).
 //! The sheet is one input of the overlay and the band's regions another, so a face lies
@@ -11,7 +11,9 @@
 //! offset: a sliver shrunk past its width turns its outline inside out with positive
 //! winding and leaves a region where it should vanish (the fuzzer, 2026-11-08). A
 //! positive `delta` grows the region, a negative one shrinks it (to nothing, past its
-//! half-width).
+//! half-width). Each region is given to the overlay without what a nearer part of the
+//! boundary surely holds (`cells.zig`), so that features finer than the offset do not cross
+//! each other's regions all through the band.
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
@@ -21,6 +23,8 @@ const body_mod = @import("../topology/body.zig");
 const traverse = @import("../topology/traverse.zig");
 const overlay_mod = @import("overlay.zig");
 const boolean = @import("boolean.zig");
+const cells = @import("cells.zig");
+const incidence = @import("../geometry/incidence.zig");
 const canonical = @import("../geometry/canonical.zig");
 const smooth_mod = @import("../topology/smooth.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
@@ -81,14 +85,25 @@ pub fn offset(allocator: std.mem.Allocator, sheet: *const Body, delta: f64, join
     _ = o.addInput() catch |e| return boolean.mapError(diag, e);
     try boolean.addSheet(&o, sheet, diag);
     _ = o.addInput() catch |e| return boolean.mapError(diag, e);
-    var band: Band = .{ .o = &o, .delta = delta, .join = join, .miter_limit = @max(miter_limit, LEAST_MITER_LIMIT), .zone = tol.zone, .angle = tol.angle, .diag = diag };
     const next = corners(allocator, pieces.items, delta, tol.zone) catch |e| return boolean.mapError(diag, e);
     defer allocator.free(next);
+    const edges = try allocator.alloc(InputEdge, pieces.items.len);
+    defer allocator.free(edges);
+    for (pieces.items, edges) |piece, *e| e.* = piece.edge();
+    var boundary = try cells.Boundary.init(allocator, edges, tol.zone, surelyWithin(pieces.items, next, delta, join, tol.zone));
+    defer boundary.deinit(allocator);
+    var band: Band = .{ .allocator = allocator, .o = &o, .boundary = &boundary, .delta = delta, .join = join, .miter_limit = @max(miter_limit, LEAST_MITER_LIMIT), .zone = tol.zone, .angle = tol.angle, .diag = diag };
+    defer band.deinit(allocator);
+    try band.regions.ensureTotalCapacity(allocator, 2 * pieces.items.len);
     for (pieces.items, next) |piece, after| {
         try options.checkCancel();
         try band.sweep(piece);
         try band.corner(piece, pieces.items[after]);
+        band.piece += 1;
     }
+    try band.matchSides(next);
+    try options.checkCancel();
+    for (band.regions.items) |r| try band.add(r);
     try options.checkCancel();
     o.run() catch |e| return boolean.mapError(diag, e);
     const keep = try allocator.alloc(bool, o.faces.items.len);
@@ -99,6 +114,22 @@ pub fn offset(allocator: std.mem.Allocator, sheet: *const Body, delta: f64, join
         k.* = if (delta > 0) in_sheet or in_band else in_sheet and !in_band;
     }
     return boolean.build(allocator, tol, &o, keep, diag);
+}
+
+/// How far from the boundary the band surely reaches: every point of the offset's side as near
+/// lies in the region of the part of the boundary nearest it. That is the offset, but a bevel's
+/// join ends at its chord, `|delta|·cos(θ/2)` from a corner of turn θ, and any corner may be the
+/// nearest: the least of them.
+fn surelyWithin(pieces: []const Piece, next: []const u32, delta: f64, join: Join, zone: f64) f64 {
+    var least = @abs(delta);
+    if (join != .bevel) return least;
+    for (pieces, next) |piece, after| {
+        const then = pieces[after];
+        if (turnAt(piece, then, zone) * delta <= 0) continue;
+        const across = @max(0, 1 + vec.dot2(piece.endTangent(), then.startTangent()));
+        least = @min(least, @abs(delta) * @sqrt(across / 2));
+    }
+    return least;
 }
 
 /// Whether the sheet the `pieces` bound is shrunk to nothing for its reach alone; refused where
@@ -335,7 +366,10 @@ fn sortedAbout(allocator: std.mem.Allocator, v: Vec2, pieces: []const Piece, zon
 /// closed loop of edges running counter-clockwise, so the input's winding counts how
 /// many regions cover a face and is positive on the band.
 const Band = struct {
+    allocator: std.mem.Allocator,
     o: *Overlay,
+    /// What the regions are cut to their cells by (`cells.zig`).
+    boundary: *const cells.Boundary,
     delta: f64,
     join: Join,
     miter_limit: f64,
@@ -344,12 +378,41 @@ const Band = struct {
     /// opposite within it turns back on itself, a cusp (`corner`'s miter).
     angle: f64,
     diag: *Diagnostics,
+    /// The band's regions, each a stretch of `edges`, and which piece's they are.
+    regions: std.ArrayList(Region) = .empty,
+    edges: std.ArrayList(InputEdge) = .empty,
+    piece: u32 = 0,
+
+    const Kind = enum { sweep, join, past_centre };
+
+    /// A region as its loop, turned around when not `forward`.
+    const Region = struct {
+        piece: u32,
+        kind: Kind,
+        forward: bool,
+        start: u32,
+        count: u32,
+        /// The sides it shares with its neighbours (`cells.Shared`), by their place in its loop,
+        /// and where each is cut to match the neighbour's shorter one.
+        sides: [2]?u32 = .{ null, null },
+        cuts: [2]?Vec2 = .{ null, null },
+        /// Whether it is less than it was given as.
+        trimmed: bool,
+    };
+
+    fn deinit(self: *Band, allocator: std.mem.Allocator) void {
+        self.regions.deinit(allocator);
+        self.edges.deinit(allocator);
+    }
 
     /// The points within the offset of the piece on the offset side (the region's right
     /// for a positive delta, its left for a negative one): a line's rectangle; an arc's
     /// annular sector between it and its concentric offset, or, when the offset passes
     /// the centre, the pie to the centre and the reflected pie beyond it (the points
-    /// past the centre nearer the arc than the offset along the ray through it).
+    /// past the centre nearer the arc than the offset along the ray through it). Such a point
+    /// lies nearer an end of the arc than that, so another part of the boundary is nearest it
+    /// (`cells.zig`) and the band has it already, but for a bevel, whose joins end at their
+    /// chords: the reflected pie is a bevel's alone.
     fn sweep(self: *Band, piece: Piece) Error!void {
         const delta = self.delta;
         // Each loop below runs the piece its own way with the sweep on its left: that is
@@ -366,37 +429,37 @@ const Band = struct {
             const a_moved = vec.addScaled2(arc.c, vec.sub2(piece.a, arc.c), radius / vec.distance2(piece.a, arc.c));
             const b_moved = vec.addScaled2(arc.c, vec.sub2(piece.b, arc.c), radius / vec.distance2(piece.b, arc.c));
             if (radius > self.zone) {
-                try self.region(&.{
+                const annulus = [_]InputEdge{
                     .{ .a = piece.a, .b = piece.b, .arc = arc },
                     .{ .a = piece.b, .b = b_moved },
                     .{ .a = b_moved, .b = a_moved, .arc = .{ .c = arc.c, .r = radius, .ccw = !arc.ccw } },
                     .{ .a = a_moved, .b = piece.a },
-                }, forward);
-                return;
+                };
+                return self.region(.sweep, if (radius > arc.r) .{ .outside = arc } else null, .{ piece.a, piece.b }, &annulus, 3, 1, forward);
             }
-            try self.region(&.{
+            try self.region(.sweep, null, .{ piece.a, piece.b }, &.{
                 .{ .a = piece.a, .b = piece.b, .arc = arc },
                 .{ .a = piece.b, .b = arc.c },
                 .{ .a = arc.c, .b = piece.a },
-            }, forward);
-            if (-radius > self.zone) {
-                try self.region(&.{
+            }, 2, 1, forward);
+            if (-radius > self.zone and self.join == .bevel) {
+                try self.region(.past_centre, null, .{ arc.c, arc.c }, &.{
                     .{ .a = arc.c, .b = a_moved },
                     .{ .a = a_moved, .b = b_moved, .arc = .{ .c = arc.c, .r = -radius, .ccw = arc.ccw } },
                     .{ .a = b_moved, .b = arc.c },
-                }, forward);
+                }, 0, 2, forward);
             }
             return;
         }
         const right = vec.scale2(vec.perp2(piece.startTangent()), -1);
         const a_moved = vec.addScaled2(piece.a, right, delta);
         const b_moved = vec.addScaled2(piece.b, right, delta);
-        try self.region(&.{
+        try self.region(.sweep, .{ .line = .{ .at = piece.a, .normal = if (forward) vec.scale2(right, -1) else right } }, .{ piece.a, piece.b }, &.{
             .{ .a = piece.a, .b = piece.b },
             .{ .a = piece.b, .b = b_moved },
             .{ .a = b_moved, .b = a_moved },
             .{ .a = a_moved, .b = piece.a },
-        }, forward);
+        }, 3, 1, forward);
     }
 
     /// The join at the corner `piece` and `next` share, where the turn opens a gap
@@ -406,7 +469,7 @@ const Band = struct {
         const delta = self.delta;
         const t1 = piece.endTangent();
         const t2 = next.startTangent();
-        const turn = self.turnAt(piece, next);
+        const turn = turnAt(piece, next, self.zone);
         if (turn * delta <= 0) return;
         const v = piece.b;
         const end1 = vec.addScaled2(v, vec.scale2(vec.perp2(t1), -1), delta);
@@ -421,12 +484,12 @@ const Band = struct {
         // region's right, else turned around
         const forward = delta > 0;
         switch (self.join) {
-            .round => try self.region(&.{
+            .round => try self.atCorner(v, &.{
                 .{ .a = v, .b = end1 },
                 .{ .a = end1, .b = start2, .arc = .{ .c = v, .r = @abs(delta), .ccw = turn > 0 } },
                 .{ .a = start2, .b = v },
             }, forward),
-            .bevel => try self.region(&.{ .{ .a = v, .b = end1 }, .{ .a = end1, .b = start2 }, .{ .a = start2, .b = v } }, forward),
+            .bevel => try self.atCorner(v, &.{ .{ .a = v, .b = end1 }, .{ .a = end1, .b = start2 }, .{ .a = start2, .b = v } }, forward),
             .miter => {
                 // The offset lines' meeting point, when within the limit; a cap otherwise. A
                 // reach within the zone of the limit is within it, as any two lengths that
@@ -461,7 +524,7 @@ const Band = struct {
                     const reach = @abs(delta) / @sqrt(across / 2);
                     if (try self.decide(.distance(reach, self.miter_limit * @abs(delta) + self.zone, scale), piece, "a miter whose reach is the limit and the zone") == .same) {
                         const meet = miterPoint(v, t1, t2, delta, across);
-                        try self.region(&.{ .{ .a = v, .b = end1 }, .{ .a = end1, .b = meet }, .{ .a = meet, .b = start2 }, .{ .a = start2, .b = v } }, forward);
+                        try self.atCorner(v, &.{ .{ .a = v, .b = end1 }, .{ .a = end1, .b = meet }, .{ .a = meet, .b = start2 }, .{ .a = start2, .b = v } }, forward);
                         return;
                     }
                 }
@@ -488,15 +551,6 @@ const Band = struct {
         return size + @abs(self.delta);
     }
 
-    /// Which way the boundary turns where `piece` meets `next` (only the sign counts): the
-    /// overlay's rule (`overlay.turnAt`), the tangents' cross within a quarter turn and
-    /// the curves' order about the corner past it (a round join at a cusp left out in
-    /// place, the cross 0, and put in on the sheet turned, a rounding above 0; the fuzzer,
-    /// 2026-11-14, 13.81 against 16.98).
-    fn turnAt(self: *const Band, piece: Piece, next: Piece) f64 {
-        return overlay_mod.turnAt(piece.b, piece.a, piece.arc, piece.endTangent(), next.b, next.arc, next.startTangent(), self.zone);
-    }
-
     /// The corner capped: the line at the offset distance from the corner along the
     /// bisector of the two offsets, between its crossings with the offset lines extended.
     /// The bisector is square to the chord from the first offset's end to the second's,
@@ -518,7 +572,7 @@ const Band = struct {
         const along_cap = vec.perp2(bisector);
         const c1 = try self.capEnd(piece, scale, end1, linesMeet(end1, t1, on_cap, along_cap));
         const c2 = try self.capEnd(piece, scale, start2, linesMeet(start2, t2, on_cap, along_cap));
-        try self.region(&.{ .{ .a = v, .b = end1 }, .{ .a = end1, .b = c1 }, .{ .a = c1, .b = c2 }, .{ .a = c2, .b = start2 }, .{ .a = start2, .b = v } }, forward);
+        try self.atCorner(v, &.{ .{ .a = v, .b = end1 }, .{ .a = end1, .b = c1 }, .{ .a = c1, .b = c2 }, .{ .a = c2, .b = start2 }, .{ .a = start2, .b = v } }, forward);
     }
 
     /// Where a cap meets the offset line through `end` (`meet`): `end` itself when parallel
@@ -529,27 +583,115 @@ const Band = struct {
         return at;
     }
 
-    /// A region as the closed loop `edges`: as given when `forward`, else each edge
-    /// turned around in the opposite order. An edge whose ends weld to one vertex is
-    /// nothing (the overlay drops it), so a loop may have degenerate edges.
-    fn region(self: *Band, edges: []const InputEdge, forward: bool) Error!void {
-        if (forward) {
-            for (edges) |e| try self.edge(e);
-            return;
+    /// The join `edges` at corner `v`, from it out along the first piece's end and back in along
+    /// the next one's start.
+    fn atCorner(self: *Band, v: Vec2, edges: []const InputEdge, forward: bool) Error!void {
+        try self.region(.join, .{ .corner = v }, .{ v, v }, edges, 0, edges.len - 1, forward);
+    }
+
+    /// Keeps the region `edges`, less what a part of the boundary nearer than `element`, whose
+    /// ends are `ends`, holds of it (`cells.Cell`; no element: all of it). Its edges `first` and
+    /// `last` are the sides it shares with its neighbours.
+    fn region(self: *Band, kind: Kind, element: ?cells.Element, ends: [2]Vec2, edges: []const InputEdge, first: usize, last: usize, forward: bool) Error!void {
+        var its = cells.Cell.init(self.boundary, element orelse .{ .corner = ends[0] }, ends, edges, first, last);
+        if (element != null) its.cut();
+        const loop = its.loop();
+        var r: Region = .{ .piece = self.piece, .kind = kind, .forward = forward, .start = @intCast(self.edges.items.len), .count = @intCast(loop.len), .trimmed = its.trimmed };
+        for (its.shared[0..loop.len], 0..) |side, i| switch (side) {
+            .none => {},
+            .first => r.sides[0] = @intCast(i),
+            .last => r.sides[1] = @intCast(i),
+        };
+        try self.edges.appendSlice(self.allocator, loop);
+        try self.regions.append(self.allocator, r);
+    }
+
+    /// Makes the sides neighbours share copies of each other as far as both go. The region either
+    /// side of one lies within the band by the other alone, so the two must be cut alike: uncut
+    /// they are one edge to the overlay, but cut each at its own height, a vertex half a zone to
+    /// one side of them and one half a zone to the other were put on one each, and a hole 1.1
+    /// zones across opened between (a gear's round tips 1.3e-3 across, grown 4.5e-3). The longer
+    /// is given in two, at the shorter's end.
+    fn matchSides(self: *Band, next: []const u32) Error!void {
+        const rs = self.regions.items;
+        // Each piece's sweep, and its corner's join
+        const none = std.math.maxInt(u32);
+        const sweeps = try self.allocator.alloc(u32, next.len);
+        defer self.allocator.free(sweeps);
+        const joins = try self.allocator.alloc(u32, next.len);
+        defer self.allocator.free(joins);
+        @memset(joins, none);
+        for (rs, 0..) |r, i| switch (r.kind) {
+            .sweep => sweeps[r.piece] = @intCast(i),
+            .join => joins[r.piece] = @intCast(i),
+            .past_centre => {},
+        };
+        for (sweeps, joins, next) |sweep_at, join_at, after| {
+            const start = &rs[sweeps[after]];
+            if (join_at == none) {
+                // With no join the two sides are one where the boundary runs straight on
+                self.match(&rs[sweep_at], 1, start, 0);
+                continue;
+            }
+            self.match(&rs[sweep_at], 1, &rs[join_at], 0);
+            self.match(&rs[join_at], 1, start, 0);
         }
-        var i = edges.len;
-        while (i > 0) {
-            i -= 1;
-            const e = edges[i];
-            const arc: ?Arc = if (e.arc) |arc| .{ .c = arc.c, .r = arc.r, .ccw = !arc.ccw } else null;
-            try self.edge(.{ .a = e.b, .b = e.a, .arc = arc });
+    }
+
+    /// Side `i` of `x` and side `j` of `y` from the vertex they share: the longer cut at the
+    /// shorter's end, if that lies within the zone of it (else they are two sides). Regions given
+    /// whole stay as they are.
+    fn match(self: *Band, x: *Region, i: usize, y: *Region, j: usize) void {
+        if (!x.trimmed and !y.trimmed) return;
+        const s = self.edges.items[x.start + x.sides[i].?];
+        const t = self.edges.items[y.start + y.sides[j].?];
+        // The one side is given toward its vertex, the other from it
+        const v = if (overlay_mod.sameBits(s.a, t.a) or overlay_mod.sameBits(s.a, t.b)) s.a else s.b;
+        const s_end = if (overlay_mod.sameBits(s.a, v)) s.b else s.a;
+        const t_end = if (overlay_mod.sameBits(t.a, v)) t.b else t.a;
+        const longer = vec.distance2(v, s_end) > vec.distance2(v, t_end);
+        const at = if (longer) t_end else s_end;
+        const far = if (longer) s_end else t_end;
+        if (vec.distance2(at, far) <= self.zone or incidence.segmentDistance2(v, far, at) > self.zone) return;
+        if (longer) x.cuts[i] = at else y.cuts[j] = at;
+    }
+
+    /// Gives `r` to the overlay, as given when `forward`, else each edge turned around in the
+    /// opposite order. An edge whose ends weld to one vertex is nothing (the overlay drops it),
+    /// so a loop may have degenerate edges.
+    fn add(self: *Band, r: Region) Error!void {
+        for (0..r.count) |k| {
+            const i = if (r.forward) k else r.count - 1 - k;
+            const e = self.edges.items[r.start + i];
+            const at = for (r.sides, r.cuts) |side, cut| {
+                if (side == @as(u32, @intCast(i))) break cut;
+            } else null;
+            const m = at orelse {
+                try self.edge(if (r.forward) e else reversed(e));
+                continue;
+            };
+            const halves = [2]InputEdge{ .{ .a = e.a, .b = m }, .{ .a = m, .b = e.b } };
+            for ([2]usize{ 0, 1 }) |h| try self.edge(if (r.forward) halves[h] else reversed(halves[1 - h]));
         }
+    }
+
+    fn reversed(e: InputEdge) InputEdge {
+        return .{ .a = e.b, .b = e.a, .arc = if (e.arc) |arc| .{ .c = arc.c, .r = arc.r, .ccw = !arc.ccw } else null };
     }
 
     fn edge(self: *Band, e: InputEdge) Error!void {
         self.o.addEdge(e) catch |err| return boolean.mapError(self.diag, err);
     }
 };
+
+/// Which way the boundary turns where `piece` meets `next` (only the sign counts): the
+/// overlay's rule (`overlay.turnAt`), the tangents' cross within a quarter turn and
+/// the curves' order about the corner past it (a round join at a cusp left out in
+/// place, the cross 0, and put in on the sheet turned, a rounding above 0; the fuzzer,
+/// 2026-11-14, 13.81 against 16.98).
+fn turnAt(piece: Piece, next: Piece, zone: f64) f64 {
+    return overlay_mod.turnAt(piece.b, piece.a, piece.arc, piece.endTangent(), next.b, next.arc, next.startTangent(), zone);
+}
 
 /// Where the offsets by `delta` of two lines through `v` along unit tangents `t1` and `t2`
 /// meet, a miter's tip: `v + delta·(n1 + n2) / (1 + n1·n2)`, `n` each tangent's right

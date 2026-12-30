@@ -26,6 +26,7 @@ const pipeline = @import("boolean/pipeline.zig");
 const pipeline_test = @import("boolean/pipeline_test.zig");
 const section = @import("boolean/section.zig");
 const sketch_boolean = @import("sketch/boolean.zig");
+const offset = @import("sketch/offset.zig");
 const overlay = @import("sketch/overlay.zig");
 const triangulate = @import("mesh/triangulate.zig");
 const tessellate = @import("mesh/tessellate.zig");
@@ -84,6 +85,12 @@ const FLAT_DRUM_OFF = 0.9;
 const COMB_SLOTS = 25;
 const POLYGON_POINTS = 500;
 const TREE_BOXES = 1000;
+/// How far the star is grown and shrunk: over eight of its teeth at `POLYGON_POINTS / 2`, over
+/// thirty at four times that.
+const STAR_OFFSET: f64 = 1;
+/// How flat the squarish outline's sides are (`flatOvalMade`): the power its points' coordinates
+/// add up in.
+const OVAL_POWER: f64 = 8;
 /// Latitude bands of the sets' sphere (its faces four times the square, its staircase's
 /// steps as many).
 const SET_BANDS = 8;
@@ -820,6 +827,46 @@ fn starTriangulated(n: usize) !void {
     allocator.free(triangles);
 }
 
+/// A star of `n` points grown and shrunk by more than its teeth are wide: each tooth's sides,
+/// moved, pass over dozens of others'.
+fn starOffset(comptime join: offset.Join) fn (usize) anyerror!void {
+    return struct {
+        fn run(n: usize) !void {
+            const allocator = talloc.allocator();
+            const points = try starPoints(allocator, n);
+            defer allocator.free(points);
+            var diag = Diagnostics.init(allocator);
+            defer diag.deinit();
+            var sheet = try primitives.polygon(allocator, tol, points, &diag);
+            defer sheet.deinit();
+            work.reset();
+            for ([_]f64{ STAR_OFFSET, -STAR_OFFSET }) |delta| {
+                var moved = try offset.offset(allocator, &sheet, delta, join, 2, .{}, &diag);
+                moved.deinit();
+            }
+        }
+    }.run;
+}
+
+/// An outline of `n` points with four sides so flat that a line holds a run of them, the first
+/// point in the middle of one.
+fn flatOvalMade(n: usize) !void {
+    const allocator = talloc.allocator();
+    const points = try allocator.alloc(Vec2, n);
+    defer allocator.free(points);
+    for (points, 0..) |*p, k| {
+        const t = 2 * std.math.pi * (@as(f64, @floatFromInt(k)) + 0.5) / @as(f64, @floatFromInt(n));
+        const c = @cos(t);
+        const s = @sin(t);
+        const r = std.math.pow(f64, std.math.pow(f64, @abs(c), OVAL_POWER) + std.math.pow(f64, @abs(s), OVAL_POWER), -1 / OVAL_POWER);
+        p.* = .{ r * c, r * s };
+    }
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var sheet = try primitives.polygon(allocator, tol, points, &diag);
+    sheet.deinit();
+}
+
 /// `n` unit boxes scattered in a cube whose volume grows with `n`, each queried.
 fn treeQueries(n: usize) !void {
     const allocator = talloc.allocator();
@@ -1060,4 +1107,18 @@ test "Complexity: a tree's queries grow as n log n" {
     talloc.begin();
     defer talloc.end();
     try expectGrowth(treeQueries, TREE_BOXES, 4 * TREE_BOXES, &.{.bvh_visits}, &.{});
+}
+
+test "Complexity: a star grown and shrunk by more than its teeth are wide cuts each side to the part needed" {
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(starOffset(.round), POLYGON_POINTS / 4, POLYGON_POINTS, &.{ .offset_cuts, .bvh_visits, .overlay_curves, .weld_near }, &.{});
+}
+
+test "Complexity: a line's pieces are merged round from a corner no run passes" {
+    // Quadratic in a flat side's points, each run to one of them asked: by their cube and more
+    // from every start a run through the first point leaves
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(flatOvalMade, POLYGON_POINTS / 2, 2 * POLYGON_POINTS, &.{}, &.{.runs_holds});
 }

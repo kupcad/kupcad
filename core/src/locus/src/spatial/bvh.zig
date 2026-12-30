@@ -398,6 +398,47 @@ pub const Bvh = struct {
         return most;
     }
 
+    /// The item nearest `p` by `measure(ctx, item)`, its distance, which is never less than its
+    /// box's; the least of those as near. Null when none is within `within`.
+    pub fn nearestBy(self: *const Bvh, p: Vec3, within: f64, ctx: anytype, comptime measure: fn (@TypeOf(ctx), u32) f64) ?u32 {
+        var best: ?u32 = null;
+        var least = within;
+        const Best = struct {
+            fn take(kept: *?u32, d_kept: *f64, item: u32, d: f64) void {
+                if (d > d_kept.* or (d == d_kept.* and kept.* != null and kept.*.? < item)) return;
+                kept.* = item;
+                d_kept.* = d;
+            }
+        };
+        if (scan.scanning()) {
+            for (0..self.boxes.len) |item| Best.take(&best, &least, @intCast(item), measure(ctx, @intCast(item)));
+            return best;
+        }
+        if (self.nodes.len == 0) return null;
+        var stack: [MAX_DEPTH + 2]u32 = undefined;
+        var top: usize = 1;
+        stack[0] = 0;
+        while (top > 0) {
+            top -= 1;
+            const index = stack[top];
+            const node = self.nodes[index];
+            work.add(.bvh_visits, 1 + node.count);
+            if (node.box.distance(p) > least) continue;
+            if (node.isLeaf()) {
+                for (self.items[node.right..][0..node.count]) |item| {
+                    if (self.boxes[item].distance(p) <= least) Best.take(&best, &least, item, measure(ctx, item));
+                }
+                continue;
+            }
+            // The nearer child first, so that the other is passed over sooner
+            const left = index + 1;
+            const right_first = self.nodes[node.right].box.distance(p) < self.nodes[left].box.distance(p);
+            stack[top..][0..2].* = if (right_first) .{ left, node.right } else .{ node.right, left };
+            top += 2;
+        }
+        return best;
+    }
+
     pub fn count(self: *const Bvh) usize {
         return self.items.len;
     }

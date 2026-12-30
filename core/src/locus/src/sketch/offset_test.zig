@@ -71,6 +71,21 @@ const CUSP_MOVES = [_]struct { angle: f64, shift: Vec2 }{
     .{ .angle = 0.3, .shift = .{ 1e5, -2e5 } },
 };
 const CUSP_AREA_CLOSE: f64 = 1e-9;
+/// The teeth's family (find sa): a star's points, its tips' and roots' radii, and how far it is
+/// moved: past several of its teeth.
+const TEETH_POINTS = [_]usize{ 200, 600 };
+const TEETH_TIPS: f64 = 10;
+const TEETH_ROOTS: f64 = 7;
+const TEETH_BY: f64 = 0.5;
+/// The small teeth's family: a hundred slots about a circle, the teeth between them ending in half
+/// discs 1.3e-3 across, their corners off the circles by up to `SMALL_OFF`, grown over three of
+/// them; and how many such are drawn.
+const SMALL_TEETH = 100;
+const SMALL_TIPS: f64 = 0.06;
+const SMALL_ROOTS: f64 = 0.0428;
+const SMALL_OFF: f64 = 6e-5;
+const SMALL_BY: f64 = 0.0045;
+const SMALL_DRAWN = 12;
 /// The fine circle's family (find se): a regular polygon's sides about `ROUND_RADIUS` and how far
 /// it is shrunk, each corner of whose band has two vertices within the zone of the corner's other
 /// side. The last's pairs lie a third of a side apart, and the other pairing of its vertices,
@@ -1641,5 +1656,90 @@ test "offset: a circle of many sides shrinks to one of as many, wherever its out
         const inner = ROUND_RADIUS * @cos(PI / n) - case.by;
         const around = 2 * n * inner * @tan(PI / n);
         try testing.expectApproxEqAbs(inner * around / 2, try areaOf(&shrunk), around * tol.zone);
+    };
+}
+
+test "offset: a star moved past several of its teeth is the discs about its tips joined, or its roots' polygon less those about them, wherever its outline starts, mirrored, moved whole or a hole (find sa)" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    for (TEETH_POINTS) |n| for ([_]usize{ 0, 7 }) |start| for ([_]bool{ false, true }) |mirrored| for (ROUND_SHIFTS) |shift| for ([_]bool{ false, true }) |hole| {
+        errdefer std.debug.print("{d} points, start {d}, mirrored {}, shifted {any}, a hole {}\n", .{ n, start, mirrored, shift, hole });
+        var diag = Diagnostics.init(allocator);
+        defer diag.deinit();
+        const pts = try allocator.alloc(Vec2, n);
+        defer allocator.free(pts);
+        for (pts, 0..) |*p, i| {
+            const k = (start + i) % n;
+            const t = @as(f64, @floatFromInt(k)) * 2 * PI / @as(f64, @floatFromInt(n));
+            const r = if (k % 2 == 0) TEETH_TIPS else TEETH_ROOTS;
+            p.* = .{ shift[0] + if (mirrored) -r * @cos(t) else r * @cos(t), shift[1] + r * @sin(t) };
+        }
+        const plate = boxOutline(.{ shift[0] - 20, shift[1] - 20 }, .{ shift[0] + 20, shift[1] + 20 });
+        var corners: [4]Vec2 = undefined;
+        for (&corners, plate) |*c, e| c.* = e.a;
+        var sheet = try boolean.evenOdd(allocator, tol, if (hole) &.{ &corners, pts } else &.{pts}, &diag);
+        defer sheet.deinit();
+        for ([_]f64{ TEETH_BY, -TEETH_BY }) |outward| {
+            // The star's outline moved outward by `outward`, about the star or the hole
+            const by = if (hole) -outward else outward;
+            var moved = try offset.offset(allocator, &sheet, by, .round, 2, .{}, &diag);
+            defer moved.deinit();
+            // `m` discs of the offset's radius about a regular polygon's corners, each meeting the
+            // next: the polygon, and by each side a triangle and by each corner a sector; inside
+            // the polygon they leave it less those
+            const m: f64 = @floatFromInt(n / 2);
+            const r = if (outward > 0) TEETH_TIPS else TEETH_ROOTS;
+            const side = 2 * r * @sin(PI / m);
+            const lean = std.math.atan2(@sqrt(TEETH_BY * TEETH_BY - side * side / 4), side / 2);
+            const turn = if (outward > 0) 2 * PI / m else -2 * PI / m;
+            const beside = side / 2 * @sqrt(TEETH_BY * TEETH_BY - side * side / 4) + TEETH_BY * TEETH_BY / 2 * (PI + turn - 2 * lean);
+            const polygon = m * r * r * @sin(2 * PI / m) / 2;
+            const star = if (outward > 0) polygon + m * beside else polygon - m * beside;
+            const around: f64 = if (by > 0) 1600 + 160 * by + PI * by * by else (40 + 2 * by) * (40 + 2 * by);
+            try testing.expectApproxEqAbs(if (hole) around - star else star, try areaOf(&moved), 1e-6);
+            try testing.expectEqual(@as(usize, if (hole) 2 else 1), moved.counts().loops);
+            try test_helpers.expectValid(&moved);
+        }
+    };
+}
+
+test "offset: small round teeth grown over several of them leave no hole between a side's band and its corner's join, turned and mirrored" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    for (0..SMALL_DRAWN) |seed| for ([_]bool{ false, true }) |mirrored| {
+        errdefer std.debug.print("drawn {d}, mirrored {}\n", .{ seed, mirrored });
+        var prng = std.Random.DefaultPrng.init(seed);
+        const random = prng.random();
+        var tips: [2 * SMALL_TEETH]Vec2 = undefined;
+        for (&tips, 0..) |*p, i| {
+            const t = @as(f64, @floatFromInt(i)) * PI / SMALL_TEETH;
+            const r = SMALL_TIPS + SMALL_OFF * (2 * random.float(f64) - 1);
+            p.* = .{ r * @cos(t), r * @sin(t) };
+            if (mirrored) p[0] = -p[0];
+        }
+        var edges: [4 * SMALL_TEETH]primitives.OutlineEdge = undefined;
+        for (0..SMALL_TEETH) |i| {
+            const p = tips[2 * i];
+            const q = tips[2 * i + 1];
+            const next = tips[(2 * i + 2) % tips.len];
+            const in = SMALL_ROOTS / SMALL_TIPS;
+            const c = vec.lerp2(p, q, 0.5);
+            edges[4 * i ..][0..4].* = .{
+                .{ .a = vec.scale2(p, in), .b = p },
+                .{ .a = p, .b = q, .arc = .{ .c = c, .r = vec.distance2(p, q) / 2, .ccw = !mirrored } },
+                .{ .a = q, .b = vec.scale2(q, in) },
+                .{ .a = vec.scale2(q, in), .b = vec.scale2(next, in) },
+            };
+        }
+        var diag = Diagnostics.init(allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("{f}\n", .{&diag});
+        var sheet = try primitives.outlines(allocator, tol, &.{&edges}, &diag);
+        defer sheet.deinit();
+        var moved = try offset.offset(allocator, &sheet, SMALL_BY, .round, 2, .{}, &diag);
+        defer moved.deinit();
+        try testing.expectEqual(1, moved.counts().loops);
     };
 }

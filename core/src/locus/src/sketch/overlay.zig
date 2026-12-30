@@ -1960,7 +1960,7 @@ pub const Overlay = struct {
                     l.* = boxes[i].min[1] - reach;
                     h.* = boxes[i].max[1] + reach;
                 }
-                var pairs = try boxPairs(allocator, by_min_x, boxes, lo, hi, reach);
+                var pairs = try boxPairs(allocator, by_min_x, boxes, lo, hi, reach, &.{});
                 defer pairs.deinit(allocator);
                 for (pairs.items) |both_at| self.pair(by_min_x[both_at[0]], by_min_x[both_at[1]]);
             } else {
@@ -2403,12 +2403,19 @@ pub const Overlay = struct {
         defer allocator.free(lo);
         const hi = try allocator.alloc(f64, if (sweep) firsts else 0);
         defer allocator.free(hi);
+        // The lines among them: a pair one's line is far clear of is not asked (`farFrom`)
+        const lines = try allocator.alloc(?[2]Vec2, if (sweep) firsts else 0);
+        defer allocator.free(lines);
         if (sweep) {
+            for (order_by_x, lines) |i, *line| {
+                const g = self.given.items[i];
+                line.* = if (g.arc == null) .{ self.point(g.a), self.point(g.b) } else null;
+            }
             for (order_by_x, lo, hi) |i, *l, *h| {
                 l.* = boxes[i].min[1] - reach;
                 h.* = boxes[i].max[1] + reach;
             }
-            var pairs = try boxPairs(allocator, order_by_x, boxes, lo, hi, reach);
+            var pairs = try boxPairs(allocator, order_by_x, boxes, lo, hi, reach, lines);
             defer pairs.deinit(allocator);
             for (pairs.items) |pair| try self.cutPair(order_by_x[pair[0]], order_by_x[pair[1]], &crossings, &linked);
         } else {
@@ -2434,7 +2441,7 @@ pub const Overlay = struct {
         for (by_x, 0..) |*v, i| v.* = @intCast(i);
         std.mem.sort(u32, by_x, self.points.items, byPointX);
         if (sweep) {
-            var near = try vertexPairs(allocator, order_by_x, boxes, lo, hi, reach, self.points.items, by_x);
+            var near = try vertexPairs(allocator, order_by_x, boxes, lo, hi, reach, self.points.items, by_x, lines);
             defer near.deinit(allocator);
             for (near.items) |pair| try self.cutAt(@intCast(order_by_x[pair[0]]), by_x[pair[1]], &cuts);
         } else for (order_by_x) |i| {
@@ -2523,8 +2530,10 @@ pub const Overlay = struct {
     /// and `l`'s y range meeting `[lo[k], hi[k]]` (`k`'s grown by it, as the caller
     /// rounded it), each comparison as written. Sorted, so they come in the order a scan of
     /// each `k` against the positions after it asks them. A sweep along x: the boxes it
-    /// crosses in an interval tree on y, a box leaving once the sweep is past its reach.
-    pub fn boxPairs(allocator: std.mem.Allocator, by_min_x: []const u32, boxes: []const Box, lo: []const f64, hi: []const f64, reach: f64) Error!std.ArrayList([2]u32) {
+    /// crosses in an interval tree on y, a box leaving once the sweep is past its reach. Left out
+    /// are the pairs of `lines` (each position's, null for an arc; empty: none is looked at) of
+    /// which one lies all to one side of the other's (`farFrom`): nothing is asked of them.
+    pub fn boxPairs(allocator: std.mem.Allocator, by_min_x: []const u32, boxes: []const Box, lo: []const f64, hi: []const f64, reach: f64, lines: []const ?[2]Vec2) Error!std.ArrayList([2]u32) {
         const ends = try allocator.alloc(f64, by_min_x.len);
         defer allocator.free(ends);
         for (by_min_x, ends) |i, *e| e.* = boxes[i].max[0] + reach;
@@ -2532,7 +2541,7 @@ pub const Overlay = struct {
         defer tree.deinit(allocator);
         var crossed = std.PriorityQueue(u32, []const f64, earlierEnd).initContext(ends);
         defer crossed.deinit(allocator);
-        var collect: Collect = .{ .allocator = allocator };
+        var collect: Collect = .{ .allocator = allocator, .lines = lines, .reach = reach };
         errdefer collect.pairs.deinit(allocator);
         for (by_min_x, 0..) |i, l| {
             const box = boxes[i];
@@ -2542,6 +2551,7 @@ pub const Overlay = struct {
                 tree.remove(k);
             }
             collect.second = @intCast(l);
+            if (lines.len > 0) collect.asked = lines[l];
             work.add(.overlay_pairs, try tree.query(box.min[1], box.max[1], &collect, Collect.firstOf));
             tree.insert(@intCast(l));
             try crossed.push(allocator, @intCast(l));
@@ -2555,8 +2565,9 @@ pub const Overlay = struct {
     /// to its greatest plus `reach`, and its y in `[lo[k], hi[k]]`, each comparison as
     /// written. Sorted, so they come in the order a scan of each box over the vertices by x
     /// asks them. A sweep along the vertices by x, the boxes it is within reach of in an
-    /// interval tree on y.
-    pub fn vertexPairs(allocator: std.mem.Allocator, by_min_x: []const u32, boxes: []const Box, lo: []const f64, hi: []const f64, reach: f64, points: []const Vec3, by_x: []const u32) Error!std.ArrayList([2]u32) {
+    /// interval tree on y. Left out are those far from their edge's line, of `lines` as for
+    /// `boxPairs`.
+    pub fn vertexPairs(allocator: std.mem.Allocator, by_min_x: []const u32, boxes: []const Box, lo: []const f64, hi: []const f64, reach: f64, points: []const Vec3, by_x: []const u32, lines: []const ?[2]Vec2) Error!std.ArrayList([2]u32) {
         const starts = try allocator.alloc(f64, by_min_x.len);
         defer allocator.free(starts);
         const ends = try allocator.alloc(f64, by_min_x.len);
@@ -2573,7 +2584,7 @@ pub const Overlay = struct {
         defer tree.deinit(allocator);
         var crossed = std.PriorityQueue(u32, []const f64, earlierEnd).initContext(ends);
         defer crossed.deinit(allocator);
-        var collect: Collect = .{ .allocator = allocator };
+        var collect: Collect = .{ .allocator = allocator, .lines = lines, .reach = reach };
         errdefer collect.pairs.deinit(allocator);
         var next: usize = 0;
         for (by_x, 0..) |v, r| {
@@ -2588,6 +2599,7 @@ pub const Overlay = struct {
                 tree.remove(k);
             }
             collect.second = @intCast(r);
+            collect.asked = .{ .{ p[0], p[1] }, .{ p[0], p[1] } };
             work.add(.overlay_pairs, try tree.query(p[1], p[1], &collect, Collect.firstOf));
         }
         std.mem.sort([2]u32, collect.pairs.items, {}, lessPair);
@@ -2599,12 +2611,33 @@ pub const Overlay = struct {
         allocator: std.mem.Allocator,
         pairs: std.ArrayList([2]u32) = .empty,
         second: u32 = 0,
+        lines: []const ?[2]Vec2 = &.{},
+        reach: f64 = 0,
+        /// The one asked as a line, a vertex as its point twice; null for an arc.
+        asked: ?[2]Vec2 = null,
 
         fn firstOf(self: *Collect, first: u32) error{OutOfMemory}!void {
             work.add(.overlay_pairs, 1);
+            if (self.lines.len > 0) if (self.asked) |q| if (self.lines[first]) |p| {
+                if (farFrom(p, q, self.reach) or farFrom(q, p, self.reach)) return;
+            };
             try self.pairs.append(self.allocator, .{ first, self.second });
         }
     };
+
+    /// Whether `q` lies all to one side of the line through `p`, twice `reach` and more from it:
+    /// the two are farther apart than anything the overlay decides of two lines, or a vertex and
+    /// a line, by more than `reach` itself, thousands of times the rounding here. The box of a
+    /// long slanted side holds hundreds of other sides beside it (a star's), each pair kept,
+    /// sorted and asked the exact turns.
+    fn farFrom(p: [2]Vec2, q: [2]Vec2, reach: f64) bool {
+        const along = vec.sub2(p[1], p[0]);
+        const u = vec.cross2(along, vec.sub2(q[0], p[0]));
+        const v = vec.cross2(along, vec.sub2(q[1], p[0]));
+        if ((u > 0) != (v > 0)) return false;
+        const least = @min(@abs(u), @abs(v));
+        return least * least > 4 * reach * reach * vec.lengthSq2(along);
+    }
 
     fn earlierEnd(ends: []const f64, a: u32, b: u32) std.math.Order {
         if (ends[a] != ends[b]) return if (ends[a] < ends[b]) .lt else .gt;
@@ -2664,6 +2697,7 @@ pub const Overlay = struct {
     /// of one on the other, and so the overlap of collinear or cocircular pieces, is cut with
     /// every other vertex near an edge (`cutAt`).
     fn cutPair(self: *Overlay, i: u32, j: u32, crossings: *std.ArrayList(Meeting), linked: *std.ArrayList([2]u32)) Error!void {
+        work.add(.overlay_curves, 1);
         const gi = self.given.items[i];
         const gj = self.given.items[j];
         const found = try self.meetings(gi, gj);
@@ -2745,6 +2779,7 @@ pub const Overlay = struct {
     /// halves passed the quarters' vertices uncut: the map was not planar (find jn, the
     /// overlay fuzzer on aef0aa4f). A gone vertex is no vertex.
     fn cutAt(self: *Overlay, i: u32, v: u32, cuts: *std.ArrayList(Cut)) Error!void {
+        work.add(.overlay_curves, 1);
         const g = self.given.items[i];
         if (v == g.a or v == g.b) return;
         switch (self.joints.items[v]) {
@@ -5350,7 +5385,7 @@ const Place = union(enum) {
 };
 
 /// Whether `p` and `q` are one point at their exact bits.
-fn sameBits(p: Vec2, q: Vec2) bool {
+pub fn sameBits(p: Vec2, q: Vec2) bool {
     return @as(u64, @bitCast(p[0])) == @as(u64, @bitCast(q[0])) and @as(u64, @bitCast(p[1])) == @as(u64, @bitCast(q[1]));
 }
 
