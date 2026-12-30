@@ -361,6 +361,40 @@ pub const Bvh = struct {
         return out[0..kept.n];
     }
 
+    /// The largest `measure(ctx, item)` of all the items (0 where there are none), an item's
+    /// the distance from the plane through `origin` of unit normal `normal` of a point of its
+    /// box, as measured within `slack` of it; or the first met past `enough`. A node is passed
+    /// over when no point of its box is as far.
+    pub fn farthestFromPlane(self: *const Bvh, origin: Vec3, normal: Vec3, slack: f64, enough: f64, ctx: anytype, comptime measure: fn (@TypeOf(ctx), u32) f64) f64 {
+        var most: f64 = 0;
+        if (scan.scanning()) {
+            for (0..self.boxes.len) |item| most = @max(most, measure(ctx, @intCast(item)));
+            return most;
+        }
+        if (self.nodes.len == 0) return most;
+        var stack: [MAX_DEPTH + 2]u32 = undefined;
+        var top: usize = 1;
+        stack[0] = 0;
+        while (top > 0) {
+            top -= 1;
+            const index = stack[top];
+            const node = self.nodes[index];
+            work.add(.bvh_visits, 1 + node.count);
+            if (farOfBox(node.box, origin, normal) + slack < most) continue;
+            if (node.isLeaf()) {
+                for (self.items[node.right..][0..node.count]) |item| most = @max(most, measure(ctx, item));
+                if (most > enough) return most;
+                continue;
+            }
+            // The child reaching farther first, so that the other is passed over sooner
+            const left = index + 1;
+            const right_first = farOfBox(self.nodes[node.right].box, origin, normal) > farOfBox(self.nodes[left].box, origin, normal);
+            stack[top..][0..2].* = if (right_first) .{ left, node.right } else .{ node.right, left };
+            top += 2;
+        }
+        return most;
+    }
+
     pub fn count(self: *const Bvh) usize {
         return self.items.len;
     }
@@ -446,6 +480,15 @@ pub fn planeMeetsBox(box: Box3, origin: Vec3, normal: Vec3) bool {
     const e = vec.scale(vec.sub(box.max, box.min), 0.5);
     const r = e[0] * @abs(normal[0]) + e[1] * @abs(normal[1]) + e[2] * @abs(normal[2]);
     return @abs(vec.dot(vec.sub(c, origin), normal)) <= r;
+}
+
+/// The distance from the plane through `origin` of unit normal `normal` of the farthest point
+/// of `box`.
+fn farOfBox(box: Box3, origin: Vec3, normal: Vec3) f64 {
+    const e = vec.scale(box.size(), 0.5);
+    var most = @abs(vec.dot(vec.sub(box.center(), origin), normal));
+    for (e, normal) |half, n| most += half * @abs(n);
+    return most;
 }
 
 /// Moves the items whose box centre is below `split` on `axis` to the front; returns how

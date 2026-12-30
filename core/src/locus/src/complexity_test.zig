@@ -663,19 +663,28 @@ fn setsOf(bands: usize) !void {
     stairs.deinit();
 }
 
-/// A block whose bottom is `2·side²` triangles, level or `slanted` (the whole turned about x):
-/// one flat side's faces, each on a plane of its own to rounding.
-fn flatSideOf(side: usize, slanted: bool) !void {
+const FlatSide = enum { level, slanted, one_corner_off, rough };
+
+/// A block whose bottom is `2·side²` triangles, level or slanted (the whole turned about x):
+/// one flat side's faces, each on a plane of its own to rounding; or slanted with one corner, or
+/// every one, off it by more than the rounding and far less than the zone.
+fn flatSideOf(side: usize, kind: FlatSide) !void {
     const allocator = talloc.allocator();
     const n: u32 = @intCast(side + 1);
     var points: std.ArrayList([3]f64) = .empty;
     defer points.deinit(allocator);
     var triangles: std.ArrayList([3]u32) = .empty;
     defer triangles.deinit(allocator);
-    const turn: f64 = if (slanted) 0.7 else 0;
+    const turn: f64 = if (kind == .level) 0 else 0.7;
+    var prng = std.Random.DefaultPrng.init(0x56);
     for (0..n) |i| for (0..n) |j| {
         const y: f64 = @floatFromInt(j);
-        try points.append(allocator, .{ @floatFromInt(i), y * @cos(turn), y * @sin(turn) });
+        const off: f64 = switch (kind) {
+            .level, .slanted => 0,
+            .one_corner_off => if (i == 3 and j == 3) 0.01 * tol.zone else 0,
+            .rough => 0.04 * tol.zone * (prng.random().float(f64) - 0.5),
+        };
+        try points.append(allocator, .{ @floatFromInt(i), y * @cos(turn) - off * @sin(turn), y * @sin(turn) + off * @cos(turn) });
     };
     const apex: u32 = @intCast(points.items.len);
     const middle = @as(f64, @floatFromInt(side)) / 2;
@@ -703,11 +712,19 @@ fn flatSideOf(side: usize, slanted: bool) !void {
 }
 
 fn flatSideLevel(side: usize) !void {
-    try flatSideOf(side, false);
+    try flatSideOf(side, .level);
 }
 
 fn flatSideSlanted(side: usize) !void {
-    try flatSideOf(side, true);
+    try flatSideOf(side, .slanted);
+}
+
+fn flatSideOneCornerOff(side: usize) !void {
+    try flatSideOf(side, .one_corner_off);
+}
+
+fn flatSideRough(side: usize) !void {
+    try flatSideOf(side, .rough);
 }
 
 /// A star polygon's `n` points, alternating radii 10 and 6.
@@ -947,6 +964,10 @@ test "Complexity: the planes of a flat side's many triangles are decided near li
     defer talloc.end();
     try expectGrowth(flatSideLevel, SIDE_CELLS, 2 * SIDE_CELLS, &.{ .set_steps, .bvh_visits }, &.{});
     try expectGrowth(flatSideSlanted, SIDE_CELLS, 2 * SIDE_CELLS, &.{ .set_steps, .bvh_visits }, &.{});
+    // A corner off the side by more than the rounding, or every one: the planes tie no longer,
+    // and each was measured over every corner (7,440 faces 0.65 s, find sg)
+    try expectGrowth(flatSideOneCornerOff, SIDE_CELLS, 2 * SIDE_CELLS, &.{ .set_steps, .bvh_visits }, &.{});
+    try expectGrowth(flatSideRough, SIDE_CELLS, 2 * SIDE_CELLS, &.{ .set_steps, .bvh_visits }, &.{});
 }
 
 test "Complexity: a star's near features measure no pair of its slanted edges, whose boxes alone meet" {

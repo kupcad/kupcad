@@ -581,7 +581,9 @@ the rounding at the largest coordinate the tolerance takes (`canonical.tieToRoun
 by `canonical.nearestLine`), not exactly one record, as every collinear or coplanar group of
 members' records is, a tie no measure (planes one to rounding took the nearest member's until
 2026-12-30, which the rounding named; a coplanar group's tie is told from its box and not by
-every record measured over every corner, `PlaneKind.flat`, find sf)
+every record measured over every corner, `PlaneKind.flat`, find sf;
+where corners lie off it by more, each plane's farthest is found through a tree of the
+faces' boxes, `Corners`, find sg)
 breaks, the record the tie names: the line through the group's two farthest ends, pairs
 exactly as long at each side's middle, its way `canonical.unoriented` (site 32's rule, D28;
 OCCT's `MergeSubSeq`; S16, the least member's before), the

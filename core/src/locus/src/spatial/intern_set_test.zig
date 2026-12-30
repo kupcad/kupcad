@@ -405,8 +405,9 @@ test "intern_set: two faces exactly in one plane, their own planes as near exact
     };
 }
 
-test "intern_set: a flat side of many triangles takes the record measuring every one over all finds, each corner lifted by nothing up to the zone, level, turned and far out" {
-    // `PlaneKind.flat` tells the group's tie from its box; the reference scan measures it
+test "intern_set: a flat side of many triangles takes the record measuring every one over all finds, each corner, or one alone, lifted by nothing up to the zone, level, turned and far out" {
+    // `PlaneKind.flat` tells the group's tie from its box, and `Corners` how far each plane is
+    // from the farthest corner; the reference scan measures every one
     talloc.begin();
     defer talloc.end();
     const allocator = talloc.allocator();
@@ -417,15 +418,15 @@ test "intern_set: a flat side of many triangles takes the record measuring every
     var alike: usize = 0;
     var apart: usize = 0;
     // Up to the lifts at which a tie ends (about 1e-7) and past them, to the zone
-    for ([_]f64{ 0, 1e-15, 1e-12, 1e-9, 1e-8, 5e-8, 1e-7, 2e-7, 1e-6, 0.4 * tol.zone, 1.2 * tol.zone }) |lift| for ([_]Vec3{ vec.ZERO3, FAR }) |at| for (0..CASES) |k| {
-        errdefer std.debug.print("lift {e} at {any} case {d}\n", .{ lift, at, k });
+    for ([_]f64{ 0, 1e-15, 1e-12, 1e-9, 1e-8, 5e-8, 1e-7, 2e-7, 1e-6, 0.4 * tol.zone, 1.2 * tol.zone }) |lift| for ([_]bool{ false, true }) |one| for ([_]Vec3{ vec.ZERO3, FAR }) |at| for (0..CASES) |k| {
+        errdefer std.debug.print("lift {e}, of one {}, at {any} case {d}\n", .{ lift, one, at, k });
         const a: f64 = if (k < 2) 0 else random.float(f64) * 6;
         const b: f64 = if (k < 2) 0 else random.float(f64) * 6;
         const frame = Frame.fromAxis(at, .{ @sin(a) * @cos(b), @sin(a) * @sin(b), @cos(a) });
         const y = vec.cross(frame.z, frame.x);
         var grid: [SIDE + 1][SIDE + 1]Vec3 = undefined;
         for (&grid, 0..) |*row, i| for (row, 0..) |*p, j| {
-            p.* = vec.addScaled(vec.addScaled(vec.addScaled(at, frame.x, @floatFromInt(i)), y, @floatFromInt(j)), frame.z, lift * (2 * random.float(f64) - 1));
+            p.* = vec.addScaled(vec.addScaled(vec.addScaled(at, frame.x, @floatFromInt(i)), y, @floatFromInt(j)), frame.z, if (!one) lift * (2 * random.float(f64) - 1) else if (i == 3 and j == 2) lift else 0);
         };
         var corners: [2 * SIDE * SIDE][3]Vec3 = undefined;
         for (0..SIDE) |i| for (0..SIDE) |j| {

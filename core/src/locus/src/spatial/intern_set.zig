@@ -59,6 +59,12 @@ const EXTREME_REACHES: f64 = 4;
 /// How far past the zone the search for an item a record may hold reaches, in the widest
 /// bands: one for the comparison's band, one for the search's own rounding.
 const SEARCH_BANDS: f64 = 2;
+/// A plane group of this many faces or more is measured through a tree of their boxes
+/// (`Corners`); fewer, each over all.
+const TREE_FROM = 32;
+/// The rounding of a corner's distance from a plane, and of that measured in another frame
+/// (`Corners`), of the corners' size: some twenty operations, each within half a last place.
+const FRAME_ROUNDING: f64 = 64 * std.math.floatEps(f64);
 /// How far the chord about a record's direction the search takes is widened past the
 /// rounding of the angle's measure and of the directions made unit (each 1e-15 or less):
 /// what the search's bound rests on (`Index`), and far under what would add an item.
@@ -411,12 +417,89 @@ const PlaneKind = struct {
     }
 };
 
+/// A plane group's corners in a tree of its faces' boxes, in a frame whose axis is their
+/// normals' mean (a tilted side's faces have thick boxes in the model's frame, and every one
+/// about a lifted corner's face), for how far the farthest lies from
+/// each member's plane (`stray`): what measuring every corner tells (`Set.measure`), the boxes
+/// that hold none as far passed over. A flat side of 7,440 triangles with one corner lifted a
+/// hundredth of the zone, no tie to rounding (`PlaneKind.flat`), measured each plane over every
+/// corner; so did a side whose every corner is off by a file's rounding (find sg, 2026-12-30).
+const Corners = struct {
+    tol: Tolerance,
+    items: []const Face,
+    members: []const u32,
+    tree: bvh.Bvh,
+    /// That frame, and the chord of the largest angle a member's normal makes with its axis
+    about: Frame,
+    chord: f64,
+    /// How far a corner's distance from a plane may be off its measure in that frame
+    slack: f64,
+
+    /// Null for a group too small to gain by it, and for a test's reference scan.
+    fn init(allocator: std.mem.Allocator, scratch: *Scratch, tol: Tolerance, items: []const Face, members: []const u32) Error!?Corners {
+        if (members.len < TREE_FROM or scan.scanning()) return null;
+        scratch.boxes.clearRetainingCapacity();
+        const first = items[members[0]].frame;
+        var sum = vec.ZERO3;
+        for (members) |m| {
+            const n = items[m].frame.z;
+            sum = vec.add(sum, if (vec.dot(n, first.z) < 0) vec.neg(n) else n);
+        }
+        const about = Frame.fromAxis(first.origin, vec.normalized(sum) orelse return null);
+        var chord: f64 = 0;
+        var size: f64 = 0;
+        for (members) |m| {
+            var local = Box3.empty;
+            for (items[m].holds) |p| local.grow(about.toLocal(p));
+            try scratch.boxes.append(allocator, local);
+            chord = @max(chord, chordOf(about.z, items[m].frame.z, tol));
+            size = @max(size, canonical.magnitude(&.{items[m].frame.origin}), canonical.magnitude(items[m].holds));
+        }
+        return .{ .tol = tol, .items = items, .members = members, .tree = try .build(allocator, scratch.boxes.items), .about = about, .chord = chord, .slack = FRAME_ROUNDING * size };
+    }
+
+    fn deinit(self: *Corners, allocator: std.mem.Allocator) void {
+        self.tree.deinit(allocator);
+    }
+
+    fn chordOf(a: Vec3, b: Vec3, tol: Tolerance) f64 {
+        return @sqrt(2 * @max(0, canonical.parallel(a, b, tol).measured));
+    }
+
+    /// The largest distance from `plane`, a member's, of the group's corners, where the plane
+    /// holds them all clear of every limit, or one of them is clearly past the zone; null where
+    /// a comparison may be at its limit to rounding, or the plane's angle with a member's is
+    /// not told clear of its limit by theirs with the axis: every corner is measured then.
+    fn stray(self: *const Corners, plane: Plane) ?f64 {
+        const angle = canonical.Comparison.angle(0, self.tol.angle);
+        const most_chord = chordOf(self.about.z, plane.frame.z, self.tol) + self.chord;
+        if (!(most_chord * most_chord / 2 <= (angle.limit - angle.band) / 2)) return null;
+        const Far = struct {
+            corners: *const Corners,
+            plane: Plane,
+
+            fn measure(ctx: @This(), k: u32) f64 {
+                work.add(.set_steps, 1);
+                var most: f64 = 0;
+                for (ctx.corners.items[ctx.corners.members[k]].holds) |p| most = @max(most, @abs(ctx.plane.height(p)));
+                return most;
+            }
+        };
+        const near_zone = 2 * canonical.widestBand(self.tol);
+        const origin = self.about.toLocal(plane.frame.origin);
+        const normal = self.about.toLocalDir(plane.frame.z);
+        const most = self.tree.farthestFromPlane(origin, normal, self.slack, self.tol.zone + near_zone, Far{ .corners = self, .plane = plane }, Far.measure);
+        return if (@abs(most - self.tol.zone) <= near_zone) null else most;
+    }
+};
+
 /// What a set's groups are decided in, kept from group to group (`Set.decide`): the
 /// sums of a centroid, a plane tie's corners, a line group's ends by side, its candidates.
 const Scratch = struct {
     values: std.ArrayList(f64) = .empty,
     partials: std.ArrayList(f64) = .empty,
     points: std.ArrayList(Vec3) = .empty,
+    boxes: std.ArrayList(Box3) = .empty,
     sides: [2]std.ArrayList(Vec3) = .{ .empty, .empty },
     /// A line group's candidates for `canonical.nearestLine`, and the candidate each is
     lines: std.ArrayList(canonical.LineCandidate) = .empty,
@@ -428,6 +511,7 @@ const Scratch = struct {
         self.values.deinit(allocator);
         self.partials.deinit(allocator);
         self.points.deinit(allocator);
+        self.boxes.deinit(allocator);
         for (&self.sides) |*side| side.deinit(allocator);
     }
 };
@@ -886,7 +970,15 @@ fn Set(comptime Kind: type) type {
                 if (measure(tol, items, own, members, members[0], named).verdict == .same) return .{ .one = named };
             }
             candidates.clearRetainingCapacity();
-            for (members) |c| try candidates.append(allocator, measure(tol, items, own, members, c, own[c]));
+            var corners: ?Corners = if (Kind == PlaneKind) try Corners.init(allocator, scratch, tol, items, members) else null;
+            defer if (corners) |*c| c.deinit(allocator);
+            for (members) |c| {
+                if (Kind == PlaneKind) if (corners) |*all| if (all.stray(own[c])) |stray| {
+                    try candidates.append(allocator, .{ .member = c, .verdict = if (stray < tol.zone) .same else .apart, .stray = stray, .band = 0 });
+                    continue;
+                };
+                try candidates.append(allocator, measure(tol, items, own, members, c, own[c]));
+            }
             // The nearest of the members' records holding the group over the group's
             // stretch, and whether the set as near is a tie: for lines
             // `canonical.nearestLine`'s, the one owner with `simplify.hold` (two records as
