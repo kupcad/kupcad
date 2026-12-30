@@ -583,21 +583,17 @@ pub const ScriptSession = struct {
     }
 
     /// What the viewport would show for this output and what importers see of it: the
-    /// mesh of the result and of every ghost (positions and material slots), the
-    /// materials, and the module's exports (exports_fingerprint.zig). The fingerprint was
-    /// the bounding box and volume alone, so a colour change, a hole moved inside the part
-    /// or a symmetric rotation never reached the viewport. A shape an engine can't mesh yet
-    /// is fingerprinted by the source instead, which hides nothing. A module without a
-    /// shape was fingerprinted by its source alone, so one that re-exports, or exports what
-    /// it computed from an import, never passed a change of its import on.
+    /// result and every ghost by what they are (`kernel.hashShape`), the materials, and the
+    /// module's exports (exports_fingerprint.zig). The fingerprint was the bounding box and
+    /// volume alone, so a colour change, a hole moved inside the part or a symmetric rotation
+    /// never reached the viewport. A module without a shape was fingerprinted by its source
+    /// alone, so one that re-exports, or exports what it computed from an import, never
+    /// passed a change of its import on. An exact solid was meshed in full for it after
+    /// every run, a STEP export's too, which no one asked a mesh of.
     fn fingerprintOutput(self: *ScriptSession, handle: ?geom.GeometryHandle, mod: *const workspace.Module) !u64 {
         var hasher = std.hash.Wyhash.init(0);
-        var unmeshed = false;
-        if (handle) |h| unmeshed = !try kernel.hashMesh(&hasher, self.allocator, h);
-        for (self.vm.display_list.items) |ghost| {
-            if (!try kernel.hashMesh(&hasher, self.allocator, ghost)) unmeshed = true;
-        }
-        if (unmeshed) hasher.update(mod.source);
+        if (handle) |h| try kernel.hashShape(&hasher, self.allocator, h);
+        for (self.vm.display_list.items) |ghost| try kernel.hashShape(&hasher, self.allocator, ghost);
         for (self.vm.dag_builder.materials.items) |mat| mat.hashInto(&hasher);
         // An export not hashed by content changed: this evaluation is its revision
         if (mod.has_exports and !exports_fingerprint.hashExports(&hasher, &self.vm)) {

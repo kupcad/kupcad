@@ -207,7 +207,7 @@ pub fn fixKeepsModel(allocator: std.mem.Allocator, io: std.Io, original: ?u64, c
 
 /// A hash of the model `source` builds: its final value by content (vm/value_hash.zig: a
 /// shape by its DAG node's hash, which covers every operation, number and setting below it
-/// and needs no kernel work), its ghosts' meshes and its materials. Null when it can't be
+/// and needs no kernel work), its ghosts and its materials. Null when it can't be
 /// told: the script doesn't parse or compile, fails, passes the interactive limits, or
 /// leaves a value not hashed by content (a shape with no DAG node, a function).
 /// The script runs with every write discarded, so one that exports leaves no file, and
@@ -233,7 +233,7 @@ fn modelFingerprint(allocator: std.mem.Allocator, io: std.Io, source: []const u8
     var hasher = std.hash.Wyhash.init(0);
     if (!value_hash.hashValue(allocator, &hasher, vm.dag_builder.node_hashes.items, vm.finalValue())) return null;
     for (vm.display_list.items) |ghost| {
-        if (!(kernel.hashMesh(&hasher, allocator, ghost) catch return null)) hasher.update(std.mem.asBytes(&ghost.engine));
+        kernel.hashShape(&hasher, allocator, ghost) catch return null;
     }
     for (vm.dag_builder.materials.items) |m| m.hashInto(&hasher);
     return hasher.final();

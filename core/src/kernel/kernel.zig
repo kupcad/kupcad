@@ -517,16 +517,16 @@ pub inline fn numTris(handle: geom.GeometryHandle) ?usize {
     return dispatch("numTrisFn", handle, .{});
 }
 
-/// Feeds `handle`'s mesh (positions and triangles) to `hasher`; false when the engine
-/// has no mesh of it (supports(engine, .mesh)).
-pub fn hashMesh(hasher: *std.hash.Wyhash, allocator: std.mem.Allocator, handle: geom.GeometryHandle) error{MeshExtractionFailed}!bool {
-    if (!supports(handle.engine, .mesh)) return false;
+/// Feeds what `handle` is to `hasher`, for telling whether an output changed: the mesh engine's
+/// solid by its mesh (positions, material slots and triangles), the exact one's by its faces, edges
+/// and settings, of which its mesh is made, so that none is made to tell.
+pub fn hashShape(hasher: *std.hash.Wyhash, allocator: std.mem.Allocator, handle: geom.GeometryHandle) error{MeshExtractionFailed}!void {
+    if (handle.engine == .brep_native) return brep_driver.hashSolid(hasher, handle);
     const mesh = getMesh(allocator, handle) orelse return error.MeshExtractionFailed;
     defer allocator.free(mesh.vert_props);
     defer allocator.free(mesh.tri_verts);
     hasher.update(std.mem.sliceAsBytes(mesh.vert_props));
     hasher.update(std.mem.sliceAsBytes(mesh.tri_verts));
-    return true;
 }
 
 /// Deep copy; the caller owns the returned handle.

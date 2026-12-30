@@ -998,6 +998,14 @@ fn getMeshImpl(allocator: std.mem.Allocator, handle: geom.GeometryHandle) ?geom.
     return copyOut(allocator, &src.body, mesh);
 }
 
+/// Feeds the solid and the settings its mesh is made by to `hasher`: solids fed alike are alike,
+/// and so are their meshes (`kernel.hashShape`).
+pub fn hashSolid(hasher: *std.hash.Wyhash, handle: geom.GeometryHandle) void {
+    const src = solidOf(handle.ptr);
+    locus.topology.content.feed(hasher, &src.body);
+    locus.topology.content.feedValue(hasher, src.settings);
+}
+
 /// The mesh a viewer shows while the part is being edited: the part's mesh when it has
 /// been built (an export or a count asked), else one within `PREVIEW_BUDGET`, kept as the
 /// part's mesh when the budget left it whole and as its preview when not, so a large part

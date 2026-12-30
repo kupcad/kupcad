@@ -48,6 +48,7 @@ pub const topology = struct {
     pub const Body = body.Body;
     pub const traverse = @import("topology/traverse.zig");
     pub const tags = @import("topology/tags.zig");
+    pub const content = @import("topology/content.zig");
     pub const euler = @import("topology/euler.zig");
     pub const check = @import("topology/check.zig");
     pub const condition = @import("topology/condition.zig");
@@ -169,6 +170,7 @@ test {
     _ = @import("topology/check_test.zig");
     _ = @import("topology/cover_test.zig");
     _ = @import("topology/beside_test.zig");
+    _ = @import("topology/content_test.zig");
     _ = @import("boolean/chain_test.zig");
     _ = @import("topology/condition_test.zig");
     _ = @import("io/body_json_test.zig");

@@ -3,6 +3,7 @@ const testing = std.testing;
 const session_mod = @import("session.zig");
 const ScriptSession = session_mod.ScriptSession;
 const kernel = @import("../kernel/kernel.zig");
+const BrepSolid = @import("../kernel/engines/brep/driver.zig").BrepSolid;
 const MemoryVfs = @import("../vfs/memory.zig").MemoryVfs;
 const api = @import("../api.zig");
 
@@ -489,6 +490,26 @@ test "ScriptSession: the output fingerprint sees a colour change and a hole move
     try testing.expect(moved[0] != moved[1]);
     const same = try hashesOf(&session, "same.kup", "c = cube(10)", "box = cube(10)");
     try testing.expectEqual(same[0], same[1]);
+}
+
+test "ScriptSession: an exact part's fingerprint sees what its mesh would show, and makes no mesh" {
+    // The result was meshed in full after every run only to be hashed, and an export meshed it again
+    var session = try ScriptSession.init(testing.allocator, testing.io, .none);
+    defer session.deinit();
+    const exact = "CAD.config(engine: :brep)\n";
+    const pairs = [_]struct { []const u8, []const u8, bool }{
+        .{ "c = cylinder(r: 5, h: 10)", "rod = cylinder(r: 5, h: 10)", true },
+        .{ "c = cube(10)", "c = cube(10).material(color: \"#FF0000\")", false },
+        .{ "c = cube(10) - cube(2).translate(2, 2, 2)", "c = cube(10) - cube(2).translate(5, 5, 5)", false },
+        .{ "c = cylinder(r: 5, h: 10)", "CAD.config(resolution: { segments: 16 })\nc = cylinder(r: 5, h: 10)", false },
+    };
+    inline for (pairs, 0..) |pair, i| {
+        const hashes = try hashesOf(&session, std.fmt.comptimePrint("exact{d}.kup", .{i}), exact ++ pair[0], exact ++ pair[1]);
+        try testing.expectEqual(pair[2], hashes[0] == hashes[1]);
+        const kept = session.nodes.items[session.nodes.items.len - 1].cached_handle.?;
+        const solid: *const BrepSolid = @ptrCast(@alignCast(kept.ptr));
+        try testing.expect(solid.mesh == null and solid.preview == null);
+    }
 }
 
 test "ScriptSession: materials and ghosts don't accumulate across runs" {
