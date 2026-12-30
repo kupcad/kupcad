@@ -1353,6 +1353,76 @@ fn tentOutline(kind: @TypeOf(TENT_KINDS[0]), w: f64, start: usize, reversed: boo
     return n;
 }
 
+/// What a sketch of the outline `points` is: its vertices in order of their places, or why it is none.
+fn drawnAs(points: []const Vec2, places: *[SPARE_MOST]Vec2) !union(enum) { made: []const Vec2, refused: diagnostics.Code } {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var sheet = boolean.evenOdd(talloc.allocator(), tol, &.{points}, &diag) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        return .{ .refused = diag.first().?.code };
+    };
+    defer sheet.deinit();
+    const n = sheet.vertices.items.len;
+    for (places[0..n], 0..) |*p, i| p.* = sheet.point(.of(i))[0..2].*;
+    std.mem.sort(Vec2, places[0..n], {}, struct {
+        fn less(_: void, a: Vec2, b: Vec2) bool {
+            return a[0] < b[0];
+        }
+    }.less);
+    return .{ .made = places[0..n] };
+}
+
+/// The sides drawn below, and the most points of one with its spare vertices.
+const SPARE_SIDES = 400;
+const SPARE_MOST = 32;
+
+test "even-odd fill: vertices drawn along a sketch's straight sides change nothing of it, however its sides merge (finds mw, ua)" {
+    talloc.begin();
+    defer talloc.end();
+    // A slab with a wavy top of points up to 1.6 zones off a level line, so a run of them is one
+    // edge or two by a hair
+    var prng = std.Random.DefaultPrng.init(3467);
+    const random = prng.random();
+    var merged: usize = 0;
+    for (0..SPARE_SIDES) |case| {
+        errdefer std.debug.print("case {d}\n", .{case});
+        var plain: [8]Vec2 = undefined;
+        const tops = random.intRangeAtMost(usize, 1, 5);
+        // The two walls a little apart in length, so no place across the slab is another's
+        plain[0..2].* = .{ .{ 0, -1 }, .{ 10.5, -1.5 } };
+        plain[2] = .{ 10, 0 };
+        for (plain[3..][0..tops], 1..) |*p, k| {
+            p.* = .{ 10 - 9 * (@as(f64, @floatFromInt(k)) + 0.6 * random.float(f64)) / @as(f64, @floatFromInt(tops + 1)), (3.2 * random.float(f64) - 1.6) * tol.zone };
+        }
+        const n = 3 + tops;
+        var spare: [SPARE_MOST]Vec2 = undefined;
+        var count: usize = 0;
+        for (plain[0..n], 0..) |a, i| {
+            const b = plain[(i + 1) % n];
+            spare[count] = a;
+            count += 1;
+            const more = random.uintLessThan(usize, 4);
+            for (1..more + 1) |k| {
+                spare[count] = vec.lerp2(a, b, @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(more + 1)));
+                count += 1;
+            }
+        }
+        var places: [2][SPARE_MOST]Vec2 = undefined;
+        const without = try drawnAs(plain[0..n], &places[0]);
+        const with = try drawnAs(spare[0..count], &places[1]);
+        errdefer std.debug.print("without {any}\nwith {any}\n", .{ without, with });
+        switch (without) {
+            .refused => |code| try testing.expectEqual(code, with.refused),
+            .made => |points| {
+                if (points.len < n) merged += 1;
+                try testing.expectEqual(points.len, with.made.len);
+                for (points, with.made) |p, q| try testing.expect(vec.distance2(p, q) <= 1e-3 * tol.zone);
+            },
+        }
+    }
+    try testing.expect(merged > SPARE_SIDES / 4);
+}
+
 test "even-odd fill: two ways of merging tied to rounding take their middle, alike started anywhere, reversed, mirrored, turned and far out; extruded, sliced and united soundly (Leo 2026-12-07)" {
     talloc.begin();
     defer talloc.end();

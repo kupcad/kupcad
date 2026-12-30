@@ -447,8 +447,11 @@ fn cycleArea(pts: *const Points, pieces: []const Piece) f64 {
 /// A whole circle, every piece an arc of it through vertices the boundary passes once, is
 /// one piece, made two halves by `wholeCircle` (D7). Returns how many pieces `out` got,
 /// round the cycle in its order.
-fn mergePieces(allocator: std.mem.Allocator, pts: *Points, halves: []const u32, out: []Piece, uses: []const u32, arcs: *BoundaryArcs, tol: Tolerance, diag: *Diagnostics) Error!u32 {
+fn mergePieces(allocator: std.mem.Allocator, pts: *Points, every: []const u32, out: []Piece, uses: []const u32, arcs: *BoundaryArcs, tol: Tolerance, diag: *Diagnostics) Error!u32 {
     const o = pts.o;
+    const kept = try allocator.alloc(u32, every.len);
+    defer allocator.free(kept);
+    const halves = kept[0..try dropIdle(allocator, o, every, uses, arcs, tol, kept)];
     const n = halves.len;
     var ctx: CycleRuns = .{ .o = o, .halves = halves, .arcs = arcs, .tol = tol, .from = 0, .stops = &.{}, .straight_from = &.{} };
     // The first vertex no run passes, the chain's start then
@@ -497,8 +500,8 @@ fn mergePieces(allocator: std.mem.Allocator, pts: *Points, halves: []const u32, 
     for (spans.items[0 .. spans.items.len - 1], spans.items[1..], 0..) |sa, sb, i| {
         const h = ctx.half(sa.last);
         if (sa.first == sa.last and sb.first == sb.last) {
-            // A run every best way takes, or a half-edge of its own
-            out[count] = if (sb.first == sa.first + 1) halfPiece(o, h) else .{ .a = ends[i], .b = ends[i + 1], .arc = o.arcOf(h) };
+            // A run every best way takes, or a side of its own
+            out[count] = .{ .a = ends[i], .b = ends[i + 1], .arc = o.arcOf(h) };
         } else {
             if (ctx.offBetween(pts.at(ends[i]), pts.at(ends[i + 1]), sa, sb)) |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "the middle of two ways of merging a sketch's pieces, whose pieces it does not hold,", .measured = c.measured, .threshold = c.limit });
             out[count] = .{ .a = ends[i], .b = ends[i + 1], .arc = null };
@@ -506,6 +509,39 @@ fn mergePieces(allocator: std.mem.Allocator, pts: *Points, halves: []const u32, 
         count += 1;
     }
     return count;
+}
+
+/// Copies `halves` to `kept` less those that start at a vertex that says nothing: one the boundary
+/// passes once on a straight side, on the line between the side's ends to rounding. Kept, it was
+/// one more place a run could end at: a side with such a vertex in its middle was merged another way
+/// than the side without, and its solid made or refused by it (finds mw, ua), and a side of
+/// hundreds was asked every run of them (find sq: 78 s). Dropped here once, so every later step
+/// reads the sides alone. How many are left.
+fn dropIdle(allocator: std.mem.Allocator, o: *const Overlay, halves: []const u32, uses: []const u32, arcs: *BoundaryArcs, tol: Tolerance, kept: []u32) Error!usize {
+    const n = halves.len;
+    const ctx: CycleRuns = .{ .o = o, .halves = halves, .arcs = arcs, .tol = tol, .from = 0, .stops = &.{}, .straight_from = &.{} };
+    const idle = try allocator.alloc(bool, n);
+    defer allocator.free(idle);
+    for (idle, 0..) |*yes, k| yes.* = ctx.isIdle(uses, k);
+    // A cycle has a corner; from one, each side in turn
+    const start = std.mem.findScalar(bool, idle, false) orelse 0;
+    var count: usize = 0;
+    var k = start;
+    while (k < start + n) {
+        var next = k + 1;
+        while (next < start + n and idle[next % n]) next += 1;
+        // Each lies on its neighbours' line, and all of them on the side's, or the side is bowed
+        const drop = ctx.isStraight(k, next);
+        for (k..next) |i| if (i == k or !drop) {
+            kept[count] = halves[i % n];
+            count += 1;
+        };
+        k = next;
+    }
+    if (count >= 3 or count == n) return count;
+    // Two pieces between two vertices are one line twice, or an arc and its chord: left to the runs
+    @memcpy(kept, halves);
+    return n;
 }
 
 /// The arcs of a boundary, its cycles' all, asked whether a line drawn in place of a run of
@@ -635,6 +671,27 @@ const CycleRuns = struct {
             return std.meta.eql(a, b);
         }
         return after == null;
+    }
+
+    /// Whether vertex `k` lies on the line between its neighbours to rounding, the boundary passing it
+    /// once and forward between two straight pieces.
+    fn isIdle(self: CycleRuns, uses: []const u32, k: usize) bool {
+        const n = self.halves.len;
+        if (!self.joins(uses, k) or self.o.arcOf(self.halves[k]) != null) return false;
+        const q = self.point(k);
+        if (vec.dot2(vec.sub2(q, self.point(k + n - 1)), vec.sub2(self.point(k + 1), q)) <= 0) return false;
+        return self.isStraight(k + n - 1, k + n + 1);
+    }
+
+    /// Whether the vertices between `lo` and `hi` lie on the line through the two to rounding.
+    fn isStraight(self: CycleRuns, lo: usize, hi: usize) bool {
+        const a = self.point(lo);
+        const c = self.point(hi);
+        const length = vec.distance2(a, c);
+        for (lo + 1..hi) |k| {
+            if (length == 0 or !canonical.tieToRounding(self.tol, @abs(predicates.orient2d(a, self.point(k), c)) / length, 0)) return false;
+        }
+        return true;
     }
 
     /// `stops` and `straight_from`, from `from`.
