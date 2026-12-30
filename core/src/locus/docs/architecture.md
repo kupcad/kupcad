@@ -1936,8 +1936,10 @@ side to side, so two faces may share a plane's record: as one face, two parts me
 point were refused `singular_vertex`, 2026-12-27; a hull of two
   cubes 1e-5 apart along each axis, corners 1.73 zones apart past the zone it welds at,
   an edge too short: `NotValid` before), any other fault `NotValid`; an extrusion's height
-  is checked against the shortest edge (`check.shortest`, twice the zone), not the zone. A
-  full turn of a
+  is checked against the shortest edge (`check.shortest`, twice the zone), not the zone, and
+  so is its rise over the profile's plane, which a leaning direction makes less of
+  (`refuseLowRise`: a rise under the zone was made, both caps on one plane and no volume
+  between them). A full turn of a
   region with a hole sweeps a cavity, its shell a void (`primitives.markVoids`, the
   boolean's rule: a shell enclosing negative volume).
 - Loft and sweep along a path (later): NURBS skinning (A10, §10.3) and the exact
@@ -3679,23 +3681,79 @@ Green's theorem on lines and arcs) are exact.
 Bounding box from edge extremes (closed form for circles and ellipses, convex hull for
 NURBS), the face's vertex points (a welded vertex lies off its edges' curves by up to its
 own gap, and the decisions read a face through its vertices, D28; find kn) and surface
-extremes within each face's UV box. Volume and area by the divergence
-theorem integrated over each face's UV domain with Gauss quadrature on the tessellation's
-UV triangles (independent of the viewer's resolution, with an error estimate); closed forms
-for planar-bounded analytic faces later. As built (`topology/integrals.zig`, the boxes in
-`topology/bbox.zig`, both topology's since 2026-11-17 so that the checker takes the one
-measure of what a shell encloses, as `measure/mass.zig` and `markVoids` do): a planar face
-exactly, the region of its plane its loops bound, closed where a boolean left consecutive
+extremes within each face's UV box. Volume and area by the divergence theorem, independent of
+any tessellation, each with an estimate of its error. As built (`topology/integrals.zig`, the boxes
+in `topology/bbox.zig`, both topology's since 2026-11-17 so that the checker takes the one
+measure of what a shell encloses, as `measure/mass.zig` and `markVoids` do; since 2026-12-29 by
+integrals along the faces' edges):
+
+*The promise.* A volume is off by at most a millionth of the zone all over the body's faces and
+the rounding of its coordinates over them, an area by 1e-12 of itself and that rounding along its
+edges; `volume_error` and `area_error` say how much, and a measure that does not come so near, or
+is no number, is refused (`limit_exceeded`), never returned. The errors are estimates made to err
+high, not proven bounds: rounding is counted in ulps of the largest coordinate, what the quadrature
+leaves out is judged by its own rules. `measure/accuracy_test.zig` holds every kind of face to both.
+The way a shell is wound (`shellSense`) asks only that its volume is past its error; where it is
+not, and not as near as promised either, nobody knows, and every reader says so: `markVoids`
+refuses the body, the checker names the shell, or a loop it cannot measure. As near as promised
+and within its error, the shell encloses nothing, which the checker names too.
+
+*The integrals.* Green's theorem takes each face's two integrals along its loops: across a turned
+face's turn and an extrusion's height in closed form, along the generator by quadrature, a NURBS
+surface by quadrature both ways, and what lies between a planar face's curved edge and its chord in
+closed form for conics, by quadrature for splines. The one quadrature, `math/quadrature.zig`, is a
+Gauss–Kronrod pair of 10 and 21 points cut at every knot and quarter turn and halved until a piece
+and its two halves agree to what is allowed, or differ by no more than rounding. The integrand says
+what a rounding does to each of its values, so rounding is told from a corner by its size: by a count
+of the halvings that brought nothing, a narrow peak was taken for rounding, an ellipse a ten-thousandth
+flat was refused in 590 placements of 600 and 39 inside-out shells of 800 bodies passed the checker
+(the review of 2026-12-29). A corner nearer an interval's middle than either half's outermost node
+is seen by neither: where both halves are clean and the whole parts from them, a rule is laid across
+the middle. By a fixed rule over triangles of the parameter domain, a wall swept from a spline of 40
+spans measured 0.1 % off after seconds, and one of 250 spans 3 % (find pf).
+
+*Sharp places are cut at, not looked for*, since no rule sees a peak between its nodes: a conic seen
+edge on turns round within a known width of its ends; a rational span's weights hand over at the
+corners of the hulls over its Bézier weights' logarithms and over its derivative's numerator's
+(`nurbs.weightChanges`), past which its speed falls as a power and is cut 64 times farther each time;
+and where a curve turns round or all but stands still, a cusp, its stretch is halved until each piece
+is shown to run on. That is asked of the whole piece, not of places on it: its derivative's numerator
+is `Σ Bᵢⱼ wᵢwⱼ (Pⱼ − Pᵢ)` over the piece's control points, no share negative, so where its coefficients
+go one way and grow slowly from either end the speed is smooth, just outside the piece too
+(`nurbs.Curve.runsOn`). Steps on the derivative from a few places found one turn of several in a span,
+took two close ones for one and missed one just past a knot, up to 1e5 times the error said off. The
+pieces are worked out as they are asked for, so no buffer bounds how many there are. A NURBS surface's
+own cusps are not cut at: the rules halve down to them. A place is told by how far it is
+from the knot it is near, not by its parameter: weights a trillion apart take a span within a
+trillionth of its end. A NURBS surface is summed one span's column after another, row by row, all of
+it within one budget for the face, which a cancel empties: a net of 32 × 32 swinging control points
+is refused in about a second.
+
+*Images.* An edge without an image is projected; on a periodic surface seventeen places along it
+say which turn each point is on, joined to the images either side of it. By its start alone a half
+circle about a moved cylinder flipped a turn halfway, and the face measured up to 1.6 times its area.
+At a pole every turn is one place, so an edge ending there ends on the turn it comes from; and one
+whose places lie on a line of constant `u` or `v` is that line (`Side.forStrips`).
+
+*The field* is the height over the shell's middle plane along the direction it is thinnest in: what
+rounding leaves open at an edge counts by the field there, by the distance from a centre a ring's
+radius. At a radius of 1e6, a thousandth thick and tilted, a ring measured 7 times its volume
+(find pk).
+
+A planar face is the region of its plane its loops bound, closed where a boolean left consecutive
 curves a gap apart, with the ribbons from its loops down to that region where an edge
 lies off the plane within the tolerance (D28: each face on its source's plane, each edge
 on its source's line), so a shell's faces close but for the gaps squared and its volume
 is the same about any point (2026-11-14: open, about a centre 50 units from a gapped
-corner, a union measured 0.0084 over itself; the 10K fuzz session). A curved face is its UV
+corner, a union measured 0.0084 over itself; the 10K fuzz session). Heights over the plane are
+taken from the face's own corner, since the plane's origin may lie anywhere on it, and all the
+ribbons of a face share one allowance. A curved face is its UV
 region with ribbons out from the region's rim to its edges (`rimRibbon`), closed alike
 (2026-12-28: a ring 0.01 thick at a radius of 1000, its rims half a zone off their
 cylinder, measured 30 % off; find oz). An arc adds its chord's
 share and twice the area between the two, `r²(θ − sin θ)` by its series where θ is small
-(`curves.segmentTerm`, which the overlay's cycles and the checker's loops take too): by its
+(`curves.segmentTerm`, which the overlay's cycles and the checker's loops take too; its moment
+by `integrals.segmentMoment`): by its
 centre, the terms are of size r² and cancel down to θ³ (find ll). Genus from
 `V − E + F − (L − F) = 2(S − G)` per shell. `contains?` is the point-in-body classifier; `ray_cast` intersects the ray with
 each face's surface (closed form for quadrics) and keeps hits inside the face's loops;
@@ -3899,8 +3957,8 @@ nearest point is its surface's foot when that is in the face, else its edges' ne
 so the gap is the exact geometry's; within the zone it is 0. `faces.zig`: the planar faces
 facing a direction within `tol.angle`, farthest first, each with its exact area and area
 centroid and its tag (`spreadOf`: its loops' triangles from one corner, each by the exact
-cross product of the stored points, and what a curved edge adds beyond its chord by
-Gauss–Legendre; by Green's integral in the plane's frame, a face 1e5 long and 1e-3 wide
+cross product of the stored points, and what a curved edge adds beyond its chord as the
+volume's integrals take it, `integrals.bulge`; by Green's integral in the plane's frame, a face 1e5 long and 1e-3 wide
 had its centroid up to 6,500 zones off, find re; two nearly concentric arcs cancel
 still: a ring about 1e8 times longer than wide has it up to 2,992 zones off, what an ulp of
 its coordinates does to such a face); the
@@ -4239,15 +4297,14 @@ G)` with `G` a whole number ≥ 0 per shell; flagged degenerate edges have `star
 no other edge does.
 *Orientation*: adjacent faces agree (the two coedges of each edge are opposite);
 outer loops counter-clockwise and holes clockwise in UV (a planar loop by its area as the
-sliver rule measures it, an arc's share exact, `check.loopMeasure`; by its samples' polygon
+sliver rule measures it, every curved side's share exact, `check.loopMeasure`; by its samples' polygon
 an arc of 180° in one edge beside one in two, a C ring 0.3 wide, read as wound backwards,
 `loop_winding`, the audit of 2026-11-22; a curved face's loop by its samples in UV); `same_sense` consistent with the
 outward normal by one ray test per shell, and the cheap cross-check that the signed
 volume (divergence theorem, `integrals.shellSense`: the measure `mass` takes, as
-`markVoids` takes it, its curved faces integrated only as finely as the sign needs, a coarse
-Gauss pair first and the measure's own where that leaves the sign in doubt, as OCCT's
-`BRepGProp` takes its `Eps` from the caller; the checker's full measure of every cylinder
-built cost the benchmark 1.6×) is positive for an outer shell and negative for a void. The checker's own fans
+`markVoids` takes it, no sign where it is within its own error) is positive for an outer shell and negative for a void; one whose faces enclose nothing is
+neither, and named `below_feature_size` (one without area too is a body mid-construction, a
+vertex or spurs, and passed). The checker's own fans
 from a point of each face's UV box swept, over an L-shaped face across a whole plate,
 its corners within the zone of its plane but 1e-4 apart in height, area whose heights did
 not cancel, and a sound wall measured inside out (the 10K session on c3a83ee8).
@@ -4758,8 +4815,8 @@ assemblies, features.
 **Extension points.** The plan leaves room, in these places and no others, for what is
 not scheduled: a new curve or surface kind (one array, one `switch` arm per contract
 function, §3); a new `Parallel` implementation (browser workers, a thread pool, §4);
-the fillet option axes (§7.8); N-ary booleans by General Fuse cells (D17); closed-form
-mass properties replacing quadrature (§7.6); a STEP reader behind the same body JSON and
+the fillet option axes (§7.8); N-ary booleans by General Fuse cells (D17);
+a STEP reader behind the same body JSON and
 normalizer (§7.9); a C API over the Zig one (M8); per-face attributes beyond a `u32`
 through the tag table (§8). Anything else new is a plan change first (§11).
 
@@ -4885,7 +4942,7 @@ prisms, the pegs, the islands) counts no work for smooth vertices at all (`expec
 The loop known to do more (Lawson's flips near a circle) is held under 20, so none
 grows worse; each is listed in the test with its measured ratio, a finding to fix. Fixed
 when the guards were written: the shells' sense measured the body's whole box once a
-shell (`integrals.shellSense` takes the body's place from its caller), the paves' balls
+shell (`integrals.shell` walks the shell's own corners), the paves' balls
 of tied crossings asked every pair (`ballsOf` asks a grid's neighbours, in the same
 order), and the overlay's label seeds and face holes were looked for from the start for
 each component and face. Fixed after: the overlay's nesting tested each hole's ray against

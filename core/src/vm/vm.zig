@@ -4636,6 +4636,14 @@ pub const VM = struct {
         return self.fail(.GeometryError, error_kind.KERNEL_FAILED_FMT, .{name});
     }
 
+    /// Raises `kernelFailed`'s error where `n`, what the kernel just measured of a shape for
+    /// `name`, is its refusal to: NaN, with a reason kept. NaN without one is an overflow, the
+    /// caller's to name.
+    pub fn requireMeasured(self: *VM, n: f64, name: []const u8) error{RuntimeError}!void {
+        if (!std.math.isNan(n)) return;
+        if (kernel.takeFailure()) |why| return self.fail(.GeometryError, error_kind.KERNEL_FAILED_WHY_FMT, .{ name, why });
+    }
+
     pub fn raiseError(self: *VM, comptime kind: ErrorKind, comptime fmt: []const u8, args: anytype) InterpretResult {
         comptime {
             checkMessageLayout(fmt);

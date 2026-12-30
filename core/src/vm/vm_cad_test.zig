@@ -2279,3 +2279,58 @@ test "VM: a shape decomposed or simplified again is the parts it was" {
         try testing.expectApproxEqAbs(expected, volume.asNumber(), 1e-6);
     }
 }
+
+test "VM: a B-Rep shape the kernel refuses to measure raises its reason each time it is asked, not a volume of 0" {
+    const support = @import("../test_support.zig");
+    const BrepSolid = @import("../kernel/engines/brep/driver.zig").BrepSolid;
+    const because = "GeometryError: {s} failed: ";
+    var vm = try support.initVm();
+    defer vm.deinit();
+    try testing.expectEqual(InterpretResult.ok, try support.runOn(&vm, "CAD.config(engine: :brep)\npart = cube(2)\nsheet = square(2, 2)\nr = [part.bbox, sheet.bbox]"));
+    // A face's loop led into a ring that never comes back to its start, which every walk refuses
+    const shapes = [_]*anyopaque{
+        (try vm.ensureConcrete(vm.globals.get("part").?)).ptr,
+        (try vm.ensureConcreteCrossSection(vm.globals.get("sheet").?)).ptr,
+    };
+    for (shapes) |shape| {
+        const body = &@as(*BrepSolid, @ptrCast(@alignCast(shape))).body;
+        const second = body.coedge(body.loops.items[0].first).next;
+        body.coedge(second).next = second;
+    }
+    inline for (.{
+        .{ "part.volume", "volume" },
+        .{ "part.volume", "volume" },
+        .{ "part.surface_area", "surface_area" },
+        .{ "sheet.area", "area" },
+        .{ "sheet.empty?", "empty?" },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        try testing.expectEqual(InterpretResult.ok, try support.runOn(&vm, support.rescued(case[0])));
+        const said = vm.globals.get("r").?.asString().chars;
+        try testing.expect(std.mem.startsWith(u8, said, std.fmt.comptimePrint(because, .{case[1]})));
+    }
+    // A reader that shows no reason leaves none behind: neither for what no kernel measured nor
+    // for the other engine's next shape, whose measure overflows
+    const solid = vm.globals.get("part").?;
+    const handle = try vm.ensureConcrete(solid);
+    inline for (.{ ":brep", ":manifold" }) |engine| {
+        try testing.expect(std.math.isNan(kernel.volume(handle)));
+        try testing.expectEqual(InterpretResult.ok, try support.runOn(&vm, "CAD.config(engine: " ++ engine ++ ")\n" ++ comptime support.rescued("Vector.new(1e200, 1e200).dot(Vector.new(1e200, 1e200))")));
+        try testing.expect(std.mem.startsWith(u8, vm.globals.get("r").?.asString().chars, "RangeError: Vector#dot overflows"));
+    }
+    try testing.expect(std.math.isNan(kernel.volume(handle)));
+    try testing.expectEqual(InterpretResult.ok, try support.runOn(&vm, support.rescued("cube(1).scale(1e150).volume")));
+    errdefer std.debug.print("{s}\n", .{vm.globals.get("r").?.asString().chars});
+    try testing.expect(std.mem.startsWith(u8, vm.globals.get("r").?.asString().chars, "RangeError: volume overflows"));
+    // A preview shows the part's size without the volume; the bill of materials refuses it
+    try testing.expectEqual(InterpretResult.ok, try support.runOn(&vm, "CAD.config(engine: :brep)\nplate = cube(2, 3, 4)\nr = plate.bbox"));
+    const plate = vm.globals.get("plate").?;
+    @as(*BrepSolid, @ptrCast(@alignCast((try vm.ensureConcrete(plate)).ptr))).body.geometry.planes.items[0].frame.z = @splat(std.math.nan(f64));
+    const parts = @import("../exporters/parts.zig");
+    const listed = try parts.group(&vm, vm.allocator, &.{plate});
+    defer listed.deinit(vm.allocator);
+    const measures = (try parts.measuresOf(&vm, listed.parts[0], .leave_out)).?;
+    try testing.expectEqual(null, measures.volume);
+    try testing.expectEqualSlices(f64, &.{ 2, 3, 4 }, &measures.size);
+    try testing.expectError(error.RuntimeError, parts.measuresOf(&vm, listed.parts[0], .refuse));
+}

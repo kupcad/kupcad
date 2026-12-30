@@ -253,6 +253,32 @@ test "mass: a curved face part of the zone off its edges measures the volume its
     };
 }
 
+test "mass: a wall and a cap half a zone off their common arcs are closed by the ribbons between, whichever way the shell is thinnest" {
+    // Along its axis a disc's caps alone carry the flux, and what lies between them and the wall;
+    // across it a rod's wall alone, and what lies between it and the caps' planes. Left open,
+    // either measured the shape its edges bound for the one its faces do, 3e-5 off
+    const gap = tol.zone / 2;
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for ([_]f64{ 1, 4 }) |high| for ([_]mat.Affine{ .identity, .rotate(.{ 0.36, 0.48, 0.8 }, 2.1) }) |turn| {
+        errdefer std.debug.print("{d} high\n", .{high});
+        var upright = try primitives.cylinder(testing.allocator, tol, 1, high, false, &diag);
+        defer upright.deinit();
+        var body = try transform.transform(testing.allocator, &upright, &turn, .{}, &diag);
+        defer body.deinit();
+        body.geometry.cylinders.items[0].r += gap;
+        const wide = try mass.mass(&body, .{}, &diag);
+        try testing.expectApproxEqAbs(PI * (1 + gap) * (1 + gap) * high, wide.volume, 10 * gap * gap);
+        body.geometry.cylinders.items[0].r = 1;
+        for (body.faces.items) |f| if (f.surface.kind == .plane) {
+            const frame = &body.geometry.planes.items[f.surface.index].frame;
+            frame.origin = vec.addScaled(frame.origin, if (f.same_sense) frame.z else vec.neg(frame.z), gap);
+        };
+        const long = try mass.mass(&body, .{}, &diag);
+        try testing.expectApproxEqAbs(PI * (high + 2 * gap), long.volume, 10 * gap * gap);
+    };
+}
+
 test "genus: a sphere 0, a torus 1, a slab with a hole 1, as the mesh engine counts them" {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
@@ -275,7 +301,7 @@ test "genus: a sphere 0, a torus 1, a slab with a hole 1, as the mesh engine cou
     try testing.expectEqual(@as(i32, 0), try mass.genus(&plate, &diag));
 }
 
-test "integrals: a shell's sense is its measure's sign, the coarse rules' where they settle it: every curved primitive faces out, a revolved cavity in" {
+test "integrals: a shell's sense is its measure's sign: every curved primitive faces out, a revolved cavity in" {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
     var cyl = try primitives.cylinder(testing.allocator, tol, 2, 5, true, &diag);
@@ -298,11 +324,13 @@ test "integrals: a shell's sense is its measure's sign, the coarse rules' where 
     defer hollow.deinit();
     var voids: usize = 0;
     for ([_]*const Body{ &cyl, &sphere, &cone, &torus, &hollow }) |body| {
-        const place = integrals.placeOf(body);
         var shells = traverse.Shells.init(body);
         while (try shells.next()) |s| {
-            const sense = try integrals.shellSense(body, s, integrals.placeOf(body), .{}, &diag);
-            const measure = (try integrals.shell(body, s, place, .{}, &diag)).volume;
+            const sense = switch (try integrals.shellSense(body, s, .{}, &diag)) {
+                .outward, .inward => |volume| volume,
+                .none, .unmeasured => return error.TestUnexpectedResult,
+            };
+            const measure = (try integrals.shell(body, s, .{}, &diag)).volume;
             try testing.expectEqual(measure > 0, sense > 0);
             try testing.expectApproxEqRel(measure, sense, 1e-6);
             if (body.shell(s).kind == .void) {

@@ -29,24 +29,37 @@ const Vec2 = vec.Vec2;
 /// summed from (D27's 64).
 pub const ROUNDING_ULPS: f64 = 64;
 
-/// An area as it is summed, term by term, each with the size of the products it is made of:
-/// compensated, what each addition rounds away kept and added at the end (Neumaier 1974, the
-/// Kahan–Babuška sum), so that `Area.rounding` holds for any number of terms in any order.
-pub const Sum = struct {
-    twice: f64 = 0,
+/// A sum of any number of terms in any order, off by an ulp of itself: what each addition
+/// rounds away is kept and added at the end (Neumaier 1974, the Kahan–Babuška sum).
+pub const Compensated = struct {
+    sum: f64 = 0,
     lost: f64 = 0,
+
+    pub fn add(self: *Compensated, term: f64) void {
+        const next = self.sum + term;
+        self.lost += if (@abs(self.sum) >= @abs(term)) (self.sum - next) + term else (term - next) + self.sum;
+        self.sum = next;
+    }
+
+    pub fn value(self: Compensated) f64 {
+        return self.sum + self.lost;
+    }
+};
+
+/// An area as it is summed, term by term, each with the size of the products it is made of:
+/// compensated, so that `Area.rounding` holds for any number of terms in any order.
+pub const Sum = struct {
+    twice: Compensated = .{},
     size: f64 = 0,
 
     /// Adds `term`, twice an area, the difference of products of size `size` together.
     pub fn add(self: *Sum, term: f64, size: f64) void {
-        const next = self.twice + term;
-        self.lost += if (@abs(self.twice) >= @abs(term)) (self.twice - next) + term else (term - next) + self.twice;
-        self.twice = next;
+        self.twice.add(term);
         self.size += size;
     }
 
     pub fn area(self: Sum) Area {
-        return .{ .value = (self.twice + self.lost) / 2, .size = self.size / 2 };
+        return .{ .value = self.twice.value() / 2, .size = self.size / 2 };
     }
 };
 

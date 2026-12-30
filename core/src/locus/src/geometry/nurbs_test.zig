@@ -382,3 +382,130 @@ test "Curve.project: a point finds its own place on a spline with corners (at a 
         try testing.expect(vec.distance(on, curve.eval(curve.project(on, 1e-9, 50))) <= 1e-9);
     }
 }
+
+test "sampleNear and Row.sample: what sample gives, told from a knot either side" {
+    var arc = try nurbs.circleArc(testing.allocator, .{ 1, 2, 3 }, vec.X3, vec.Y3, 2, 0.3, 5);
+    defer arc.deinit(testing.allocator);
+    var meridian = try nurbs.circleArc(testing.allocator, vec.ZERO3, vec.X3, vec.Z3, 3, -std.math.pi / 2.0, 1);
+    defer meridian.deinit(testing.allocator);
+    var sphere = try nurbs.revolution(testing.allocator, meridian.view(), vec.ZERO3, vec.Z3, 0, 4);
+    defer sphere.deinit(testing.allocator);
+    const curve = arc.view();
+    const surface = sphere.view();
+    for ([_]f64{ 0, 0.01, 0.5, 0.99, 1 }) |s| for ([_]bool{ false, true }) |from_end| {
+        for (curve.degree..curve.points.len) |span| {
+            const at = placed(curve.knots, span, s, from_end) orelse continue;
+            const near = curve.sampleNear(at);
+            const want = curve.sample(at.base + at.past);
+            try expectVec(want.p, near.p, 1e-13);
+            // At a knot `sample` gives the next span's derivative
+            if (s > 0 and s < 1) try expectVec(want.d1, near.d1, 1e-12);
+        }
+        var pairs: [16][2]Vec4 = undefined;
+        for (surface.degree_v..surface.count_v) |span_v| {
+            const at_v = placed(surface.knots_v, span_v, 0.3, from_end) orelse continue;
+            const row = surface.row(at_v, 0, pairs[0..surface.count_u]);
+            for (surface.degree_u..surface.count_u) |span_u| {
+                const at_u = placed(surface.knots_u, span_u, s, from_end) orelse continue;
+                const near = row.sample(at_u);
+                const want = surface.sample(at_u.base + at_u.past, at_v.base + at_v.past);
+                try expectVec(want.p, near.p, 1e-13);
+                try expectVec(want.dv, near.dv, 1e-12);
+                if (s > 0 and s < 1) try expectVec(want.du, near.du, 1e-12);
+            }
+        }
+    };
+}
+
+/// `s` of the way along span `span`, told from its start or its end; null for an empty one.
+fn placed(knots: []const f64, span: usize, s: f64, from_end: bool) ?nurbs.NearKnot {
+    const run = knots[span + 1] - knots[span];
+    if (!(run > 0)) return null;
+    return .{ .span = span, .base = knots[if (from_end) span + 1 else span], .past = if (from_end) (s - 1) * run else s * run };
+}
+
+test "sampleNear: a millionth of a trillionth past a knot of 5 the curve has gone half its way, where weights a trillion apart twice take it" {
+    const w = std.math.sqrt1_2;
+    const g: f64 = 1e18;
+    const curve: nurbs.Curve = .{ .degree = 2, .knots = &.{ 5, 5, 5, 6, 6, 6 }, .points = &.{ .{ 1, 0, 0, 1 }, .{ w * g, w * g, 0, w * g }, .{ 0, g * g, 0, g * g } } };
+    const near = curve.sampleNear(.{ .span = 2, .base = 5, .past = 1 / g });
+    try expectVec(.{ w, w, 0 }, near.p, 1e-15);
+    try testing.expectApproxEqAbs(@as(f64, 0), vec.dot(near.p, near.d1) / vec.length(near.d1), 1e-15);
+}
+
+test "weightChanges: where one weight hands over to the next, and where the speed does before" {
+    var out: [nurbs.MAX_CHANGES]nurbs.WeightChange = undefined;
+    // The weights 1, g t, g² t²: all three as large at 1 / g
+    const line = [_]f64{ 0, 0, 0, 1, 1, 1 };
+    var w: nurbs.Basis = undefined;
+    for ([_]f64{ 1e3, 1e9 }) |g| for ([_]bool{ false, true }) |from_end| {
+        w[0..3].* = if (from_end) .{ g * g, g, 1 } else .{ 1, g, g * g };
+        const n = nurbs.weightChanges(2, &line, 2, &w, &out);
+        try testing.expect(n > 0);
+        for (out[0..n]) |c| {
+            try testing.expectEqual(from_end, c.from_end);
+            try testing.expect(c.share > 0.2 / g and c.share < 5 / g);
+        }
+    };
+    // Even weights change nowhere
+    w[0..3].* = .{ 1, 2, 3 };
+    try testing.expectEqual(0, nurbs.weightChanges(2, &line, 2, &w, &out));
+    // 1, small, small, and 1e15 far on: by the weights one place, at 1e-5; by the speed one
+    // before it, where the way along the first leg is over (3·1e-2 = 9·1e15 t² but for halves)
+    const cubic = [_]f64{ 0, 0, 0, 0, 1, 1, 1, 1 };
+    w[0..4].* = .{ 1, 1e-2, 1e-2, 1e15 };
+    const n = nurbs.weightChanges(3, &cubic, 3, &w, &out);
+    var first: f64 = 1;
+    var last: f64 = 0;
+    for (out[0..n]) |c| {
+        if (c.from_end) continue;
+        first = @min(first, c.share);
+        last = @max(last, c.share);
+    }
+    try testing.expect(first > 1e-9 and first < 1e-8);
+    try testing.expect(last > 5e-6 and last < 2e-5);
+}
+
+test "runsOn: a piece of a curve that turns, stands still or comes near it in or just past it does not run on; halved clear of that place it does" {
+    // (s², s³) over [-0.5, 1], a cusp a third of the way, by its blossom
+    var points: [4]Vec4 = undefined;
+    for (&points, 0..) |*q, k| {
+        var s: [3]f64 = @splat(-0.5);
+        for (s[0..k]) |*x| x.* = 1;
+        q.* = .{ (s[0] * s[1] + s[0] * s[2] + s[1] * s[2]) / 3, s[0] * s[1] * s[2], 0, 1 };
+    }
+    const cusped: nurbs.Curve = .{ .degree = 3, .knots = &.{ 0, 0, 0, 0, 1, 1, 1, 1 }, .points = &points };
+    const cusp = 1.0 / 3.0;
+    const Case = struct { from: f64, to: f64, on: bool };
+    for ([_]Case{
+        .{ .from = 0, .to = 1, .on = false },
+        // It in the piece, ever smaller; just past an end of it; and well away
+        .{ .from = 0.33, .to = 0.34, .on = false },
+        .{ .from = cusp - 1e-5, .to = cusp + 1e-5, .on = false },
+        .{ .from = cusp + 1e-4, .to = cusp + 0.1, .on = false },
+        .{ .from = cusp - 0.1, .to = cusp - 1e-4, .on = false },
+        .{ .from = cusp + 0.1, .to = cusp + 0.2, .on = true },
+        .{ .from = 0, .to = 0.2, .on = true },
+        // Up to it: a power of the way, no corner
+        .{ .from = 0.6, .to = 1, .on = true },
+    }) |case| {
+        errdefer std.debug.print("{any}\n", .{case});
+        try testing.expectEqual(case.on, cusped.runsOn(.{ .span = 3, .base = 0, .past = case.from }, .{ .span = 3, .base = 0, .past = case.to }, null));
+        // As far out as it may lie, by the same control points
+        var far = points;
+        for (&far) |*q| q.* = .{ q[0] + 1e3, q[1] - 1e3, 1e3, 1 };
+        const moved: nurbs.Curve = .{ .degree = 3, .knots = cusped.knots, .points = &far };
+        try testing.expectEqual(case.on, moved.runsOn(.{ .span = 3, .base = 0, .past = case.from }, .{ .span = 3, .base = 0, .past = case.to }, null));
+    }
+    const start: nurbs.NearKnot = .{ .span = 2, .base = 0, .past = 0 };
+    const end: nurbs.NearKnot = .{ .span = 2, .base = 1, .past = 0 };
+    const arc = std.math.sqrt1_2;
+    const line = [_]f64{ 0, 0, 0, 1, 1, 1 };
+    // A quarter circle runs on, but not seen from along its chord's square; a point runs on, its
+    // control points there and back by a rounding
+    const quarter: nurbs.Curve = .{ .degree = 2, .knots = &line, .points = &.{ .{ 1, 0, 0, 1 }, .{ arc, arc, 0, arc }, .{ 0, 1, 0, 1 } } };
+    try testing.expect(quarter.runsOn(start, end, null));
+    try testing.expect(!quarter.runsOn(start, end, .{ -arc, arc, 0 }));
+    const still: nurbs.Curve = .{ .degree = 2, .knots = &line, .points = &.{ .{ 1e3, 0, 0, 1 }, .{ 3e3 + 3e-12, 0, 0, 3 }, .{ 1e3, 0, 0, 1 } } };
+    try testing.expect(still.runsOn(start, end, null));
+}

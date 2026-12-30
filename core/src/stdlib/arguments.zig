@@ -35,9 +35,10 @@ pub fn notDefinedFor(vm: *VM, method: []const u8, receiver: value.Value) error{R
     return vm.fail(.NoMethodError, "undefined method '{s}' for {s}", .{ method, vm.typeName(receiver) });
 }
 
-/// `n`, what `method` measured of a shape, as a Number. One beyond the largest number
-/// (Infinity, or the NaN a kernel's sums make of Infinity less Infinity) is the RangeError an
-/// arithmetic overflow is: it was returned, so `cube(1e150).volume` was NaN.
+/// `n`, what `method` worked out, as a Number; a measure the kernel may refuse has been through
+/// `VM.requireMeasured`, which says why. One beyond the largest number (Infinity, or the NaN a
+/// kernel's sums make of Infinity less Infinity) is the RangeError an arithmetic overflow is: it
+/// was returned, so `cube(1e150).volume` was NaN.
 pub fn measured(vm: *VM, n: f64, method: []const u8) error{RuntimeError}!value.Value {
     if (!std.math.isFinite(n)) return overflowed(vm, method);
     return value.Value.initNumber(n);

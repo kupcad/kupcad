@@ -1123,6 +1123,40 @@ test "extrude: a strip swept askew so that its caps lie within the tolerance is 
     try testing.expectEqual(.below_feature_size, diag.first().?.code);
 }
 
+test "extrude: a sheet swept leaning is made where its caps lie two zones apart or more, refused below the feature size under that, at it to rounding so, turned and mirrored (one rising less than the zone was made, of no volume)" {
+    const transform = @import("transform.zig");
+    const Case = struct { zones: f64, want: ?@import("../diagnostics.zig").Code };
+    const cases = [_]Case{
+        .{ .zones = 0.5, .want = .below_feature_size },   .{ .zones = 0.99, .want = .below_feature_size },
+        .{ .zones = 1, .want = .below_feature_size },     .{ .zones = 1.5, .want = .below_feature_size },
+        .{ .zones = 1.999, .want = .below_feature_size }, .{ .zones = 2, .want = .at_tolerance },
+        .{ .zones = 2.001, .want = null },                .{ .zones = 2.5, .want = null },
+    };
+    for (cases) |case| for ([_]f64{ 1, -1 }) |way| for ([_][2]f64{ .{ 0.04, 0 }, .{ -0.03, 0.02 } }) |lean| for (0..QUARTER_TURNS) |quarter| for ([_]bool{ false, true }) |mirrored| for (test_moves.AFFINES, 0..) |move, m| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{d} zones, way {d}, leaning {any}, {d} quarter turns, mirrored {}, move {d}: {f}\n", .{ case.zones, way, lean, quarter, mirrored, m, diag });
+        var corners: [ASKEW_SQUARE.len]vec.Vec2 = undefined;
+        var flat = try primitives.polygon(talloc.allocator(), tol, askewMoved(&ASKEW_SQUARE, quarter, mirrored, &corners), &diag);
+        defer flat.deinit();
+        var sheet = try transform.transform(talloc.allocator(), &flat, &move, .{}, &diag);
+        defer sheet.deinit();
+        const rise = case.zones * tol.zone;
+        const built = sweep.extrude(talloc.allocator(), &sheet, move.vector(.{ lean[0], lean[1], way * rise }), .{}, &diag);
+        if (case.want) |code| {
+            try testing.expectError(error.Degenerate, built);
+            try testing.expectEqual(code, diag.first().?.code);
+            continue;
+        }
+        var solid = try built;
+        defer solid.deinit();
+        try expectValid(&solid);
+        // The caps lie the rise apart but for the coordinates' rounding out there
+        const got = try mass.mass(&solid, .{}, &diag);
+        try testing.expectApproxEqAbs(rise, got.volume, got.volume_error + 16 * std.math.floatEps(f64) * (vec.length(move.point(vec.ZERO3)) + 4));
+    };
+}
+
 test "extrude: a height between the zone and twice it is refused as the input, not a solid with edges too short" {
     // The guard was at the zone; the checker's shortest edge is twice it, so a height
     // between was swept into sides whose upright edges the checker refused (`NotValid`,

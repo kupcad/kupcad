@@ -323,3 +323,51 @@ pub fn longSplineSheet(allocator: std.mem.Allocator, tol: Tolerance, spans: usiz
     const plane = try b.plane(geometry.Frame.world, &.{});
     return b.finish(&.{.{ .surface = plane, .loops = &.{.{ .edges = &edges }}, .uv_box = .{ .min = .{ 10, 0 }, .max = .{ 30, 6 } } }}, .sheet);
 }
+
+/// A sheet on z = 0 between one free-form curve and the straight line back from its end to its
+/// start, which lies on its left.
+pub fn curveSheet(allocator: std.mem.Allocator, tol: Tolerance, curve: nurbs.Curve, diag: *Diagnostics) !Body {
+    var b = try primitives.Builder.init(allocator, tol, .sheet, diag);
+    defer b.deinit();
+    errdefer b.body.deinit();
+    const range = curve.domain();
+    const start = try b.vertex(curve.eval(range.t0));
+    const end = try b.vertex(curve.eval(range.t1));
+    const ref = try b.body.geometry.addNurbsCurve(allocator, curve);
+    const edges = [2]sew.EdgeSpec{ .{ .start = start, .end = end, .curve = ref, .t0 = range.t0, .t1 = range.t1 }, try b.straight(end, start) };
+    const plane = try b.plane(geometry.Frame.world, &.{});
+    const box = curve.bounds(range.t0, range.t1);
+    return b.finish(&.{.{ .surface = plane, .loops = &.{.{ .edges = &edges }}, .uv_box = .{ .min = box.min[0..2].*, .max = box.max[0..2].* } }}, .sheet);
+}
+
+/// A sheet on z = 0 of the shape of a C, between radii of about 1 and 2 and open to the right:
+/// its whole outline but the opening's lower side is one spline, most of its parameter spent on
+/// the inner side, which it runs along clockwise.
+pub fn cSheet(allocator: std.mem.Allocator, tol: Tolerance, diag: *Diagnostics) !Body {
+    const inner = 40;
+    const outer = 8;
+    const degree = 3;
+    const spans = inner + outer - degree;
+    const gap = 0.2;
+    const sweep = 2 * std.math.pi - 2 * gap;
+    var b = try primitives.Builder.init(allocator, tol, .sheet, diag);
+    defer b.deinit();
+    errdefer b.body.deinit();
+    var points: [inner + outer]vec.Vec4 = undefined;
+    for (&points, 0..) |*q, i| {
+        const r: f64 = if (i < inner) 1 else 2;
+        const along = if (i < inner) 1 - @as(f64, @floatFromInt(i)) / (inner - 1) else @as(f64, @floatFromInt(i - inner)) / (outer - 1);
+        q.* = .{ r * @cos(gap + sweep * along), r * @sin(gap + sweep * along), 0, 1 };
+    }
+    var knots: [points.len + degree + 1]f64 = undefined;
+    for (&knots, 0..) |*t, i| t.* = @floatFromInt(@min(@max(i, degree), points.len) - degree);
+    const from = try b.vertex(vec.project4(points[0]));
+    const to = try b.vertex(vec.project4(points[points.len - 1]));
+    const spline = try b.body.geometry.addNurbsCurve(allocator, .{ .degree = degree, .knots = &knots, .points = &points });
+    const edges = [2]sew.EdgeSpec{
+        .{ .start = from, .end = to, .curve = spline, .t0 = 0, .t1 = spans },
+        try b.straight(to, from),
+    };
+    const plane = try b.plane(geometry.Frame.world, &.{});
+    return b.finish(&.{.{ .surface = plane, .loops = &.{.{ .edges = &edges }}, .uv_box = .{ .min = .{ -2, -2 }, .max = .{ 2, 2 } } }}, .sheet);
+}

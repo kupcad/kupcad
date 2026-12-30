@@ -199,11 +199,19 @@ pub fn allSameEngine(engine: geom.EngineType, handles: []const geom.GeometryHand
 
 /// Calls `fn_name` of `engine`'s driver with `args`: both drivers declare every function
 /// with the same parameters, so each entry point here is one call, not a switch per engine.
+/// An operation starts with no reason for a failure kept (`takeFailure`).
 inline fn dispatchOn(comptime fn_name: []const u8, engine: geom.EngineType, args: anytype) ReturnType(@TypeOf(@field(manifold_driver.driver, fn_name))) {
+    if (comptime !keepsFailure(fn_name)) brep_driver.forgetFailure();
     return switch (engine) {
         .manifold => @call(.auto, @field(manifold_driver.driver, fn_name), args),
         .brep_native => @call(.auto, @field(brep_driver.driver, fn_name), args),
     };
+}
+
+/// What may run between an operation's failure and the error that names it: the reason itself,
+/// and freeing the shapes at hand.
+fn keepsFailure(comptime fn_name: []const u8) bool {
+    return std.mem.eql(u8, fn_name, "takeFailureFn") or std.mem.startsWith(u8, fn_name, "destruct");
 }
 
 /// dispatchOn for a function whose first parameter is `handle`, on `handle`'s engine.
@@ -393,9 +401,10 @@ pub inline fn problem(handle: geom.GeometryHandle) ?[]const u8 {
     return dispatch("problemFn", handle, .{});
 }
 
-/// Why the last operation on this thread returned null, from the engine that kept a reason
-/// (the B-Rep engine's first finding; the mesh engine keeps none), once; null when none did.
-/// Read right after the null, before another operation.
+/// Why the last operation on this thread returned null, or NaN for a measure, from the engine
+/// that kept a reason (the B-Rep engine's first finding; the mesh engine keeps none), once; null
+/// when none did. Another operation, of either engine, forgets it: a hover's refused measure
+/// left its reason to the next shape's overflow, another shape's failure.
 pub fn takeFailure() ?[]const u8 {
     inline for (comptime std.enums.values(geom.EngineType)) |engine| {
         if (dispatchOn("takeFailureFn", engine, .{})) |why| return why;

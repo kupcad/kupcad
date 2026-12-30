@@ -733,6 +733,12 @@ pub const SessionPreview = struct {
     }
 };
 
+/// One measurement's line, left out where the engine refused to take it (NaN).
+fn writeMeasure(writer: anytype, name: []const u8, n: f64, unit: []const u8) !void {
+    if (std.math.isNan(n)) return;
+    try writer.print("- **{s}:** `{d:.2}` {s}\n", .{ name, n, unit });
+}
+
 /// What the run `vm` holds of the document `doc` knows about the value at `target_node`: a
 /// script-level variable's value, or a call's, with a shape's measurements. A call's value
 /// is the one the run left for it, the variable it was assigned to or, as the script's last
@@ -764,8 +770,8 @@ pub fn writeFacts(vm: *VM, doc: *const api.Document, target_node: ast.NodeIndex,
                 try writer.print("- **Bounds:** W: `{d:.2}` L: `{d:.2}` H: `{d:.2}` mm\n", .{ extent[0], extent[1], extent[2] });
             };
 
-            if (kernel.supports(engine, .volume)) try writer.print("- **Volume:** `{d:.2}` mm³\n", .{kernel.volume(handle)});
-            if (kernel.supports(engine, .surface_area)) try writer.print("- **Surface Area:** `{d:.2}` mm²\n", .{kernel.surfaceArea(handle)});
+            if (kernel.supports(engine, .volume)) try writeMeasure(writer, "Volume", kernel.volume(handle), "mm³");
+            if (kernel.supports(engine, .surface_area)) try writeMeasure(writer, "Surface Area", kernel.surfaceArea(handle), "mm²");
             if (kernel.supports(engine, .genus)) {
                 const gen = kernel.genus(handle);
                 if (gen > 0) try writer.print("- **Holes (Genus):** `{d}`\n", .{gen});
@@ -787,7 +793,7 @@ pub fn writeFacts(vm: *VM, doc: *const api.Document, target_node: ast.NodeIndex,
                 } else {
                     try writer.print("- **Bounds:** empty\n", .{});
                 }
-                try writer.print("- **Area:** `{d:.2}` mm²\n", .{area});
+                try writeMeasure(writer, "Area", area, "mm²");
             }
         } else |_| {}
     } else if (val.isString()) {

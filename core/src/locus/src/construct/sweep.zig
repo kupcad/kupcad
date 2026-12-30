@@ -63,6 +63,28 @@ const TOUCH_CLEAR: f64 = 2;
 /// What a profile's point the zone from the axis to rounding is refused with, either side of it.
 const AXIS_TIE = "a point of the profile the zone from the axis to rounding: on it or not, either could be computed";
 
+/// Refuses a `direction` that does not leave the plane of each of `sheet`'s faces, or rises over it
+/// by less than a solid's features lie apart: leaning far enough past the angle a direction rose by
+/// less than the zone, both caps were one plane, and the solid between them was made, of no volume.
+/// `scale` the size of the solid's coordinates.
+fn refuseLowRise(sheet: *const Body, direction: Vec3, scale: f64, tol: Tolerance, diag: *Diagnostics) Error!void {
+    for (sheet.faces.items, 0..) |face, f| {
+        if (face.flags.tombstone) continue;
+        const rise = vec.dot(direction, sheet.geometry.planes.items[face.surface.index].outward(face.same_sense));
+        const along = rise / vec.length(direction);
+        switch (outOfPlane(along, tol)) {
+            .same => return diag.fail(error.InvalidInput, .{ .code = .not_positive, .entity = .{ .kind = .argument }, .label = "the direction's rise from the profile's plane", .measured = along }),
+            .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .{ .kind = .argument }, .label = "the direction's rise from the profile's plane, the angular tolerance: along it or not, either could be computed; the rise", .measured = c.measured, .threshold = c.limit }),
+            .apart => {},
+        }
+        switch (check.lengthVerdict(@abs(rise), scale, tol)) {
+            .same => return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, f), .label = "the solid's two caps, the height over the profile's plane", .measured = @abs(rise), .threshold = check.shortest(tol) }),
+            .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, f), .label = "the solid's two caps, the minimum feature size apart to rounding: apart or not, either could be computed", .measured = c.measured, .threshold = c.limit }),
+            .apart => {},
+        }
+    }
+}
+
 /// The sheet swept along `direction` (its length the height): a solid whose bottom cap is
 /// the sheet and whose top cap is the sheet moved by `direction`. The sheet must be flat
 /// (every face on a plane) and `direction` must leave its plane. The input is untouched.
@@ -109,6 +131,7 @@ pub fn extrude(allocator: std.mem.Allocator, input: *const Body, direction: Vec3
     // Sized first: the sheet's loops and coedges, each a cap loop pair and a side face
     const counts = try countSheet(sheet, diag);
     if (counts.coedges > options.limits.faces_per_body) return diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "the profile's edges", .measured = @floatFromInt(counts.coedges), .threshold = @floatFromInt(options.limits.faces_per_body) });
+    try refuseLowRise(sheet, direction, scale, tol, diag);
 
     var b = try Builder.init(allocator, tol, .solid, diag);
     defer b.deinit();
@@ -176,11 +199,6 @@ pub fn extrude(allocator: std.mem.Allocator, input: *const Body, direction: Vec3
             // The sheet's outward normal: its loops run counter-clockwise about it
             const n_sheet = plane.outward(face.same_sense);
             const along = vec.dot(d_hat, n_sheet);
-            switch (outOfPlane(along, tol)) {
-                .same => return diag.fail(error.InvalidInput, .{ .code = .not_positive, .entity = .{ .kind = .argument }, .label = "the direction's rise from the profile's plane", .measured = along }),
-                .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .{ .kind = .argument }, .label = "the direction's rise from the profile's plane, the angular tolerance: along it or not, either could be computed; the rise", .measured = c.measured, .threshold = c.limit }),
-                .apart => {},
-            }
             // The cap facing the sheet's way keeps its loops' direction; the other one
             // reverses them
             const n_bottom = if (along > 0) vec.neg(n_sheet) else n_sheet;

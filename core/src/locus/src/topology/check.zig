@@ -103,9 +103,8 @@ pub const Report = struct {
 
     /// Whether every failure is of a size (two vertices within the zone or at it to rounding, an edge no longer
     /// than twice it or that long to rounding, a face narrower than it or that wide to
-    /// rounding): what an
-    /// operation's input brings about when its features are too small for the tolerance,
-    /// refused as such
+    /// rounding, a solid of no volume): what an operation's input brings about when its
+    /// features are too small for the tolerance, refused as such
     /// (`Degenerate`) by the builders and `transform`, where any other failure is the body's
     /// fault (`NotValid`). The boolean's own rule differs: its simplification collapses
     /// short edges, so only slivers are by design there, sliver faces and the short edges
@@ -114,7 +113,7 @@ pub const Report = struct {
         for (self.findings.items) |f| {
             if (f.severity != .failure) continue;
             switch (f.code) {
-                .vertices_too_close, .edge_too_short, .sliver_face => {},
+                .vertices_too_close, .edge_too_short, .sliver_face, .below_feature_size => {},
                 // The band (D27) of the rules of two vertices, an edge's length and a sliver,
                 // the verdicts the checker gives
                 .at_tolerance => switch (f.entity.kind) {
@@ -322,6 +321,8 @@ const LoopMeasure = struct {
     area: f64,
     perimeter: f64,
     size: f64 = 0,
+    /// A side could not be measured (`integrals.bulgeOf`): the rest says nothing.
+    unmeasured: bool = false,
 
     /// Whether the area is none to rounding: a lamina or a spur mid-construction, run
     /// neither way round and no sliver. Not an area under the parametric tolerance
@@ -389,9 +390,10 @@ const LoopWalk = struct {
 
 /// Loop `l`'s area about `outward`, the checker's measure of it (`measureLoop`): what an
 /// outer loop's winding and a face's sliver are judged by, and which loop of a face is its
-/// outer one (simplify's `outerFirst`).
-pub fn loopArea(b: *const Body, l: LoopIndex, outward: Vec3) f64 {
-    return measureLoop(b, l, outward).area;
+/// outer one (simplify's `outerFirst`). Null where a side could not be measured.
+pub fn loopArea(b: *const Body, l: LoopIndex, outward: Vec3) ?f64 {
+    const m = measureLoop(b, l, outward);
+    return if (m.unmeasured) null else m.area;
 }
 
 /// Loop `l`'s area about `outward` and its length, the polygon `integrals.planarFace`
@@ -399,10 +401,13 @@ pub fn loopArea(b: *const Body, l: LoopIndex, outward: Vec3) f64 {
 /// straight step across to the next curve's start where the two miss their vertex by a
 /// gap (D28: the boolean's edges keep their source's lines). An arc is its chord adding
 /// its circular segment, `r²/2·(φ − sin φ)`, on the side it turns about `outward`, and
-/// its length `r·φ`, exact and the same however the arc is cut; any other curve, a line
-/// among them, its samples and its own end. The same polygon whichever way the loop
-/// runs, so for a face and its mirror image, and wherever the body is moved. The walk
-/// took each curve's own start and never its own end, so a gapped corner was cut one
+/// its length `r·φ`, exact and the same however the arc is cut; an ellipse's or a spline's
+/// edge its chord, what lies between the two and its length as the volume's integrals measure
+/// them (`integrals.bulgeOf`, `arcLength`); a line its samples and its own end. By four samples
+/// of a spline a long side's share was whatever they fell on: a sound face in the shape of a C,
+/// one spline all round it but for a short line, read as wound backwards. The same polygon
+/// whichever way the loop runs, so for a face and its mirror image, and wherever the body is
+/// moved. The walk took each curve's own start and never its own end, so a gapped corner was cut one
 /// way round and kept the other: a corner triangle whose top edge, a hull's, ended 1e-4
 /// under the vertex it met a box's edge at measured 0.9956 of the limit, refused, and
 /// its exact mirror image 1.047 of it, made (the equal-zone family of by, 2026-11-22).
@@ -424,7 +429,16 @@ fn measureLoop(b: *const Body, l: LoopIndex, outward: Vec3) LoopMeasure {
                 walk.perimeter += circle.r * sweep;
                 walk.step(curve.eval(from), true);
             },
-            .line, .ellipse, .nurbs => {
+            .ellipse, .nurbs => {
+                const bulge = integrals.bulgeOf(curve, from, to, outward, b.tol.zone) orelse return .{ .area = 0, .perimeter = 0, .unmeasured = true };
+                const length = integrals.arcLength(curve, from, to) orelse return .{ .area = 0, .perimeter = 0, .unmeasured = true };
+                walk.area += bulge.area;
+                // What the quadrature may be off by counts as its rounding
+                walk.size += length * length / 2 + bulge.area_off / (signed_area.ROUNDING_ULPS * std.math.floatEps(f64));
+                walk.perimeter += length;
+                walk.step(curve.eval(from), true);
+            },
+            .line => {
                 var k: usize = 0;
                 while (k < LOOP_SAMPLES) : (k += 1) walk.step(curve.eval(sampleAt(e, coedge.same_sense, k)), false);
             },
@@ -1097,16 +1111,25 @@ const Checker = struct {
             while (loops.next() catch return) |l| {
                 if (b.loop(l).first == .none) continue;
                 const m = self.loopMeasure(l, outward);
+                // Named by the windings, which measure every loop
+                if (m.unmeasured) break;
                 face_measure.area += m.area;
                 face_measure.perimeter += m.perimeter;
                 face_measure.size += m.size;
+            } else {
+                try self.sliver(types.FaceIndex.of(i), face_measure, extent);
             }
-            if (face_measure.none()) continue;
-            switch (sliverVerdict(face_measure.width(), extent, b.tol)) {
-                .same => try self.add(.sliver_face, .of(.face, i), face_measure.area, face_measure.sliverLimit(b.tol.zone)),
-                .at_tolerance => |c| try self.tied(.of(.face, i), FACE_WIDTH, c),
-                .apart => {},
-            }
+        }
+    }
+
+    /// Names face `f` where its loops measure a strip no wider than the zone.
+    fn sliver(self: *Checker, f: FaceIndex, measure: LoopMeasure, extent: f64) Error!void {
+        const b = self.body;
+        if (measure.none()) return;
+        switch (sliverVerdict(measure.width(), extent, b.tol)) {
+            .same => try self.add(.sliver_face, .of(.face, @backingInt(f)), measure.area, measure.sliverLimit(b.tol.zone)),
+            .at_tolerance => |c| try self.tied(.of(.face, @backingInt(f)), FACE_WIDTH, c),
+            .apart => {},
         }
     }
 
@@ -1125,7 +1148,8 @@ const Checker = struct {
     /// as wound backwards (`loop_winding`; the audit of 2026-11-22). And the loops of a closed shell are
     /// wound outward: the signed volume they enclose (`integrals.shellSense`, the one
     /// measure of it, which `markVoids` takes a shell's kind from) is positive for an
-    /// outer shell, negative for a void.
+    /// outer shell, negative for a void. A loop or a shell whose way round the measure cannot say
+    /// is named so (`limit_exceeded`), never passed.
     fn windings(self: *Checker, extent: f64) Error!void {
         const b = self.body;
         var uv = std.ArrayList(Vec2).empty;
@@ -1134,7 +1158,6 @@ const Checker = struct {
         defer xyz.deinit(self.allocator);
         var scratch = diagnostics.Diagnostics.init(self.allocator);
         defer scratch.deinit();
-        const place = integrals.placeOf(b);
         var shells = traverse.Shells.init(b);
         while (shells.next() catch return) |s| {
             var faces = traverse.Faces.init(b, s);
@@ -1180,6 +1203,10 @@ const Checker = struct {
                         const n = b.geometry.surface(face.surface).normal(0, 0);
                         const outward = if (face.same_sense) n else vec.neg(n);
                         const m = self.loopMeasure(l, outward);
+                        if (m.unmeasured) {
+                            try self.add(.limit_exceeded, .of(.loop, @backingInt(l)), 0, 0);
+                            continue;
+                        }
                         const narrow = sliverVerdict(@abs(m.width()), extent, b.tol);
                         if (narrow != .apart) {
                             if (outer) continue;
@@ -1206,15 +1233,20 @@ const Checker = struct {
                 }
             }
             // A body the structural rules found broken measures nothing
-            const volume = integrals.shellSense(b, s, place, .{}, &scratch) catch |err| switch (err) {
+            if (b.shell(s).kind == .sheet) continue;
+            const sense = integrals.shellSense(b, s, .{}, &scratch) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => return,
             };
-            // A shell of no volume (a lamina mid-construction) is neither way round
-            switch (b.shell(s).kind) {
-                .outer => if (volume < 0) try self.add(.shell_inside_out, .of(.shell, @backingInt(s)), volume, 0),
-                .void => if (volume > 0) try self.add(.shell_inside_out, .of(.shell, @backingInt(s)), volume, 0),
-                .sheet => {},
+            switch (sense) {
+                .outward => |volume| if (b.shell(s).kind == .void) try self.add(.shell_inside_out, .of(.shell, @backingInt(s)), volume, 0),
+                .inward => |volume| if (b.shell(s).kind == .outer) try self.add(.shell_inside_out, .of(.shell, @backingInt(s)), volume, 0),
+                // Faces that enclose nothing, or no more than their coordinates' rounding all over
+                // them: a solid thinner than any can be. A shell of no area either is one
+                // mid-construction (a vertex, spurs), not yet a solid's
+                .none => |area| if (area > 0) try self.add(.below_feature_size, .of(.shell, @backingInt(s)), 0, shortest(b.tol)),
+                // Which way round is not known, so that it is right is not either
+                .unmeasured => |f| try self.add(f.code, f.entity, f.measured, f.threshold),
             }
         }
     }

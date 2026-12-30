@@ -240,15 +240,17 @@ fn identity(vm: *const VM, part: Part) u64 {
 }
 
 /// A part's volume (mm³) and the extent of its bounding box along x, y and z (mm), as it
-/// is made.
-pub const Measures = struct { volume: f64, size: [3]f64 };
+/// is made. No volume where the engine refused to measure it and `leave_out` was asked: its
+/// size is known all the same.
+pub const Measures = struct { volume: ?f64, size: [3]f64 };
 
 /// What a part's measures are when its engine can't take them: refused (the bill of
 /// materials, whose numbers they are), or left out (a preview, which shows the part anyway).
 pub const Unmeasurable = enum { refuse, leave_out };
 
 /// Its volume and size, from the shape as it is made; for a shape whose engine can't take
-/// them, a NotImplementedError, or null, as `unmeasurable` says.
+/// them, a NotImplementedError (a GeometryError where it refuses this one), or null, as
+/// `unmeasurable` says.
 pub fn measuresOf(vm: *VM, part: Part, unmeasurable: Unmeasurable) !?Measures {
     var scope = HandleScope.init(vm);
     defer scope.deinit();
@@ -269,14 +271,19 @@ pub fn measuresOf(vm: *VM, part: Part, unmeasurable: Unmeasurable) !?Measures {
     };
     var size: [3]f64 = undefined;
     for (&size, box.min, box.max) |*extent, low, high| extent.* = high - low;
-    return .{ .volume = kernel.volume(solid), .size = size };
+    const volume = kernel.volume(solid);
+    switch (unmeasurable) {
+        .leave_out => if (std.math.isNan(volume)) return .{ .volume = null, .size = size },
+        .refuse => try vm.requireMeasured(volume, "bom"),
+    }
+    return .{ .volume = volume, .size = size };
 }
 
 /// Its volume and size, which the bill of materials gives: an engine that can't take them
 /// is refused.
 fn measure(vm: *VM, part: *Part) !void {
     const measured = (try measuresOf(vm, part.*, .refuse)).?;
-    part.volume = measured.volume;
+    part.volume = measured.volume.?;
     part.size = measured.size;
 }
 

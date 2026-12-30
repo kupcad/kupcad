@@ -1,9 +1,9 @@
 //! A solid's faces by the way they face (docs/architecture.md §7.6; KupCAD's `on_face`):
 //! the planar faces whose outward normal is the direction's within the body's angle
 //! tolerance, the farthest along it first, each with its exact area and area centroid
-//! (`spreadOf`: triangles for its corners, Gauss–Legendre quadrature for what lies between a
-//! curved edge and its chord) and its tag. Between straight sides both are to rounding, however
-//! long and thin the face; so is what an arc or an ellipse adds, a NURBS's to the rule. But what
+//! (`spreadOf`: triangles for its corners, and what lies between a curved edge and its chord as
+//! the volume's integrals take it, `integrals.bulge`) and its tag. Both are to rounding between
+//! straight sides, however long and thin the face, and beside arcs, ellipses and splines. But what
 //! two nearly concentric arcs add cancels: of a ring about 1e8 times longer than wide the
 //! centroid is off by up to 2,992 zones, as far as one ulp of its coordinates moves it. A curved
 //! face has no one normal and is never matched.
@@ -68,8 +68,7 @@ const Spread = struct { area: f64, centroid: Vec3 };
 /// Planar face `f`'s area and centroid, null for a face of no area. The area is the sum over
 /// its edges, each loop the way it runs so that holes subtract, of the triangle from one of
 /// the face's corners to the edge's two ends, and of what lies between a curved edge and
-/// its chord (`½∮ q × dq`, `⅓∮ q (q × dq)` by Gauss–Legendre, `q` from the edge's own start,
-/// about which a chord adds nothing). A triangle's is the exact cross product of its corners,
+/// its chord (`integrals.bulge`). A triangle's is the exact cross product of its corners,
 /// rounded once (`predicates.planeNormal`), and its centroid is its corners' middle, so a
 /// long thin face's lies on it: by the edges' integrals in the plane's coordinates,
 /// `∮ u²/2 dv`, the squares of the face's length cancelled down to its width, and the
@@ -98,18 +97,9 @@ fn spreadOf(body: *const Body, f: types.FaceIndex, plane: surfaces.Plane, diag: 
             const curve = body.geometry.curve(edge.curve);
             if (curve == .line) continue;
             const from, const to = if (body.coedge(c).same_sense) .{ edge.t0, edge.t1 } else .{ edge.t1, edge.t0 };
-            const start = curve.eval(from);
-            const step = (to - from) / @as(f64, @floatFromInt(integrals.EDGE_SPANS));
-            for (0..integrals.EDGE_SPANS) |k| {
-                const at = from + step * @as(f64, @floatFromInt(k));
-                for (integrals.GAUSS_10.nodes, integrals.GAUSS_10.weights) |x, w| {
-                    const s = curve.sample(at + step * (x + 1) / 2);
-                    const q = vec.sub(s.p, start);
-                    const swept = w * step / 2 * vec.dot(vec.cross(q, s.d1), n);
-                    area += swept / 2;
-                    moment = vec.add(moment, vec.add(vec.scale(vec.sub(start, corner), swept / 2), vec.scale(q, swept / 3)));
-                }
-            }
+            const part = try integrals.bulge(curve, from, to, n, body.tol.zone, diag);
+            area += part.area;
+            moment = vec.add(moment, vec.addScaled(part.moment, vec.sub(curve.eval(from), corner), part.area));
         }
     }
     if (area == 0) return null;

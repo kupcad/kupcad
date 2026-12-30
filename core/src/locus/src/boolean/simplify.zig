@@ -274,7 +274,7 @@ fn outerFirst(body: *Body, f: types.FaceIndex, diag: *Diagnostics) Error!void {
     var best_area = -std.math.inf(f64);
     var loops = traverse.Loops.init(body, f);
     while (loops.next() catch return corrupt(diag)) |l| {
-        const along = check.loopArea(body, l, normal);
+        const along = check.loopArea(body, l, normal) orelse return diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .entity = .of(.loop, @backingInt(l)), .label = "a loop's area" });
         if (along > best_area) {
             best_area = along;
             best = l;

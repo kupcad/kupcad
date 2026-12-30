@@ -14,7 +14,7 @@ const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
 
 /// What a body measures: its volume (0 for a sheet), its area (a sheet's is its faces'),
-/// and what the quadrature's two rules still differed by, a bound on their error.
+/// and how far each may be off, an estimate made to err high (`integrals.shell`).
 pub const Mass = struct {
     volume: f64,
     area: f64,
@@ -25,11 +25,10 @@ pub const Mass = struct {
 /// The mass properties of `body`.
 pub fn mass(body: *const Body, options: diagnostics.Options, diag: *Diagnostics) Error!Mass {
     try options.checkCancel();
-    const place = integrals.placeOf(body);
     var total: integrals.Integrals = .{};
     var shells = traverse.Shells.init(body);
     while (shells.next() catch return corrupt(diag)) |s| {
-        const terms = try integrals.shell(body, s, place, options, diag);
+        const terms = try integrals.shell(body, s, options, diag);
         total.volume += terms.volume;
         total.area += terms.area;
         total.volume_error += terms.volume_error;
@@ -38,7 +37,7 @@ pub fn mass(body: *const Body, options: diagnostics.Options, diag: *Diagnostics)
     return .{
         .volume = if (body.kind == .sheet) 0 else total.volume,
         .area = total.area,
-        .volume_error = total.volume_error,
+        .volume_error = if (body.kind == .sheet) 0 else total.volume_error,
         .area_error = total.area_error,
     };
 }

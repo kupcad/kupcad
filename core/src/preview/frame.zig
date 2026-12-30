@@ -59,7 +59,7 @@ pub const Part = struct {
     color: ?[]const u8,
     opacity: f64,
     /// Its volume, mm³, and its size (the extent of its bounding box along x, y and z, mm), as
-    /// it is made, before its copies are placed: null where its engine can't measure them.
+    /// it is made, before its copies are placed: each null where its engine can't measure it.
     /// Added in protocol version 1, optional: no version bump.
     volume: ?f64 = null,
     size: ?[3]f64 = null,

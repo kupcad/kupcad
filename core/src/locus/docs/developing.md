@@ -109,6 +109,8 @@ exactly what it takes.
 | Which pieces of a side become one edge? | `sketch/boolean.zig`: `mergePieces`; `geometry/runs.zig` |
 | Where does a boolean cut its edges? | `boolean/pave.zig` |
 | Did a cut close a feature of an operand below the tolerance, and does the result keep it? | `boolean/pipeline.zig`: `refuseLyingOnOwn` where its faces close onto each other, `refuseCollapsed` where they close onto a line (`imprint.Collapsed`) |
+| What does a shell enclose, how large is a face, and how far may the answer be off? | `topology/integrals.zig`: `shell`, `shellSense`; `bulge` and `arcLength` for one edge |
+| What is an integral with no closed form, and how far off? | `math/quadrature.zig`: `integrate`, never a fixed number of points |
 | Is a body valid? | `topology/check.zig`, by `check.run` |
 | Is a mesh valid? | `mesh/validate.zig` |
 

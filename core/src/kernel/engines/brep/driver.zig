@@ -47,6 +47,12 @@ fn remember(diag: *const locus.Diagnostics) void {
     last_failure_len = w.buffered().len;
 }
 
+/// Drops the reason kept, whoever left it unread: an operation is about to start
+/// (kernel.zig's `dispatchOn`).
+pub fn forgetFailure() void {
+    last_failure_len = 0;
+}
+
 /// The reason the last operation failed, once; valid until the next operation.
 fn takeFailureImpl() ?[]const u8 {
     if (last_failure_len == 0) return null;
@@ -809,13 +815,18 @@ fn boundingBoxImpl(handle: geom.GeometryHandle) ?geom.BoundingBox {
     return .{ .min = box.min, .max = box.max };
 }
 
-/// The mass properties of the body at `ptr`, exact to the quadrature's agreement; a
-/// failure (the interface has no error) measures as nothing, like an empty mesh.
+/// The mass properties of the body at `ptr`, as near as Locus promises (`topology/integrals.zig`);
+/// NaN, the reason remembered, where it refuses to measure one. It was 0, which a part's price
+/// and its weight were worked out from.
 fn massOf(ptr: *anyopaque) locus.measure.mass.Mass {
     const src = solidOf(ptr);
     var diag = locus.Diagnostics.init(backend_allocator);
     defer diag.deinit();
-    return locus.measure.mass.mass(&src.body, src.options(), &diag) catch .{ .volume = 0, .area = 0, .volume_error = 0, .area_error = 0 };
+    return locus.measure.mass.mass(&src.body, src.options(), &diag) catch {
+        remember(&diag);
+        const nan = std.math.nan(f64);
+        return .{ .volume = nan, .area = nan, .volume_error = nan, .area_error = nan };
+    };
 }
 
 fn volumeImpl(handle: geom.GeometryHandle) f64 {

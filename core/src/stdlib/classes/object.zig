@@ -75,7 +75,9 @@ fn objectEmptyQ(vm: *VM, receiver: value.Value) !value.Value {
     if (receiver.isCrossSection()) {
         const sketch = try vm.ensureConcreteCrossSection(receiver);
         try vm.requireFeature(sketch.engine, .sketch_measure);
-        return value.Value.initBool(kernel.crossSectionArea(sketch) == 0.0);
+        const area = kernel.crossSectionArea(sketch);
+        try vm.requireMeasured(area, "empty?");
+        return value.Value.initBool(area == 0.0);
     }
     return value.Value.initBool(false);
 }

@@ -34,9 +34,9 @@ const MAX_ARC_PER_PIECE: f64 = std.math.pi / 2.0;
 /// still take that many: a quarter turn computed a rounding over π/2 is one piece, never a
 /// second one of no angle. A count's rounding, not a distance.
 const PIECE_SLACK: f64 = 1e-9;
-
-/// Binomial coefficients to order `MAX_DERIV`.
-const BINOMIAL: [MAX_DERIV + 1][MAX_DERIV + 1]f64 = .{ .{ 1, 0, 0 }, .{ 1, 1, 0 }, .{ 1, 2, 1 } };
+/// Weights of one span no farther apart than this many times are taken as even
+/// (`weightChanges`): such a span bends as a polynomial's does.
+const EVEN_WEIGHTS: f64 = 4;
 
 pub const Error = error{OutOfMemory};
 
@@ -65,6 +65,24 @@ pub fn findSpan(n: usize, p: usize, u: f64, knots: []const f64) usize {
     }
     return mid;
 }
+
+/// Whether a piece of a curve runs on (`Curve.runsOn`): each coefficient of its derivative goes this
+/// share of itself along the way they all go; and how much more than the one before it one may
+/// be, over the derivative's degree: past it the derivative is nothing nearer the end than a
+/// sixteenth of the piece.
+const ONWARD: f64 = 0.25;
+const GROWTH: f64 = 16;
+/// How far apart two control points are one to rounding there, in ulps of the largest.
+const STANDING_ULPS: f64 = 16;
+/// `BINOMIAL[n][k]`, how many ways `k` of `n` are chosen.
+const BINOMIAL: [2 * MAX_DEGREE][2 * MAX_DEGREE]f64 = blk: {
+    var out: [2 * MAX_DEGREE][2 * MAX_DEGREE]f64 = @splat(@splat(0));
+    for (0..out.len) |n| {
+        out[n][0] = 1;
+        for (1..n + 1) |k| out[n][k] = out[n - 1][k - 1] + out[n - 1][k];
+    }
+    break :blk out;
+};
 
 pub const Basis = [MAX_DEGREE + 1]f64;
 pub const BasisDers = [MAX_DERIV + 1][MAX_DEGREE + 1]f64;
@@ -181,6 +199,128 @@ fn rationalCurveDers(hom: *const [MAX_DERIV + 1]Vec4) [MAX_DERIV + 1]Vec3 {
 }
 
 // ---------------------------------------------------------------------------------------
+// Near a knot
+
+/// A place in a knot span told by how far past `base` it lies, a knot of the span's or a place
+/// inside it. Near a knot of 5 an offset of 1e-15 is no parameter: weights a trillion apart turn
+/// a span within that of its end, where the parameter's own rounding is all there is of it.
+pub const NearKnot = struct { span: usize, base: f64, past: f64 };
+
+/// How a de Boor step parts between the knots `low` and `high` at `at`: the shares of the point
+/// before and the one after.
+fn shares(at: NearKnot, low: f64, high: f64) [2]f64 {
+    const run = high - low;
+    return .{ ((high - at.base) - at.past) / run, (at.past + (at.base - low)) / run };
+}
+
+/// De Boor's algorithm on the `p + 1` homogeneous points of `at`'s span in `d`, but for the last
+/// step: the two points left, `d[p - 1]` and `d[p]`, are joined by the curve's tangent there.
+fn reduce(p: usize, knots: []const f64, at: NearKnot, d: *[MAX_DEGREE + 1]Vec4) void {
+    var level: usize = 1;
+    while (level < p) : (level += 1) {
+        var i: usize = p;
+        while (i >= level) : (i -= 1) {
+            const s = shares(at, knots[at.span - p + i], knots[at.span + 1 + i - level]);
+            d[i] = vec.addScaled4(vec.scale4(d[i - 1], s[0]), d[i], s[1]);
+        }
+    }
+}
+
+/// The derivative where the two homogeneous points `before` and `after`, `w` the weight between
+/// them there, are what de Boor's last step joins, `rate` the degree over the span: along the
+/// line through the two, so nothing cancels but what the points share.
+fn tangent(before: Vec4, after: Vec4, w: f64, rate: f64) struct { d1: Vec3, swing: f64 } {
+    const swing = rate * (before[3] / w) * (after[3] / w);
+    return .{ .d1 = vec.scale(vec.sub(vec.project4(after), vec.project4(before)), swing), .swing = swing };
+}
+
+/// What a curve is at a place near a knot: the point, its derivative, and how much of a
+/// control point's rounding is in the derivative.
+pub const NearSample = struct { p: Vec3, d1: Vec3, swing: f64 };
+
+/// Where the weights `w` of the `p + 1` points of span `span` hand over one to another, as a
+/// share of the way from the span's start (`from_end` false) or back from its end: the corners
+/// of the hulls (`hull`) over the logarithms of its Bézier weights and over those of the powers of
+/// the derivative's numerator, their products two by two. Between those one power of the
+/// parameter is the whole of each but for the rest's share, and the curve crosses from near one
+/// control point to near the next at them, however short the stretch. By the weights alone a
+/// curve that sets out along one leg and is taken over by a weight 1e14 times the first was not
+/// cut where it leaves the leg. How many there are answered; none for even weights.
+pub const WeightChange = struct { from_end: bool, share: f64 };
+pub const MAX_CHANGES = 3 * MAX_DEGREE;
+
+pub fn weightChanges(p: usize, knots: []const f64, span: usize, w: *const Basis, out: *[MAX_CHANGES]WeightChange) usize {
+    var least = w[0];
+    var most = w[0];
+    for (w[1 .. p + 1]) |x| {
+        least = @min(least, x);
+        most = @max(most, x);
+    }
+    if (most <= EVEN_WEIGHTS * least) return 0;
+    var height: Basis = undefined;
+    var binomial: f64 = 1;
+    for (0..p + 1) |j| {
+        // The blossom at `j` of the span's end and the rest its start
+        var d = w.*;
+        for (1..p + 1) |level| {
+            const at: NearKnot = .{ .span = span, .base = knots[if (level <= j) span + 1 else span], .past = 0 };
+            var i: usize = p;
+            while (i >= level) : (i -= 1) {
+                const s = shares(at, knots[span - p + i], knots[span + 1 + i - level]);
+                d[i] = s[0] * d[i - 1] + s[1] * d[i];
+            }
+        }
+        height[j] = @log(binomial * d[p]);
+        binomial *= @as(f64, @floatFromInt(p - j)) / @as(f64, @floatFromInt(j + 1));
+    }
+    var products: [2 * MAX_DEGREE]f64 = @splat(-std.math.inf(f64));
+    for (0..p) |i| for (i + 1..p + 1) |j| {
+        products[i + j - 1] = @max(products[i + j - 1], height[i] + height[j]);
+    };
+    const count = hull(height[0 .. p + 1], out);
+    return count + hull(products[0 .. 2 * p - 1], out[count..]);
+}
+
+/// The blossom of span `from.span`'s curve, its `p + 1` homogeneous points `local`, at `to` `j` times
+/// and at `from` for the rest: the `j`th Bézier point of the curve between the two.
+fn blossom(p: usize, knots: []const f64, from: NearKnot, to: NearKnot, j: usize, local: *const [MAX_DEGREE + 1]Vec4) Vec4 {
+    var d = local.*;
+    for (1..p + 1) |level| {
+        const at = if (level <= j) to else from;
+        var i: usize = p;
+        while (i >= level) : (i -= 1) {
+            const s = shares(at, knots[at.span - p + i], knots[at.span + 1 + i - level]);
+            d[i] = vec.addScaled4(vec.scale4(d[i - 1], s[0]), d[i], s[1]);
+        }
+    }
+    return d[p];
+}
+
+/// The corners of the upper hull over the logarithms `height` of the coefficients of a sum of
+/// powers: where the largest term is handed over from one to the next. How many answered.
+fn hull(height: []const f64, out: []WeightChange) usize {
+    var count: usize = 0;
+    var from: usize = 0;
+    while (from + 1 < height.len) {
+        var next = from + 1;
+        var slope = height[next] - height[from];
+        for (from + 2..height.len) |k| {
+            const s = (height[k] - height[from]) / @as(f64, @floatFromInt(k - from));
+            if (s >= slope) {
+                slope = s;
+                next = k;
+            }
+        }
+        // The two powers are as large where the way behind over the way ahead is this
+        const ratio = @exp(-@abs(slope));
+        out[count] = .{ .from_end = slope < 0, .share = ratio / (1 + ratio) };
+        count += 1;
+        from = next;
+    }
+    return count;
+}
+
+// ---------------------------------------------------------------------------------------
 // Curves
 
 /// A NURBS curve as a view over the arena's pools (or over `CurveData`).
@@ -247,6 +387,90 @@ pub const Curve = struct {
         }
         const r = rationalCurveDers(&hom);
         return .{ .p = r[0], .d1 = r[1], .d2 = r[2] };
+    }
+
+    /// The point and the derivative at `at`, by de Boor's algorithm from the span's own points.
+    pub fn sampleNear(self: Curve, at: NearKnot) NearSample {
+        const p: usize = self.degree;
+        var d: [MAX_DEGREE + 1]Vec4 = undefined;
+        @memcpy(d[0 .. p + 1], self.points[at.span - p .. at.span + 1]);
+        reduce(p, self.knots, at, &d);
+        const low = self.knots[at.span];
+        const high = self.knots[at.span + 1];
+        const s = shares(at, low, high);
+        const h = vec.addScaled4(vec.scale4(d[p - 1], s[0]), d[p], s[1]);
+        const t = tangent(d[p - 1], d[p], h[3], @as(f64, @floatFromInt(p)) / (high - low));
+        return .{ .p = vec.project4(h), .d1 = t.d1, .swing = t.swing };
+    }
+
+    /// Whether the curve runs on between `from` and `to` of one span, seen along the unit `along`
+    /// where one is given: turns by no more than `ONWARD` allows, and neither stands still nor
+    /// comes near it, there or just outside, so that its speed is as smooth as its derivative.
+    /// Asked of all the curve there at once, not of places on it: the derivative is
+    /// `Σ Bᵢⱼ wᵢwⱼ (Pⱼ − Pᵢ)`, `i < j`, over the control points of the piece, with no share
+    /// negative, so its powers' coefficients hold it between them, and a derivative near nothing
+    /// shows in how fast they grow from an end. Where the points differ by rounding the curve is
+    /// a point, and runs on.
+    pub fn runsOn(self: Curve, from: NearKnot, to: NearKnot, along: ?Vec3) bool {
+        const p: usize = self.degree;
+        const near = self.points[from.span - p .. from.span + 1];
+        // Told from one of the points, so their own size rounds, not how far out they lie
+        const origin = vec.project4(near[0]);
+        var far: f64 = 0;
+        var local: [MAX_DEGREE + 1]Vec4 = undefined;
+        for (local[0 .. p + 1], near) |*q, h| {
+            const at = vec.project4(h);
+            far = @max(far, vec.length(at));
+            const off = vec.scale(vec.sub(at, origin), h[3]);
+            q.* = .{ off[0], off[1], off[2], h[3] };
+        }
+        const noise = STANDING_ULPS * std.math.floatEps(f64) * far;
+        var piece: [MAX_DEGREE + 1]Vec4 = undefined;
+        var most: f64 = 0;
+        for (piece[0 .. p + 1], 0..) |*q, j| {
+            q.* = blossom(p, self.knots, from, to, j, &local);
+            most = @max(most, q[3]);
+        }
+        for (piece[0 .. p + 1]) |*q| q.* = vec.scale4(q.*, 1 / most);
+        const top = 2 * p - 2;
+        var powers: [2 * MAX_DEGREE - 1]Vec3 = @splat(vec.ZERO3);
+        for (0..p) |i| for (i + 1..p + 1) |j| {
+            const a = piece[i];
+            const b = piece[j];
+            var leg = vec.sub(vec.scale(xyz(b), a[3]), vec.scale(xyz(a), b[3]));
+            if (vec.length(leg) <= noise * a[3] * b[3]) continue;
+            if (along) |d| leg = vec.addScaled(leg, d, -vec.dot(leg, d));
+            const k = i + j - 1;
+            powers[k] = vec.addScaled(powers[k], leg, BINOMIAL[p][i] * BINOMIAL[p][j] * @as(f64, @floatFromInt(j - i)) / BINOMIAL[top][k]);
+        };
+        // Powers it lacks at an end are a factor of one sign, no corner
+        var first: usize = 0;
+        while (first <= top and vec.lengthSq(powers[first]) == 0) first += 1;
+        if (first > top) return true;
+        var last = top;
+        while (vec.lengthSq(powers[last]) == 0) last -= 1;
+        var sum = vec.ZERO3;
+        for (powers[first .. last + 1]) |q| sum = vec.add(sum, q);
+        // Past the largest number nothing is told by halving
+        if (!std.math.isFinite(vec.length(sum))) return true;
+        const way = vec.normalized(sum) orelse return false;
+        const growth = 1 + GROWTH / @as(f64, @floatFromInt(@max(top, 1)));
+        var before: f64 = 0;
+        for (powers[first .. last + 1], 0..) |q, i| {
+            const on = vec.dot(q, way);
+            if (!(on > 0 and on >= ONWARD * vec.length(q))) return false;
+            if (i > 0 and !(on <= growth * before and before <= growth * on)) return false;
+            before = on;
+        }
+        return true;
+    }
+
+    /// `weightChanges` in span `span`.
+    pub fn weightChangesIn(self: Curve, span: usize, out: *[MAX_CHANGES]WeightChange) usize {
+        const p: usize = self.degree;
+        var w: Basis = undefined;
+        for (w[0 .. p + 1], self.points[span - p .. span + 1]) |*x, q| x.* = q[3];
+        return weightChanges(p, self.knots, span, &w, out);
     }
 
     /// A5.6: the curve as its Bézier segments (`decomposeCurve`).
@@ -908,6 +1132,40 @@ pub const Surface = struct {
         return .{ .p = s, .du = s_u, .dv = s_v, .duu = s_uu, .duv = s_uv, .dvv = s_vv };
     }
 
+    /// The surface along `u` at one `v`: for each control point `i` across it from `first` on,
+    /// as many as `out` holds, the two homogeneous points de Boor's last step in `v` joins.
+    pub fn row(self: Surface, at: NearKnot, first: usize, out: [][2]Vec4) Row {
+        const q: usize = self.degree_v;
+        for (out, 0..) |*pair, i| {
+            var d: [MAX_DEGREE + 1]Vec4 = undefined;
+            for (0..q + 1) |j| d[j] = self.point(first + i, at.span - q + j);
+            reduce(q, self.knots_v, at, &d);
+            pair.* = .{ d[q - 1], d[q] };
+        }
+        const low = self.knots_v[at.span];
+        const high = self.knots_v[at.span + 1];
+        return .{ .surface = self, .first = first, .pairs = out, .shares = shares(at, low, high), .rate = @as(f64, @floatFromInt(q)) / (high - low) };
+    }
+
+    /// Whether no span's weights change over (`weightChanges`), whatever its place.
+    pub fn evenWeights(self: Surface) bool {
+        var least = self.points[0][3];
+        var most = least;
+        for (self.points) |q| {
+            least = @min(least, q[3]);
+            most = @max(most, q[3]);
+        }
+        return most <= EVEN_WEIGHTS * least;
+    }
+
+    /// `weightChanges` along `v` in span `span`, of the control points `i` along `u`.
+    pub fn weightChangesAt(self: Surface, i: usize, span: usize, out: *[MAX_CHANGES]WeightChange) usize {
+        const p: usize = self.degree_v;
+        var w: Basis = undefined;
+        for (w[0 .. p + 1], span - p..) |*x, j| x.* = self.point(i, j)[3];
+        return weightChanges(p, self.knots_v, span, &w, out);
+    }
+
     /// §6.1: the parameters nearest `target`, Newton from the nearest of a few samples per
     /// span pair.
     pub fn project(self: Surface, target: Vec3, eps: f64, max_steps: u32) Vec2 {
@@ -965,6 +1223,53 @@ pub const Surface = struct {
         errdefer allocator.free(knots_v);
         const points = try allocator.dupe(Vec4, self.points);
         return .{ .degree_u = self.degree_u, .degree_v = self.degree_v, .knots_u = knots_u, .knots_v = knots_v, .count_u = self.count_u, .count_v = self.count_v, .points = points };
+    }
+};
+
+/// A surface at one `v`, evaluated over and over along `u` (`Surface.row`).
+pub const Row = struct {
+    surface: Surface,
+    /// The control point across `u` the pairs start at.
+    first: usize,
+    pairs: []const [2]Vec4,
+    shares: [2]f64,
+    /// `v`'s degree over its span there.
+    rate: f64,
+
+    pub const Sample = struct { p: Vec3, du: Vec3, dv: Vec3, swing_u: f64, swing_v: f64 };
+
+    /// `weightChanges` along the row in span `span`, by its own weights: they lie elsewhere at
+    /// every `v`.
+    pub fn weightChangesIn(self: Row, span: usize, out: *[MAX_CHANGES]WeightChange) usize {
+        const p: usize = self.surface.degree_u;
+        var w: Basis = undefined;
+        for (w[0 .. p + 1], self.pairs[span - p - self.first ..][0 .. p + 1]) |*x, pair| x.* = self.shares[0] * pair[0][3] + self.shares[1] * pair[1][3];
+        return weightChanges(p, self.surface.knots_u, span, &w, out);
+    }
+
+    /// The point and its first derivatives at `at` along `u`, as `Curve.sampleNear`.
+    pub fn sample(self: Row, at: NearKnot) Row.Sample {
+        const p: usize = self.surface.degree_u;
+        const knots = self.surface.knots_u;
+        var below: [MAX_DEGREE + 1]Vec4 = undefined;
+        var above: [MAX_DEGREE + 1]Vec4 = undefined;
+        for (below[0 .. p + 1], above[0 .. p + 1], self.pairs[at.span - p - self.first ..][0 .. p + 1]) |*b, *a, pair| {
+            b.* = pair[0];
+            a.* = pair[1];
+        }
+        reduce(p, knots, at, &below);
+        reduce(p, knots, at, &above);
+        const low = knots[at.span];
+        const high = knots[at.span + 1];
+        const s = shares(at, low, high);
+        const before = vec.addScaled4(vec.scale4(below[p - 1], self.shares[0]), above[p - 1], self.shares[1]);
+        const after = vec.addScaled4(vec.scale4(below[p], self.shares[0]), above[p], self.shares[1]);
+        const h = vec.addScaled4(vec.scale4(before, s[0]), after, s[1]);
+        const u = tangent(before, after, h[3], @as(f64, @floatFromInt(p)) / (high - low));
+        const under = vec.addScaled4(vec.scale4(below[p - 1], s[0]), below[p], s[1]);
+        const over = vec.addScaled4(vec.scale4(above[p - 1], s[0]), above[p], s[1]);
+        const v = tangent(under, over, h[3], self.rate);
+        return .{ .p = vec.project4(h), .du = u.d1, .dv = v.d1, .swing_u = u.swing, .swing_v = v.swing };
     }
 };
 

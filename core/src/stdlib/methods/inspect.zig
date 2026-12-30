@@ -69,8 +69,16 @@ pub fn meshVolume(vm: *VM, receiver: value.Value) !value.Value {
     const handle = try vm.ensureConcrete(receiver);
     try vm.requireFeature(handle.engine, .volume);
     const solid = receiver.asGeometry();
-    if (solid.cached_volume == null) solid.cached_volume = kernel.volume(handle);
-    return arguments.measured(vm, solid.cached_volume.?, "volume");
+    const volume = solid.cached_volume orelse try finite(vm, kernel.volume(handle), "volume");
+    solid.cached_volume = volume;
+    return value.Value.initNumber(volume);
+}
+
+/// `n`, what the kernel just measured for `method`, or the error of its refusal or of its
+/// overflow: nothing is kept of a measure that failed, so asked again it says why again.
+fn finite(vm: *VM, n: f64, method: []const u8) !f64 {
+    try vm.requireMeasured(n, method);
+    return (try arguments.measured(vm, n, method)).asNumber();
 }
 
 /// `solid.center_of_mass`: the centroid of its volume, [x, y, z], where it balances at a
@@ -124,7 +132,9 @@ pub fn meshIntersects(vm: *VM, receiver: value.Value, other: value.Value) !value
     const common = kernel.boolean(handle, other_handle, .intersection_op) orelse return vm.kernelFailed("intersects?");
     defer kernel.destruct(common);
     const tolerance = vm.settingsOf(receiver).tolerance;
-    return value.Value.initBool(kernel.volume(common) > tolerance * tolerance * tolerance);
+    const shared = kernel.volume(common);
+    try vm.requireMeasured(shared, "intersects?");
+    return value.Value.initBool(shared > tolerance * tolerance * tolerance);
 }
 
 /// `sketch.area`: how much the sketch encloses, in mm² (its holes left out).
@@ -132,7 +142,7 @@ pub fn sketchArea(vm: *VM, receiver: value.Value) !value.Value {
     if (!receiver.isCrossSection()) return arguments.notDefinedFor(vm, "area", receiver);
     const handle = try vm.ensureConcreteCrossSection(receiver);
     try vm.requireFeature(handle.engine, .sketch_measure);
-    return arguments.measured(vm, kernel.crossSectionArea(handle), "area");
+    return value.Value.initNumber(try finite(vm, kernel.crossSectionArea(handle), "area"));
 }
 
 pub fn meshSurfaceArea(vm: *VM, receiver: value.Value) !value.Value {
@@ -140,8 +150,9 @@ pub fn meshSurfaceArea(vm: *VM, receiver: value.Value) !value.Value {
     const handle = try vm.ensureConcrete(receiver);
     try vm.requireFeature(handle.engine, .surface_area);
     const solid = receiver.asGeometry();
-    if (solid.cached_surface_area == null) solid.cached_surface_area = kernel.surfaceArea(handle);
-    return arguments.measured(vm, solid.cached_surface_area.?, "surface_area");
+    const area = solid.cached_surface_area orelse try finite(vm, kernel.surfaceArea(handle), "surface_area");
+    solid.cached_surface_area = area;
+    return value.Value.initNumber(area);
 }
 
 pub fn meshMinGap(vm: *VM, receiver: value.Value, args: []const value.Value) !value.Value {

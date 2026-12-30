@@ -1965,3 +1965,21 @@ test "check: a face the zone wide to rounding and an edge the minimum feature si
         try testing.expect(std.mem.indexOf(u8, text, "another entity") == null);
     }
 }
+
+test "check: a loop with a spline side winds the way its whole curve does, wherever four samples of it fall" {
+    // A C whose outline is one spline but for a short line: four samples of it all lie on the
+    // inner side, which runs clockwise, and by them the sound face read as wound backwards and
+    // its turned one passed
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var sheet = try @import("../construct/test_bodies.zig").cSheet(testing.allocator, tol, &diag);
+    defer sheet.deinit();
+    for (test_moves.MOVES) |move| for ([_]bool{ false, true }) |flipped| {
+        errdefer std.debug.print("{s}, turned over {}\n", .{ move.name, flipped });
+        var b = try @import("../construct/transform.zig").transform(testing.allocator, &sheet, &move.affine, .{}, &diag);
+        defer b.deinit();
+        const face = b.face(types.FaceIndex.of(0));
+        if (flipped) face.same_sense = !face.same_sense;
+        try testing.expectEqual(@as(usize, @intFromBool(flipped)), try windingsOf(&b, face.first_loop));
+    };
+}

@@ -12,6 +12,7 @@ pub const math = struct {
     pub const poly = @import("math/poly.zig");
     pub const trig = @import("math/trig.zig");
     pub const area = @import("math/area.zig");
+    pub const quadrature = @import("math/quadrature.zig");
 };
 pub const tolerance = @import("tolerance.zig");
 pub const Tolerance = tolerance.Tolerance;
@@ -147,6 +148,7 @@ test {
     _ = @import("math/solve_test.zig");
     _ = @import("math/trig_test.zig");
     _ = @import("math/area_test.zig");
+    _ = @import("math/quadrature_test.zig");
     _ = @import("tolerance_test.zig");
     _ = @import("diagnostics_test.zig");
     _ = @import("geometry/curves_test.zig");
@@ -179,6 +181,7 @@ test {
     _ = @import("construct/transform_test.zig");
     _ = @import("construct/sweep_test.zig");
     _ = @import("measure/mass_test.zig");
+    _ = @import("measure/accuracy_test.zig");
     _ = @import("sketch/overlay_test.zig");
     _ = @import("sketch/boolean_test.zig");
     _ = @import("sketch/overlay_cases_test.zig");

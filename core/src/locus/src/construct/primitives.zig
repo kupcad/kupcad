@@ -570,13 +570,17 @@ pub const Builder = struct {
 
 /// Each outer shell of `body` enclosing negative volume made a void (`integrals.shellSense`):
 /// a cavity's faces, sewn as an outer shell's, face into it. One rule for the builders of
-/// voids, the boolean's assembly and a revolved sheet with a hole.
+/// voids, the boolean's assembly and a revolved sheet with a hole. A shell whose volume cannot
+/// be told from nothing is refused, by what was not measured: which kind it is nobody knows.
 pub fn markVoids(body: *Body, diag: *Diagnostics) Error!void {
-    const place = integrals.placeOf(body);
     var shells = traverse.Shells.init(body);
     while (shells.next() catch return diagnostics.corrupt(diag, "the body")) |s| {
         if (body.shell(s).kind != .outer) continue;
-        if (try integrals.shellSense(body, s, place, .{}, diag) < 0) body.shell(s).kind = .void;
+        switch (try integrals.shellSense(body, s, .{}, diag)) {
+            .outward, .none => {},
+            .inward => body.shell(s).kind = .void,
+            .unmeasured => |f| return diag.fail(error.LimitExceeded, f),
+        }
     }
 }
 
