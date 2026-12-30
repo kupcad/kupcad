@@ -73,6 +73,58 @@ const RIDGE_TURNS = [_]f64{ 0.005, TURN_AT_ANGLE, TURN_PAST_ANGLE };
 /// How far such a prism is lifted off the face its ridge lies in: within the intersection
 /// tolerance (2e-5) over it and under it.
 const RIDGE_LIFTS = [_]f64{ 1e-5, -1e-5 };
+/// The boxes of the family about find sd: a solid of three whose faces about the corner
+/// (1, 1, 1) take the octants below it to one side and over it to the other, joined by a
+/// column between them (`FLUSH_SOLID`), so two of its faces lie in the plane z = 1, face
+/// apart and share that corner alone; and a box with an edge up through the corner, over
+/// each quadrant about it, from and to each of the heights (`FLUSH_HEIGHTS`).
+const FLUSH_SOLID = [_][2]Vec3{ .{ .{ 0, 0, 0 }, .{ 1, 1, 1 } }, .{ .{ 1, 0, 0 }, .{ 2, 1, 2 } }, .{ .{ 1, 1, 1 }, .{ 2, 2, 2 } } };
+const FLUSH_QUADRANTS = [_][2]Vec3{ .{ .{ 0, 0, 0 }, .{ 1, 1, 0 } }, .{ .{ 1, 0, 0 }, .{ 2, 1, 0 } }, .{ .{ 0, 1, 0 }, .{ 1, 2, 0 } }, .{ .{ 1, 1, 0 }, .{ 2, 2, 0 } }, .{ .{ 1, -1, 0 }, .{ 3, 1, 0 } }, .{ .{ -1, 1, 0 }, .{ 1, 3, 0 } } };
+const FLUSH_HEIGHTS = [_][2]f64{ .{ -1, 3 }, .{ 0, 1 }, .{ 1, 2 } };
+/// How far the box is moved along x and y, and how near the volume is then to the boxes'
+/// own: on the corner; within the tolerance of it, merged with it, each of its faces moved
+/// by no more than the zone; and past the tolerance, apart from it.
+const FLUSH_SHIFTS = [_]struct { by: Vec3, close: f64 }{
+    .{ .by = .{ 0, 0, 0 }, .close = CLOSE },
+    .{ .by = .{ -5e-6, 5e-6, 0 }, .close = 3e-4 },
+    .{ .by = .{ -1e-4, 1e-4, 0 }, .close = CLOSE },
+};
+/// The family's frames: in place, mirrored, turned a quarter about z and about x.
+const FLUSH_PLACES = [_]mat.Affine{ mat.Affine.translate(vec.ZERO3), mat.Affine.mirror(vec.X3), mat.Affine.rotate(vec.Z3, std.math.pi / 2.0), mat.Affine.rotate(vec.X3, std.math.pi / 2.0) };
+/// The volume of `FLUSH_SOLID`, whose boxes share faces alone.
+const FLUSH_VOLUME: f64 = 4;
+/// The solids of the family about find qy: a wedge of material whose tip is on the z axis,
+/// its two sides leaving it either side of the x axis at each of the angles
+/// (`TIP_ANGLES`: from thin to either side of the angular tolerance, 0.01414, where the
+/// old rule began), `TIP_LENGTH` long and 1 high, and a block with a notch of that shape;
+/// and a box over y < `TIP_SIDES` along the wedge, from a quarter of the height up, whose
+/// side runs through the tip, within the tolerance of it either side, and past it.
+const TIP_ANGLES = [_]f64{ 0.0035, 0.0141, 0.0142 };
+const TIP_LENGTH: f64 = 3;
+const TIP_BLOCK = [2]vec.Vec2{ .{ -1, -1 }, .{ TIP_LENGTH, 1 } };
+const TIP_SIDES = [_]f64{ 0, 5e-6, -5e-6, 5e-5, -5e-5 };
+const TIP_BOX = [2]Vec3{ .{ -2, -2, 0.25 }, .{ 4, 0, 2 } };
+/// The angles of the thin wedge of the test of a hull's edge along its edge, the last its
+/// far side past the angular tolerance from the hull's bottom, and the lengths of the
+/// hull's edge.
+const TOUCH_ANGLES = [_]f64{ 0.001, 0.0035, 0.01 };
+const TOUCH_LENGTHS = [_]f64{ 5e-5, 1e-4, 4e-4 };
+/// The thin wedges cut from a hull with a short edge along theirs, and the hull's top, the
+/// first two its short edge; its bottom is 1 under it. Whether what is left of the hull would
+/// touch itself along the wedge's edge.
+const WedgeCut = struct { wedge: []const Vec3, top: [4]Vec3, touches: bool };
+const WEDGE_CUTS = [_]WedgeCut{
+    .{
+        .wedge = &.{ .{ 0, 0, 0 }, .{ 0.707, 1.6393, 0 }, .{ 1.4057, 0, 0 }, .{ 1.4057, 1.6393, 0.0026418 } },
+        .top = .{ .{ -1.0152e-5, 3.2085e-6, 9.3413e-6 }, .{ 1.283643e-3, 3.2085e-6, 1.31638e-5 }, .{ 1.44545, 0.400837, 4.279895e-3 }, .{ 0.518405, 1.407571, 1.540976e-3 } },
+        .touches = true,
+    },
+    .{
+        .wedge = &.{ .{ 0, 0, 0 }, .{ 0.3885, 2.6548, 0 }, .{ 2.1786, 0, 0 }, .{ 2.5671, 2.6548, 0 }, .{ 0.3885, 2.6548, 0.0088251 }, .{ 2.5671, 2.6548, 0.0088251 } },
+        .top = .{ .{ -1.896e-7, 0, 8.496e-7 }, .{ 2.28721e-4, 0, 2.15454e-6 }, .{ 1.450678, 0.381489, 7.847939e-3 }, .{ 1.126223, 0.990768, 5.323413e-3 } },
+        .touches = false,
+    },
+};
 /// Those prisms' cross-sections in x and y (`ridgePrism` extrudes them along z), the ridge
 /// through the origin and the face from it along +x the shallow one once the prism is
 /// turned about the ridge: a wedge over y = 0, a wedge under it, a wedge whose shallow face
@@ -2802,16 +2854,18 @@ test "degeneracy: an edge between corners with gaps, crossed by an edge of a fac
     try expectRefused(&b, &a, .below_feature_size);
 }
 
-test "degeneracy: a face along a flat tetrahedron's knife edges, past its thick middle, is refused: within the tolerance of two of its faces at once" {
+test "degeneracy: a face along a flat tetrahedron's knife edges, past its thick middle, is refused: the cut leaves a band of it thinner than the tolerance" {
     // The 10K session's find (2026-11-16, locus_solids), as the edge-case matrix draws it:
     // a tetrahedron 2.1 tolerances thick (past the minimum feature size, its opposite
     // edges 4.2e-5 apart), its faces meeting at about 4e-5 rad, and a box's top through its
     // middle covering it only past a diagonal, away from the thick middle. There the top
     // is within the zone of the tetrahedron's upper and lower faces at once, which meet at
     // a knife edge, and a piece of it inside the tetrahedron had no sample off its
-    // boundary (`unclassified`). The two faces facing apart within the tolerance of one
-    // point of a face parallel to them bound a feature thinner than twice it there,
-    // whether they meet or not: refused, every operation either way round
+    // boundary (`unclassified`). A face within reach of two faces facing apart was refused
+    // for it until find qy; what is at fault here is what the cut leaves: a band of the
+    // tetrahedron thinner than the tolerance on its own (`refuseLyingOnOwn`), and of the
+    // box as thin a feature or a sliver. Refused, every operation either way round, by the
+    // owner of each
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const half = 2.1e-5;
@@ -2822,11 +2876,15 @@ test "degeneracy: a face along a flat tetrahedron's knife edges, past its thick 
     defer b0.deinit();
     var top = try turned(&b0, .{ 2.4, 2, 0 }, .{ 0, 0, 1 }, 0.6);
     defer top.deinit();
-    try expectRefused(&knife, &top, .below_feature_size);
-    try expectRefused(&top, &knife, .below_feature_size);
+    for ([2][2]*const Body{ .{ &knife, &top }, .{ &top, &knife } }) |operands| {
+        try expectRefusedOf(operands[0], operands[1], .@"union", .below_feature_size);
+        try expectRefusedOf(operands[0], operands[1], .intersection, .sliver_face);
+    }
+    try expectRefusedOf(&knife, &top, .difference, .below_feature_size);
+    try expectRefusedOf(&top, &knife, .difference, .pinched);
 }
 
-test "degeneracy: a hull's edge through a flat tetrahedron's knife, within the tolerance of its top and bottom 0.23 from the knife edge, is refused" {
+test "degeneracy: a hull's edge through a flat tetrahedron's knife, within the tolerance of its top and bottom 0.23 from the knife edge: made and sound" {
     // The 10K session's find on a5301ce8 (2026-11-18, locus_solids), its operands as the
     // chain left them: a tetrahedron 2.1 tolerances thick at its middle, its faces meeting
     // at 6e-5 rad, and a hull whose bottom edge runs through it 2e-6 to 7.5e-6 off its
@@ -2834,10 +2892,10 @@ test "degeneracy: a hull's edge through a flat tetrahedron's knife, within the t
     // both the top and the bottom, but the edge between two does, from the knife edge to
     // 0.23 from it; the union kept the notch in the hull's face between the edge and its
     // section with the top as narrow as the tetrahedron there, touching the bottom
-    // (`pinched` by the overlap rules). A pave block within reach of two faces facing
-    // apart at an angle within the angular tolerance, away from where they meet, is below
-    // the minimum feature size, as a merged vertex there is: refused, every operation
-    // either way round
+    // (`pinched` by the overlap rules). A block
+    // within reach of two faces facing apart was refused for it (find av) until a piece's
+    // side was read at its corners (finds bl, ci and ew): every operation either way round
+    // is made now, sound by the checker and the overlap rules, its volumes adding up
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     const flat_points = [_]Vec3{ .{ -2.000000005684342e-5, 3.000005, 0.9999990000000568 }, .{ 1.9999799999999432, 3.000005, 0.9999990000000568 }, .{ 0.9999799999999431, 2.000005, 1.0000410000000568 }, .{ 0.9999799999999431, 4.000005, 1.0000410000000568 } };
@@ -2847,8 +2905,222 @@ test "degeneracy: a hull's edge through a flat tetrahedron's knife, within the t
     defer flat.deinit();
     var steep = try hull.hull(talloc.allocator(), tol, &hull_points, &diag);
     defer steep.deinit();
-    try expectRefused(&flat, &steep, .below_feature_size);
-    try expectRefused(&steep, &flat, .below_feature_size);
+    try expectAllSound(&flat, &steep);
+}
+
+/// The volume two boxes share.
+fn boxesShare(a: [2]Vec3, b: [2]Vec3) f64 {
+    var out: f64 = 1;
+    for (0..3) |k| out *= @max(0, @min(a[1][k], b[1][k]) - @max(a[0][k], b[0][k]));
+    return out;
+}
+
+test "degeneracy: a box's edge up through a corner two faces of a solid in one plane, facing apart, share alone is on neither side of a thin feature: made to its volume, or the pinch it is, alike swapped, mirrored and turned (find sd's family)" {
+    // Find sd (the lists of whole-number boxes, 2026-12-30): two faces in one plane facing
+    // apart have nothing between them, and an edge square to the plane is within reach of
+    // both for the reach alone. The paves took the two for a knife's sides and asked
+    // whether the edge's stretch near both ended past the reach of where they meet:
+    // 2.0000000000000131e-5 against 2e-5, refused `at_tolerance` in some frames and orders
+    const transform = @import("../construct/transform.zig").transform;
+    talloc.begin();
+    defer talloc.end();
+    var solid = try box(FLUSH_SOLID[0][0], FLUSH_SOLID[0][1]);
+    defer solid.deinit();
+    for (FLUSH_SOLID[1..]) |b| {
+        var next = try box(b[0], b[1]);
+        defer next.deinit();
+        const joined = try sound(&solid, &next, .@"union");
+        solid.deinit();
+        solid = joined;
+    }
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var made: usize = 0;
+    var pinched: usize = 0;
+    for (FLUSH_QUADRANTS) |quadrant| for (FLUSH_HEIGHTS) |heights| for (FLUSH_SHIFTS) |shift| {
+        errdefer std.debug.print("quadrant {any}, heights {any}, moved {any}\n", .{ quadrant, heights, shift.by });
+        const corners = [2]Vec3{ vec.add(.{ quadrant[0][0], quadrant[0][1], heights[0] }, shift.by), vec.add(.{ quadrant[1][0], quadrant[1][1], heights[1] }, shift.by) };
+        var post = try box(corners[0], corners[1]);
+        defer post.deinit();
+        var common: f64 = 0;
+        for (FLUSH_SOLID) |b| common += boxesShare(b, corners);
+        const own = boxesShare(corners, corners);
+        for ([_]pipeline.Op{ .@"union", .intersection, .difference }) |op| for ([_]bool{ false, true }) |swapped| {
+            errdefer std.debug.print("{t}, swapped {}\n", .{ op, swapped });
+            const want = switch (op) {
+                .@"union" => FLUSH_VOLUME + own - common,
+                .intersection => common,
+                .difference => (if (swapped) own else FLUSH_VOLUME) - common,
+            };
+            var first: ?diagnostics.Code = null;
+            for (FLUSH_PLACES, 0..) |place, k| {
+                errdefer std.debug.print("place {d}: {f}\n", .{ k, diag });
+                diag.clear();
+                var a = try transform(talloc.allocator(), &solid, &place, .{}, &diag);
+                defer a.deinit();
+                var b = try transform(talloc.allocator(), &post, &place, .{}, &diag);
+                defer b.deinit();
+                var code: ?diagnostics.Code = null;
+                if (pipeline.boolean(talloc.allocator(), if (swapped) &b else &a, if (swapped) &a else &b, op, .{}, &diag, null)) |r| {
+                    var result = r;
+                    defer result.deinit();
+                    var report = try check.run(talloc.allocator(), &result, .global);
+                    defer report.deinit(talloc.allocator());
+                    try testing.expect(report.first() == null);
+                    try overlap.check(talloc.allocator(), &result, .{}, &diag);
+                    try testing.expectApproxEqAbs(want, try volume(&result), shift.close);
+                    made += 1;
+                } else |_| {
+                    code = diag.first().?.code;
+                    // Two of a result's edges or corners touching: no solid of this class
+                    try testing.expectEqual(@as(?diagnostics.Code, .pinched), code);
+                    pinched += 1;
+                }
+                if (k == 0) first = code else try testing.expectEqual(first, code);
+            }
+        };
+    };
+    try testing.expectEqual([2]usize{ 1200, 96 }, .{ made, pinched });
+}
+
+/// The area of the wedge of the angle `angle` (`TIP_ANGLES`) under y = `side`.
+fn wedgeUnder(angle: f64, side: f64) f64 {
+    const slope = @tan(angle / 2);
+    const half = slope * TIP_LENGTH;
+    const past = half - @min(@abs(side), half);
+    // The part of the wedge past the side: a triangle like its half
+    const over = past * past / (2 * slope);
+    return if (side >= 0) half * TIP_LENGTH - over else over;
+}
+
+test "degeneracy: a box's side along a thin wedge or notch through its tip, beside it within the tolerance or past it, the wedge's angle within the angular tolerance or past it, is made to its volume alike swapped, mirrored and turned (find qy's family)" {
+    // Find qy (a star's prism of 1,600 points less a box, 2026-12-29): the box's side is
+    // within the tolerance of both sides of a point of the star about its tip, whatever the
+    // angle between them, over the tolerance divided by its sine. The paves refused it
+    // (`below_feature_size`) where that angle was within the angular tolerance, so 0.0141
+    // refused and 0.0142 made, and a notch, with no material between its sides, as a tip
+    const transform = @import("../construct/transform.zig").transform;
+    const sweep = @import("../construct/sweep.zig");
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (TIP_ANGLES) |angle| for ([_]bool{ false, true }) |notch| for (TIP_SIDES) |side| {
+        errdefer std.debug.print("angle {e}, notch {}, the box's side at {e}: {f}\n", .{ angle, notch, side, diag });
+        const half = @tan(angle / 2) * TIP_LENGTH;
+        const lo = TIP_BLOCK[0];
+        const hi = TIP_BLOCK[1];
+        const wedge = [_]vec.Vec2{ .{ 0, 0 }, .{ TIP_LENGTH, -half }, .{ TIP_LENGTH, half } };
+        const notched = [_]vec.Vec2{ lo, .{ hi[0], lo[1] }, .{ TIP_LENGTH, -half }, .{ 0, 0 }, .{ TIP_LENGTH, half }, hi, .{ lo[0], hi[1] } };
+        var outline = try primitives.polygon(talloc.allocator(), tol, if (notch) &notched else &wedge, &diag);
+        defer outline.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &outline, vec.Z3, .{}, &diag);
+        defer solid.deinit();
+        var beside = try box(TIP_BOX[0], .{ TIP_BOX[1][0], side, TIP_BOX[1][2] });
+        defer beside.deinit();
+        const under = wedgeUnder(angle, side);
+        const area = if (notch) (hi[0] - lo[0]) * (hi[1] - lo[1]) - half * TIP_LENGTH else half * TIP_LENGTH;
+        const common = (1 - TIP_BOX[0][2]) * if (notch) (hi[0] - lo[0]) * (side - lo[1]) - under else under;
+        const own = try volume(&beside);
+        // Both of the box's side's edges and the wedge's moved by no more than the tolerance
+        const close = 4 * tol.xsect * TIP_LENGTH;
+        for ([_]pipeline.Op{ .@"union", .intersection, .difference }) |op| for ([_]bool{ false, true }) |swapped| {
+            const want = switch (op) {
+                .@"union" => area + own - common,
+                .intersection => common,
+                .difference => (if (swapped) own else area) - common,
+            };
+            for (FLUSH_PLACES, 0..) |place, k| {
+                errdefer std.debug.print("{t}, swapped {}, place {d}\n", .{ op, swapped, k });
+                var a = try transform(talloc.allocator(), &solid, &place, .{}, &diag);
+                defer a.deinit();
+                var b = try transform(talloc.allocator(), &beside, &place, .{}, &diag);
+                defer b.deinit();
+                var result = try sound(if (swapped) &b else &a, if (swapped) &a else &b, op);
+                defer result.deinit();
+                try testing.expectApproxEqAbs(want, try volume(&result), close);
+            }
+        };
+    };
+}
+
+test "degeneracy: a hull's short edge along a thin wedge's edge through its tip, the hull's bottom parallel within the angular tolerance to the wedge's sides, touches the wedge along it: the union pairs each solid's faces among their own" {
+    // The review of finds sd and qy (2026-12-30): the hull's edge merges with the wedge's,
+    // the two overlapping by less than the tolerance beside it, and each is outside the
+    // other. The hull's bottom is in front of both the wedge's sides there, over the one
+    // and under the other; the turn between them put it between the two, and the edge's
+    // four faces did not pair (`edge_coedge_count`, NotValid). Refused by the paves before
+    // for the two sides facing apart
+    const transform = @import("../construct/transform.zig").transform;
+    const hull = @import("../construct/hull.zig");
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const x = tol.xsect;
+    for (TOUCH_ANGLES) |angle| for (TOUCH_LENGTHS) |length| {
+        errdefer std.debug.print("angle {e}, the hull's edge {e} long: {f}\n", .{ angle, length, diag });
+        var points: [8]Vec3 = undefined;
+        for ([_]vec.Vec2{ .{ -0.5 * x, 0 }, .{ length, 0 }, .{ 1, 0.5 }, .{ -0.5, 1.5 } }, points[0..4], points[4..8]) |q, *low, *high| {
+            low.* = .{ q[0], q[1], -0.5 * x + 1.25 * angle * q[0] };
+            high.* = .{ q[0], q[1], low[2] + 1 };
+        }
+        var wedge = try hull.hull(talloc.allocator(), tol, &.{ .{ 0, 0, 0 }, .{ 0.5, 3, 0 }, .{ 3, 0, 0 }, .{ 3, 3, 3 * angle } }, &diag);
+        defer wedge.deinit();
+        var above = try hull.hull(talloc.allocator(), tol, &points, &diag);
+        defer above.deinit();
+        const own = try volume(&wedge) + try volume(&above);
+        for (FLUSH_PLACES) |place| {
+            var a = try transform(talloc.allocator(), &wedge, &place, .{}, &diag);
+            defer a.deinit();
+            var b = try transform(talloc.allocator(), &above, &place, .{}, &diag);
+            defer b.deinit();
+            for ([2][2]*const Body{ .{ &a, &b }, .{ &b, &a } }) |operands| {
+                var joined = try sound(operands[0], operands[1], .@"union");
+                defer joined.deinit();
+                try testing.expectApproxEqAbs(own, try volume(&joined), 4 * x);
+            }
+        }
+    };
+}
+
+test "degeneracy: a thin wedge cut from a hull with a short edge along its edge, the hull's top parallel within the angular tolerance to the wedge's sides, is made, or refused where the hull would touch itself, alike in every frame, its faces paired: the top is on neither side of the two by its class" {
+    // The same review: the hull under the wedge's edge, its top over the wedge there. The two
+    // readings of the top against the wedge's sides contradict each other
+    // (`pipeline.parallelAfter`), and the result's faces did not pair
+    const transform = @import("../construct/transform.zig").transform;
+    const hull = @import("../construct/hull.zig");
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (WEDGE_CUTS, 0..) |case, k| {
+        errdefer std.debug.print("wedge {d}: {f}\n", .{ k, diag });
+        var points: [8]Vec3 = undefined;
+        for (case.top, points[0..4], points[4..8]) |p, *high, *low| {
+            high.* = p;
+            low.* = .{ p[0], p[1], p[2] - 1 };
+        }
+        var wedge = try hull.hull(talloc.allocator(), tol, case.wedge, &diag);
+        defer wedge.deinit();
+        var under = try hull.hull(talloc.allocator(), tol, &points, &diag);
+        defer under.deinit();
+        for (FLUSH_PLACES) |place| {
+            var a = try transform(talloc.allocator(), &wedge, &place, .{}, &diag);
+            defer a.deinit();
+            var b = try transform(talloc.allocator(), &under, &place, .{}, &diag);
+            defer b.deinit();
+            if (case.touches) {
+                try expectRefusedOf(&b, &a, .difference, .pinched);
+                continue;
+            }
+            var cut = try sound(&b, &a, .difference);
+            defer cut.deinit();
+            var both = try sound(&a, &b, .intersection);
+            defer both.deinit();
+            try testing.expectApproxEqAbs(try volume(&b), try volume(&cut) + try volume(&both), 4 * tol.xsect);
+        }
+    }
 }
 
 test "degeneracy: a flat tetrahedron 1.5 tolerances thick, its face 3e-4 rad off a plate's top: below the minimum feature size, refused" {
@@ -4049,7 +4321,7 @@ test "degeneracy: a block notched down to an edge in a plate's face, the notch's
     };
 }
 
-test "degeneracy: a keel in a plate's face, both faces of it shallow to the plate's within the angular tolerance or one past it, touches the plate where both rise, cuts into it either side where both dip, and through it where one does; a knife of two such faces lying on the plate is refused" {
+test "degeneracy: a keel in a plate's face, both faces of it shallow to the plate's within the angular tolerance or one past it, touches the plate where both rise, cuts into it either side where both dip, and through it where one does; a knife of two such faces lying on the plate touches it along its edge" {
     talloc.begin();
     defer talloc.end();
     // The same review, both faces of the edge "in the fragment's plane" by the angle: a
@@ -4081,12 +4353,11 @@ test "degeneracy: a keel in a plate's face, both faces of it shallow to the plat
     }
     // A knife: both faces of the ridge to one side of it, within the angular tolerance of
     // each other and of the plate's face, which is within the tolerance of both by the
-    // ridge (`pave.sandwiched`, the same angle deciding "parallel" there)
+    // ridge: refused for that until find qy, it touches the plate along the ridge
     const blade = [_]vec.Vec2{ .{ 0, 0 }, .{ 3, 3 * @tan(0.004) }, .{ 3, 3 * @tan(0.012) } };
     var knife = try ridgePrism(&blade, 0, null, 0);
     defer knife.deinit();
-    try expectRefused(&plate, &knife, .below_feature_size);
-    try expectRefused(&knife, &plate, .below_feature_size);
+    try expectSolidCounts(&plate, &knife, 2, 0);
 }
 
 /// A box from `lo` to `hi` at the tolerance `t`, turned by `turn` about `axis` through the

@@ -2772,7 +2772,8 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         "solids 1 6 3 4 0 3 0 3 3 3 3 1 1 4 2 0 4 0 4 3 0 0 0 2 8 4 14 11 3 1 0 0 4 3 4 1 3 2 3 3 13 5 6 0 3 3 1 0 1 1 3 1 3 4 2 2 4 2 10 14 9 1 1 8 2 2 1 3 1 4 0 3 0 2 7 3 9 10 9 8 1",
         // The 10K session on 39788958 (locus_solids): a hull's top along a flat
         // tetrahedron 2.1 tolerances thick, its faces meeting at a knife edge, a piece of
-        // the top within the zone of both (pave: the sandwich whether the two meet or not)
+        // the top within the zone of both, unclassified (pipeline.refuseLyingOnOwn: a band of
+        // it the cut leaves on its own)
         "solids 1 6 4 3 0 1 3 0 1 0 2 0 0 1 4 1 2 4 4 2 1 3 6 8 9 14 2 1 3 0 4 3 2 3 4 1 4 4 2 4 3 -2 6 12 2 1 1 3 2 3 2 1 4 2 1 2 2 2 4 1 7 0 7 2 0",
         // The 10K session on 39788958 (locus): a box's bottom in a hollow box's by its
         // front corners' gaps of 3.5e-5, the hollow box's edge crossing the front edge
@@ -2836,7 +2837,8 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         "solids 1 8 3 3 4 1 3 1 2 2 2 0 3 1 0 4 1 1 0 2 4 0 0 0 0 2 2 3 1 11 2 8 3 0 -1 0 0 6 8 2 0 0 2 3 4 2 3 2 2 8 8 1 14 0 2 0 1 3 1 4 1 4 3 1 3 -1 5 3 1",
         // The 10K session on a5301ce8 (locus_solids): a hull's edge through a flat
         // tetrahedron within the tolerance of its top and bottom away from its knife edge,
-        // no merged vertex there, the union pinched (pave.knifeBlocks)
+        // no merged vertex there, the union pinched (classify: a piece's side read
+        // at its corners)
         "solids 3 2 3 1 3 4 3 1 4 1 3 4 3 12 3 11 9 3 0 0 0 -1 11 2 1 1 8 2 3 4 1 0 2 1 3 4 0 4 1 3 3 4 0 2 3 1 3 4 2 1 1 3 3 1 4 3 3 2",
         // The 10K session on 8db70212 (locus_solids): two pieces sharing a corner, one's
         // bottom in a plate's bottom; the union's inner edges went in the operands' order,
@@ -4244,8 +4246,8 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // kj (the locus_solids session on 0a049116, run 191684): ((box ∪ gapped wall) ∪
         // hull) with a box whose top edge leaves a sliver face's corner along its side, the
         // sliver's diagonal 6e-5 rad from it: read inside the sliver past the corner by the
-        // triangle along both, refused in place, made mirrored (the feet on a side, not its
-        // line, `pave.Filler.feetIn`)
+        // triangle along both, refused in place, made mirrored (by a check of edges within
+        // reach of two faces facing apart, deleted since find sd)
         "solids 0 2 3 1 4 1 3 2 0 1 1 1 12 -2 4 1 1 6 3 1 3 1 5 3 2 3 4 3 4 4 3 4 3 5 14 3 7 0 1 1 8 0 2 4 3 0 0 1 3 2 0 4 3 4 1 3 0 4 1 2 0 4 2 2 1 3 2 7 2 14 12 0 1 0 0 3 1 4 0 3 3 2 6 13 3 2 1",
         // ko (the locus_solids session on f1dd6bda, run 60516): a hull with a box turned a
         // half, its front crossing the hull's three edges 4e-5 from their corner, where

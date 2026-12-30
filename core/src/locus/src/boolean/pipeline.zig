@@ -948,6 +948,42 @@ pub const Sides = struct {
         return self.keeps[i] != .flip;
     }
 
+    /// Puts the first operand's uses before the second's in `list`, one edge's, where every
+    /// one's fragment is outside the other operand and kept as it is, and gives how many
+    /// they are; else 0, the list as it was.
+    fn splitApart(self: Sides, uses: []const Use, list: []u32) usize {
+        var first: usize = 0;
+        for (list) |u| {
+            const i = self.face_fragment[uses[u].face];
+            if (self.classes[i].class != .outside or self.keeps[i] != .keep) return 0;
+            if (self.fragments.items.items[i].operand == 0) first += 1;
+        }
+        const ByOperand = struct {
+            sides: Sides,
+            uses: []const Use,
+
+            fn operand(ctx: @This(), u: u32) u1 {
+                return ctx.sides.fragments.items.items[ctx.sides.face_fragment[ctx.uses[u].face]].operand;
+            }
+
+            fn lessThan(ctx: @This(), x: u32, y: u32) bool {
+                return ctx.operand(x) < ctx.operand(y);
+            }
+        };
+        std.mem.sort(u32, list, ByOperand{ .sides = self, .uses = uses }, ByOperand.lessThan);
+        return first;
+    }
+
+    /// Whether the result's faces `x` and `y` are of one operand.
+    fn oneOperand(self: Sides, x: u32, y: u32) bool {
+        return self.fragments.items.items[self.face_fragment[x]].operand == self.fragments.items.items[self.face_fragment[y]].operand;
+    }
+
+    /// Whether the result's face `x` is its operand's turned over.
+    fn flipped(self: Sides, x: u32) bool {
+        return self.keeps[self.face_fragment[x]] == .flip;
+    }
+
     /// Whether the result's face `y` lies in front of its face `x` (on the side of `x`'s
     /// normal in the result), as the classification decided `y`'s fragment against `x`'s
     /// operand: outside it in front of `x`, inside it behind, `x`'s operand's material
@@ -3154,7 +3190,12 @@ fn pairEdge(allocator: std.mem.Allocator, body: *const Body, specs: []sew.EdgeSp
         copy += 1;
     }
     for (across.items) |u| if (!paired_uses.contains(u)) try in_plane.append(allocator, u);
-    try pairByWedges(allocator, body.tol, specs, uses, normals, sides, ends[0], axis, in_plane.items, angle_of, &copy, list.len, diag);
+    // The operands each outside the other all about the edge touch along it, and each one's
+    // faces pair among themselves, as the operand has them: overlapping there by less than
+    // the tolerance, a face of the one can lie between two of the other by its turn
+    const first = if (sides) |s| s.splitApart(uses, in_plane.items) else 0;
+    if (first > 0) try pairByWedges(allocator, body.tol, specs, uses, normals, sides, ends[0], axis, in_plane.items[0..first], angle_of, &copy, list.len, diag);
+    try pairByWedges(allocator, body.tol, specs, uses, normals, sides, ends[0], axis, in_plane.items[first..], angle_of, &copy, list.len, diag);
 }
 
 /// The uses `list` of one edge from vertex `lo` along `axis`, each face holding it in its
@@ -3202,9 +3243,16 @@ fn pairByWedges(allocator: std.mem.Allocator, tol: Tolerance, specs: []sew.EdgeS
     std.mem.sort(u32, list, Sorted{ .angles = angle_of }, Sorted.lessThan);
     // Neighbours parallel on one side, the last and the first neighbours too (the order
     // is a cycle about the axis): in the order their corners tell
-    if (sides) |s| for (0..list.len) |k| {
-        const next = (k + 1) % list.len;
-        if (!(parallelAfter(tol, s, specs, uses, normals, lo, axis, list[next], list[k]) orelse true)) std.mem.swap(u32, &list[k], &list[next]);
+    // in passes until none moves: a face past a knife passes both its sides
+    if (sides) |s| for (0..list.len) |_| {
+        var moved = false;
+        for (0..list.len) |k| {
+            const next = (k + 1) % list.len;
+            if (parallelAfter(tol, s, specs, uses, normals, lo, axis, list, list[next], list[k]) orelse true) continue;
+            std.mem.swap(u32, &list[k], &list[next]);
+            moved = true;
+        }
+        if (!moved) break;
     };
     // Pair each use with its neighbour on its material side, turning about the axis
     const n = list.len;
@@ -3229,6 +3277,50 @@ fn pairByWedges(allocator: std.mem.Allocator, tol: Tolerance, specs: []sew.EdgeS
     for (paired) |p| if (!p) return diag.fail(error.NotValid, .{ .code = .edge_coedge_count, .label = "an edge of a boolean's result (its faces do not pair)", .measured = @floatFromInt(total) });
 }
 
+/// The uses `list` of one edge (`pairByWedges`), asked which lie along one another.
+const AboutEdge = struct {
+    tol: Tolerance,
+    sides: Sides,
+    specs: []const sew.EdgeSpec,
+    uses: []const Use,
+    normals: []const Vec3,
+    lo: u32,
+    axis: Vec3,
+    list: []const u32,
+
+    /// Whether the faces of uses `x` and `y` are parallel within the angular tolerance and
+    /// leave the edge on one side of it.
+    fn along(self: AboutEdge, x: u32, y: u32) bool {
+        const n_x = self.normals[self.uses[x].face];
+        const n_y = self.normals[self.uses[y].face];
+        return self.tol.parallel(n_x, n_y) and vec.dot(self.into(x, n_x), self.into(y, n_y)) > 0;
+    }
+
+    fn into(self: AboutEdge, u: u32, n: Vec3) Vec3 {
+        return vec.cross(n, if (@backingInt(self.specs[self.uses[u].spec].start) == self.lo) self.axis else vec.neg(self.axis));
+    }
+
+    /// Whether `x` and `y` lie along each other, or each along a third use: a face along a
+    /// knife's one side and not the other is still to one side of the whole knife.
+    fn together(self: AboutEdge, x: u32, y: u32) bool {
+        if (self.along(x, y)) return true;
+        return for (self.list) |z| {
+            if (z != x and z != y and self.along(x, z) and self.along(z, y)) break true;
+        } else false;
+    }
+
+    /// Whether use `u`'s face is a side of a knife of its operand there: another face of
+    /// the operand along it, facing apart, its material between the two.
+    fn ofKnife(self: AboutEdge, u: u32) bool {
+        const f = self.uses[u].face;
+        return for (self.list) |v| {
+            const g = self.uses[v].face;
+            if (v == u or !self.sides.oneOperand(f, g) or !self.along(u, v) or vec.dot(self.normals[f], self.normals[g]) >= 0) continue;
+            if (self.sides.inFront(f, g)) |front| if (front == self.sides.flipped(f)) break true;
+        } else false;
+    }
+};
+
 /// Whether use `y` comes after use `x`, turning about `axis` (`pairByWedges`), where
 /// their faces are parallel within the angular tolerance and leave the edge on one side of
 /// it: for two faces of one operand along two copies of its edge there, by those edges
@@ -3251,10 +3343,11 @@ fn pairByWedges(allocator: std.mem.Allocator, tol: Tolerance, specs: []sew.EdgeS
 /// boolean, even with a box far from it: four coedges, NotValid (the locus_solids session
 /// on 69e5705e, ki). OCCT intersects no two sub-shapes of one argument: an argument's
 /// edges where its own solids touch stay as it has them.
-fn parallelAfter(tol: Tolerance, sides: Sides, specs: []const sew.EdgeSpec, uses: []const Use, normals: []const Vec3, lo: u32, axis: Vec3, y: u32, x: u32) ?bool {
+fn parallelAfter(tol: Tolerance, sides: Sides, specs: []const sew.EdgeSpec, uses: []const Use, normals: []const Vec3, lo: u32, axis: Vec3, list: []const u32, y: u32, x: u32) ?bool {
     const fx = uses[x].face;
     const fy = uses[y].face;
-    if (!tol.parallel(normals[fx], normals[fy])) return null;
+    const about: AboutEdge = .{ .tol = tol, .sides = sides, .specs = specs, .uses = uses, .normals = normals, .lo = lo, .axis = axis, .list = list };
+    if (!about.together(x, y)) return null;
     const into_x = vec.cross(normals[fx], if (@backingInt(specs[uses[x].spec].start) == lo) axis else vec.neg(axis));
     const into_y = vec.cross(normals[fy], if (@backingInt(specs[uses[y].spec].start) == lo) axis else vec.neg(axis));
     if (vec.dot(into_x, into_y) <= 0) return null;
@@ -3265,8 +3358,11 @@ fn parallelAfter(tol: Tolerance, sides: Sides, specs: []const sew.EdgeSpec, uses
     if (sides.byOperandEdges(specs, uses, x, y)) |front| {
         return if ((front == x_turns_front) == (front != y_turns_front)) front == x_turns_front else null;
     }
-    const by_y: ?bool = if (sides.inFront(fx, fy)) |front| front == x_turns_front else null;
-    const by_x: ?bool = if (sides.inFront(fy, fx)) |front| front != y_turns_front else null;
+    // Against a knife's side a face of the other operand tells nothing: outside the knife it
+    // is in front of both its sides, over the one and under the other
+    const apart = !sides.oneOperand(fx, fy);
+    const by_y: ?bool = if (apart and about.ofKnife(x)) null else if (sides.inFront(fx, fy)) |front| front == x_turns_front else null;
+    const by_x: ?bool = if (apart and about.ofKnife(y)) null else if (sides.inFront(fy, fx)) |front| front != y_turns_front else null;
     if (by_y != null and by_x != null and by_y.? != by_x.?) return null;
     return by_y orelse by_x;
 }

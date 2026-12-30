@@ -1185,7 +1185,7 @@ pub fn tiltedBox(zone: f64, lo: Vec3, hi: Vec3, pivot: Vec3, axis: Vec3, angle: 
     return helpers.turned(&b, pivot, axis, angle);
 }
 
-fn hullOf(zone: f64, points: []const Vec3) !Body {
+pub fn hullOf(zone: f64, points: []const Vec3) !Body {
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     return hull_mod.hull(talloc.allocator(), Tolerance.fromZone(zone), points, &diag);
@@ -1242,8 +1242,8 @@ test "edge matrix: a face along a plate a few tolerances thick, or crossing it" 
     talloc.begin();
     defer talloc.end();
     // A plate t tolerances thick and a box whose bottom lies inside it, just over it or
-    // well past it, turned about x: lying along the thin feature or crossing it (finds j,
-    // the sandwich)
+    // well past it, turned about x: lying along the thin feature or crossing it (find j
+    // and the nightly of 2026-11-14)
     var tally: Tally = .{ .family = "face along a thin plate" };
     for (zones()) |ratio| for (thicknesses()) |t| for ([_]f64{ 0.5, 1.5, 2.5 }) |at| for (angles()) |angle| {
         const x = xsectOf(ratio);

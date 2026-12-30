@@ -295,7 +295,7 @@ plates nudged, `at_tolerance` and `edge_too_short`; a box at a gapped top,
 `at_tolerance` and `below_feature_size`); OCCT's pave filler likewise decides an
 interference class's pairs on their own and collects their alerts before it stops
 (`BOPAlgo_Options::AddError`, `HasErrors` after each class). The checks that refused at
-the band only once nothing was decided past it (`knifeBlocks`, `commonBlocks`, the overlap
+the band only once nothing was decided past it (`commonBlocks`, the overlap
 rules' pinch after a crossing) are that rule's first cases and take the one owner.
 
 Every such set takes the owner, never a loop's own order (the audit of 2026-12-14):
@@ -1163,33 +1163,41 @@ from that piece in space, past its reach, and 9.7e-6 in the face's plane, where 
 overlay welded it on, while the bottom kept the sliver between them, within the tolerance
 of the face all over, no twin of anything and read by nothing (`unclassified`, find ir,
 2026-12-10; Segal and Séquin's R3: two features meeting a face whose projections onto it
-align must align themselves). So too a face within the tolerance of two faces of the other
+align must align themselves). A face within the tolerance of two faces of the other
 operand at one point, the three parallel within the angular tolerance and the two facing
-apart (`pave.sandwiched`, over the faces' triangles in its plane): a flat tetrahedron's
-face 3.8e-5 rad off a plate 2.5e-5 thick (the operands' order chose the result). Two
-such faces that do not meet are refused first by the operand precondition (within twice
-the tolerance of each other), so the rule was deleted (6120922e); two that meet at an
-edge at an angle within the angular tolerance (a knife edge) are not, and a hull's top
-along a flat tetrahedron 2.1 tolerances thick lay within the zone of its upper and lower
-faces at once, unclassified (Leo, 2026-11-16: the rule back, whether the two meet or
-not). Within both over a region wider than the zone, the checker's measure of a face
-that is no sliver, not over any positive area: footprints touching along an edge alone met
-in none in place and in a sliver of rounding moved to 3e5 (2026-11-22). A face crossing a thin feature steeply reaches both sides too, along sections the
-paves keep apart: made. The vertex question is asked of edges too: a pave block within
+apart, is not refused for it. It was, from the nightly of 2026-11-14 (a flat
+tetrahedron's face 3.8e-5 rad off a plate 2.5e-5 thick, the operands' order choosing the
+result) and find ag (2026-11-16, a hull's top along a flat tetrahedron 2.1 tolerances
+thick, `unclassified`), until find qy (2026-12-30): a box's side through the tip of a
+star's point is within the tolerance of both its sides whatever their angle, over the
+tolerance divided by its sine, and the rule refused it at 0.0141 rad and not at 0.0142,
+for a notch as for a point. One reader does change at that angle, the assembly's order of
+the faces about an edge where the two solids touch (`pipeline.pairByWedges`): outside a
+knife a face is in front of both its sides, over the one and under the other, so its class
+against either tells nothing, and the knife's sides are read against the face, or each
+solid's faces pair among their own where all are outside the other (the review of
+2026-12-30: a hull's edge 5e-5 long along a wedge's edge through its tip, `NotValid`). A
+feature thinner than twice the tolerance where its faces do not meet is the operand
+precondition's (the nightly's plate); a merged vertex within reach of two such faces
+that meet nowhere near it is `pave.featureSize`'s; and a cut that leaves a band of an
+operand thinner than the tolerance on its own is refused by what it leaves
+(`pipeline.refuseLyingOnOwn`, find ag). A face crossing a thin feature steeply reaches
+both sides too, along sections the paves keep apart: made. An edge near two faces facing
+apart is no fault of its own either: until find sd (2026-12-30) a pave block within
 reach of two faces of one shell of the other operand, parallel within the angular
-tolerance and facing apart, away from where they meet (its stretch within reach of both
-ending beyond that reach of their shared edge or vertex), is refused `below_feature_size`
-(`pave.knifeBlocks`; Leo, 2026-11-18: a hull's edge through a flat tetrahedron 2.1
-tolerances thick within the tolerance of its top and bottom 0.23 from its knife edge, no
-merged vertex there, the union pinched; find av). The block's stretch has its feet inside
-both faces, triangle by triangle: a segment on the line of a triangle's side to rounding
-(`canonical.largestBand`, wherever the model lies) is inside it between the side's ends,
-cut exactly where its feet pass an end, as a side crossing it there cuts it (find kj, the
-locus_solids session on 0a049116: a box's edge leaving a sliver face's corner along one
-long side, the diagonal 6e-5 rad from it, was read inside the sliver over its whole 2e-3
-past the corner, refused `below_feature_size`, and outside with the other diagonal
-mirrored, made; cut a band past the end, the stretch ended 1.4e-7 past the corner with one
-diagonal and at it with the other). Owner: `pave.Filler.feetIn`. Two faces of the two operands parallel
+tolerance and facing apart, was refused past that reach of where they meet (find av,
+2026-11-18: a hull's edge through a flat tetrahedron 2.1 tolerances thick, the union
+pinched). It asked how far two faces reach together, not whether anything lies between
+them: two faces of a solid in one plane that share a corner alone, facing apart, have
+nothing between them, and an edge square to them through the corner is near both for the
+reach exactly, refused `at_tolerance` or not by its last bits. OCCT asks no such
+question: each pair of an edge and a face, and each section, is decided by itself
+(`BOPAlgo_PaveFiller`), as here. What the rule caught is held by the owners of its
+parts:
+a feature of one operand thinner than twice the tolerance by the operand precondition, a
+merged vertex near two features by `pave.featureSize`, a piece's side by its corners
+(`classify`, finds bl, ci and ew), and a result that touches itself by the closing
+overlap rules. Two faces of the two operands parallel
 within the angular tolerance and not in one plane meet along the line of the merged
 vertices both hold (their planes have no line of their own), which they do only within the
 tolerance of each other there (`pave.hingedWithin`, the difference of each vertex's heights
@@ -3289,8 +3297,8 @@ importing only those before it, which the layering test holds):**
   its faces exactly, and made: find fy, 2026-11-29). Either fragment lying on the other
   decides it (`canonical.either` over the two ways), and a pair at the tolerance is
   refused only once no pair lies clearly, as every check over many pairs refuses
-  (`pave`'s `coplanarTogether`, `sectionsApart`, `sandwiched`, `crossesInPlane`,
-  `apartInPlane`, like `knifeBlocks` and `commonBlocks`): a pair clearly decided refuses
+  (`pave`'s `coplanarTogether`, `sectionsApart`, `crossesInPlane`,
+  `apartInPlane`, like `commonBlocks`): a pair clearly decided refuses
   `below_feature_size` whatever came before it, so the code does not hang on the order the
   numbering, a face's frame or a mirror gives the pairs (the audit of 2026-12-06, A9, B7).
   Two kept fragments of one operand over the same pieces between merged vertices are one

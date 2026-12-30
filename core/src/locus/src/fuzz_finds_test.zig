@@ -2535,14 +2535,12 @@ const KJ_CASES = [_]struct { shift: vec.Vec3, union_refused: ?diagnostics.Code }
 /// Find kj's knife window probe (the M5 entry gate, `kjKnife`): a prism extruded 1 in z
 /// from a sheet whose outline runs from (1, 0) to its tip at the origin, on to a corner
 /// `d` from the tip `KJ_KNIFE_ANGLE` rad below the x axis, straight down to y = -0.5 and
-/// back by (1, -0.5). Its two sides through the tip are a knife pair
-/// (`pave.Filler.knifePair`: facing apart, `KJ_KNIFE_ANGLE` apart, within the angular
-/// tolerance) meeting along the tip's edge, the lower one ending at the corner's edge. A
+/// back by (1, -0.5). Its two sides through the tip are a knife's
+/// (facing apart, `KJ_KNIFE_ANGLE` apart, within the angular tolerance), meeting along the
+/// tip's edge, the lower one ending at the corner's edge. A
 /// box's top edge runs along the lower side's bottom line from `KJ_KNIFE_SPAN[0]` to
 /// `KJ_KNIFE_SPAN[1]` (from before the tip to deep inside the prism, its end clear of
 /// every face), `KJ_KNIFE_LIFT` over the prism's bottom, the box outside the lower side.
-/// The knife's span along that line can end at the corner (`pave.Filler.feetIn` cutting
-/// at the side's end), `d` off the meeting edge.
 const KJ_KNIFE_ANGLE: f64 = 1e-2;
 const KJ_KNIFE_SPAN = [2]f64{ -0.5, 0.5 };
 const KJ_KNIFE_LIFT: f64 = 5e-6;
@@ -2550,10 +2548,9 @@ const KJ_KNIFE_LIFT: f64 = 5e-6;
 /// the tip (the knife there thinner than the zone, the corner the tip); the extrusion
 /// refused (`below_feature_size`, by the overlap rules its producer runs); the boolean
 /// refused by the operand's minimum feature size, naming the corner
-/// (`pipeline.featureSize`); or by the knife check, its span ending where the box's edge
-/// leaves the reach of the upper side's plane, before the corner
-/// (`pave.Filler.knifeBlocks`).
-const KjKnife = enum { tip_dropped, sweep_refused, corner_refused, span_refused };
+/// (`pipeline.featureSize`); or decided as it lies, the box touching the prism along the
+/// box's edge alone: the union a pinch, the intersection empty, the difference the prism.
+const KjKnife = enum { tip_dropped, sweep_refused, corner_refused, touching };
 /// The corners' distances from the tip and what each comes to, with every operation's
 /// outcome in every frame (null for made; none where the extrusion refuses, no operands).
 /// The corner lies `d`·sin(`KJ_KNIFE_ANGLE`) from the upper side's plane. From the
@@ -2561,8 +2558,7 @@ const KjKnife = enum { tip_dropped, sweep_refused, corner_refused, span_refused 
 /// out to 1e-3, 1e-5 from it, the knife is thinner than the zone at the corner and the
 /// sheet drops the tip. At 1.5e-3 and 2e-3 (1.5e-5 and 2e-5 from the plane) the extrusion
 /// refuses; at 3e-3 and 3.5e-3 (3e-5 and 3.5e-5) it builds the corner, within twice the
-/// tolerance of the plane, and the boolean refuses it; past that the knife check refuses
-/// the span. 1e-3 and 2e-3 lie 1.7e-5 (relative) under the zone and the tolerance from
+/// tolerance of the plane, and the boolean refuses it; past that the operands are taken. 1e-3 and 2e-3 lie 1.7e-5 (relative) under the zone and the tolerance from
 /// the plane (9.99983e-6, 1.99997e-5): their pins stand on that side of each limit, and
 /// M5's rule for clusters under the zone (refused, not merged; MILESTONES) would turn
 /// `tip_dropped`'s made results into refusals.
@@ -2575,8 +2571,8 @@ const KJ_KNIFE_CASES = [_]struct { d: f64, is: KjKnife, refused: ?[3]?diagnostic
     .{ .d = 2e-3, .is = .sweep_refused, .refused = null },
     .{ .d = 3e-3, .is = .corner_refused, .refused = .{ .below_feature_size, .below_feature_size, .below_feature_size } },
     .{ .d = 3.5e-3, .is = .corner_refused, .refused = .{ .below_feature_size, .below_feature_size, .below_feature_size } },
-    .{ .d = 4.5e-3, .is = .span_refused, .refused = .{ .below_feature_size, .below_feature_size, .below_feature_size } },
-    .{ .d = 1e-2, .is = .span_refused, .refused = .{ .below_feature_size, .below_feature_size, .below_feature_size } },
+    .{ .d = 4.5e-3, .is = .touching, .refused = .{ .pinched, null, null } },
+    .{ .d = 1e-2, .is = .touching, .refused = .{ .pinched, null, null } },
 };
 /// How near a knife probe's vertex lies to where it is built, and its refusal's distance
 /// to the one worked out, in every frame: past the far frames' rounding, far under the
@@ -3287,7 +3283,7 @@ const NT_CASES = [_]NtCase{
     .{ .slope = 0.1, .top = 0.9, .refused = NT_MADE },
     // The box under the plate's top, its own top there, past the corner, which the
     // intersection leaves out; and over the corner, where the paves refuse the box's top
-    // itself (`sandwiched`, `heldToPlane`), or make it where no rule holds
+    // itself (`heldToPlane`), or make it where no rule holds
     .{ .top = 0.9, .shift = NT_UNDER, .refused = NT_FOLDED },
     .{ .top = 0.9, .shift = NT_UNDER_CORNER, .refused = NT_NEAR },
     .{ .top = 0.25, .drop = 2.5, .shift = NT_UNDER_CORNER, .refused = NT_NEAR },
@@ -12246,16 +12242,15 @@ fn expectKjMirrored(solids: *const [4]Body, operands: *const [2]Body, diag: *Dia
 }
 
 test "Fuzz solids: a box's edge leaving a sliver face's corner along its side, 2e-3 past it within reach of the sliver and a face facing apart, is no stretch of the sliver, the union made alike mirrored, either way round and renumbered (find kj)" {
-    // ((A ∪ W) ∪ H) ∪ D: the knife pair's check (`pave.Filler.knifeBlocks`) asked where
-    // the block of D's top edge from the sliver's corner has its feet inside the sliver,
-    // triangle by triangle (`feetIn`). A segment along a triangle's side to rounding is
+    // ((A ∪ W) ∪ H) ∪ D: a check of edges within reach of two faces facing apart (deleted
+    // since find sd) asked where the block of D's top edge from the sliver's corner has its
+    // feet inside the sliver, triangle by triangle. A segment along a triangle's side to rounding is
     // inside it, and the block, on the line of the sliver's side past its end, was read
     // inside the triangle whose other side at that corner, the diagonal, runs 6e-5 rad
     // from it: its whole length, 2e-3 from where the two faces meet, refused
     // (`below_feature_size`). Mirrored, the face's other diagonal left the corner a short
-    // side, which cut the block there, and the union was made (`MirrorMade`). On the side,
-    // not its line: the block's feet past the corner are outside, the union made in place,
-    // mirrored, either way round and renumbered
+    // side, which cut the block there, and the union was made (`MirrorMade`): made in
+    // place, mirrored, either way round and renumbered
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
@@ -12303,33 +12298,22 @@ test "Fuzz solids: a box's edge along a sliver face's side, on it, a hair either
     }
 }
 
-test "Fuzz solids: a knife's corner off its meeting edge, a box's edge along the knife's side to it, never ends the knife's span between the tolerance and the reach: the knife collapsed into the corner, refused at the corner, or its span ending before it, alike turned, mirrored, far, renumbered and either way round (find kj's knife window probe)" {
+test "Fuzz solids: a knife's corner off its meeting edge, a box's edge along the knife's side to it, is the knife collapsed into the corner, refused at the corner, or the box touching along its edge alone, alike turned, mirrored, far, renumbered and either way round (find kj's knife window probe)" {
     // The M5 entry gate's knife window probe. Each case of `KJ_KNIFE_CASES` is built, and
     // where built asked under every move, the step either way round and renumbered through
     // the solids oracles, every operation pinned in every frame, with the corner a vertex
     // of the prism and the union's refusal read in each: the corner's vertex named, or the
-    // box's edge along the side and where its span ends.
+    // pinch.
     //
-    // The window is empty. The knife's two sides are within the angular tolerance (1e-4
-    // as 1 - cos, 0.0141 rad), so a corner of one side `d` from where they meet lies
-    // within d·0.0141 of the other side's plane. A span is the stretch of the box's edge
-    // within the reach of both planes (its height above each within the reach either way,
-    // `stretchIn`), its feet inside both faces; what matters is where it ends, and its
-    // distance from the meeting edge there (`fromMeeting`). To end at the corner between
-    // the tolerance and the reach (at most 3e-5 with a gap of the zone), the corner is at
-    // most 3e-5 from the meeting edge, so at most 4.2e-7 from the other plane: far under
-    // the zone, which no sheet or hull keeps (`tip_dropped`), and far under the operand's
-    // minimum feature size (`pipeline.featureSize`, twice the tolerance and the gaps,
-    // 4e-5 or more). A corner built is at least 2e-5 from the other plane (the
-    // extrusion's limit, below), so `d` is at least 2e-5 / 0.0141 = 1.4e-3 from the
-    // meeting edge, past any reach: where such a corner ends the span the knife check
-    // refuses, and where it lies within 4e-5 of the plane the boolean refuses the operand
-    // first (`corner_refused`). Past that the span ends where the box's edge leaves the
-    // reach of the other side's plane, at xsect / sin(angle) from the tip, before the
-    // corner (`span_refused`). This probe runs with gaps of 0 only (every span read had a
-    // reach of 2e-5); the bound above holds for any gap up to the zone. With
-    // `knifeBlocks` instrumented locally (never committed, 2026-12-22) no span of these
-    // ended at the corner.
+    // The knife's two sides are within the angular tolerance (1e-4 as 1 - cos, 0.0141
+    // rad), so a corner of one side `d` from where they meet lies within d·0.0141 of the
+    // other side's plane. Near the tip it is far under the zone, which no sheet or hull
+    // keeps (`tip_dropped`), then under the operand's minimum feature size
+    // (`pipeline.featureSize`, twice the tolerance and the gaps, 4e-5 or more:
+    // `corner_refused`). Past that the box's edge runs along the lower side within reach
+    // of the upper to xsect / sin(angle) from the tip, 2e-3, and its meetings are decided
+    // one by one as anywhere (`touching`; refused `below_feature_size` for the two faces
+    // facing apart until find sd).
     //
     // The extrusion and the boolean hold different limits. The producers' closing rule
     // (`overlap.refuseMade`, `refuseNear`) runs the overlap rules wherever a pair comes
@@ -12374,21 +12358,7 @@ test "Fuzz solids: a knife's corner off its meeting edge, a box's edge along the
                     try testing.expect(vec.distance(at, move.point(corner)) < KJ_KNIFE_NEAR or vec.distance(at, move.point(top)) < KJ_KNIFE_NEAR);
                     try testing.expectApproxEqAbs(case.d * @sin(KJ_KNIFE_ANGLE), f.measured, KJ_KNIFE_NEAR);
                 },
-                .span_refused => {
-                    const f = found.?;
-                    try testing.expect(std.mem.startsWith(u8, f.label, "an edge of the second operand within reach of two faces of the first facing apart"));
-                    // The box's edge along the side's bottom line, from end to end.
-                    try testing.expect(f.entity.kind == .edge);
-                    const edge = solids[1].edge(types.EdgeIndex.of(f.entity.index));
-                    const ends = [2]vec.Vec3{ solids[1].point(edge.start), solids[1].point(edge.end) };
-                    const along = move.compose(&Affine.rotate(vec.Z3, -KJ_KNIFE_ANGLE));
-                    const want = [2]vec.Vec3{ along.point(.{ KJ_KNIFE_SPAN[0], 0, KJ_KNIFE_LIFT }), along.point(.{ KJ_KNIFE_SPAN[1], 0, KJ_KNIFE_LIFT }) };
-                    const forward = vec.distance(ends[0], want[0]) < KJ_KNIFE_NEAR and vec.distance(ends[1], want[1]) < KJ_KNIFE_NEAR;
-                    const back = vec.distance(ends[0], want[1]) < KJ_KNIFE_NEAR and vec.distance(ends[1], want[0]) < KJ_KNIFE_NEAR;
-                    try testing.expect(forward or back);
-                    try testing.expectApproxEqAbs(tol.xsect / @sin(KJ_KNIFE_ANGLE), f.measured, KJ_KNIFE_NEAR);
-                    try testing.expect(f.measured < case.d);
-                },
+                .touching => try testing.expectEqual(diagnostics.Code.pinched, found.?.code),
                 .sweep_refused => unreachable,
             }
             // Every operation as pinned, in every frame.

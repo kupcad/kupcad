@@ -29,6 +29,9 @@
 //!
 //! - a face along a thin plate: two edges along one line at the box's low bottom edge,
 //!   on the plate's bottom;
+//! - a face along knife edges (qy, 2026-12-30, the refusal's own distance): the cap over
+//!   the box's top, its opposite edges as far apart as (a) says; under the top, the
+//!   tetrahedron's lower edge and the top's section drawn to the corner within its reach;
 //! - a face at a hollow box's wall: along the cutter's +x face's upper edge, on the
 //!   void's -x face;
 //! - a box at an edge off its top's plane: along the line the box's bottom meets the
@@ -66,7 +69,7 @@ const Diagnostics = diagnostics.Diagnostics;
 const TWIN_ZONES = 3;
 /// The outcome file's sections whose cases refused `pinched` this file checks; a case of
 /// any other section refused so fails `edge matrix pinched: every section`.
-const COVERED = [_][]const u8{ "face along a thin plate", "face at a hollow box's wall", "box at an edge off its top's plane", "ridge in a face, shallow to it", "solids touching along a line", "plate joined to a thin wall", "edge joined on a line off its end", "a corner, a ridge or a side by a gapped edge, across it" };
+const COVERED = [_][]const u8{ "face along a thin plate", "face along knife edges", "face at a hollow box's wall", "box at an edge off its top's plane", "ridge in a face, shallow to it", "solids touching along a line", "plate joined to a thin wall", "edge joined on a line off its end", "a corner, a ridge or a side by a gapped edge, across it" };
 /// The box of "face along a thin plate" in x and y (from 1 to 3, turned about x through
 /// y = 2) and the plate's side (0 to 4 in x and y).
 const PLATE_BOX = struct {
@@ -140,6 +143,42 @@ test "edge matrix pinched: a face along a thin plate, its box's low bottom edge 
         try family.contact(label, @abs(edge[2]), x);
         const down = top + x + TWIN_ZONES * zone;
         try family.twin(label, helpers.boxAt(Tolerance.fromZone(matrix.ZONE), .{ 0, 0, 0 }, .{ THIN_PLATE_SIDE, THIN_PLATE_SIDE, t * x }), matrix.tiltedBox(matrix.ZONE * ratio, .{ PLATE_BOX.lo[0], PLATE_BOX.lo[1], h - down }, .{ PLATE_BOX.hi[0], PLATE_BOX.hi[1], h - down + 1 }, .{ 2, PLATE_BOX.pivot[1], h - down }, vec.X3, angle));
+    };
+    try family.finish();
+}
+
+test "edge matrix pinched: a face along a flat tetrahedron's knife edges, the piece it cuts off thinner than the tolerance" {
+    // A tetrahedron 2h thick, its lower edge along x (y = 2, z = -h) and its upper one along
+    // y (x = 2, z = h), and a box's top at H over its middle, tilted s about x. The top
+    // leaves over it a tetrahedron, its opposite edges the upper edge and the section across
+    // the two sides under it at y = 2 - u, 2h(1 - u) apart; and where it crosses the upper
+    // edge at y = 2 + v, beyond the lower edge, the piece under it is 2h(1 - v) thick there.
+    // Either within the tolerance, the result's two features touch. The twin: every height
+    // of the case scaled until that is the tolerance and `TWIN_ZONES` zones (the whole
+    // tetrahedron is thinner than that, so no move of the top is enough)
+    if (!matrix.FULL or matrix.BLESS) return error.SkipZigTest;
+    talloc.begin();
+    defer talloc.end();
+    var family: Family = try .init("face along knife edges", matrix.REACH);
+    for (matrix.ZONES) |ratio| for (matrix.THICKNESSES) |g| for ([_]f64{ -0.6, -0.25, 0, 0.25, 0.6 }) |at| for (matrix.ANGLES) |angle| for (matrix.BOTH) |cut| {
+        const x = matrix.xsectOf(ratio);
+        var name: [160]u8 = undefined;
+        const label = try std.fmt.bufPrint(&name, "zone ×{d}, {d} tolerances thick, top at {d} of it, {e} rad{s}", .{ ratio, g, at, angle, if (cut) ", cut on a diagonal" else "" });
+        if (!try family.pinched(label)) continue;
+        try family.expect(label, !cut, "a top whole over the tetrahedron");
+        const zone = @max(matrix.ZONE, matrix.ZONE * ratio);
+        const half = g * x / 2;
+        const height = at * g * x;
+        const slope = @tan(angle);
+        const over = 2 * half * (1 - (height + half) / (2 * half + slope));
+        const crossing = (half - height) / slope;
+        const thin = if (crossing > 0 and crossing < 1) @min(over, 2 * half * (1 - crossing)) else over;
+        try family.contact(label, thin, x);
+        const scale = (x + TWIN_ZONES * zone) / thin;
+        const h = scale * half;
+        const top = scale * height;
+        const points = [_]Vec3{ .{ 1, 2, -h }, .{ 3, 2, -h }, .{ 2, 1, h }, .{ 2, 3, h } };
+        try family.twin(label, matrix.hullOf(matrix.ZONE, &points), matrix.tiltedBox(matrix.ZONE * ratio, .{ 0, 0, top - 1 }, .{ 4, 4, top }, .{ 2, 2, top }, vec.X3, std.math.atan(scale * slope)));
     };
     try family.finish();
 }

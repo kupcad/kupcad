@@ -518,25 +518,27 @@ fn fast(e: Expected) Expected {
 /// in place. A sketch of n > 444 sides at radius 0.1 has every corner within the zone of
 /// its neighbours' line (0.1·(1 − cos 2π/n) < 1e-5) and its sides within the angle: its
 /// sides merge into runs that tie either way, refused `at_tolerance` (find ik's rule) in
-/// every frame. The second flat block, along side 0 past the first, has an edge within
+/// every frame. The second flat block, along side 0 past the first, has a face within
 /// reach of the first block's face and of the sides turning away from it, which face apart
-/// across the crevice between them: within the angular tolerance at n > 444, refused, at
-/// n ≤ 444 a wedge, made. At radius 0.1 a corner two sides along lies an intersection
-/// tolerance from the first block's face, and on the 400- and 444-gons of radius 1 the flat
-/// cut leaves two features as near: the next step refuses that operand.
+/// across the crevice between them: made whatever the angle (refused past n = 444, within
+/// the angular tolerance, until finds sd and qy). At radius 0.1 a corner two sides along
+/// lies an intersection tolerance from the first block's face, and at 0.2 past n = 444 it
+/// is 3.99e-5 and less from it, under twice the tolerance; on the 400-, 444- and 446-gons
+/// of radius 1 the flat cut leaves two features as near: the next step refuses that
+/// operand. On the 500-gon of radius 1 the cut's edge would end 5e-6 from a corner.
 const CASES = [_]Expected{
-    teeth(400, 0.1),                                    teeth(400, 0.2),                                    teeth(400, 1),                                          teeth(400, 5),
-    teeth(443, 0.1),                                    teeth(443, 0.2),                                    teeth(443, 1),                                          teeth(443, 5),
-    teeth(444, 0.1),                                    teeth(444, 0.2),                                    teeth(444, 1),                                          teeth(444, 5),
-    prismRefused(teeth(445, 0.1), .at_tolerance),       teeth(445, 0.2),                                    fast(teeth(445, 1)),                                    teeth(445, 5),
-    prismRefused(teeth(446, 0.1), .at_tolerance),       teeth(446, 0.2),                                    teeth(446, 1),                                          teeth(446, 5),
-    prismRefused(teeth(500, 0.1), .at_tolerance),       teeth(500, 0.2),                                    teeth(500, 1),                                          teeth(500, 5),
-    refusedAt(flats(400, 0.1), 1, .below_feature_size), flats(400, 0.2),                                    refusedAt(flats(400, 1), 3, .below_feature_size),       flats(400, 5),
-    refusedAt(flats(443, 0.1), 1, .below_feature_size), flats(443, 0.2),                                    flats(443, 1),                                          flats(443, 5),
-    refusedAt(flats(444, 0.1), 1, .below_feature_size), fast(flats(444, 0.2)),                              refusedAt(flats(444, 1), 3, .below_feature_size),       flats(444, 5),
-    prismRefused(flats(445, 0.1), .at_tolerance),       refusedAt(flats(445, 0.2), 1, .below_feature_size), fast(refusedAt(flats(445, 1), 1, .below_feature_size)), refusedAt(flats(445, 5), 1, .below_feature_size),
-    prismRefused(flats(446, 0.1), .at_tolerance),       refusedAt(flats(446, 0.2), 1, .below_feature_size), refusedAt(flats(446, 1), 1, .below_feature_size),       refusedAt(flats(446, 5), 1, .below_feature_size),
-    prismRefused(flats(500, 0.1), .at_tolerance),       refusedAt(flats(500, 0.2), 1, .below_feature_size), refusedAt(flats(500, 1), 1, .below_feature_size),       refusedAt(flats(500, 5), 1, .below_feature_size),
+    teeth(400, 0.1),                                    teeth(400, 0.2),                                    teeth(400, 1),                                    teeth(400, 5),
+    teeth(443, 0.1),                                    teeth(443, 0.2),                                    teeth(443, 1),                                    teeth(443, 5),
+    teeth(444, 0.1),                                    teeth(444, 0.2),                                    teeth(444, 1),                                    teeth(444, 5),
+    prismRefused(teeth(445, 0.1), .at_tolerance),       teeth(445, 0.2),                                    fast(teeth(445, 1)),                              teeth(445, 5),
+    prismRefused(teeth(446, 0.1), .at_tolerance),       teeth(446, 0.2),                                    teeth(446, 1),                                    teeth(446, 5),
+    prismRefused(teeth(500, 0.1), .at_tolerance),       teeth(500, 0.2),                                    teeth(500, 1),                                    teeth(500, 5),
+    refusedAt(flats(400, 0.1), 1, .below_feature_size), flats(400, 0.2),                                    refusedAt(flats(400, 1), 3, .below_feature_size), flats(400, 5),
+    refusedAt(flats(443, 0.1), 1, .below_feature_size), flats(443, 0.2),                                    flats(443, 1),                                    flats(443, 5),
+    refusedAt(flats(444, 0.1), 1, .below_feature_size), fast(flats(444, 0.2)),                              refusedAt(flats(444, 1), 3, .below_feature_size), flats(444, 5),
+    prismRefused(flats(445, 0.1), .at_tolerance),       refusedAt(flats(445, 0.2), 1, .below_feature_size), fast(flats(445, 1)),                              flats(445, 5),
+    prismRefused(flats(446, 0.1), .at_tolerance),       refusedAt(flats(446, 0.2), 1, .below_feature_size), refusedAt(flats(446, 1), 3, .below_feature_size), flats(446, 5),
+    prismRefused(flats(500, 0.1), .at_tolerance),       refusedAt(flats(500, 0.2), 1, .below_feature_size), refusedAt(flats(500, 1), 2, .edge_too_short),     flats(500, 5),
 };
 
 test "edge matrix, fine n-gon prisms: teeth and flat blocks flush with a 400- to 500-gon prism, chained, made or refused alike either way round, mirrored, turned and far out" {

@@ -30,19 +30,18 @@
 //! meet there, no decision of the tolerance is consistent (the minimum feature size,
 //! architecture §3), and the paves refuse it (`below_feature_size`): at a merged vertex,
 //! within reach of two faces that meet nowhere near it (`featureSize`); and at a face, two
-//! faces of the other operand in its plane but not in one (`coplanarTogether`), two
-//! pieces they leave on it within the tolerance of each other in its plane away from where
-//! the paves joined them, or one within it of the face's own boundary there
-//! (`sectionsApart`), and two faces of the other facing apart and parallel
-//! to it, both within the tolerance of one point of it, whether they meet or not (a thin
-//! feature or a knife edge it lies along, `sandwiched`); and at two faces of the operands
-//! parallel within the angular tolerance and not in one plane, the line of the merged
-//! vertices both hold, within the tolerance of both planes where they are farther than it
-//! from each other (`hingedWithin`). Two features of one operand nearer than twice the
-//! tolerance where they do not meet are refused before the paves (`pipeline.featureSize`);
-//! these are what the operands bring about together past that: a merged vertex reaches by
-//! its gap too (up to the zone), and a face of one operand probes the other's pair, two
-//! faces meeting at an edge among them.
+//! faces of the other operand in its plane but not in one (`coplanarTogether`), two pieces
+//! they leave on it within the tolerance of each other in its plane away from where the
+//! paves joined them, or one within it of the face's own boundary there (`sectionsApart`);
+//! and at two faces of the operands parallel within the angular tolerance and not in one
+//! plane, the line of the merged vertices both hold, within the tolerance of both planes
+//! where they are farther than it from each other (`hingedWithin`). Two features of one
+//! operand nearer than twice the tolerance where they do not meet are refused before the
+//! paves (`pipeline.featureSize`); these are what the operands bring about together past
+//! that: a merged vertex reaches by its gap too (up to the zone), and a face of one operand
+//! lies near two of the other's. An edge or a face within the tolerance of two faces facing
+//! apart is not refused for it (a knife's edge region, its tip in a box's side): each
+//! meeting is decided by itself, as OCCT's are (finds sd and qy).
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
@@ -79,9 +78,6 @@ const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
 
-/// The most corners a convex polygon clipped for `Filler.sandwiched` holds: a box clipped
-/// by four half-planes and three triangles' nine, each adding a corner at most.
-const MAX_CLIPPED = 64;
 /// How many intersection tolerances apart two parallel faces of the operands may lie for
 /// the warning that the result will have faces that thin.
 const NEARLY_COPLANAR: f64 = 100;
@@ -330,88 +326,6 @@ const InPlane = struct {
         self.tree.query(box.inflated(grow), &collect, Collect.visit);
         if (collect.failed) return error.OutOfMemory;
         std.mem.sort(u32, out.items, {}, std.sort.asc(u32));
-    }
-};
-
-/// The scratch of `Filler.sandwiched`: a face's triangles and two others', in its plane.
-const Sandwich = struct {
-    f: std.ArrayList([3]Vec2) = .empty,
-    g1: std.ArrayList([3]Vec2) = .empty,
-    g2: std.ArrayList([3]Vec2) = .empty,
-
-    fn deinit(self: *Sandwich, allocator: std.mem.Allocator) void {
-        self.f.deinit(allocator);
-        self.g1.deinit(allocator);
-        self.g2.deinit(allocator);
-    }
-};
-
-/// A convex polygon in a plane, counter-clockwise, clipped by half-planes (Sutherland and
-/// Hodgman).
-const Convex = struct {
-    points: [MAX_CLIPPED]Vec2 = undefined,
-    len: usize = 0,
-
-    /// The part where `n · q ≤ c`.
-    fn clip(self: Convex, n: Vec2, c: f64) Convex {
-        var out: Convex = .{};
-        for (0..self.len) |i| {
-            const a = self.points[i];
-            const b = self.points[(i + 1) % self.len];
-            const sa = c - vec.dot2(n, a);
-            const sb = c - vec.dot2(n, b);
-            if (sa >= 0) out.push(a);
-            if ((sa >= 0) != (sb >= 0)) out.push(vec.addScaled2(a, vec.sub2(b, a), sa / (sa - sb)));
-        }
-        return out;
-    }
-
-    /// The part inside triangle `t` (counter-clockwise): left of each of its sides.
-    fn clipTriangle(self: Convex, t: [3]Vec2) Convex {
-        var out = self;
-        for (0..3) |i| {
-            const a = t[i];
-            const d = vec.sub2(t[(i + 1) % 3], a);
-            const n: Vec2 = .{ d[1], -d[0] };
-            out = out.clip(n, vec.dot2(n, a));
-        }
-        return out;
-    }
-
-    fn push(self: *Convex, q: Vec2) void {
-        std.debug.assert(self.len < MAX_CLIPPED);
-        self.points[self.len] = q;
-        self.len += 1;
-    }
-
-    /// Its area, about its first corner.
-    fn area(self: Convex) f64 {
-        if (self.len < 3) return 0;
-        var twice: f64 = 0;
-        for (1..self.len - 1) |i| twice += vec.cross2(vec.sub2(self.points[i], self.points[0]), vec.sub2(self.points[i + 1], self.points[0]));
-        return twice / 2;
-    }
-
-    /// How wide it is: its area over half its perimeter, a strip's width (the measure the
-    /// checker holds a face's against the zone, `check`'s slivers); 0 for none.
-    fn width(self: Convex) f64 {
-        const a = self.area();
-        if (!(a > 0)) return 0;
-        var around: f64 = 0;
-        for (0..self.len) |i| around += vec.length2(vec.sub2(self.points[(i + 1) % self.len], self.points[i]));
-        return a / (around / 2);
-    }
-};
-
-/// `Filler.knifeBlocks`'s scratch: each face's spans of a block's feet inside it, and the
-/// ends of the stretches within both.
-const Stretch = struct {
-    within: [2]std.ArrayList([2]f64) = .{ .empty, .empty },
-    ends: std.ArrayList(f64) = .empty,
-
-    fn deinit(self: *Stretch, allocator: std.mem.Allocator) void {
-        for (&self.within) |*list| list.deinit(allocator);
-        self.ends.deinit(allocator);
     }
 };
 
@@ -797,7 +711,7 @@ pub fn run(allocator: std.mem.Allocator, a: *const Body, b: *const Body, tol: To
 }
 
 /// `run` until each edge's paves are final and sorted (`Filler.collectIncidences`), before
-/// the minimum feature size, the knife pairs and the faces are asked: the merged vertices
+/// the minimum feature size and the faces are asked: the merged vertices
 /// the faces' merged loops are drawn through (`Filler.ringHolds`). For the tests, which
 /// read those loops where a later class refuses; `run` is this and the rest.
 pub fn edgePaves(allocator: std.mem.Allocator, a: *const Body, b: *const Body, tol: Tolerance, options: diagnostics.Options, diag: *Diagnostics, stage: *Stage) Error!Paves {
@@ -846,14 +760,12 @@ fn runThrough(allocator: std.mem.Allocator, a: *const Body, b: *const Body, tol:
     try filler.collectIncidences();
     if (through == .edge_paves) return p;
     try filler.featureSize();
-    try filler.knifeBlocks();
     try filler.commonBlocks();
     try filler.faceFace();
     try filler.nearlyCoplanar();
     for (0..2) |k| for (p.sections[k]) |*list| sortUnique([2]u32, list, lessPair);
     try filler.coplanarTogether();
     try filler.sectionsApart();
-    try filler.sandwiched();
     // The paves' canary: in a build with runtime safety (the tests and the fuzz sessions,
     // ReleaseSafe), a pave misread stops the process, which the fuzz harness keeps as a
     // find with its run's replay line (core/scripts/fuzz_run.zig)
@@ -1384,7 +1296,7 @@ const Filler = struct {
 
     /// `atTolerance`'s finding, for a set of decisions that gathers its refusals
     /// (`diagnostics.Refusals`): a part clearly decided refuses whatever the parts before
-    /// it, so the code does not hang on which part is asked first (`knifeBlocks`).
+    /// it, so the code does not hang on which part is asked first.
     fn atFinding(self: *const Filler, d: f64, limit: f64, entity: diagnostics.EntityRef) diagnostics.Finding {
         return .{ .code = .at_tolerance, .entity = entity, .label = stageLabel(self.stage.*), .measured = d, .threshold = limit };
     }
@@ -2443,205 +2355,6 @@ const Filler = struct {
         return true;
     }
 
-    /// Every pave block against the knife pairs of the other operand near it: two faces
-    /// parallel within the angular tolerance and facing apart (`knifePair`, `sandwiched`'s
-    /// pair), the material between them thinner than twice the tolerance over a band as
-    /// wide as their small angle makes it. `featureSize` asks it of merged vertices, and a
-    /// block can pass it with both ends clear while its middle runs inside the band. The
-    /// stretch of the block within its reach of both planes, its feet inside both faces,
-    /// must end within that reach of where the two meet (an edge or a vertex of both):
-    /// beyond it the block lies within the tolerance of both away from where they meet, and
-    /// no decision of the tolerance makes the two consistent (the minimum feature size;
-    /// the 10K session on a5301ce8, 2026-11-18: a hull's bottom edge through a flat
-    /// tetrahedron 2.1 tolerances thick at its middle, its faces meeting at 6e-5 rad, the
-    /// edge within the tolerance of its bottom and, 0.23 from the knife edge, of its top;
-    /// the union's notch in the hull's face between the edge and its section with the top
-    /// as narrow as that, touching the bottom, `pinched`). Two faces at a wider angle are
-    /// not asked: the reaches of their planes meet in a region about their line some
-    /// reaches across at any angle (√2 of the reach at a right angle), which is where they
-    /// meet, not a feature. Nor are two that meet nowhere: two faces of one solid are the
-    /// operand precondition's (`pipeline.featureSize`: twice the tolerance apart), two
-    /// solids of one operand touching face to face hold no material between them, and a
-    /// block's gap must not make a plate past the precondition thin (a hull's edge across
-    /// a plate 2.1 tolerances thick, its reach widened by its ends' gaps, is made). A face
-    /// crossing a knife steeply with no block there is made (its sections leave the knife
-    /// edge within the angle of each other, which the imprint holds: a knife-edge wedge cut
-    /// into a box). Decided over every block of both
-    /// operands before any refusal, so neither order nor the first block asked decides
-    /// which: refused (`below_feature_size`) when any block's stretch ends beyond the
-    /// reach, else at the reach to rounding (`at_tolerance`, D27), each naming the block's
-    /// edge.
-    fn knifeBlocks(self: *Filler) Error!void {
-        const p = self.p;
-        var scratch: Stretch = .{};
-        defer scratch.deinit(self.allocator);
-        var refusals: diagnostics.Refusals = .{};
-        for (0..2) |k| {
-            const other = 1 - k;
-            const body_k = self.body(k);
-            for (body_k.edges.items, 0..) |edge, ei| {
-                if (edge.flags.tombstone or edge.flags.degenerate or edge.coedge == .none or edge.curve.kind != .line) continue;
-                const list = p.edge_paves[k][ei].items;
-                if (list.len < 2) continue;
-                for (list[0 .. list.len - 1], list[1..]) |x, y| {
-                    const a = p.point(x.vertex);
-                    const b = p.point(y.vertex);
-                    const gap = incidence.edgeGap(p.gaps.items[x.vertex], p.gaps.items[y.vertex]);
-                    const reach = incidence.reach(p.tol, gap);
-                    var box = Box3.ofPoint(a);
-                    box.grow(b);
-                    var near: NearFaces = .{};
-                    self.face_tree[other].query(box.inflated(gap), &near, NearFaces.visit);
-                    if (near.count == near.items.len) return self.diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "faces near one pave block", .measured = @floatFromInt(near.count) });
-                    work.add(.pave_pairs, near.count);
-                    const entity: diagnostics.EntityRef = .of(.edge, @as(u32, @intCast(ei)));
-                    for (near.items[0..near.count], 0..) |item1, n| for (near.items[n + 1 .. near.count]) |item2| {
-                        const g1 = self.faces[other][item1];
-                        const g2 = self.faces[other][item2];
-                        if (!self.knifePair(other, g1, g2)) continue;
-                        for (try self.stretchIn(other, .{ g1, g2 }, a, b, reach, &scratch)) |t| {
-                            const q = vec.lerp(a, b, t);
-                            const from = try self.fromMeeting(other, g1, g2, q);
-                            // Meeting nowhere: the operand precondition's pair, or two
-                            // solids of one operand touching face to face
-                            if (from == std.math.inf(f64)) break;
-                            switch (p.decide.within(from, reach)) {
-                                .same => {},
-                                .apart => refusals.add(error.Degenerate, .{ .code = .below_feature_size, .entity = entity, .label = if (k == 0) "an edge of the first operand within reach of two faces of the second facing apart at an angle within the angular tolerance, away from where they meet," else "an edge of the second operand within reach of two faces of the first facing apart at an angle within the angular tolerance, away from where they meet,", .measured = from, .threshold = reach }),
-                                .at_tolerance => |c| refusals.add(error.Degenerate, .{ .code = .at_tolerance, .entity = entity, .label = if (k == 0) "an edge of the first operand within reach of two faces of the second facing apart, at the reach of where they meet to rounding" else "an edge of the second operand within reach of two faces of the first facing apart, at the reach of where they meet to rounding", .measured = c.measured, .threshold = c.limit }),
-                            }
-                        }
-                    };
-                }
-            }
-        }
-        return refusals.settle(self.diag);
-    }
-
-    /// Whether faces `g1` and `g2` of operand `k` are a knife pair: faces of one shell (two
-    /// solids touching hold no material between their faces: OCCT's checkerboard of cubes
-    /// meeting at edges, their sides in one plane sharing corners), their planes parallel
-    /// within the angular tolerance and the faces facing apart (material between them, not
-    /// one side's surface in two faces), as `sandwiched` takes them.
-    fn knifePair(self: *Filler, k: usize, g1: types.FaceIndex, g2: types.FaceIndex) bool {
-        const body_k = self.body(k);
-        if (body_k.face(g1).shell != body_k.face(g2).shell) return false;
-        if (!self.p.tol.parallel(planar_faces.frameOf(body_k, g1).?.z, planar_faces.frameOf(body_k, g2).?.z)) return false;
-        return vec.dot(in_face.outwardNormal(body_k, g1, .{ 0, 0 }), in_face.outwardNormal(body_k, g2, .{ 0, 0 })) < 0;
-    }
-
-    /// The ends of the stretches of the segment from `a` to `b` (as parameters in [0, 1])
-    /// within `reach` of the planes of both faces `g` of operand `k`, their feet inside both
-    /// (each face's triangles over its merged vertices, boundary included).
-    fn stretchIn(self: *Filler, k: usize, g: [2]types.FaceIndex, a: Vec3, b: Vec3, reach: f64, scratch: *Stretch) Error![]const f64 {
-        var band: [2]f64 = .{ 0, 1 };
-        for (g) |face| {
-            const frame = planar_faces.frameOf(self.body(k), face).?;
-            const ha = vec.dot(vec.sub(a, frame.origin), frame.z);
-            const hb = vec.dot(vec.sub(b, frame.origin), frame.z);
-            // reach − h(t) ≥ 0 and reach + h(t) ≥ 0, h affine in t
-            band = clip(band, reach - ha, ha - hb);
-            band = clip(band, reach + ha, hb - ha);
-        }
-        scratch.ends.clearRetainingCapacity();
-        if (!(band[0] <= band[1])) return scratch.ends.items;
-        for (g, &scratch.within) |face, *spans| try self.feetIn(k, face, a, b, band, spans);
-        // The spans of both, pairwise (each merged, sorted)
-        for (scratch.within[0].items) |s1| for (scratch.within[1].items) |s2| {
-            const lo = @max(s1[0], s2[0]);
-            const hi = @min(s1[1], s2[1]);
-            if (!(lo <= hi)) continue;
-            try scratch.ends.appendSlice(self.allocator, &.{ lo, hi });
-        };
-        return scratch.ends.items;
-    }
-
-    /// The parameters in `band` of the segment from `a` to `b` whose feet on face `g`'s
-    /// plane lie in one of its triangles, as merged sorted spans, into `out`. A segment on a
-    /// triangle's side, on the side's line to rounding and between the side's ends, is in
-    /// it (past an end, outside: find kj): a box's edge along the side edge of a flat
-    /// tetrahedron's bottom, within reach of its bottom and top over a third of its length,
-    /// was refused in place and made in half the far moves, where the rounding put the edge
-    /// outside the side (the audit of fixed numbers, 2026-11-22). A choice that refuses
-    /// nothing, so to `canonical.largestBand`, alike wherever the model lies: to D27's band
-    /// at the operands' size, the edge 1e-12 outside the side was outside in place, made,
-    /// and on it moved 1e3 out, refused (the audit of 2026-12-06, A2).
-    fn feetIn(self: *Filler, k: usize, g: types.FaceIndex, a: Vec3, b: Vec3, band: [2]f64, out: *std.ArrayList([2]f64)) Error!void {
-        const p = self.p;
-        out.clearRetainingCapacity();
-        const n = planar_faces.frameOf(self.body(k), g).?.z;
-        const corners = try overlap.FaceTriangles.ofFace(self.allocator, self.body(k), g, self.diag);
-        defer self.allocator.free(corners);
-        for (corners) |t| {
-            var q: [3]Vec3 = undefined;
-            for (t, &q) |v, *point| point.* = p.point(p.vertex_of[k][@backingInt(v)]);
-            const turn = vec.dot(vec.cross(vec.sub(q[1], q[0]), vec.sub(q[2], q[0])), n);
-            if (turn == 0) continue;
-            const sense: f64 = if (turn > 0) 1 else -1;
-            var span = band;
-            for (0..3) |i| {
-                const from = q[i];
-                const side = vec.sub(q[(i + 1) % 3], from);
-                // The foot's side of the triangle's edge, affine in t: the normal's part of
-                // side × (point − from), the point's height dropping out
-                const at_a = sense * vec.dot(vec.cross(side, vec.sub(a, from)), n);
-                const at_b = sense * vec.dot(vec.cross(side, vec.sub(b, from)), n);
-                // Along the side to rounding, both ends on its line, is inside (the boundary
-                // included): such a segment reads 0 at both ends where it is drawn and the
-                // coordinates' rounding of either sign moved whole, its span kept, cut or
-                // emptied by it. A segment leaving the side is cut where it leaves, exactly
-                const on = canonical.largestBand(p.tol) * vec.length(side);
-                if (@abs(at_a) <= on and @abs(at_b) <= on) {
-                    // On the side, not its line: between the side's ends, cut exactly where
-                    // the feet pass an end (OCCT's point on an edge within its parameter
-                    // range). Its line read whole, a box's edge leaving a sliver triangle's
-                    // corner along both sides 6e-5 rad apart, its feet past the corner 2e-3,
-                    // was in the triangle with the face's other diagonal and outside it
-                    // mirrored (find kj). Cut at the end, as a side crossing the segment
-                    // there cuts it: past the end by the band, the stretch ended 1.4e-7
-                    // past the corner with that diagonal and at it with the other, a
-                    // distance from where the faces meet that the triangulation chose
-                    const along_a = vec.dot(side, vec.sub(a, from));
-                    const along_b = vec.dot(side, vec.sub(b, from));
-                    span = clip(span, along_a, along_b - along_a);
-                    span = clip(span, vec.dot(side, side) - along_a, along_a - along_b);
-                    continue;
-                }
-                span = clip(span, at_a, at_b - at_a);
-            }
-            if (span[0] <= span[1]) try out.append(self.allocator, span);
-        }
-        std.mem.sort([2]f64, out.items, {}, lessSpan);
-        var merged: usize = 0;
-        for (out.items) |s| {
-            if (merged > 0 and s[0] <= out.items[merged - 1][1]) {
-                out.items[merged - 1][1] = @max(out.items[merged - 1][1], s[1]);
-            } else {
-                out.items[merged] = s;
-                merged += 1;
-            }
-        }
-        out.shrinkRetainingCapacity(merged);
-    }
-
-    /// The distance from `q` to where faces `g1` and `g2` of operand `k` meet: an edge of
-    /// both, or a vertex of both; infinite when they meet nowhere.
-    fn fromMeeting(self: *Filler, k: usize, g1: types.FaceIndex, g2: types.FaceIndex, q: Vec3) Error!f64 {
-        const body_k = self.body(k);
-        var nearest = std.math.inf(f64);
-        var loops = traverse.Loops.init(body_k, g1);
-        while (loops.next() catch return corrupt(self.diag)) |l| {
-            var it = traverse.Coedges.init(body_k, l);
-            while (it.next() catch return corrupt(self.diag)) |c| {
-                const coedge = body_k.coedge(c);
-                if (coedge.partner != .none and body_k.loop(body_k.coedge(coedge.partner).loop).face == g2) nearest = @min(nearest, in_face.edgeDistance(body_k, coedge.edge, q));
-                const corner = body_k.coedgeStart(c);
-                if (try self.faceHasVertex(k, g2, corner)) nearest = @min(nearest, vec.distance(body_k.point(corner), q));
-            }
-        }
-        return nearest;
-    }
-
     /// Whether faces `a` and `b` of operand `k` meet at merged vertex `m`, as the paves
     /// decided it: `m` a pave of an edge both use (its ends among them), or of an edge of each
     /// that are copies (two solids of the operand touching along a line, each with its own
@@ -2690,11 +2403,6 @@ const Filler = struct {
             if ((o.start == edge.start and o.end == edge.end) or (o.start == edge.end and o.end == edge.start)) return true;
         }
         return false;
-    }
-
-    /// Whether vertex `v` of operand `k` is a corner of face `f`.
-    fn faceHasVertex(self: *Filler, k: usize, f: types.FaceIndex, v: types.VertexIndex) Error!bool {
-        return (try self.rimOf(k, f)).hasCorner(v);
     }
 
     // --- edge–face ---
@@ -4101,152 +3809,6 @@ const Filler = struct {
         return refusals.settle(self.diag);
     }
 
-    /// Each face of one operand within the intersection tolerance of two faces of the
-    /// other at once, the three parallel within the angular tolerance and the two facing
-    /// apart (Leo, 2026-11-15, 2026-11-16): the two bound a feature thinner than twice the
-    /// tolerance where the face reaches both, and the face is within the tolerance of both
-    /// over a band as wide as their small angle makes it, where the paves' sections
-    /// (through merged vertices) may lie anywhere and the result's records decide what the
-    /// shape is. No decision of the tolerance is consistent (the minimum feature size).
-    /// Whether the two meet does not matter: two faces that do not meet are refused before
-    /// the paves when that near (`pipeline.featureSize`), but two meeting at an edge at an
-    /// angle within the angular tolerance (a knife edge) are not, and stay within twice the
-    /// tolerance of each other far from it (the 10K session, 2026-11-16: a flat
-    /// tetrahedron 2.1 tolerances thick, its faces meeting at 6e-5 rad, under a hull's top
-    /// 4e-5 rad off them, a piece of the top within the zone of both everywhere,
-    /// unclassified). Within both is at a point of the face whose feet on the two planes
-    /// lie in those faces, within the tolerance of both planes (`reachesBoth`). A face
-    /// crossing a thin feature steeply is not this: its sections with the two sides lie
-    /// apart where the paves put them, and `sectionsApart` refuses them nearer than the
-    /// tolerance. Refused (`below_feature_size`), naming the second of the two; at the
-    /// tolerance to rounding (`at_tolerance`) only where no pair is clearly reached. The nightly
-    /// solids fuzzer (2026-11-14): a flat tetrahedron's face 3.8e-5 rad off the top of a
-    /// plate 2.5e-5 thick, within the tolerance of its top and its bottom over x 2.04–2.43.
-    fn sandwiched(self: *Filler) Error!void {
-        const p = self.p;
-        var refusals: diagnostics.Refusals = .{};
-        var pairs = try self.overlapping(&self.face_tree[0], &self.face_tree[1]);
-        defer pairs.deinit(self.allocator);
-        var scratch: Sandwich = .{};
-        defer scratch.deinit(self.allocator);
-        var near: std.ArrayList(types.FaceIndex) = .empty;
-        defer near.deinit(self.allocator);
-        for (0..2) |k| {
-            const other = 1 - k;
-            // The pairs by the face of operand `k`
-            if (k == 1) std.mem.sort([2]u32, pairs.items, {}, lessSecond);
-            var start: usize = 0;
-            while (start < pairs.items.len) {
-                var end = start;
-                while (end < pairs.items.len and pairs.items[end][k] == pairs.items[start][k]) end += 1;
-                defer start = end;
-                const f = self.faces[k][pairs.items[start][k]];
-                const frame = planar_faces.frameOf(self.body(k), f).?;
-                near.clearRetainingCapacity();
-                for (pairs.items[start..end]) |pair| {
-                    const g = self.faces[other][pair[other]];
-                    if (p.tol.parallel(frame.z, planar_faces.frameOf(self.body(other), g).?.z)) try near.append(self.allocator, g);
-                }
-                if (near.items.len < 2) continue;
-                for (near.items, 0..) |g1, i| for (near.items[i + 1 ..]) |g2| {
-                    // Facing apart: material between them, not one side's surface in two faces
-                    if (vec.dot(in_face.outwardNormal(self.body(other), g1, .{ 0, 0 }), in_face.outwardNormal(self.body(other), g2, .{ 0, 0 })) >= 0) continue;
-                    switch (try self.reachesBoth(k, f, frame, other, g1, g2, &scratch)) {
-                        .apart => {},
-                        .same => refusals.add(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(g2)), .label = if (other == 0) "two faces of the first operand facing apart, both within reach of one face of the second parallel to them," else "two faces of the second operand facing apart, both within reach of one face of the first parallel to them,", .threshold = p.tol.xsect }),
-                        .at_tolerance => |c| refusals.add(error.Degenerate, self.atFinding(c.measured, c.limit, .of(.face, @backingInt(g2)))),
-                    }
-                };
-            }
-        }
-        return refusals.settle(self.diag);
-    }
-
-    /// Whether a point of face `f` of operand `k` (in the plane of `frame`) lies within the
-    /// intersection tolerance of the planes of faces `g1` and `g2` of operand `other`, its
-    /// feet on them in the faces: the faces' triangles, put in `f`'s plane (`g1`'s and
-    /// `g2`'s along their own normals, where a point's foot on them lies), meet in a region
-    /// within the band of both planes, one wider than the zone (`Convex.width`, the
-    /// checker's measure of a face that is no sliver; at the zone to rounding refused,
-    /// `at_tolerance`, D27). Not one of any positive area: footprints that only touch along
-    /// an edge meet in none where they are drawn, and in a sliver of the coordinates'
-    /// rounding once the solids are moved whole, positive half the time (a box's top along
-    /// a flat tetrahedron's knife edge, the two beside each other: made in place, refused
-    /// `below_feature_size` moved to 3e5; the audit of fixed numbers, 2026-11-22). The
-    /// same when any region is wider than the zone, whatever the others; at the tolerance
-    /// when none is and one is the zone wide to rounding; apart otherwise.
-    fn reachesBoth(self: *Filler, k: usize, f: types.FaceIndex, frame: Frame, other: usize, g1: types.FaceIndex, g2: types.FaceIndex, scratch: *Sandwich) Error!Verdict {
-        const p = self.p;
-        const xsect = p.tol.xsect;
-        // The band of both planes over the face's box in its plane, first: mostly empty
-        try self.flatTriangles(k, f, frame, null, &scratch.f);
-        if (scratch.f.items.len == 0) return .apart;
-        var lo: Vec2 = .{ std.math.inf(f64), std.math.inf(f64) };
-        var hi: Vec2 = .{ -std.math.inf(f64), -std.math.inf(f64) };
-        for (scratch.f.items) |t| for (t) |q| {
-            lo = .{ @min(lo[0], q[0]), @min(lo[1], q[1]) };
-            hi = .{ @max(hi[0], q[0]), @max(hi[1], q[1]) };
-        };
-        var box: Convex = .{};
-        box.points[0..4].* = .{ lo, .{ hi[0], lo[1] }, hi, .{ lo[0], hi[1] } };
-        box.len = 4;
-        for ([2]types.FaceIndex{ g1, g2 }) |g| {
-            // The plane's height over `f`'s plane, affine in its coordinates
-            const plane = planar_faces.planeOf(planar_faces.frameOf(self.body(other), g).?);
-            const at = plane.height(frame.origin);
-            const slope: Vec2 = .{ vec.dot(plane.n, frame.x), vec.dot(plane.n, frame.y) };
-            box = box.clip(slope, xsect - at).clip(.{ -slope[0], -slope[1] }, xsect + at);
-        }
-        if (!(box.area() > 0)) return .apart;
-        try self.flatTriangles(other, g1, frame, planar_faces.frameOf(self.body(other), g1).?.z, &scratch.g1);
-        try self.flatTriangles(other, g2, frame, planar_faces.frameOf(self.body(other), g2).?.z, &scratch.g2);
-        var at: ?canonical.Comparison = null;
-        for (scratch.f.items) |tf| {
-            const in_f = box.clipTriangle(tf);
-            if (!(in_f.area() > 0)) continue;
-            for (scratch.g1.items) |t1| {
-                const in_g1 = in_f.clipTriangle(t1);
-                if (!(in_g1.area() > 0)) continue;
-                for (scratch.g2.items) |t2| {
-                    // A region wider than the zone: a strip narrower is no region, as a
-                    // face that narrow is none (`check`'s sliver measure)
-                    const width = in_g1.clipTriangle(t2).width();
-                    switch (p.decide.within(width, p.tol.zone)) {
-                        .same => {},
-                        .apart => return .same,
-                        .at_tolerance => |c| if (at == null) {
-                            at = c;
-                        },
-                    }
-                }
-            }
-        }
-        return if (at) |c| .{ .at_tolerance = c } else .apart;
-    }
-
-    /// Face `g` of operand `k`'s triangles in the plane of `frame`, counter-clockwise
-    /// there, into `out`: its merged vertices put on that plane along `direction` (the face's
-    /// own normal, where a point's foot on it lies), or straight down for none.
-    fn flatTriangles(self: *Filler, k: usize, g: types.FaceIndex, frame: Frame, direction: ?Vec3, out: *std.ArrayList([3]Vec2)) Error!void {
-        const p = self.p;
-        out.clearRetainingCapacity();
-        const corners = try overlap.FaceTriangles.ofFace(self.allocator, self.body(k), g, self.diag);
-        defer self.allocator.free(corners);
-        const plane = planar_faces.planeOf(frame);
-        for (corners) |t| {
-            var flat: [3]Vec2 = undefined;
-            for (t, &flat) |v, *q| {
-                const point = p.point(p.vertex_of[k][@backingInt(v)]);
-                const onto = if (direction) |n| vec.addScaled(point, n, -plane.height(point) / vec.dot(plane.n, n)) else point;
-                q.* = planar_faces.flat(frame, onto);
-            }
-            const turn = vec.cross2(vec.sub2(flat[1], flat[0]), vec.sub2(flat[2], flat[0]));
-            if (turn == 0) continue;
-            if (turn < 0) std.mem.swap(Vec2, &flat[1], &flat[2]);
-            try out.append(self.allocator, flat);
-        }
-    }
-
     /// Each pave block of face `f` of operand `k` whose middle is inside face `g` of
     /// operand `other` (one plane): a section segment of `g`. Its ends must lie in `g`'s
     /// plane within the tolerance and their gaps, as `liesIn` takes a face's vertices to
@@ -4547,18 +4109,6 @@ fn segmentGap(a: Vec2, b: Vec2, c: Vec2, d: Vec2) f64 {
     const o4 = predicates.orient2d(c, d, b);
     if (((o1 > 0 and o2 < 0) or (o1 < 0 and o2 > 0)) and ((o3 > 0 and o4 < 0) or (o3 < 0 and o4 > 0))) return 0;
     return @min(@min(pointGap(c, a, b), pointGap(d, a, b)), @min(pointGap(a, c, d), pointGap(b, c, d)));
-}
-
-/// The part of parameter span `span` where `at0 + t·slope ≥ 0`; empty (its low end past its
-/// high one) when none is.
-fn clip(span: [2]f64, at0: f64, slope: f64) [2]f64 {
-    if (slope == 0) return if (at0 >= 0) span else .{ 1, 0 };
-    const t = -at0 / slope;
-    return if (slope > 0) .{ @max(span[0], t), span[1] } else .{ span[0], @min(span[1], t) };
-}
-
-fn lessSpan(_: void, x: [2]f64, y: [2]f64) bool {
-    return x[0] < y[0] or (x[0] == y[0] and x[1] < y[1]);
 }
 
 /// The distance from `q` to the segment from `a` to `b` in a plane

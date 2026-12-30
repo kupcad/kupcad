@@ -334,8 +334,8 @@ const APART_LEAN: f64 = 0.25;
 const APART_LIFT: f64 = 0.5;
 const APART_BASE = [3]Vec3{ .{ 0.5, -0.4, 1 }, .{ 0.5, 0.4, 1 }, .{ 1, 0, 1 } };
 
-/// The knife and the tetrahedron of the test of a block's stretch within reach of a knife
-/// pair ending at the reach of where they meet (`pave.Filler.knifeBlocks`): a wedge
+/// The knife and the tetrahedron of the test of an edge within reach of both a knife's
+/// faces, its ends the reach from the knife edge: a wedge
 /// `KNIFE_OPEN` thick at its back x = 1, its top and bottom meeting at the knife edge on the
 /// y axis from 0 to 1 at an angle within the angular tolerance, the knife edge's ends given
 /// the gap `KNIFE_GAP` of the zone (so vertex–edge's limit, the tolerance and both gaps, is
@@ -1397,15 +1397,12 @@ test "band: a pave lifted over a face's edge, the tolerance from the face's othe
     }
 }
 
-test "band: an edge within reach of a knife's two faces, its ends the reach from the knife edge to rounding, is refused wherever it lies and either way round" {
-    // `pave.Filler.knifeBlocks`: a pave block within reach of two faces facing apart at an
-    // angle within the angular tolerance must end within its reach of where they meet,
-    // past it refused (`below_feature_size`). The tetrahedron's edge over the knife's top,
-    // within reach of both planes over the knife, ends the tolerance from the knife edge:
-    // on it by vertex–edge (its limit grown by the knife edge's gap), and the block's
-    // stretch ends there at the reach. Its other edges cross the knife edge nearer, ending
-    // their stretches within reach. Read exactly, the ends are within or past by the nudge
-    // in place and by the rounding far out
+test "band: an edge within reach of a knife's two faces, its ends the reach from the knife edge to rounding, is made wherever it lies and either way round" {
+    // The tetrahedron's edge over the knife's top, within reach of both planes over the
+    // knife, ends the tolerance from the knife edge: on it by vertex–edge, whose limit the
+    // knife edge's gap grows, never at that limit. The paves once asked how far from the
+    // knife edge an edge runs within reach of both faces, here the reach itself to
+    // rounding, refused `at_tolerance`: no decision hangs on it (find sd)
     talloc.begin();
     defer talloc.end();
     var knife = try helpers.polyhedron(&KNIFE_CORNERS, &KNIFE_TRIANGLES);
@@ -1422,7 +1419,9 @@ test "band: an edge within reach of a knife's two faces, its ends the reach from
         const second = vec.add(vec.scale(KNIFE_TOWARD, tol.xsect + nudge), .{ 0, KNIFE_SPAN[1], 0 });
         var tetrahedron = try helpers.tetrahedron(first, second, vec.add(first, KNIFE_FAR[0]), vec.add(first, KNIFE_FAR[1]));
         defer tetrahedron.deinit();
-        try expectAtToleranceEverywhere(&knife, &tetrahedron, &OPS);
+        for (try expectAlikeEverywhere(&knife, &tetrahedron)) |by_op| for (by_op) |ways| for (ways) |got| {
+            try testing.expectEqual(@as(?diagnostics.Code, null), got.code);
+        };
     }
 }
 

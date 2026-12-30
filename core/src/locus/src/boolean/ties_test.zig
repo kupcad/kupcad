@@ -110,7 +110,7 @@ const CX_PLATE_TURNS = [_]f64{ 1e-7, 1e-6, 1e-5 };
 /// The hull lifted in z in the family: the find's, and half a zone, the two farther across.
 const CX_HULL_LIFTS = [_]f64{ 0, 5e-6 };
 
-/// The solids of the tests of a face within the tolerance of a knife pair's two faces only
+/// The solids of the tests of a face within the tolerance of a knife's two faces only
 /// along a line (the audit of fixed numbers, 2026-11-22): a flat tetrahedron whose bottom
 /// and top meet at 6e-5 rad along its edge on the x axis, and a box beside it, its top in
 /// the bottom's plane (or `KNIFE_DROPS` under it) and its top's edge along the knife edge
@@ -119,22 +119,22 @@ const KNIFE_TETRAHEDRON = [_]Vec3{ .{ 0, 0, 0 }, .{ 4, 0, 0 }, .{ 2, 4, 0 }, .{ 
 const KNIFE_BOX = [2]Vec3{ .{ 0, -2, -1 }, .{ 4, 0, 0 } };
 const KNIFE_DROPS = [_]f64{ 0, 5e-6 };
 /// How far the box's top runs past the knife edge: on it, where the footprints only touch
-/// (made), ten zones under the tetrahedron (within the tolerance of both its faces over a
-/// strip that wide: refused), and ten zones short of it (made).
+/// (made); ten zones under the tetrahedron, a corner of the box within reach of both its
+/// faces, which meet nowhere near it (`pave.featureSize`: refused); and ten zones short of
+/// it (made).
 const KNIFE_OVERS = [_]struct { by: f64, refused: bool }{ .{ .by = 0, .refused = false }, .{ .by = 1e-4, .refused = true }, .{ .by = -1e-4, .refused = false } };
 /// The flat tetrahedron with a side edge of its bottom on the y axis, and the box beside
 /// it whose top's edge lies along that side edge (`KNIFE_SIDES`: on it or 5e-6 under the
-/// tetrahedron, within reach of its bottom and top over a third of the edge, refused; 5e-6
-/// short of it, its ends merged with the side's and the edge leaving the top's side at
-/// once, made).
+/// tetrahedron, within reach of its bottom and top over a third of the edge; or 5e-6 short
+/// of it, its ends merged with the side's and the edge leaving the top's side at once).
 const KNIFE_SIDE_TETRAHEDRON = [_]Vec3{ .{ 0, 0, 0 }, .{ 4, 0, 0 }, .{ 0, 4, 0 }, .{ 0, 4, 2.4e-4 } };
 const KNIFE_SIDE_BOX = [2]Vec3{ .{ -2, 0, -1 }, .{ 0, 4, 0 } };
-const KNIFE_SIDES = [_]struct { by: f64, drop: f64, refused: bool }{
-    .{ .by = 0, .drop = 0, .refused = true },
-    .{ .by = 0, .drop = 5e-6, .refused = true },
-    .{ .by = 5e-6, .drop = 0, .refused = true },
-    .{ .by = 5e-6, .drop = 5e-6, .refused = true },
-    .{ .by = -5e-6, .drop = 0, .refused = false },
+const KNIFE_SIDES = [_]struct { by: f64, drop: f64 }{
+    .{ .by = 0, .drop = 0 },
+    .{ .by = 0, .drop = 5e-6 },
+    .{ .by = 5e-6, .drop = 0 },
+    .{ .by = 5e-6, .drop = 5e-6 },
+    .{ .by = -5e-6, .drop = 0 },
 };
 /// The plates of find dp (the oracle extensions' first sessions on 05c27278, locus_solids),
 /// as the fuzzer placed them at a zone of 1e-4 (`helpers.fuzzPlaced`: size, lower corner,
@@ -762,12 +762,12 @@ test "ties: the family about cx, the plate turned, the hull lifted, mirrored, al
 test "ties: a box's top along a flat tetrahedron's knife edge, the footprints only touching, is made alike swapped, mirrored and moved far" {
     talloc.begin();
     defer talloc.end();
-    // The audit of fixed numbers (2026-11-22): the sandwich rule refused a face within
-    // the tolerance of two faces facing apart over "a region of positive area", a clipped
-    // polygon's area against 0. The box's top and the tetrahedron's two faces meet along
-    // the knife edge alone: no area in place, and a sliver of the coordinates' rounding
-    // moved to 3e5, positive in two of the far moves, where the same solids were refused
-    // `below_feature_size`. A region is one wider than the zone
+    // The audit of fixed numbers (2026-11-22): a face within the tolerance of two faces
+    // facing apart was refused over "a region of positive area", a clipped polygon's area
+    // against 0. The box's top and the tetrahedron's two faces meet along the knife edge
+    // alone: no area in place, and a sliver of the coordinates' rounding moved to 3e5,
+    // refused `below_feature_size` in two of the far moves. The rule is gone since find
+    // qy, the footprints only touching made in every frame
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (KNIFE_DROPS) |drop| for (KNIFE_OVERS) |over| for ([_]bool{ false, true }) |mirrored| {
@@ -788,15 +788,16 @@ test "ties: a box's top along a flat tetrahedron's knife edge, the footprints on
     };
 }
 
-test "ties: a box's edge along the side edge of a flat tetrahedron's bottom, within reach of its two faces, is refused alike swapped, mirrored and moved far" {
+test "ties: a box's edge along the side edge of a flat tetrahedron's bottom, within reach of its two faces, is made alike swapped, mirrored and moved far" {
     talloc.begin();
     defer talloc.end();
-    // The audit of fixed numbers (2026-11-22): the knife rule asks over which stretch of
-    // a block its feet lie in both faces of a knife pair, each triangle's side clipping
-    // the stretch by the exact sign of the foot's side of it. The box's edge along the
-    // bottom's side edge read 0 at both ends in place, kept, and the rounding of either
-    // sign moved whole: the stretch emptied in half the far moves, and the solids refused
-    // in place (`below_feature_size`) were made there. Along a side to rounding is in it
+    // The audit of fixed numbers (2026-11-22): an edge within reach of two faces facing
+    // apart, away from where they meet, was refused (`below_feature_size`), its stretch cut
+    // to both faces by the exact sign of a foot's side of a triangle's side: along the
+    // bottom's side edge it read 0 at both ends in place, kept, and a rounding of either
+    // sign moved whole, refused in place and made in half the far moves. The edge near two
+    // faces is no fault of its own (find sd): the pieces it leaves are placed at their
+    // corners, made sound in every frame
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (KNIFE_SIDES) |side| for ([_]bool{ false, true }) |mirrored| {
@@ -812,7 +813,7 @@ test "ties: a box's edge along the side edge of a flat tetrahedron's bottom, wit
         defer box.deinit();
         const joined = try Outcome.of(&tetrahedron, &box, .@"union", null);
         defer joined.deinit();
-        try testing.expectEqual(@as(?diagnostics.Code, if (side.refused) .below_feature_size else null), joined.code);
+        try testing.expectEqual(@as(?diagnostics.Code, null), joined.code);
         try expectAlikeSwappedAndMovedBy(&tetrahedron, &box, &FAR_MOVES);
     };
 }
@@ -1511,13 +1512,13 @@ test "ties: find go's union taken as an operand, an edge's line ending off its v
     try testing.expect(refused > 0 and refused < STAGGER_GAPS.len * KZ_OVERLAPS.len * 2);
 }
 
-test "ties: a box's edge a hair off the side edge of a flat tetrahedron's bottom is on the side wherever it lies, refused alike swapped, mirrored and moved far" {
+test "ties: a box's edge a hair off the side edge of a flat tetrahedron's bottom is on the side wherever it lies, made alike swapped, mirrored and moved far" {
     talloc.begin();
     defer talloc.end();
-    // The audit of 2026-12-06, A2: along a triangle's side to rounding is in it, a choice
-    // that refuses nothing, taken to D27's band at the operands' size: the edge 1e-12
-    // outside the side was outside in place (made) and on it moved 1e3 out (refused). To
-    // the largest band, on it everywhere, as the edge exactly along the side
+    // The audit of 2026-12-06, A2: the edge 1e-12 outside the side was outside it in place
+    // (made) and on it moved 1e3 out (refused by the rule on an edge within reach of two
+    // faces facing apart, deleted since find sd). Made everywhere, as the edge exactly
+    // along the side
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
     for (KNIFE_SIDE_HAIRS) |by| {
@@ -1528,7 +1529,7 @@ test "ties: a box's edge a hair off the side edge of a flat tetrahedron's bottom
         defer box.deinit();
         const joined = try Outcome.of(&tetrahedron, &box, .@"union", null);
         defer joined.deinit();
-        try testing.expectEqual(@as(?diagnostics.Code, .below_feature_size), joined.code);
+        try testing.expectEqual(@as(?diagnostics.Code, null), joined.code);
         try expectAlikeSwappedAndMovedBy(&tetrahedron, &box, &FAR_MOVES);
         try expectAlikeMirrored(&tetrahedron, &box);
     }

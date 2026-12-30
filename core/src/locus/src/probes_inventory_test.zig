@@ -340,14 +340,14 @@ fn item2Operands(c: Item2, move: *const Affine, diag: *Diagnostics) ![2]Body {
     return .{ ma, try moved(&b, move, diag) };
 }
 
-// --- Item 1: `pave.Filler.feetIn` / `flatTriangles` (pave.zig:2437, :4046) against `ringHolds` ---
+// --- Item 1: a merged vertex across its own triangle's far side, against `ringHolds` ---
 
 const primitives = @import("construct/primitives.zig");
 const sweep = @import("construct/sweep.zig");
 const Vec2 = vec.Vec2;
 
 /// Item 1's case: a plate `xsects` intersection tolerances thick (its top and bottom a pair
-/// facing apart within reach, as `reachesBoth` asks) over the pentagon (0, 0), (4, 0),
+/// facing apart within reach) over the pentagon (0, 0), (4, 0),
 /// (4, 4), E = (2, 4 + t), (0, 4): E lies t off the line of its neighbours, so the top's
 /// triangle C E D is t thin. A box over [2, 3] × [4 + t − 2m, 5] standing on the plate's
 /// top, its corner 2m from E across the line C D: E merges with it at about 4 + t − m,
@@ -702,19 +702,16 @@ test "Item 2 merged (pipeline.Provenance.keepsApart): an operand's vertex is rea
     }
 }
 
-test "Probe 1 (pave.zig:2437 feetIn, :4046 flatTriangles): a plate's top whose own triangle C E D is thin, E merged across the line C D by a box's corner, is made or refused alike in every frame and order, and the folded triangle reaches neither reader (NOT REPRODUCED: unreached)" {
+test "Probe 1: a plate's top whose own triangle C E D is thin, E merged across the line C D by a box's corner, is made or refused alike in every frame and order (NOT REPRODUCED)" {
     // `Item1`'s cases, every operation in every move either way round and renumbered.
     // Outcome found (Debug and ReleaseSafe): E merges with the box's corner across the line
     // C D (m > t) and the union is made sound with the box on the plate's top (box_z 0),
     // and refused below_feature_size with the box's bottom inside the plate (box_z −2.1e-5:
     // `pave.Filler.weld` pave.zig:1323, "an edge of the first operand and the vertex its crossing merged
     // with ... within the intersection tolerance", 2.2e-5 and 2.4e-5 against 2e-5), alike
-    // everywhere. With `feetIn` and `flatTriangles` instrumented locally (own turn against
-    // merged turn, reverted, never committed) the plate's top never reached either: neither
-    // reads a face unless a knife pair (faces of one shell facing apart and meeting at an
-    // edge, `knifeBlocks`) or a sandwich (`reachesBoth`) is asked of it. Over the solids
-    // finds ("Fuzz solids"), the edge-case matrix, degeneracy, band, paves, symmetry and
-    // chains tests the instrumentation saw no folded triangle at all.
+    // everywhere. The two readers of a face's own triangles at merged places the probe was
+    // for (the checks of an edge and of a face within reach of two faces facing apart)
+    // were deleted since finds sd and qy.
     talloc.begin();
     defer talloc.end();
     const cases = [_]struct { c: Item1, made: bool }{
