@@ -78,6 +78,7 @@ const Grid = struct {
 
 /// Where a sheet of the mesh is.
 pub const Place = struct {
+    /// Along the directions of `walls.Frame`.
     box: Box3 = .empty,
     /// The axis its face turns about (a plane, square to one), by its place in the groups.
     group: u32 = NONE,
@@ -98,7 +99,7 @@ pub const Neighbours = struct {
         errdefer allocator.free(places);
         for (view.sheets, places) |s, *p| {
             p.* = .{};
-            for (view.triangles[s.first..][0..s.count]) |t| for (t) |v| p.box.grow(view.positions[v]);
+            for (view.triangles[s.first..][0..s.count]) |t| for (t) |v| p.box.grow(view.seen[v]);
         }
         return .{ .view = view, .places = places, .zone = view.body.tol.zone };
     }
@@ -174,6 +175,7 @@ pub const Neighbours = struct {
     fn group(self: *Neighbours, allocator: std.mem.Allocator) error{OutOfMemory}!std.ArrayList(Axis) {
         var whole = Box3.empty;
         for (self.places) |p| whole = Box3.merge(whole, p.box);
+        const middle = self.view.frame.back(whole.center());
         var axes: std.ArrayList(Axis) = .empty;
         errdefer axes.deinit(allocator);
         var members: std.ArrayList(u32) = .empty;
@@ -186,7 +188,7 @@ pub const Neighbours = struct {
         const cell = AXIS_CELL * self.zone;
         for (self.view.sheets, self.places) |s, *p| {
             if (s.count == 0) continue;
-            const own = axisOf(self.view.body, s, whole.center()) orelse continue;
+            const own = axisOf(self.view.body, s, middle) orelse continue;
             p.group = find: {
                 // Its cell and those a zone may take it to
                 var low: [3]i64 = undefined;

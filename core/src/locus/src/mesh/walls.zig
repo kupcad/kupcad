@@ -73,6 +73,54 @@ pub const View = struct {
     triangles: []const [3]u32,
     uv: []const [3]Vec2,
     sheets: []const Sheet,
+    /// The directions the boxes are along, and the positions seen along them (`Frame`): the
+    /// positions themselves along the coordinates' own, as `find` is handed them.
+    frame: Frame = .{},
+    seen: []const Vec3,
+};
+
+/// The directions a mesh's boxes are along: the part's own. A sheet's long thin triangles lie along
+/// its axis, and in boxes askew to it each is in a thousand others' (find sw: 71,204 triangles in
+/// 3 s level, and 21 s leaning). A part that is level keeps the coordinates' own.
+pub const Frame = struct {
+    axes: ?[3]Vec3 = null,
+
+    fn of(view: View) Frame {
+        const z = directionOf(view, null) orelse return .{};
+        for (z) |c| if (@abs(c) == 1) return .{};
+        const x = directionOf(view, z) orelse vec.perpendicular(z);
+        const y = vec.normalized(vec.cross(z, x)) orelse return .{};
+        return .{ .axes = .{ vec.cross(y, z), y, z } };
+    }
+
+    /// The axis or the normal of the sheet of most triangles that has one, or of those square to `to`.
+    fn directionOf(view: View, to: ?Vec3) ?Vec3 {
+        var most: u32 = 0;
+        var out: ?Vec3 = null;
+        for (view.sheets) |s| {
+            if (s.count <= most) continue;
+            const d = switch (view.body.geometry.surface(view.body.face(s.face).surface)) {
+                .nurbs => continue,
+                .extrusion => |surface| surface.d,
+                inline else => |surface| surface.frame.z,
+            };
+            if (to) |z| if (@abs(vec.dot(d, z)) > view.body.tol.angleSine()) continue;
+            most = s.count;
+            out = d;
+        }
+        return out;
+    }
+
+    pub fn see(self: Frame, p: Vec3) Vec3 {
+        const axes = self.axes orelse return p;
+        return .{ vec.dot(axes[0], p), vec.dot(axes[1], p), vec.dot(axes[2], p) };
+    }
+
+    /// The place seen at `p`.
+    pub fn back(self: Frame, p: Vec3) Vec3 {
+        const axes = self.axes orelse return p;
+        return vec.add(vec.scale(axes[0], p[0]), vec.add(vec.scale(axes[1], p[1]), vec.scale(axes[2], p[2])));
+    }
 };
 
 /// A face of the mesh: its triangles, and how far its chords may bow at the resolution asked
@@ -126,11 +174,17 @@ const Corner3 = [3]Vec3;
 
 /// Every two faces of the mesh that break a rule, in the order of their sheets, appended to
 /// `faults`.
-pub fn find(allocator: std.mem.Allocator, view: View, faults: *std.ArrayList(Fault)) error{OutOfMemory}!void {
-    const n = view.sheets.len;
-    for (view.sheets) |s| {
+pub fn find(allocator: std.mem.Allocator, mesh: View, faults: *std.ArrayList(Fault)) error{OutOfMemory}!void {
+    const n = mesh.sheets.len;
+    for (mesh.sheets) |s| {
         if (!s.exact) break;
     } else return;
+    var view = mesh;
+    view.frame = .of(mesh);
+    const seen: []Vec3 = if (view.frame.axes != null) try allocator.alloc(Vec3, mesh.positions.len) else &.{};
+    defer allocator.free(seen);
+    for (seen, mesh.positions[0..seen.len]) |*to, p| to.* = view.frame.see(p);
+    if (view.frame.axes != null) view.seen = seen;
     var near = try Neighbours.init(allocator, view);
     defer near.deinit(allocator);
     var pairs: std.ArrayList([2]u32) = .empty;
@@ -400,7 +454,7 @@ const Walk = struct {
             defer self.allocator.free(boxes);
             for (boxes, s.first..) |*box, i| {
                 box.* = .empty;
-                for (self.corners(@intCast(i))) |p| box.grow(p);
+                for (self.view.triangles[i]) |v| box.grow(self.view.seen[v]);
             }
             self.trees[sheet] = try Bvh.build(self.allocator, boxes);
         }
@@ -430,7 +484,7 @@ const Walk = struct {
     fn askCrossing(self: *Walk, item: u32) bool {
         if (!self.turnTo(item)) return true;
         var box = Box3.empty;
-        for (self.triangle) |p| box.grow(p);
+        for (self.ids) |v| box.grow(self.view.seen[v]);
         self.crossed = null;
         self.trees[self.pairs[self.pair][1]].?.query(box, self, visitCrossing);
         const other = self.crossed orelse return true;
@@ -482,7 +536,9 @@ const Walk = struct {
     fn askThickness(self: *Walk, item: u32) bool {
         if (!self.turnTo(item) or !self.stands()) return true;
         const had = self.hits[item];
-        self.trees[self.pairs[self.pair][1 - self.side]].?.querySegment(self.middle, self.normal, -self.reach, self.reach, 0, self, visitThickness);
+        // Seen along other directions, a place is off by its rounding
+        const grow = if (self.view.frame.axes == null) 0 else canonical.roundingAt(vec.length(self.middle) + self.reach);
+        self.trees[self.pairs[self.pair][1 - self.side]].?.querySegment(self.view.frame.see(self.middle), self.view.frame.see(self.normal), -self.reach, self.reach, grow, self, visitThickness);
         if (had[0] == null and had[1] == null and (self.hits[item][0] != null or self.hits[item][1] != null)) self.met.append(self.allocator, item) catch {
             self.failed = true;
             return false;

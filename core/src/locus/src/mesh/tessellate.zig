@@ -331,7 +331,7 @@ const Near = struct {
             self.sheets.items[i].first = range.first;
             self.sheets.items[i].count = range.count;
         }
-        try walls.find(allocator, .{ .body = body, .positions = b.positions.items, .triangles = b.triangles.items, .uv = b.triangle_uv.items, .sheets = self.sheets.items }, &self.faults);
+        try walls.find(allocator, .{ .body = body, .positions = b.positions.items, .seen = b.positions.items, .triangles = b.triangles.items, .uv = b.triangle_uv.items, .sheets = self.sheets.items }, &self.faults);
     }
 
     fn sheetOf(body: *const Body, resolution: tolerance.Resolution, b: *const Builder, range: FaceRange) walls.Sheet {

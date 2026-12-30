@@ -1,5 +1,5 @@
 //! A bounding-volume hierarchy over boxes (RTCD ch. 6, docs/architecture.md §12): built
-//! top-down by splitting at the object mean along the longest side (object-median when the
+//! top-down by splitting at the mean of the centres where they spread the most (object-median when the
 //! mean leaves a side empty), leaves of at most `LEAF_SIZE` items, stored as a flat array
 //! in preorder (a node's left child follows it; `right` names the right child; a leaf holds
 //! its items' range). Queries descend with an explicit stack, so no recursion and no
@@ -70,11 +70,13 @@ pub const Bvh = struct {
 
     fn buildRange(self: *Bvh, allocator: std.mem.Allocator, nodes: *std.ArrayList(Node), start: u32, end: u32, depth: usize) Error!void {
         var box = Box3.empty;
+        var centres = Box3.empty;
         var mean = vec.ZERO3;
         var i = start;
         while (i < end) : (i += 1) {
             const b = self.boxes[self.items[i]];
             box = Box3.merge(box, b);
+            centres.grow(b.center());
             mean = vec.add(mean, b.center());
         }
         const index = nodes.items.len;
@@ -84,9 +86,10 @@ pub const Bvh = struct {
             nodes.items[index] = .{ .box = box, .right = start, .count = n };
             return;
         }
-        // Split at the mean of the centres along the longest side; when every centre is
-        // on one side (equal centres), at the median
-        const axis = vec.maxAxis(box.size());
+        // Split at the mean of the centres, along the direction they spread the most: along the box's
+        // longest side the sides of a tall part had all one centre to rounding, which then drew the
+        // line (find sw). When every centre is on one side (equal centres), at the median
+        const axis = vec.maxAxis(centres.size());
         const split = mean[axis] / @as(f64, @floatFromInt(n));
         var mid = partition(self.items[start..end], self.boxes, axis, split) + start;
         if (mid == start or mid == end) {

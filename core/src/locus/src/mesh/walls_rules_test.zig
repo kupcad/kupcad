@@ -76,7 +76,7 @@ pub const Scene = struct {
     }
 
     pub fn view(self: *const Scene) walls.View {
-        return .{ .body = &self.body, .positions = self.positions.items, .triangles = self.triangles.items, .uv = self.uv.items, .sheets = self.sheets.items };
+        return .{ .body = &self.body, .positions = self.positions.items, .seen = self.positions.items, .triangles = self.triangles.items, .uv = self.uv.items, .sheets = self.sheets.items };
     }
 
     pub fn find(self: *Scene) ![]const walls.Fault {

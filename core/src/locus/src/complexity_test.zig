@@ -501,6 +501,29 @@ fn ringsTurnedMeshed(side: usize) !void {
     mesh.deinit(allocator);
 }
 
+/// A tall thin tube with its bore off the middle, turned `turn` about an axis askew, meshed at 512
+/// segments a circle: every triangle of its sides is as long as the tube.
+fn tubeMeshed(turn: f64) !void {
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var rings: [2][2]primitives.OutlineEdge = undefined;
+    for (&rings, [_]f64{ 10, 9.7 }, [_]f64{ 0, 0.1 }) |*ring, r, x| {
+        const c: Vec2 = .{ x, 0 };
+        const ends = [2]Vec2{ .{ x + r, 0 }, .{ x - r, 0 } };
+        for (ring, 0..) |*half, k| half.* = .{ .a = ends[k], .b = ends[1 - k], .arc = .{ .c = c, .r = r, .ccw = true } };
+    }
+    var sheet = try primitives.outlines(allocator, tol, &.{ &rings[0], &rings[1] }, &diag);
+    defer sheet.deinit();
+    var level = try sweep.extrude(allocator, &sheet, .{ 0, 0, 40 }, .{}, &diag);
+    defer level.deinit();
+    var body = try transform.transform(allocator, &level, &.rotate(.{ 0.36, 0.48, 0.8 }, turn), .{}, &diag);
+    defer body.deinit();
+    work.reset();
+    var mesh = try tessellate.tessellate(allocator, &body, .{ .segments = 512 }, .{}, &diag);
+    mesh.deinit(allocator);
+}
+
 /// A ring (a torus) at `segments` a circle, meshed: its grid's points grow as their square.
 fn torusMeshed(segments: usize) !void {
     const allocator = talloc.allocator();
@@ -933,6 +956,18 @@ test "Complexity: the mesh of many rings about one axis asks each ring of those 
     talloc.begin();
     defer talloc.end();
     try expectGrowth(ringsTurnedMeshed, TURNED_SIDE, 2 * TURNED_SIDE, &.{ .mesh_steps, .wall_pairs, .bvh_visits, .walk_steps }, &.{});
+}
+
+test "Complexity: the walls of a leaning tube are looked for in no more steps than those of a level one (find sw)" {
+    talloc.begin();
+    defer talloc.end();
+    var visits: [2]u64 = undefined;
+    for ([_]f64{ 0, 2.1 }, &visits) |turn, *n| {
+        try tubeMeshed(turn);
+        n.* = work.read(.bvh_visits);
+    }
+    errdefer std.debug.print("{d} visits level, {d} leaning\n", .{ visits[0], visits[1] });
+    try testing.expect(visits[0] > 0 and @as(f64, @floatFromInt(visits[1])) < 1.2 * @as(f64, @floatFromInt(visits[0])));
 }
 
 test "Complexity: a point's rays at a plate of many holes" {

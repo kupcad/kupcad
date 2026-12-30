@@ -4129,7 +4129,10 @@ gets, and a body whose walls its chords do not thin keeps its mesh.
 Which faces to ask is `mesh/neighbours.zig`'s. In space the boxes of faces turned about one axis all
 lie in one another, and 400 rings were asked pair by pair; so the faces of one axis are compared in
 the half plane beside it, and only those of different axes by their boxes (`complexity_test.zig`
-holds the count for rings about one axis).
+holds the count for rings about one axis). The boxes are along the part's own axis and not the
+coordinates' (`walls.Frame`): the triangles of a tall side are as long as it is, and leaning each was
+in a thousand others' boxes (find sw, 2026-12-31: 71,204 triangles in 21 s, and 3.2 s since, as
+level).
 
 Refining stops after `NEAR_ROUNDS` rounds, or where the next would make far more triangles than
 `Budget.triangles_for_walls` (524,288, or four times the resolution's own where that is more), and
