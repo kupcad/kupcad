@@ -4922,7 +4922,11 @@ measures named workloads in ReleaseSafe, box ×1000, the 2,000-face polyhedron, 
 a plate and the edge matrix's full tier, each in processes of its own, and fails on one
 whose median wall clock or peak memory (bytes held at once through a counting allocator;
 the matrix's resident set) is past its budget in `test/bench/budgets.txt`, set from the
-measurements at M5's entry with the margins that file explains. Algorithmic choices in this plan (BVH culling,
+measurements at M5's entry with the margins that file explains. And each night Locus is held
+beside OpenCascade (`pnpm check:locus-speed`, `core/scripts/locus-vs-occt.py`; Leo,
+2026-12-30): the same shapes at two sizes on one runner, judged by the ratio of the times,
+of the peaks and by the growth between the sizes, with a limit over OpenCascade's only
+where a case is known to lose and the script says why. Algorithmic choices in this plan (BVH culling,
 grid welding, edges-first meshing) are the ones that remove quadratic behaviour; constant
 factors wait for the profiler.
 

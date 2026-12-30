@@ -174,6 +174,37 @@ jobs:
         working-directory: core
         run: zig build test-wasm -Dtarget=wasm32-wasi -Doptimize=fast --summary line
 
+  locus-vs-occt:
+    # Locus's time and peak memory beside OpenCascade's on the same shapes, both on this
+    # runner in turn (core/scripts/locus-vs-occt.py): a case fails past its ratio, its
+    # growth from one size to four times that, or a volume that differs; seconds alone fail
+    # nothing. In ReleaseSafe, as the releases are built.
+    name: Locus beside OpenCascade (speed, memory)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+
+      - name: Install Zig
+        uses: xyzzylabs/setup-zig@4bad1a72fe291648b03d4c09da3647ebd408641c # v1.0.9
+        with:
+          zig-version-file: .tool-versions
+
+      - name: Install Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .tool-versions
+
+      - name: Install OpenCascade's bindings
+        run: pip install -r core/scripts/requirements.txt
+
+      - name: Compare the kernels
+        run: python core/scripts/locus-vs-occt.py
+
   edge-matrix:
     # Locus's edge-case matrix in full (core/src/locus/src/boolean/matrix_test.zig): every
     # value of every ladder of the configurations the fuzzers' finds came from, under the
