@@ -493,14 +493,14 @@ test "paves' canary: a corner on an edge by its line and off it by its segment, 
     const at = for (paves.items, 0..) |x, i| {
         if (x.vertex == v) break i;
     } else return error.TestUnexpectedResult;
-    try testing.expectEqual(@as(?pave.Misread, null), p.misread());
+    try testing.expectEqual(@as(?pave.Misread, null), try p.misread());
     // The segment alone (the paves before 7f7e766e) reads it off: the pave it leaves out is
     // the misread, named with both readings
     const reach = tol.xsect + p.gaps.items[v];
     const segment = vec.distance(p.point(v), .{ 1, 0, 0 });
     try testing.expectEqual(@import("../geometry/canonical.zig").Verdict.apart, p.decide.within(segment, reach));
     _ = paves.orderedRemove(at);
-    const m = p.misread().?;
+    const m = (try p.misread()).?;
     try testing.expectEqual(v, m.vertex);
     try testing.expectEqual(@as(u1, 0), m.operand);
     try testing.expectEqual(a.edge, m.edge);
@@ -522,12 +522,12 @@ test "paves' canary: a corner beyond reach of an edge's line and its segment is 
     const v = cornerVertex(&p, &b, CANARY_APART);
     // Off the edge, no pave of it, as the paves read it apart
     for (p.edge_paves[0][@backingInt(a.edge)].items) |x| try testing.expect(x.vertex != v);
-    try testing.expectEqual(@as(?pave.Misread, null), p.misread());
+    try testing.expectEqual(@as(?pave.Misread, null), try p.misread());
     // At the line's reach exactly (2e-5 off, 2.5e-5 from the segment), unpaved: the paves
     // refuse that when they ask it (D27), so left standing it was never asked
     p.points.items[v] = CANARY_AT_REACH;
     try testing.expect(p.decide.onEdgeOrLine(2.5e-5, 2e-5, 0, 0) == .at_tolerance);
-    const m = p.misread().?;
+    const m = (try p.misread()).?;
     try testing.expectEqual(v, m.vertex);
     try testing.expectEqual(a.edge, m.edge);
     try testing.expect(m.at_tolerance);
@@ -574,7 +574,7 @@ test "paves: an edge–face crossing on a corner's edge within reach of the corn
             .apart => {
                 var p = try run;
                 defer p.deinit();
-                try testing.expectEqual(@as(?pave.Misread, null), p.misread());
+                try testing.expectEqual(@as(?pave.Misread, null), try p.misread());
             },
         }
     };

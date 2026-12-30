@@ -70,6 +70,12 @@ pub const Counter = enum {
     /// The overlap rules (query/overlap.zig's `PairRule`): pairs of planar faces asked whether
     /// they meet away from their boundaries.
     pair_rules,
+    /// The paves' canary (boolean/pave.zig, `Paves.misread`): the straight edges it asks of and
+    /// the vertices it reads against each.
+    canary_pairs,
+    /// The checker's Euler–Poincaré counts (topology/check.zig): a shell's vertices and edges
+    /// marked through its faces.
+    shell_marks,
 };
 
 const COUNTERS = std.enums.values(Counter).len;

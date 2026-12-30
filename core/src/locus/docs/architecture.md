@@ -4529,8 +4529,10 @@ would now show as a sliver refusal alone. It is caught where it is made: at the 
 the fuzz sessions run; nothing in ReleaseFast), `Paves.misread` asks every merged vertex
 against every straight edge of an operand none of whose vertices it holds (vertex–edge's
 pairs) by the one predicate the paves decide by (`incidence.Decider.onEdgeOrLine` over the
-segment between the edge's merged ends and its line between their feet), by brute force,
-not through the paves' trees, and a pair it reads on (`same`) whose edge has no pave at
+segment between the edge's merged ends and its line between their feet), not through the
+paves' trees: it passes over the vertices outside a box of its own about the two, grown by
+twice the farthest a reading reaches (against every edge, a plate less 1,600 boxes spent half
+its time here, 2026-12-30), and a pair it reads on (`same`) whose edge has no pave at
 the vertex stops the process (`std.debug.panic`, naming the vertex, the edge and both
 readings). The fuzz harness keeps a crash as a find with its run's replay line
 (core/scripts/fuzz_run.zig). It judges the decision, not the result: a pair read apart is
