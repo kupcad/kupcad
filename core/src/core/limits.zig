@@ -64,6 +64,11 @@ pub const MAX_RANGE_MATERIALIZE: usize = 10_000_000;
 // A label or a table column is far shorter, and the padding is written in the native,
 // where the instruction budget can't stop it.
 pub const MAX_STRING_PAD: usize = 1_000_000;
+// What a kernel holds for each vertex of a mesh at the peak of making it: a sphere of a
+// million vertices peaks at 0.9 GB. A run with a memory limit makes no more vertices in one
+// operation than the limit has room for at this rate (dag_evaluator's checkVertexLimit),
+// since the kernel's memory can only be counted once the operation is done.
+pub const PEAK_BYTES_PER_VERTEX: usize = 1024;
 // Most characters one `text()` draws: each one's outline is tens of kilobytes while it is
 // drawn, which the memory limit doesn't count (10,000 measured 500 MB).
 pub const MAX_TEXT_CHARS: usize = 10_000;

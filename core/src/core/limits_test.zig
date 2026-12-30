@@ -42,6 +42,7 @@ const CASES = .{
     .MAX_SWEEP_POINTS = sweepPoints,
     .MAX_RANGE_MATERIALIZE = rangeMaterialize,
     .MAX_STRING_PAD = stringPad,
+    .PEAK_BYTES_PER_VERTEX = peakBytesPerVertex,
     .MAX_TEXT_CHARS = textChars,
     .MAX_FACE_CORNERS = faceCorners,
     .MAX_NEWTON_TRIALS = newtonTrials,
@@ -141,6 +142,30 @@ fn memoryBudget() !void {
     // the array's growth (an OutOfMemoryError naming what couldn't grow).
     const message = vm.last_error orelse return error.MissingError;
     try testing.expect(std.mem.find(u8, message, "memory") != null);
+}
+
+fn peakBytesPerVertex() !void {
+    // Room for 4,000 vertices: a circle of 2,048 is made, and 4 of them aren't united. Its
+    // max_vertices of 5 million let through what took gigabytes under a 512 MB limit, since
+    // the kernel's memory is counted only when the operation is done.
+    const budget = 4000 * limits.PEAK_BYTES_PER_VERTEX;
+    var vm = try support.initVm();
+    defer vm.deinit();
+    vm.setMemoryLimit(budget);
+    try testing.expectEqual(InterpretResult.ok, try support.runOn(&vm, comptime support.rescued("circle(1, segments: 2048).area\nsquare(2).area")));
+    try testing.expectEqualStrings("no error", vm.globals.get("r").?.asString().chars);
+    try testing.expectEqual(InterpretResult.ok, try support.runOn(&vm, comptime support.rescued("circle(1, segments: 2048).repeat_linear(4, 3, 0).area")));
+    try testing.expectEqualStrings(std.fmt.comptimePrint("GeometryError: union would produce about 8192 vertices, above the 4000 the memory limit of {d} bytes has room for; lower the resolution (segments:) or simplify the model", .{budget}), vm.globals.get("r").?.asString().chars);
+    try testing.expectEqual(InterpretResult.ok, try support.runOn(&vm, comptime support.rescued("cube(3).offset(-0.5, segments: 64).volume")));
+    try testing.expectEqualStrings(std.fmt.comptimePrint("GeometryError: offset would produce about 49248 vertices, above the 4000 the memory limit of {d} bytes has room for; lower the resolution (segments:) or simplify the model", .{budget}), vm.globals.get("r").?.asString().chars);
+
+    // The script's own max_vertices where it is the fewer, and alone without a memory limit
+    try testing.expectEqual(InterpretResult.ok, try support.runOn(&vm, comptime support.rescued("CAD.config(max_vertices: 100)\ncircle(1, segments: 200).area")));
+    try testing.expectEqualStrings("GeometryError: circle produced 200 vertices, above the 100-vertex limit; lower the resolution (segments:) or simplify the model", vm.globals.get("r").?.asString().chars);
+    var free = try support.initVm();
+    defer free.deinit();
+    try testing.expectEqual(InterpretResult.ok, try support.runOn(&free, comptime support.rescued("circle(1, segments: 2048).repeat_linear(4, 3, 0).area")));
+    try testing.expectEqualStrings("no error", free.globals.get("r").?.asString().chars);
 }
 
 fn defaultInstructionLimit() !void {

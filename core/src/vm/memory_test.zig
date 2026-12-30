@@ -842,12 +842,20 @@ test "GC: geometry past the memory limit is an OutOfMemoryError that names it, a
     defer vm.deinit();
     const limit = vm.gc.bytes_allocated + 256 * 1024;
     vm.setMemoryLimit(limit);
+    // Spheres the limit has room for one at a time (a single shape past it is refused by
+    // its vertices before it is made: limits.PEAK_BYTES_PER_VERTEX), held until they are
+    // too many together
     const source =
+        \\held = []
         \\r = begin
-        \\  sphere(r: 10, segments: 256).volume
+        \\  200.times { |i| held.push(sphere(r: 10 + i, segments: 32))
+        \\  held[-1].volume }
+        \\  "no error"
         \\rescue OutOfMemoryError => e
         \\  e.message
         \\end
+        \\held = nil
+        \\GC.collect
         \\after = cube(2).volume
     ;
     try std.testing.expectEqual(.ok, try support.runOn(&vm, source));
