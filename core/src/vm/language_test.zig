@@ -621,6 +621,17 @@ test "Language: an ensure body runs once on every way out, with what the jump le
     });
 }
 
+test "Language: leaving the function from an ensure body inside another begin runs the outer ensure body" {
+    // A failed assertion in the compiler (found by the generated-program fuzz tests): the
+    // outer ensure body, run on the way out, lowers the stack to its begin's, and the code
+    // after the `return` (or a block's `next` or `break`) was compiled for that depth
+    try expectScripts(&.{
+        .{ .src = "def f(log)\n  begin\n    begin\n      log.push(1)\n    ensure\n      log.push(2)\n      return 5\n      log.push(98)\n    end\n    log.push(99)\n  ensure\n    log.push(3)\n  end\nend\nlog = []\nv = f(log)\nr = log + [v]", .expected = .{ .nums = &.{ 1, 2, 3, 5 } }, .gc_stress = true },
+        .{ .src = "log = []\n[1, 2].each do |i|\n  begin\n    begin\n      log.push(i)\n    ensure\n      log.push(i * 10)\n      next\n    end\n    log.push(99)\n  ensure\n    log.push(-i)\n  end\nend\nr = log", .expected = .{ .nums = &.{ 1, 10, -1, 2, 20, -2 } } },
+        .{ .src = "log = []\nv = [1, 2].each do |i|\n  begin\n    begin\n      log.push(i)\n    rescue => e\n      log.push(97)\n    ensure\n      break 7\n    end\n    log.push(99)\n  rescue => e\n    log.push(98)\n  ensure\n    log.push(-i)\n  end\nend\nr = log + [v]", .expected = .{ .nums = &.{ 1, -1, 7 } }, .gc_stress = true },
+    });
+}
+
 test "Language: a map key that is a name or a method call is its value" {
     // A name before `=>` was read as a call without parentheses, `k(=> 1)`, a syntax error
     try expectScripts(&.{

@@ -590,15 +590,24 @@ pub const Compiler = struct {
 
     fn compileReturnStmt(self: *Compiler, node: *const ast.Node) CompileError!void {
         const ret_idx = self.tree.nodeIndex(node);
+        const after_depth = self.current_stack_depth + 1;
         if (ret_idx != .none) {
             try self.compileNode(ret_idx);
         } else {
             try self.emitOp(.op_nil);
         }
-        // Leaving the function: every rescue/ensure region in this frame is exited
+        try self.emitLeaveFunction(.op_return, after_depth);
+    }
+
+    /// Leaves the function with the value on top of the stack, by `op` (a return, or a
+    /// block's break): every rescue/ensure region in this frame is exited first. The code
+    /// after it never runs, and is compiled for `after_depth`, the statement's own value
+    /// on the stack it started from: an ensure body run on the way out lowers the depth
+    /// to its `begin`'s, which a `return` in an inner ensure body then kept.
+    fn emitLeaveFunction(self: *Compiler, op: chunk.OpCode, after_depth: usize) CompileError!void {
         try self.emitUnwind(0);
-        try self.emitOp(.op_return);
-        self.simulatePush(1); // Equilibrium for dead code
+        try self.emitOp(op);
+        self.current_stack_depth = after_depth;
     }
 
     /// Emits the cleanup for every unwind region above `target_len`, innermost first:
@@ -649,9 +658,7 @@ pub const Compiler = struct {
             try self.emitLoop(cur_loop.start);
             self.current_stack_depth = after_depth; // the code after the jump never runs
         } else if (self.enclosing != null or self.function != null) {
-            try self.emitUnwind(0);
-            try self.emitOp(.op_return);
-            self.simulatePush(1);
+            try self.emitLeaveFunction(.op_return, after_depth);
         } else {
             return error.UnknownNode;
         }
@@ -674,9 +681,7 @@ pub const Compiler = struct {
             try cur_loop.exit_jumps.append(self.allocator, try self.emitJump(.op_jump));
             self.current_stack_depth = after_depth; // the code after the jump never runs
         } else if (self.enclosing != null or self.function != null) {
-            try self.emitUnwind(0);
-            try self.emitOp(.op_break_block);
-            self.simulatePush(1);
+            try self.emitLeaveFunction(.op_break_block, after_depth);
         } else {
             return error.UnknownNode;
         }
