@@ -694,6 +694,35 @@ fn volumeImpl(handle: geom.GeometryHandle) f64 {
     return manifold.volume(obj);
 }
 
+/// The first moments of the tetrahedra the mesh's triangles make with a vertex of its own (near, so
+/// the sums keep their digits) over its volume.
+fn centerOfMassImpl(allocator: std.mem.Allocator, handle: geom.GeometryHandle) geom.CenterOfMass {
+    const mesh = getMeshImpl(allocator, handle) orelse return .failed;
+    defer allocator.free(mesh.vert_props);
+    defer allocator.free(mesh.tri_verts);
+    if (mesh.tri_verts.len == 0) return .no_volume;
+    const ref = vertexAt(mesh, 0);
+    var six_volume: f64 = 0;
+    var moment: [3]f64 = @splat(0);
+    var t: usize = 0;
+    while (t < mesh.tri_verts.len) : (t += 3) {
+        const a = vec3.sub(vertexAt(mesh, mesh.tri_verts[t]), ref);
+        const b = vec3.sub(vertexAt(mesh, mesh.tri_verts[t + 1]), ref);
+        const c = vec3.sub(vertexAt(mesh, mesh.tri_verts[t + 2]), ref);
+        // Six times the tetrahedron's signed volume; its centroid is (a + b + c) / 4
+        const v6 = vec3.dot(a, vec3.cross(b, c));
+        six_volume += v6;
+        moment = vec3.add(moment, vec3.scale(vec3.add(vec3.add(a, b), c), v6));
+    }
+    if (std.math.isFinite(six_volume) and !(six_volume > 0)) return .no_volume;
+    return .{ .point = vec3.add(ref, vec3.scale(moment, 1 / (4 * six_volume))) };
+}
+
+fn vertexAt(mesh: geom.Mesh, i: usize) [3]f64 {
+    const p = mesh.vert_props[i * mesh.num_prop ..][0..3];
+    return .{ p[0], p[1], p[2] };
+}
+
 fn surfaceAreaImpl(handle: geom.GeometryHandle) f64 {
     std.debug.assert(handle.engine == .manifold);
     const obj: *manifold.ManifoldObj = @ptrCast(@alignCast(handle.ptr));
@@ -949,6 +978,7 @@ pub const driver = struct {
     pub const queryFacesFn = queryFacesImpl;
     pub const volumeFn = volumeImpl;
     pub const surfaceAreaFn = surfaceAreaImpl;
+    pub const centerOfMassFn = centerOfMassImpl;
     pub const getMeshFn = getMeshImpl;
     pub const getPreviewMeshFn = getMeshImpl;
     pub const getMeshMergedFn = getMeshMergedImpl;

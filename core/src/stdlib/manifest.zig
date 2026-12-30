@@ -225,7 +225,7 @@ pub const mesh_methods = [_]MeshMethod{
     method("volume", .inspection_method, methods.meshVolume, &sig.NONE, .number, .solids),
     method("surface_area", .inspection_method, methods.meshSurfaceArea, &sig.NONE, .number, .solids),
     method("area", .inspection_method, methods.sketchArea, &sig.NONE, .number, .sketches),
-    method("center_of_mass", .inspection_method, methods.meshCenterOfMass, &sig.NONE, .array, .solids),
+    method("center_of_mass", .inspection_method, methods.centerOfMass, &sig.NONE, .array, .solids),
     method("intersects?", .inspection_method, methods.meshIntersects, &sig.INTERSECTS, .boolean, .solids),
     method("mass", .inspection_method, bom.meshMass, &sig.NONE, .number, .solids),
     method("extrude", .transform, methods.meshExtrude, &sig.EXTRUDE, .solid, .sketches),

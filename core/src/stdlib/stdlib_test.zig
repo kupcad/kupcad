@@ -1299,7 +1299,23 @@ test "Stdlib: a solid's center of mass, its mass from its density, and whether t
         .{ .src = "p = cube(10).material(density: 2).named(\"plate\")\nr = assemble(name: \"k\", parts: [p, p.translate(20, 0, 0), cube(5).material(density: 8).named(\"weight\")]).mass", .expected = .{ .num = 5 } },
         .{ .src = comptime rescued("cube(10).mass"), .expected = .{ .str = "ValueError: mass: the Solid has no density; give it one with material(density:), in g/cm³" } },
         .{ .src = comptime rescued("assemble(name: \"k\", parts: [cube(10).named(\"plate\")]).mass"), .expected = .{ .str = "ValueError: mass: part 'plate' has no density; give it one with material(density:), in g/cm³" } },
-        .{ .src = "CAD.config(engine: :brep)\nr = cube(1).center_of_mass.map { |v| v.round(6) }", .expected = .{ .nums = &.{ 0.5, 0.5, 0.5 } } }, // meshed since M3
+        .{ .src = "CAD.config(engine: :brep)\nr = cube(1).center_of_mass.map { |v| v.round(6) }", .expected = .{ .nums = &.{ 0.5, 0.5, 0.5 } } },
+    });
+}
+
+test "Stdlib: a B-Rep solid's center of mass is as exact as its volume (find qg: a mesh's, half a ring's at 3.8427)" {
+    try expectScripts(&.{
+        // Half a ring from r = 5 to 7: 4/(3π)·(7³ - 5³)/(7² - 5²)
+        .{ .src = "CAD.config(engine: :brep)\nr = square(2, 1).translate(5, 0).revolve(180).center_of_mass.map { |v| v.round(9) }", .expected = .{ .nums = &.{ 0, 3.855086399, 0.5 } } },
+        // Half a ball: 3/8 of its radius up
+        .{ .src = "CAD.config(engine: :brep)\nr = (circle(r: 8) & square(8)).revolve.center_of_mass.map { |v| v.round(9) }", .expected = .{ .nums = &.{ 0, 0, 3 } } },
+        // A room 2 wide off the middle of a cube of 10: (1000·5 - 8·2)/992, and 4 beside
+        .{ .src = "CAD.config(engine: :brep)\nr = (cube(10) - cube(2).translate(1, 4, 4)).center_of_mass.map { |v| v.round(9) }", .expected = .{ .nums = &.{ 5.024193548, 5, 5 } } },
+        // Two solids apart balance between them, by volume
+        .{ .src = "CAD.config(engine: :brep)\nr = (cube(2) + cube(1).translate(9, 0, 0)).center_of_mass.map { |v| v.round(9) }", .expected = .{ .nums = &.{ 1.944444444, 0.944444444, 0.944444444 } } },
+        // Far out, where a mesh's single precision holds 1/128
+        .{ .src = "CAD.config(engine: :brep)\nr = cube(1).translate(100000.3, 0, 0).center_of_mass.map { |v| v.round(6) }", .expected = .{ .nums = &.{ 100000.8, 0.5, 0.5 } } },
+        .{ .src = "CAD.config(engine: :brep)\n" ++ comptime rescued("cube(1).difference(cube(1)).center_of_mass"), .expected = .{ .str = "ValueError: center_of_mass: the Solid is empty, it has no volume to balance" } },
     });
 }
 

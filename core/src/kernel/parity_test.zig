@@ -297,6 +297,24 @@ test "parity: each shape's volume agrees on both engines within the chordal boun
     }
 }
 
+test "parity: each shape's center of mass agrees on both engines within the chordal bound of its size" {
+    for (SHAPES) |source| {
+        const bound = volumeBound(source) orelse continue;
+        const mesh = try centerOn(.manifold, source);
+        const exact = try centerOn(.brep_native, source);
+        const box = try boxOn(.brep_native, source);
+        for (0..3) |axis| {
+            const size = box.max[axis] - box.min[axis];
+            // The mesh's own points are single precision
+            const digits = std.math.floatEps(f32) * (1 + @abs(box.min[axis]) + @abs(box.max[axis]));
+            testing.expectApproxEqAbs(exact[axis], mesh[axis], bound * size + digits) catch |err| {
+                std.debug.print("{s}: axis {d}\n", .{ source, axis });
+                return err;
+            };
+        }
+    }
+}
+
 test "parity: half a disc whose arc is one edge, revolved, is a ball on both engines (find mh: nothing on the B-Rep engine, with no error)" {
     // Cut through the disc's own two vertices and turned upright, its arc from the axis to
     // the axis; the same half as a bite off a drum, and a part turn
@@ -587,6 +605,15 @@ test "parity: a slice has the same area on both engines, the solid just above th
         try testing.expectEqual(mesh_engine.len, brep.len);
         for (mesh_engine, brep) |m, x| try testing.expectApproxEqAbs(m, x, case.slack + 1e-9);
     }
+}
+
+/// Where what `source` builds on `engine` balances.
+fn centerOn(engine: geom.EngineType, source: []const u8) ![3]f64 {
+    var out: [3]f64 = undefined;
+    const setup = try std.fmt.allocPrint(testing.allocator, "s = {s}\n", .{source});
+    defer testing.allocator.free(setup);
+    try testing.expectEqual(3, (try numbersOn(engine, setup, "s.center_of_mass", &out)).len);
+    return out;
 }
 
 /// The kernel's volume of what `source` builds on `engine`.

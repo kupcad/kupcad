@@ -85,6 +85,16 @@ pub const Contours = struct {
     }
 };
 
+/// Where a solid balances at a uniform density (`kernel.centerOfMass`). A point that is no finite
+/// number is past the largest one.
+pub const CenterOfMass = union(enum) {
+    point: [3]f64,
+    /// It encloses none, so it balances nowhere.
+    no_volume,
+    /// The kernel could not tell, its reason kept (`kernel.takeFailure`).
+    failed,
+};
+
 pub const BoundingBox = struct {
     min: [3]f64,
     max: [3]f64,

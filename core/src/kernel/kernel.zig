@@ -474,6 +474,12 @@ pub inline fn volume(handle: geom.GeometryHandle) f64 {
     return dispatch("volumeFn", handle, .{});
 }
 
+/// Where the solid balances: by its exact faces on the B-Rep engine, by its mesh on the mesh
+/// engine. `allocator` holds what is worked with.
+pub inline fn centerOfMass(allocator: std.mem.Allocator, handle: geom.GeometryHandle) geom.CenterOfMass {
+    return dispatchOn("centerOfMassFn", handle.engine, .{ allocator, handle });
+}
+
 pub inline fn surfaceArea(handle: geom.GeometryHandle) f64 {
     return dispatch("surfaceAreaFn", handle, .{});
 }

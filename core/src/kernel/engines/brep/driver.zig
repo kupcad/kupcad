@@ -264,6 +264,7 @@ pub const driver = struct {
     pub const queryFacesFn = queryFacesImpl;
     pub const volumeFn = volumeImpl;
     pub const surfaceAreaFn = surfaceAreaImpl;
+    pub const centerOfMassFn = centerOfMassImpl;
     pub const getMeshFn = getMeshImpl;
     pub const getPreviewMeshFn = getPreviewMeshImpl;
     pub const getMeshMergedFn = getMeshMergedImpl;
@@ -831,6 +832,18 @@ fn massOf(ptr: *anyopaque) locus.measure.mass.Mass {
 
 fn volumeImpl(handle: geom.GeometryHandle) f64 {
     return massOf(handle.ptr).volume;
+}
+
+/// By the integrals the volume is made of (`locus.measure.mass.centre`).
+fn centerOfMassImpl(_: std.mem.Allocator, handle: geom.GeometryHandle) geom.CenterOfMass {
+    const src = solidOf(handle.ptr);
+    var diag = locus.Diagnostics.init(backend_allocator);
+    defer diag.deinit();
+    const centre = locus.measure.mass.centre(&src.body, src.options(), &diag) catch {
+        remember(&diag);
+        return .failed;
+    } orelse return .no_volume;
+    return .{ .point = centre.point };
 }
 
 fn surfaceAreaImpl(handle: geom.GeometryHandle) f64 {

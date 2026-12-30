@@ -9,7 +9,6 @@ const kernel = @import("../../kernel/kernel.zig");
 const geom = @import("../../core/geometry_handle.zig");
 const arguments = @import("../arguments.zig");
 const error_kind = @import("../../vm/error_kind.zig");
-const vec3 = @import("../../core/vec3.zig");
 
 /// min_gap without a search length first looks this fraction of the way across the box
 /// around both shapes (when their own boxes overlap), then twice as far each time: the
@@ -82,41 +81,21 @@ fn finite(vm: *VM, n: f64, method: []const u8) !f64 {
 }
 
 /// `solid.center_of_mass`: the centroid of its volume, [x, y, z], where it balances at a
-/// uniform density: the first moments of the tetrahedra its mesh's triangles make with a
-/// vertex of its own (near, so the sums keep their digits) over its volume.
-pub fn meshCenterOfMass(vm: *VM, receiver: value.Value) !value.Value {
+/// uniform density.
+pub fn centerOfMass(vm: *VM, receiver: value.Value) !value.Value {
     if (!receiver.isGeometry()) return arguments.notDefinedFor(vm, "center_of_mass", receiver);
     const handle = try vm.ensureConcrete(receiver);
-    // A measurement of its volume, made from its mesh
+    // A measurement of its volume
     try vm.requireFeature(handle.engine, .volume);
-    try vm.requireFeature(handle.engine, .mesh);
-    const mesh = kernel.getMesh(vm.allocator, handle) orelse return vm.kernelFailed("center_of_mass");
-    defer vm.allocator.free(mesh.vert_props);
-    defer vm.allocator.free(mesh.tri_verts);
-    if (mesh.tri_verts.len == 0) return vm.fail(.ValueError, "center_of_mass: the Solid is empty, it has no volume to balance", .{});
-    const ref = vertexAt(mesh, 0);
-    var six_volume: f64 = 0;
-    var moment: [3]f64 = @splat(0);
-    var t: usize = 0;
-    while (t < mesh.tri_verts.len) : (t += 3) {
-        const a = vec3.sub(vertexAt(mesh, mesh.tri_verts[t]), ref);
-        const b = vec3.sub(vertexAt(mesh, mesh.tri_verts[t + 1]), ref);
-        const c = vec3.sub(vertexAt(mesh, mesh.tri_verts[t + 2]), ref);
-        // Six times the tetrahedron's signed volume; its centroid is (a + b + c) / 4
-        const v6 = vec3.dot(a, vec3.cross(b, c));
-        six_volume += v6;
-        moment = vec3.add(moment, vec3.scale(vec3.add(vec3.add(a, b), c), v6));
+    if (kernel.isEmpty(handle)) return vm.fail(.ValueError, "center_of_mass: the Solid is empty, it has no volume to balance", .{});
+    switch (kernel.centerOfMass(vm.allocator, handle)) {
+        .failed => return vm.kernelFailed("center_of_mass"),
+        .no_volume => return vm.fail(.ValueError, "center_of_mass: the Solid encloses no volume", .{}),
+        .point => |at| {
+            for (at) |c| if (!std.math.isFinite(c)) return arguments.overflowed(vm, "center_of_mass");
+            return vec3Value(vm, at);
+        },
     }
-    if (!std.math.isFinite(six_volume)) return arguments.overflowed(vm, "center_of_mass");
-    if (!(six_volume > 0)) return vm.fail(.ValueError, "center_of_mass: the Solid encloses no volume", .{});
-    const centroid = vec3.add(ref, vec3.scale(moment, 1 / (4 * six_volume)));
-    for (centroid) |c| if (!std.math.isFinite(c)) return arguments.overflowed(vm, "center_of_mass");
-    return vec3Value(vm, centroid);
-}
-
-fn vertexAt(mesh: geom.Mesh, i: usize) [3]f64 {
-    const p = mesh.vert_props[i * mesh.num_prop ..][0..3];
-    return .{ p[0], p[1], p[2] };
 }
 
 /// `solid.intersects?(other)`: whether the two overlap, their intersection holding more
