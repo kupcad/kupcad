@@ -46,6 +46,9 @@ const TWINS_COSINE: f64 = 0.7;
 /// How near the tighter twin's centre may come to the flatter one's circle, as a share of its
 /// radius: from outside of it a ray meets that circle twice or not at all.
 const TWINS_CENTRE: f64 = 0.99;
+/// The farthest from its own centre a circle is seen from another's, in its radius (`shareCentres`):
+/// farther out the rays meet it aslant.
+const SHARED_CENTRE: f64 = 0.5;
 /// How often twins are matched for one that is a twin of two (`matchTwins`).
 const TWIN_PASSES: usize = 4;
 
@@ -509,7 +512,14 @@ fn place(allocator: std.mem.Allocator, body: *const Body, interior: []std.ArrayL
 /// apart; cut at the same places they cross at no resolution (`matchTwins`), which a mesh asks
 /// for where they did (`matched`, `fresh` since the last mesh): elsewhere each keeps the points
 /// of its circle.
-pub const Twins = struct { tight: End, flat: End, matched: bool = false, fresh: bool = false };
+pub const Twins = struct {
+    tight: End,
+    flat: End,
+    /// The point inside both circles the two are seen from (`shareCentres`).
+    centre: Vec3,
+    matched: bool = false,
+    fresh: bool = false,
+};
 
 /// Every two twins of `body`, in the order of their vertices.
 pub fn twinsOf(allocator: std.mem.Allocator, body: *const Body, twins: *std.ArrayList(Twins)) Error!void {
@@ -523,7 +533,7 @@ pub fn twinsOf(allocator: std.mem.Allocator, body: *const Body, twins: *std.Arra
         const b = leaving(body, second);
         if (vec.dot(a.along, b.along) < TWINS_COSINE) continue;
         if (!body.tol.parallel(a.circle.normal(), b.circle.normal())) continue;
-        const pair: Twins = if (a.circle.r < b.circle.r) .{ .tight = first, .flat = second } else .{ .tight = second, .flat = first };
+        const pair: Twins = if (a.circle.r < b.circle.r) .{ .tight = first, .flat = second, .centre = a.circle.c } else .{ .tight = second, .flat = first, .centre = b.circle.c };
         // Seen from the tighter one's centre each place is one place of the flatter one too, and the two
         // curve to one side
         const flat = if (a.circle.r < b.circle.r) b.circle else a.circle;
@@ -531,21 +541,80 @@ pub fn twinsOf(allocator: std.mem.Allocator, body: *const Body, twins: *std.Arra
         if (vec.distance(flat.c, tight.c) >= TWINS_CENTRE * flat.r) continue;
         try twins.append(allocator, pair);
     };
+    try shareCentres(allocator, body, twins.items);
 }
 
-/// Cuts each of two twins where the other is, seen from the tighter one's centre, from their
+/// Has the twins whose circles lie about one another seen from one centre, the tightest's: a place
+/// handed on from pair to pair and back is then the same place. Seen from each pair's own, three
+/// circles that cross one another had it back beside itself, for ever.
+fn shareCentres(allocator: std.mem.Allocator, body: *const Body, twins: []Twins) Error!void {
+    const Pair = struct { twins: *Twins, tight: u32, flat: u32 };
+    var circles: std.ArrayList(struct { circle: curves.Circle, leader: u32 }) = .empty;
+    defer circles.deinit(allocator);
+    var known: std.AutoHashMapUnmanaged(geometry.CurveRef, u32) = .empty;
+    defer known.deinit(allocator);
+    const pairs = try allocator.alloc(Pair, twins.len);
+    defer allocator.free(pairs);
+    for (twins, pairs) |*two, *pair| {
+        var of: [2]u32 = undefined;
+        for ([_]End{ two.tight, two.flat }, &of) |end, *k| {
+            const curve = body.edge(types.EdgeIndex.of(end.edge)).curve;
+            const entry = try known.getOrPut(allocator, curve);
+            if (!entry.found_existing) {
+                entry.value_ptr.* = @intCast(circles.items.len);
+                try circles.append(allocator, .{ .circle = body.geometry.curve(curve).circle, .leader = entry.value_ptr.* });
+            }
+            k.* = entry.value_ptr.*;
+        }
+        pair.* = .{ .twins = two, .tight = of[0], .flat = of[1] };
+    }
+    // From the tightest out: when a circle takes its leader, every tighter twin of it has its own
+    std.mem.sort(Pair, pairs, circles.items, struct {
+        fn lessThan(all: @TypeOf(circles.items), a: Pair, b: Pair) bool {
+            const ra = all[a.flat].circle.r;
+            const rb = all[b.flat].circle.r;
+            return if (ra != rb) ra < rb else if (a.flat != b.flat) a.flat < b.flat else a.tight < b.tight;
+        }
+    }.lessThan);
+    for (pairs) |pair| {
+        const flat = &circles.items[pair.flat];
+        const theirs = circles.items[pair.tight].leader;
+        const leader = circles.items[theirs].circle;
+        if (leader.r < circles.items[flat.leader].circle.r and isWellInside(leader.c, flat.circle)) flat.leader = theirs;
+    }
+    for (pairs) |pair| {
+        const tight = circles.items[pair.tight];
+        const flat = circles.items[pair.flat];
+        for ([_]u32{ tight.leader, flat.leader }) |k| {
+            const centre = circles.items[k].circle.c;
+            if (!isWellInside(centre, tight.circle) or !isWellInside(centre, flat.circle)) continue;
+            pair.twins.centre = centre;
+            break;
+        }
+    }
+}
+
+fn isWellInside(p: Vec3, circle: curves.Circle) bool {
+    return vec.distance(p, circle.c) <= SHARED_CENTRE * circle.r;
+}
+
+/// Cuts each of two twins where the other is, seen from one centre inside both, from their
 /// vertex as far as the shorter goes and on from piece to piece where a circle is split. Between
 /// two rays the nearer polyline of two stays the nearer: a line's distance along the ray is one
 /// over a sum of the ray's direction, and two such sums that differ one way at both rays do
-/// between them.
+/// between them. Only along the chords that could reach the other arc (`Sight.closeSpans`): places
+/// handed on from pair to pair, each seen from its own centre, come back as others, and matched all
+/// their length the arcs of a dozen overlapping circles had 12,600 points each (find sr).
 fn matchTwins(allocator: std.mem.Allocator, body: *const Body, interior: []std.ArrayList(Interior), pair: Twins) Error!void {
     var ends = try circleEnds(allocator, body);
     defer ends.deinit(allocator);
     const tight = leaving(body, pair.tight);
     const flat = leaving(body, pair.flat);
-    const centre = tight.circle.c;
+    const centre = pair.centre;
     // The angle round the centre from the vertex, the way the arcs run
-    const x = vec.scale(tight.inward, -1);
+    const v = vertexAt(body, pair.tight, false);
+    const x = vec.normalized(vec.sub(v, centre)) orelse return;
+    const y = vec.normalized(vec.sub(tight.along, vec.scale(x, vec.dot(tight.along, x)))) orelse return;
     var stations: [2]std.ArrayList(Station) = .{ .empty, .empty };
     defer for (&stations) |*list| list.deinit(allocator);
     for ([_]End{ pair.tight, pair.flat }, &stations) |from, *list| {
@@ -557,7 +626,7 @@ fn matchTwins(allocator: std.mem.Allocator, body: *const Body, interior: []std.A
             for (0..own.len + 1) |k| {
                 const p = if (k == own.len) vertexAt(body, at, true) else own[if (at.at_start) k else own.len - 1 - k].p;
                 const d = vec.sub(p, centre);
-                const angle = geometry.angleOf(vec.dot(d, x), vec.dot(d, tight.along));
+                const angle = geometry.angleOf(vec.dot(d, x), vec.dot(d, y));
                 // Round to the vertex again: the circle's whole turn
                 if (angle <= last) break :walk;
                 last = angle;
@@ -565,21 +634,61 @@ fn matchTwins(allocator: std.mem.Allocator, body: *const Body, interior: []std.A
             }
         }
     }
-    for ([_]curves.Circle{ tight.circle, flat.circle }, 0..) |circle, side| {
+    const seen: [2]Sight = .{ .of(tight.circle, centre), .of(flat.circle, centre) };
+    var close: [2]std.ArrayList([2]f64) = .{ .empty, .empty };
+    defer for (&close) |*list| list.deinit(allocator);
+    for (&close, 0..) |*spans, side| try Sight.closeSpans(allocator, seen[1 - side].circle, v, body.tol.zone, stations[side].items, spans);
+    for (seen, 0..) |sight, side| {
         const own = stations[side].items;
         if (own.len == 0) return;
         var at: usize = 0;
+        var span: [2]usize = .{ 0, 0 };
         for (stations[1 - side].items) |s| {
             while (at < own.len and (!own[at].end or own[at].angle < s.angle)) at += 1;
             if (at == own.len) break;
+            const reached = for (close, &span) |spans, *k| {
+                while (k.* < spans.items.len and spans.items[k.*][1] < s.angle) k.* += 1;
+                if (k.* < spans.items.len and spans.items[k.*][0] <= s.angle) break true;
+            } else false;
+            if (!reached) continue;
             const ray = vec.normalized(vec.sub(s.p, centre)) orelse continue;
-            const out = vec.sub(centre, circle.c);
-            const b = vec.dot(out, ray);
-            const far = @sqrt(@max(0, b * b + (circle.r - vec.length(out)) * (circle.r + vec.length(out)))) - b;
-            try place(allocator, body, interior, own[at].piece, circle, vec.addScaled(centre, ray, far), body.tol);
+            try place(allocator, body, interior, own[at].piece, sight.circle, vec.addScaled(centre, ray, sight.far(ray)), body.tol);
         }
     }
 }
+
+/// A circle seen from a point inside it, `out` from its centre.
+const Sight = struct {
+    circle: curves.Circle,
+    out: Vec3,
+
+    fn of(circle: curves.Circle, from: Vec3) Sight {
+        return .{ .circle = circle, .out = vec.sub(from, circle.c) };
+    }
+
+    /// How far the circle is along the unit direction `ray`.
+    fn far(self: Sight, ray: Vec3) f64 {
+        const off = vec.length(self.out);
+        const b = vec.dot(self.out, ray);
+        return @sqrt(@max(0, b * b + (self.circle.r - off) * (self.circle.r + off))) - b;
+    }
+
+    /// Appends the angles that those chords of this circle's polyline go over which come inside
+    /// `other`, from the vertex on. The other's polyline lies within its circle, so no other
+    /// chord can meet it; one that is inside all along is the inner one, met only by the other's.
+    fn closeSpans(allocator: std.mem.Allocator, other: curves.Circle, vertex: Vec3, zone: f64, stations: []const Station, spans: *std.ArrayList([2]f64)) Error!void {
+        var from: Station = .{ .angle = 0, .p = vertex, .piece = undefined, .end = false };
+        for (stations) |s| {
+            defer from = s;
+            const ends = @max(vec.distance(from.p, other.c), vec.distance(s.p, other.c));
+            if (ends < other.r - zone) continue;
+            const along = vec.sub(s.p, from.p);
+            const length2 = vec.dot(along, along);
+            const t = if (length2 > 0) std.math.clamp(vec.dot(vec.sub(other.c, from.p), along) / length2, 0, 1) else 0;
+            if (vec.distance(vec.addScaled(from.p, along, t), other.c) <= other.r + zone) try spans.append(allocator, .{ from.angle, s.angle });
+        }
+    }
+};
 
 /// A point of an arc's polyline as `matchTwins` goes along it: the piece it is on, and whether it
 /// is that piece's far vertex.

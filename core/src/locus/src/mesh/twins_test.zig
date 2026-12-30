@@ -1,5 +1,5 @@
 //! The arcs either side of a thin wall's end (`edges.Twins`): which two are, and that both are cut
-//! at one another's places as far as they go together.
+//! at one another's places wherever a chord of the one could reach the other.
 
 const std = @import("std");
 const testing = std.testing;
@@ -120,6 +120,29 @@ fn expectCutAlike(body: *const Body, points: *const edges.EdgePoints, tight: Arc
     try testing.expect(asked >= least);
 }
 
+/// No chord of one circle passes through a chord of another: the polylines meet at the vertices alone.
+fn expectApart(body: *const Body, points: *const edges.EdgePoints) !void {
+    for (body.edges.items, 0..) |e, i| for (body.edges.items[i + 1 ..], i + 1..) |f, j| {
+        const a = body.geometry.curve(e.curve);
+        const b = body.geometry.curve(f.curve);
+        if (a != .circle or b != .circle or e.curve.eql(f.curve)) continue;
+        const its = points.of(types.EdgeIndex.of(i));
+        const others = points.of(types.EdgeIndex.of(j));
+        for (its[0 .. its.len - 1], its[1..]) |p, q| for (others[0 .. others.len - 1], others[1..]) |s, u| {
+            if (side(p, q, s) * side(p, q, u) < 0 and side(s, u, p) * side(s, u, q) < 0) {
+                std.debug.print("circles of radius {d} and {d} cross: {any} {any}, {any} {any}\n", .{ a.circle.r, b.circle.r, p, q, s, u });
+                return error.TestUnexpectedResult;
+            }
+        };
+    };
+}
+
+/// Which side of the line from `p` to `q` the point `s` is on: 0 on it to rounding.
+fn side(p: Vec3, q: Vec3, s: Vec3) f64 {
+    const across = (q[0] - p[0]) * (s[1] - p[1]) - (q[1] - p[1]) * (s[0] - p[0]);
+    return if (@abs(across) <= 1e-12 * vec.distance(p, q)) 0 else std.math.sign(across);
+}
+
 fn cutAsTwins(body: *const Body, pairs: usize, diag: *Diagnostics) !edges.EdgePoints {
     var twins: std.ArrayList(edges.Twins) = .empty;
     defer twins.deinit(talloc.allocator());
@@ -134,14 +157,66 @@ test "twins: an arc is cut at the places of its twin on every piece of the twin'
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    const tight: Arc = .{ .way = 8 * DEGREE, .r = 6 };
+    // Nowhere farther from the flatter than its chords bow
+    const tight: Arc = .{ .way = 0.1 * DEGREE, .r = 9.99 };
     const flat: Arc = .{ .way = 0, .r = 10 };
     // The flatter's circle in three pieces, as a seam or a boolean leaves it
     var body = try bodyOf(&.{ flat.edge(0, 0.2), flat.edge(0.2, 0.5), flat.edge(0.5, 0.8), line(flat.at(0.8), tight.at(1.2)), tight.edge(1.2, 0) }, &diag);
     defer body.deinit();
     var points = try cutAsTwins(&body, 1, &diag);
     defer points.deinit(talloc.allocator());
-    try expectCutAlike(&body, &points, tight, flat.r, 1.2, 5);
+    try expectCutAlike(&body, &points, tight, flat.r, 0.7, 8);
+    try expectApart(&body, &points);
+}
+
+test "twins: two arcs are cut alike only where their chords could meet" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const flat: Arc = .{ .way = 0, .r = 10 };
+    for ([_]f64{ 0.01, 0.1, 1, 8, 30, 44 }) |way| for ([_]f64{ 1, 4, 6, 9, 9.9, 9.999 }) |r| {
+        errdefer std.debug.print("{d}° r {d}\n", .{ way, r });
+        const tight: Arc = .{ .way = way * DEGREE, .r = r };
+        var body = try bodyOf(&.{ flat.edge(0, 0.8), line(flat.at(0.8), tight.at(1.2)), tight.edge(1.2, 0) }, &diag);
+        defer body.deinit();
+        var points = try cutAsTwins(&body, 1, &diag);
+        defer points.deinit(talloc.allocator());
+        try expectApart(&body, &points);
+    };
+}
+
+/// The circles of the test below, each crossing every other.
+const RING = 9;
+
+test "twins: circles that cross one another in a ring hand on no more places than their chords need (find sr)" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    // The nightly's drawing of circles, 2026-12-30: 12,600 points on one arc and a minute's mesh
+    var circles: [RING][2]OutlineEdge = undefined;
+    var contours: [RING][]const OutlineEdge = undefined;
+    for (&circles, &contours, 0..) |*circle, *contour, k| {
+        const turn = 2 * std.math.pi * @as(f64, @floatFromInt(k)) / RING;
+        const arc: Arc = .{ .from = .{ @cos(turn), @sin(turn) }, .way = 0, .r = 10 + 0.05 * @as(f64, @floatFromInt(k)) };
+        circle.* = .{ arc.edge(0, std.math.pi), arc.edge(std.math.pi, 2 * std.math.pi) };
+        contour.* = circle;
+    }
+    var body = try primitives.outlines(talloc.allocator(), tol, &contours, &diag);
+    defer body.deinit();
+    var plain = try edges.discretize(talloc.allocator(), &body, .{ .segments = 40 }, &diag);
+    defer plain.deinit(talloc.allocator());
+    var twins: std.ArrayList(edges.Twins) = .empty;
+    defer twins.deinit(talloc.allocator());
+    try edges.twinsOf(talloc.allocator(), &body, &twins);
+    try testing.expect(twins.items.len >= RING);
+    for (twins.items) |*pair| pair.matched = true;
+    var points = try edges.discretizeRefined(talloc.allocator(), &body, .{ .segments = 40 }, null, twins.items, .none, null, &diag);
+    defer points.deinit(talloc.allocator());
+    errdefer std.debug.print("{d} points, {d} with no arc matched, {d} pairs\n", .{ points.points.len, plain.points.len, twins.items.len });
+    try testing.expect(points.points.len <= 2 * plain.points.len);
+    try expectApart(&body, &points);
 }
 
 test "twins: an arc with a twin at each end hands the places of the one on to the other" {
@@ -157,6 +232,5 @@ test "twins: an arc with a twin at each end hands the places of the one on to th
     defer body.deinit();
     var points = try cutAsTwins(&body, 2, &diag);
     defer points.deinit(talloc.allocator());
-    try expectCutAlike(&body, &points, first, flat.r, 1.3, 5);
-    try expectCutAlike(&body, &points, last, flat.r, 1.4, 5);
+    try expectApart(&body, &points);
 }
