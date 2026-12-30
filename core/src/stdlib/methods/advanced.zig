@@ -36,7 +36,7 @@ pub fn meshHull(vm: *VM, receiver: value.Value, args: []const value.Value) !valu
 }
 
 pub fn meshMinkowski(vm: *VM, receiver: *value.ObjGeometry, other: *value.ObjGeometry) !value.Value {
-    const new_idx = try vm.dag_builder.addBinary(.minkowski, receiver.dag_idx, other.dag_idx);
+    const new_idx = try vm.dag_builder.addMinkowski(receiver.dag_idx, other.dag_idx, .own);
     return try vm.allocateGeometry(.{ .symbolic = new_idx });
 }
 
@@ -141,9 +141,9 @@ pub fn meshOffset(vm: *VM, receiver: value.Value, args: []const value.Value) !va
             return arguments.overflowed(vm, "offset");
         }
         const solid = receiver.asGeometry().dag_idx;
-        if (opts.delta < 0) return try vm.allocateGeometry(.{ .symbolic = try vm.dag_builder.addErode(solid, -opts.delta, segments) });
+        if (opts.delta < 0) return try vm.allocateGeometry(.{ .symbolic = try vm.dag_builder.addErode(solid, -opts.delta, segments, .offset) });
         const sphere_idx = try vm.dag_builder.addSphere(opts.delta, segments);
-        const new_idx = try vm.dag_builder.addBinary(.minkowski, solid, sphere_idx);
+        const new_idx = try vm.dag_builder.addMinkowski(solid, sphere_idx, .offset);
         return try vm.allocateGeometry(.{ .symbolic = new_idx });
     }
     return arguments.notDefinedFor(vm, "offset", receiver);
@@ -169,7 +169,7 @@ pub fn meshShell(vm: *VM, receiver: value.Value, args: []const value.Value) !val
         return try vm.allocateCrossSection(try b.addBinary(.cs_difference_op, sketch, inner));
     }
     const solid = receiver.asGeometry().dag_idx;
-    return try vm.allocateGeometry(.{ .symbolic = try b.addBinary(.difference_op, solid, try b.addErode(solid, thickness, segments)) });
+    return try vm.allocateGeometry(.{ .symbolic = try b.addBinary(.difference_op, solid, try b.addErode(solid, thickness, segments, .shell)) });
 }
 
 /// `round_edges(r, segments:)`: the Solid with its outer edges and corners rounded to radius
@@ -188,8 +188,8 @@ pub fn meshRoundEdges(vm: *VM, receiver: value.Value, args: []const value.Value)
     try arguments.requireSegmentCount(vm, opts.segments, "segments");
     const segments = if (opts.segments > 0) opts.segments else arguments.autoSegments(vm, r);
     const b = &vm.dag_builder;
-    const shrunk = try b.addErode(receiver.asGeometry().dag_idx, r, segments);
-    const grown = try b.addBinary(.minkowski, shrunk, try b.addSphere(r, segments));
+    const shrunk = try b.addErode(receiver.asGeometry().dag_idx, r, segments, .round_edges);
+    const grown = try b.addMinkowski(shrunk, try b.addSphere(r, segments), .round_edges);
     return try vm.allocateGeometry(.{ .symbolic = grown });
 }
 

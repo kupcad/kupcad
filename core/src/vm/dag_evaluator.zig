@@ -122,11 +122,12 @@ fn coordinatesOf(points: anytype) []const f64 {
 }
 
 /// Raises the vertex-limit error when `verts` passes `limit`. `estimated` is set for a
-/// check made before the kernel runs, from what the operation's inputs imply.
-fn checkVertexLimit(vm: *VM, tag: dag.DAGTag, verts: usize, limit: usize, comptime estimated: bool) error{RamBudgetExceeded}!void {
+/// check made before the kernel runs, from what the operation's inputs imply. `name`: the
+/// method the script called (dag.nameOf).
+fn checkVertexLimit(vm: *VM, name: []const u8, verts: usize, limit: usize, comptime estimated: bool) error{RamBudgetExceeded}!void {
     if (verts <= limit) return;
     const verb = if (estimated) "would produce about" else "produced";
-    _ = vm.raiseError(.GeometryError, "{s} " ++ verb ++ " {d} vertices, above the {d}-vertex limit; lower the resolution (segments:) or simplify the model", .{ dag.scriptName(tag), verts, limit });
+    _ = vm.raiseError(.GeometryError, "{s} " ++ verb ++ " {d} vertices, above the {d}-vertex limit; lower the resolution (segments:) or simplify the model", .{ name, verts, limit });
     return error.RamBudgetExceeded;
 }
 
@@ -135,10 +136,10 @@ fn checkVertexLimit(vm: *VM, tag: dag.DAGTag, verts: usize, limit: usize, compti
 /// allocates it. The limit used to apply only to the finished mesh, by which time the
 /// kernel could already have run out of memory, which aborts the process (it is built
 /// without exceptions, so a failed allocation can't be caught).
-fn checkEstimatedVertices(vm: *VM, tag: dag.DAGTag, factors: []const usize, limit: usize) error{RamBudgetExceeded}!void {
+fn checkEstimatedVertices(vm: *VM, name: []const u8, factors: []const usize, limit: usize) error{RamBudgetExceeded}!void {
     var verts: usize = 1;
     for (factors) |f| verts = std.math.mul(usize, verts, f) catch std.math.maxInt(usize);
-    return checkVertexLimit(vm, tag, verts, limit, true);
+    return checkVertexLimit(vm, name, verts, limit, true);
 }
 
 /// A hull of a curved solid needs an engine that hulls curved faces, not just vertices.
@@ -264,7 +265,7 @@ fn executeChain(vm: *VM, v_stack: *IntermediateStack, config: EngineConfig, tag:
             // segments repeated 10,000 times took gigabytes before there was a result to count
             var verts: usize = 0;
             for (sketches) |cs| verts +|= kernel.crossSectionNumVerts(cs);
-            try checkVertexLimit(vm, tag, verts, config.max_vertices, true);
+            try checkVertexLimit(vm, dag.scriptName(tag), verts, config.max_vertices, true);
             try pushSketch(vm, v_stack, tag, kernel.crossSectionBatchBoolean(vm.allocator, sketches, op));
         },
         else => unreachable,
@@ -591,7 +592,7 @@ fn executeSolidOp(vm: *VM, v_stack: *IntermediateStack, node: dag.DAGNode, confi
             try vm.requireSameEngine(left_handle.engine, right_handle.engine);
             if (node.tag == .minkowski) try vm.requireFeature(left_handle.engine, .minkowski) else try vm.requireBoolean(&.{ left_handle, right_handle });
             if (node.tag == .minkowski) {
-                try checkEstimatedVertices(vm, node.tag, &.{ kernel.numVerts(left_handle), kernel.numVerts(right_handle) }, config.max_vertices);
+                try checkEstimatedVertices(vm, dag.nameOf(node), &.{ kernel.numVerts(left_handle), kernel.numVerts(right_handle) }, config.max_vertices);
             }
             const result = switch (node.tag) {
                 .union_op => kernel.boolean(left_handle, right_handle, .union_op),
@@ -599,7 +600,7 @@ fn executeSolidOp(vm: *VM, v_stack: *IntermediateStack, node: dag.DAGNode, confi
                 .intersection_op => kernel.boolean(left_handle, right_handle, .intersection_op),
                 .minkowski => kernel.minkowski(left_handle, right_handle),
                 else => unreachable,
-            } orelse return kernelFailed(vm, node.tag);
+            } orelse return vm.kernelFailed(dag.nameOf(node));
             try v_stack.pushOwned(.{ .geometry = maybeSimplify(config, result) });
         },
         .translate, .rotate, .scale, .mirror => {
@@ -641,8 +642,8 @@ fn executeSolidOp(vm: *VM, v_stack: *IntermediateStack, node: dag.DAGNode, confi
             try vm.requireFeature(solid.engine, .minkowski);
             // As a Minkowski sum is, which it is made with: unchecked, a cube shrunk with
             // segments: 2048 took gigabytes before the finished mesh could be counted
-            try checkVertexLimit(vm, node.tag, kernel.erodeVertices(solid, p.segments), config.max_vertices, true);
-            try pushSolid(vm, v_stack, node.tag, kernel.erode(solid, p.radius, p.segments));
+            try checkVertexLimit(vm, dag.nameOf(node), kernel.erodeVertices(solid, p.segments), config.max_vertices, true);
+            try v_stack.pushOwned(.{ .geometry = kernel.erode(solid, p.radius, p.segments) orelse return vm.kernelFailed(dag.nameOf(node)) });
         },
         .hull => {
             const target = v_stack.pop();
@@ -689,7 +690,7 @@ fn executeSweep(vm: *VM, v_stack: *IntermediateStack, node: dag.DAGNode, config:
             if (p.twist_degrees != 0) try vm.requireFeature(profile.engine, .extrude_twist);
             if (p.scale_x != 1 or p.scale_y != 1) try vm.requireFeature(profile.engine, .extrude_scale);
             // A copy of the profile at the bottom, the top and each slice between.
-            try checkEstimatedVertices(vm, node.tag, &.{ kernel.crossSectionNumVerts(profile), @as(usize, @intCast(@max(p.slices, 0))) + 2 }, config.max_vertices);
+            try checkEstimatedVertices(vm, dag.nameOf(node), &.{ kernel.crossSectionNumVerts(profile), @as(usize, @intCast(@max(p.slices, 0))) + 2 }, config.max_vertices);
             try pushSolid(vm, v_stack, node.tag, kernel.extrude(profile, p.height, p.slices, p.twist_degrees, p.scale_x, p.scale_y));
         },
         .revolve => {
@@ -699,7 +700,7 @@ fn executeSweep(vm: *VM, v_stack: *IntermediateStack, node: dag.DAGNode, config:
             const profile = try crossSectionOf(target);
             try vm.requireFeature(profile.engine, .revolve);
             // A copy of the profile per segment, and one more to close a partial turn.
-            try checkEstimatedVertices(vm, node.tag, &.{ kernel.crossSectionNumVerts(profile), @as(usize, @intCast(@max(p.segments, 0))) + 1 }, config.max_vertices);
+            try checkEstimatedVertices(vm, dag.nameOf(node), &.{ kernel.crossSectionNumVerts(profile), @as(usize, @intCast(@max(p.segments, 0))) + 1 }, config.max_vertices);
             try pushSolid(vm, v_stack, node.tag, kernel.revolve(profile, p.segments, p.degrees));
         },
         .loft => {
@@ -885,9 +886,9 @@ fn cacheResult(vm: *VM, v_stack: *IntermediateStack, node: dag.DAGNode, node_has
             // result is still owned, so the evaluator's errdefer destroys it.
             if (!isPureTransform(tag)) {
                 if (kernel.problem(solid)) |reason| {
-                    return vm.fail(.GeometryError, error_kind.INVALID_RESULT_FMT, .{ dag.scriptName(tag), reason });
+                    return vm.fail(.GeometryError, error_kind.INVALID_RESULT_FMT, .{ dag.nameOf(node), reason });
                 }
-                try checkVertexLimit(vm, tag, kernel.numVerts(solid), config.max_vertices, false);
+                try checkVertexLimit(vm, dag.nameOf(node), kernel.numVerts(solid), config.max_vertices, false);
             }
             // Ownership moves to the cache only once the put succeeds.
             try vm.dag_cache.put(vm.allocator, node_hash, solid);
@@ -902,7 +903,7 @@ fn cacheResult(vm: *VM, v_stack: *IntermediateStack, node: dag.DAGNode, node_has
         .cross_section => |sketch| {
             // A sketch is within the vertex limit as a solid is: it had none, so nothing
             // but memory stopped one of any size
-            if (!isPureTransform(tag)) try checkVertexLimit(vm, tag, kernel.crossSectionNumVerts(sketch), config.max_vertices, false);
+            if (!isPureTransform(tag)) try checkVertexLimit(vm, dag.nameOf(node), kernel.crossSectionNumVerts(sketch), config.max_vertices, false);
             try vm.cs_cache.put(vm.allocator, node_hash, sketch);
             top.owned = false;
             try vm.countCached(node_hash, kernel.crossSectionByteSize(sketch));
@@ -912,7 +913,7 @@ fn cacheResult(vm: *VM, v_stack: *IntermediateStack, node: dag.DAGNode, node_has
     // A result that takes the model past the memory limit is refused, and not kept: a
     // script that rescues the error holds what it held before
     vm.results_built += 1;
-    vm.requireGeometryBudget(dag.scriptName(tag)) catch |err| {
+    vm.requireGeometryBudget(dag.nameOf(node)) catch |err| {
         vm.dropResult(node_hash);
         return err;
     };

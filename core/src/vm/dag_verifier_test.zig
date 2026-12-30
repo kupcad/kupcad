@@ -33,7 +33,7 @@ test "DAG verifier: what every builder makes is sound" {
     _ = try b.addBatchUnion(&.{ cube, ext });
     _ = try b.addBatchHull(&.{ cube, ext });
     _ = try b.addSketchHull(&.{ sq, circ });
-    _ = try b.addErode(cube, 0.5, 8);
+    _ = try b.addErode(cube, 0.5, 8, .offset);
     _ = try b.addTrimByPlane(try b.addHull(cube), 0, 0, 1, 0);
     _ = try b.addTransformMatrix(try b.addMirror(cube, 1, 0, 0), .{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 });
     _ = try b.addPolyhedron(&.{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 1 } }, &.{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 0, 3, 2 }, .{ 1, 2, 3 } });

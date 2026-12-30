@@ -349,33 +349,41 @@ test "Stdlib: tessellation counts are capped at MAX_SEGMENTS" {
 test "Stdlib: an operation that multiplies its inputs is refused before the kernel runs it" {
     // The vertex limit used to apply only to the finished mesh, after the kernel had
     // allocated it (an allocation failure in the kernel aborts the process).
-    // How many of the cases, the first ones, are refused at the lower limit
-    const REFUSED = 8;
-    const cases = [_]struct { src: []const u8, expected: []const u8 }{
-        .{ .src = comptime rescued("cube(1).minkowski(cube(1)).volume"), .expected = "GeometryError: minkowski would produce about 64 vertices, above the 50-vertex limit; lower the resolution (segments:) or simplify the model" },
-        .{ .src = comptime rescued("square(10).extrude(5, slices: 20).volume"), .expected = "GeometryError: extrude would produce about 88 vertices, above the 50-vertex limit; lower the resolution (segments:) or simplify the model" },
-        .{ .src = comptime rescued("square(10).translate(20, 0).revolve(segments: 30).volume"), .expected = "GeometryError: revolve would produce about 124 vertices, above the 50-vertex limit; lower the resolution (segments:) or simplify the model" },
-        // A Solid shrunk is a Minkowski sum made inside the engine, with its own sphere:
-        // unchecked, a cube shrunk with segments: 2048 took gigabytes
-        .{ .src = comptime rescued("cube(4).offset(-1, segments: 8).volume"), .expected = "GeometryError: offset would produce about 288 vertices, above the 50-vertex limit; lower the resolution (segments:) or simplify the model" },
-        .{ .src = comptime rescued("cube(4).shell(1, segments: 8).volume"), .expected = "GeometryError: offset would produce about 288 vertices, above the 50-vertex limit; lower the resolution (segments:) or simplify the model" },
-        .{ .src = comptime rescued("cube(4).round_edges(1, segments: 8).volume"), .expected = "GeometryError: offset would produce about 288 vertices, above the 50-vertex limit; lower the resolution (segments:) or simplify the model" },
+    const refused = struct {
+        fn at(comptime name: []const u8, comptime verb: []const u8, comptime verts: usize, comptime limit: usize) []const u8 {
+            return std.fmt.comptimePrint("GeometryError: {s} {s} {d} vertices, above the {d}-vertex limit; lower the resolution (segments:) or simplify the model", .{ name, verb, verts, limit });
+        }
+    }.at;
+    const ESTIMATED = "would produce about";
+    const cases = [_]struct { src: []const u8, limit: usize, expected: []const u8 }{
+        .{ .src = comptime rescued("cube(1).minkowski(cube(1)).volume"), .limit = 50, .expected = refused("minkowski", ESTIMATED, 64, 50) },
+        .{ .src = comptime rescued("square(10).extrude(5, slices: 20).volume"), .limit = 50, .expected = refused("extrude", ESTIMATED, 88, 50) },
+        .{ .src = comptime rescued("square(10).translate(20, 0).revolve(segments: 30).volume"), .limit = 50, .expected = refused("revolve", ESTIMATED, 124, 50) },
+        // A Solid shrunk is a Minkowski sum made inside the engine, with its own sphere, a
+        // piece per triangle: unchecked, a cube shrunk with segments: 2048 took gigabytes.
+        // Each is named as the script called it: a shell refused said `offset`, and an
+        // offset outward `minkowski`.
+        .{ .src = comptime rescued("cube(4).offset(-1, segments: 8).volume"), .limit = 500, .expected = refused("offset", ESTIMATED, 864, 500) },
+        .{ .src = comptime rescued("cube(4).shell(1, segments: 8).volume"), .limit = 500, .expected = refused("shell", ESTIMATED, 864, 500) },
+        .{ .src = comptime rescued("cube(4).round_edges(1, segments: 8).volume"), .limit = 500, .expected = refused("round_edges", ESTIMATED, 864, 500) },
+        .{ .src = comptime rescued("cube(4).offset(1, segments: 8).volume"), .limit = 50, .expected = refused("offset", ESTIMATED, 144, 50) },
         // A sketch is within the limit as a solid is, and so are the sketches one boolean
         // is given together: it had none, and 10,000 copies of a fine circle took gigabytes
-        .{ .src = comptime rescued("circle(1, segments: 64).area"), .expected = "GeometryError: circle produced 64 vertices, above the 50-vertex limit; lower the resolution (segments:) or simplify the model" },
-        .{ .src = comptime rescued("circle(1, segments: 20).repeat_linear(4, 3, 0).area"), .expected = "GeometryError: union would produce about 80 vertices, above the 50-vertex limit; lower the resolution (segments:) or simplify the model" },
+        .{ .src = comptime rescued("circle(1, segments: 64).area"), .limit = 50, .expected = refused("circle", "produced", 64, 50) },
+        .{ .src = comptime rescued("circle(1, segments: 20).repeat_linear(4, 3, 0).area"), .limit = 50, .expected = refused("union", ESTIMATED, 80, 50) },
         // Under the limit, the same operations run.
-        .{ .src = comptime rescued("cube(1).minkowski(cube(1)).volume"), .expected = "no error" },
-        .{ .src = comptime rescued("square(10).extrude(5, slices: 5).volume"), .expected = "no error" },
-        .{ .src = comptime rescued("cube(4).offset(-1, segments: 2).volume"), .expected = "no error" },
-        .{ .src = comptime rescued("circle(1, segments: 20).repeat_linear(4, 3, 0).area"), .expected = "no error" },
-        .{ .src = comptime rescued("circle(1, segments: 100).translate(5, 0).area"), .expected = "no error" },
+        .{ .src = comptime rescued("cube(1).minkowski(cube(1)).volume"), .limit = 100, .expected = "no error" },
+        .{ .src = comptime rescued("square(10).extrude(5, slices: 5).volume"), .limit = 100, .expected = "no error" },
+        .{ .src = comptime rescued("cube(4).offset(-1, segments: 8).volume"), .limit = 1000, .expected = "no error" },
+        .{ .src = comptime rescued("cube(4).shell(1, segments: 8).volume"), .limit = 1000, .expected = "no error" },
+        .{ .src = comptime rescued("circle(1, segments: 20).repeat_linear(4, 3, 0).area"), .limit = 100, .expected = "no error" },
+        .{ .src = comptime rescued("circle(1, segments: 100).translate(5, 0).area"), .limit = 100, .expected = "no error" },
     };
-    for (cases, 0..) |case, i| {
+    for (cases) |case| {
         errdefer std.debug.print("script: {s}\n", .{case.src});
         var vm = try initVm();
         defer vm.deinit();
-        try vm.setConfig(.{ .max_vertices = if (i < REFUSED) 50 else 100 });
+        try vm.setConfig(.{ .max_vertices = case.limit });
         try testing.expectEqual(InterpretResult.ok, try runOn(&vm, case.src));
         try testing.expectEqualStrings(case.expected, vm.globals.get("r").?.asString().chars);
     }

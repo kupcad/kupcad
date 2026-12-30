@@ -600,8 +600,8 @@ test "Manifold Driver: a sphere's vertices are counted before it is built, for a
     }
     const cube = driver.driver.cubeFn(&.{}, 1, 1, 1, false) orelse return error.CubeFailed;
     defer driver.driver.destructFn(cube);
-    // The cube's corners and the box's around it, times the sphere's 18
-    try std.testing.expectEqual(@as(usize, (8 + 8) * 18), driver.driver.erodeVerticesFn(cube, 8));
+    // The cube's triangles and the box's around it, times the sphere's 18, twice over
+    try std.testing.expectEqual(@as(usize, (12 + 12) * 18 * 2), driver.driver.erodeVerticesFn(cube, 8));
     // No count overflows: the largest segments a call could carry
     try std.testing.expect(driver.driver.erodeVerticesFn(cube, std.math.maxInt(i32) - 3) > 1 << 60);
 }

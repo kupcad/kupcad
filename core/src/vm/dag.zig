@@ -118,6 +118,22 @@ pub const DAGTag = enum(u8) {
 };
 
 /// The name a script uses for the operation, for error messages ("difference failed: ...").
+/// The method a script called for a node made under another's tag: a Solid's inward
+/// offset, a shell and round_edges are each an `erode`, and its outward offset (round_edges'
+/// too) a Minkowski sum. An error names what the script wrote (`nameOf`): a shell refused
+/// said `offset`, and an offset `minkowski`. Kept in the node's flags.
+pub const AskedAs = enum(u8) { own = 0, offset, shell, round_edges };
+
+/// What a script calls the method that made `node`: its tag's name (`scriptName`), or the
+/// method it was made for (AskedAs).
+pub fn nameOf(node: DAGNode) []const u8 {
+    if (node.tag == .erode or node.tag == .minkowski) {
+        const asked: AskedAs = @enumFromInt(node.flags);
+        if (asked != .own) return @tagName(asked);
+    }
+    return scriptName(node.tag);
+}
+
 pub fn scriptName(tag: DAGTag) []const u8 {
     return switch (tag) {
         .cube, .cylinder, .sphere, .translate, .rotate, .scale, .square, .circle, .extrude, .revolve, .mirror, .hull, .loft, .minkowski, .trim_by_plane, .offset, .polygon => @tagName(tag),
@@ -865,11 +881,21 @@ pub const DAGBuilder = struct {
         return try self.appendNodeWithRollback(.{ .tag = .offset, .flags = join_type, .data = extra_idx }, snap);
     }
 
-    pub fn addErode(self: *DAGBuilder, target: DAGNodeIndex, radius: f64, segments: i32) !DAGNodeIndex {
+    /// `target` shrunk by `radius`, for the method `asked` (never `.own`: no script method
+    /// is an erosion by name).
+    pub fn addErode(self: *DAGBuilder, target: DAGNodeIndex, radius: f64, segments: i32, asked: AskedAs) !DAGNodeIndex {
+        std.debug.assert(asked != .own);
         const snap = self.snapshot();
         const num_idx = try self.appendNumbers(&.{ radius, @floatFromInt(segments) });
         const extra_idx = try self.appendExtraData(&.{ target, num_idx });
-        return try self.appendNodeWithRollback(.{ .tag = .erode, .flags = 0, .data = extra_idx }, snap);
+        return try self.appendNodeWithRollback(.{ .tag = .erode, .flags = @backingInt(asked), .data = extra_idx }, snap);
+    }
+
+    /// The Minkowski sum of `left` and `right`, for the method `asked` (`.own`: `minkowski`).
+    pub fn addMinkowski(self: *DAGBuilder, left: DAGNodeIndex, right: DAGNodeIndex, asked: AskedAs) !DAGNodeIndex {
+        const snap = self.snapshot();
+        const extra_idx = try self.appendExtraData(&.{ left, right });
+        return try self.appendNodeWithRollback(.{ .tag = .minkowski, .flags = @backingInt(asked), .data = extra_idx }, snap);
     }
 
     pub fn addRevolve(self: *DAGBuilder, target: DAGNodeIndex, segments: i32, degrees: f64) !DAGNodeIndex {

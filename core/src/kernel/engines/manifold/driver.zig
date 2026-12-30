@@ -16,8 +16,13 @@ const vec3 = @import("../../../core/vec3.zig");
 /// The fewest divisions Manifold revolves through: it reads 1 or 2 as 0, "choose your
 /// own", which for a small sweep at a small radius rounds down to none (an empty solid).
 const MIN_REVOLVE_DIVISIONS = 3;
-/// The corners of the box erodeImpl cuts the solid out of.
-const BOX_CORNERS = 8;
+/// The triangles of the box erodeImpl cuts the solid out of.
+const BOX_TRIANGLES = 12;
+/// How much more memory a piece of an erosion's Minkowski sum takes, a vertex, than a
+/// finished mesh does: measured at 1.3 to 3 KB for each triangle times sphere vertex (a
+/// cube and two spheres shrunk, segments 16 to 600), where a finished mesh peaks at 0.9 KB
+/// a vertex. The vertex limit is a memory budget, so the pieces count this many times.
+const ERODE_MEMORY_FACTOR = 2;
 
 /// A sketch's mirror across the y axis (x to -x), as crossSectionTransform takes it.
 const MIRROR_X = [6]f64{ -1, 0, 0, 1, 0, 0 };
@@ -280,11 +285,15 @@ fn minkowskiImpl(a: geom.GeometryHandle, b: geom.GeometryHandle) ?geom.GeometryH
     return geom.GeometryHandle{ .engine = .manifold, .ptr = @ptrCast(ptr) };
 }
 
-/// About how many vertices erodeImpl's Minkowski sum has: those of the space around the
-/// solid (its own and the box's corners) times the sphere's, as a Minkowski sum is counted
-/// before it is made (dag_evaluator's checkEstimatedVertices).
+/// What erodeImpl's Minkowski sum costs, in the vertices the vertex limit counts. The space
+/// around the solid isn't convex, so the sum is made a piece per triangle of it (the
+/// solid's and the box's), each a hull about the sphere's size: triangles times the
+/// sphere's vertices, counted ERODE_MEMORY_FACTOR times over. Counted as the space's
+/// vertices times the sphere's, a cube shrunk with segments: 600 was 1.4 million and took
+/// 3 GB.
 fn erodeVerticesImpl(a: geom.GeometryHandle, segments: i32) usize {
-    return (numVertsImpl(a) +| BOX_CORNERS) *| sphereVertices(segments);
+    const triangles = (numTrisImpl(a) orelse 0) +| BOX_TRIANGLES;
+    return triangles *| sphereVertices(segments) *| ERODE_MEMORY_FACTOR;
 }
 
 /// How many vertices `manifold.sphere` gives one of `segments` (at least 1): an octahedron,
@@ -302,7 +311,7 @@ fn erodeImpl(a: geom.GeometryHandle, radius: f64, segments: i32) ?geom.GeometryH
     if (a.engine != .manifold) return null;
     const solid: *manifold.ManifoldObj = @ptrCast(@alignCast(a.ptr));
     const bounds = manifold.boundingBox(solid);
-    // The box's corners are the BOX_CORNERS erodeVerticesImpl counts
+    // The box's triangles are the BOX_TRIANGLES erodeVerticesImpl counts
     const margin = 2 * radius;
     const size = [3]f64{ bounds.max[0] - bounds.min[0] + 2 * margin, bounds.max[1] - bounds.min[1] + 2 * margin, bounds.max[2] - bounds.min[2] + 2 * margin };
     const block = manifold.cube(size[0], size[1], size[2], false) orelse return null;
