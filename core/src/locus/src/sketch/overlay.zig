@@ -3328,10 +3328,9 @@ pub const Overlay = struct {
 
     /// Edges between the same two vertices that lie within the zone of each other are one
     /// edge: the lens between them is thinner than the zone, its area at the rounding level
-    /// and of either sign, and no region. Two minor arcs over one chord are furthest apart
-    /// at its middle, by the difference of their bulges across it, and an arc is as far
-    /// from the line between its ends as its own bulge; arcs a major arc's length within
-    /// the zone of each other are on one circle, welded in `addEdge`. The line, where there
+    /// and of either sign, and no region. Two arcs over one chord, minor or major, are furthest
+    /// apart at its middle, by the difference of their bulges across it, and an arc is as far
+    /// from the line between its ends as its own bulge. The line, where there
     /// is one (`merged` has it), keeps its curve and takes the arcs' contributions; else the
     /// first arc keeps its own (the fuzzer, 2026-11-13: two internally tangent circles, a
     /// line crossing both where they are within the zone, both cut at the one vertex its
@@ -3483,6 +3482,7 @@ pub const Overlay = struct {
         const first = self.edges.items[group[k]];
         const pa = self.point(first.a);
         const pb = self.point(first.b);
+        if (self.goesRound(group, root, k)) return error.NotTransitive;
         if (line_first and k == 0) {
             // Within the zone of every other, one clearly past it whatever the rest read;
             // else one at it to rounding refused (D27)
@@ -3510,7 +3510,7 @@ pub const Overlay = struct {
         defer bulges.deinit(self.allocator);
         for (group, 0..) |y, o| {
             if (componentOf(root, @intCast(o)) != k) continue;
-            try bulges.append(self.allocator, bulge(pa, pb, self.edges.items[y].arc).?);
+            try bulges.append(self.allocator, bulge(pa, pb, self.edges.items[y].arc));
         }
         std.mem.sort(f64, bulges.items, {}, std.sort.asc(f64));
         var sum: f64 = 0;
@@ -3537,6 +3537,22 @@ pub const Overlay = struct {
         self.edges.items[keeper].at_a = AT_VERTEX;
         self.edges.items[keeper].at_b = AT_VERTEX;
         return .{ .edge = keeper, .redrawn = true };
+    }
+
+    /// Whether component `k` of a lens group holds both arcs of one circle between its two
+    /// vertices, the one and the other way round. They are no one curve, whatever lies between
+    /// them within the zone of each: a circle the map holds is over the zone across
+    /// (`Anchors.circle` took the others for points), and merged it would be nothing.
+    fn goesRound(self: *const Overlay, group: []const u32, root: []u32, k: u32) bool {
+        for (group, 0..) |x, i| {
+            const arc = self.edges.items[x].arc orelse continue;
+            if (componentOf(root, @intCast(i)) != k) continue;
+            for (group[i + 1 ..], i + 1..) |y, j| {
+                const other = self.edges.items[y].arc orelse continue;
+                if (arc.ccw != other.ccw and std.mem.eql(u64, &circleBits(arc), &circleBits(other)) and componentOf(root, @intCast(j)) == k) return true;
+            }
+        }
+        return false;
     }
 
     /// Whether every one of `bulges` is within the zone of `s`, one clearly past it whatever
@@ -3572,8 +3588,8 @@ pub const Overlay = struct {
         return diagnostics.pastScale(flatCircle(arc.c, arc.r).coordinateReach(), self.tol) and self.withinBulge(bulges, 0, size) == .same;
     }
 
-    /// The minor arc from `a` to `b` bowing `s` from its chord (positive to its left, as
-    /// `bulge`), null where it bows by nothing: a line.
+    /// The arc from `a` to `b` bowing `s` from its chord (positive to its left, as `bulge`), a
+    /// major one where that is past half the chord; null where it bows by nothing: a line.
     fn arcOfBulge(a: Vec2, b: Vec2, s: f64) ?Arc {
         if (s == 0) return null;
         const half = vec.distance2(a, b) / 2;
@@ -3646,12 +3662,12 @@ pub const Overlay = struct {
         r *= each;
         var kept: ?Candidate = null;
         for (circles.items) |arc| {
-            const x: Candidate = .{ .arc = arc, .off = vec.distance2(arc.c, c) + @abs(arc.r - r), .bow = @abs(bulge(pa, pb, arc).?) };
+            const x: Candidate = .{ .arc = arc, .off = vec.distance2(arc.c, c) + @abs(arc.r - r), .bow = @abs(bulge(pa, pb, arc)) };
             if (kept == null or x.before(kept.?, self.tol)) kept = x;
         }
         const own = kept.?;
         var holds: canonical.Verdict = .same;
-        for (circles.items) |arc| holds = canonical.both(holds, self.withinAt(own.bow - @abs(bulge(pa, pb, arc).?), arc, pa));
+        for (circles.items) |arc| holds = canonical.both(holds, self.withinAt(own.bow - @abs(bulge(pa, pb, arc)), arc, pa));
         for ([2]Vec2{ pa, pb }) |p| {
             const off = vec.distance2(p, own.arc.c) - own.arc.r;
             holds = canonical.both(holds, self.withinAt(off, own.arc, p));
@@ -3694,8 +3710,8 @@ pub const Overlay = struct {
     }
 
     /// Whether two edges between the same vertices lie within the zone of each other: each
-    /// a line or a minor arc, their bulges across the chord (signed by the side they bow
-    /// to) the zone apart at most; the zone apart to rounding `at_tolerance` (D27), at the
+    /// a line or an arc, their bulges across the chord (signed by the side they bow to) the
+    /// zone apart at most; the zone apart to rounding `at_tolerance` (D27), at the
     /// band of the ends' and the circles' size (`lensSize`). By the plain comparison a
     /// square's top and a unit disc's bottom dipping the zone below it, between the two
     /// points where the disc crosses it, were one edge in place, the difference the whole
@@ -3715,10 +3731,18 @@ pub const Overlay = struct {
         return self.sizeAt(size);
     }
 
-    /// How far a line or a minor arc from `a` to `b` bows from its chord, positive to the
-    /// chord's left: nothing for a line; null for a major arc (its centre on the side it
-    /// bows to). An arc's is that of its own run, between its ends' feet on its circle:
-    /// `r·(1 − cos(turn/2))`, by the directions of the ends from the centre and by no angle.
+    /// How far a line or an arc from `a` to `b` bows from its chord, positive to the chord's
+    /// left: nothing for a line, up to the whole circle's width for an arc. An arc's is that of
+    /// its own run, between its ends' feet on its circle: `r·(1 − cos(turn/2))`, by the
+    /// directions of the ends from the centre and by no angle. It is one smooth measure of the
+    /// turn, a half turn no different from any other: that is told exactly (`halfTurnsOf`), but
+    /// only to take the cosine's sign, where it is nothing. An arc past the half had no bow and
+    /// was apart from every other curve: two caps of half a turn, the one read as less by its
+    /// ends' last bits and the other as more, were one curve in one frame and two in another,
+    /// made or refused, up to 3 zones times the radius apart in area, and native and wasm
+    /// disagreed (find oh). Two arcs over one chord are nowhere farther apart than their bows
+    /// differ, past the half too: between their middles and their ends every point of the one
+    /// is nearer the other.
     /// The welding moves both ends off the circle, the chord with them, and that says nothing
     /// of the arc's shape. Taken from half the welded ends' distance as though they lay on the
     /// circle, `r − √(r² − half²)`, near a half turn it hung on the ends' last bit: radius 2.5
@@ -3733,23 +3757,20 @@ pub const Overlay = struct {
     /// `√(o² + 2·(r + o)·bow)` away, over `√(1 + (1 + o)²)` zones where `o` is over −1 zone,
     /// and over `|o|` where it is not. So an arc read on its circle is always read past
     /// what the welding moved.
-    fn bulge(a: Vec2, b: Vec2, curve: ?Arc) ?f64 {
+    fn bulge(a: Vec2, b: Vec2, curve: ?Arc) f64 {
         const arc = curve orelse return 0;
-        const side = predicates.orient2d(a, b, arc.c);
-        // A minor arc bows away from its centre: to the left when the centre is right of
-        // the chord and the arc runs counter-clockwise about it from `a`, or left of it and
-        // clockwise
-        const minor = (side > 0) == arc.ccw;
-        if (!minor) return null;
-        const to_a = vec.sub2(a, arc.c);
-        const to_b = vec.sub2(b, arc.c);
-        const ray_a = vec.scale2(to_a, 1 / vec.length2(to_a));
-        const ray_b = vec.scale2(to_b, 1 / vec.length2(to_b));
-        // The sine and the cosine of half the turn
-        const sine = vec.distance2(ray_a, ray_b) / 2;
-        const cosine = vec.length2(vec.add2(ray_a, ray_b)) / 2;
-        const sagitta = arc.r * sine * sine / (1 + cosine);
-        return if (side < 0) sagitta else -sagitta;
+        const bow = switch (halfTurnsOf(a, b, arc)) {
+            .under => under: {
+                const sine = halfTurnSine(a, b, arc);
+                break :under arc.r * sine * sine / (1 + halfTurnCosine(a, b, arc));
+            },
+            .half => arc.r,
+            .over => arc.r * (1 + halfTurnCosine(a, b, arc)),
+            .whole => 2 * arc.r,
+        };
+        // An arc bows to the side it runs round from: to the right of its chord when it runs
+        // counter-clockwise
+        return if (arc.ccw) -bow else bow;
     }
 
     /// An arc's identity for merging: its circle as bits (welded in `addEdge`, so arcs
@@ -4326,7 +4347,7 @@ pub fn leavingAt(a: Vec2, b: Vec2, arc: ?Arc, zone: f64, size: f64) Leaving {
     if (verdict == .same) return asChord(a, b, given, zone);
     const span = arcSpan(a, b, given);
     const off = vec.distance2(a, given.c) - given.r;
-    const returns = span.sweep > std.math.pi;
+    const returns = comesBack(a, b, given, size);
     const farthest = arcPoint(given, span.start, given.r * (if (returns) std.math.pi else span.sweep / 2.0));
     const extent = vec.distance2(a, farthest);
     const reach = @min(ORDER_REACH * zone, extent);
@@ -4352,39 +4373,42 @@ pub fn leavingAt(a: Vec2, b: Vec2, arc: ?Arc, zone: f64, size: f64) Leaving {
 /// Whether two curves from `a` to `b`, each a line or an arc of `x` and `y`, are one curve
 /// to the zone: each bows from the chord by its bulge (`Overlay.bulge`), and two whose
 /// bulges are the zone apart or less are one; the zone apart to rounding `at_tolerance`
-/// (D27, the band at `size`); a major arc is apart from every other curve. The one
+/// (D27, the band at `size`). The one
 /// equality of two curves between the same ends: the lens merge's (`withinZone`) and a
 /// piece's with its chord, by which it leaves its vertex (`leavingAt`).
 pub fn oneToZone(a: Vec2, b: Vec2, x: ?Arc, y: ?Arc, zone: f64, size: f64) canonical.Verdict {
-    const bx = Overlay.bulge(a, b, x) orelse return .apart;
-    const by = Overlay.bulge(a, b, y) orelse return .apart;
-    return canonical.verdict(&.{canonical.Comparison.distance(@abs(bx - by), zone, size)});
+    return canonical.verdict(&.{canonical.Comparison.distance(@abs(Overlay.bulge(a, b, x) - Overlay.bulge(a, b, y)), zone, size)});
 }
 
 /// Whether the piece from `a` to `b` along `arc` is read as its chord: within the zone of it
-/// (`oneToZone`), or an arc past a half turn that lies within the zone of one of its ends all
-/// round, its far side the farthest. The welding put that vertex anywhere within the zone, so
+/// (`oneToZone`), or its circle within the zone of one of its ends all round (`roundEnd`),
+/// which only an arc past a half turn is without the first. The welding put that vertex anywhere within the zone, so
 /// all of such a loop is at the vertex and nothing but its other end leaves it. Read on its
 /// circle, the whole star was read nearer than the zone, by points that say nothing of the
 /// way anything leaves: a loop 0.67 zones in radius, the vertex 0.54 inside it, turned round
 /// the two lines beside it, and the union of the sheets between them was empty (find mf's
-/// audit). An arc under a half turn that is not its chord has its middle past the zone
-/// (`Overlay.bulge`). The order about a vertex and the nesting both ask it.
+/// audit). An arc that is not its chord has its middle past the zone (`Overlay.bulge`), or
+/// its far side. Neither measure jumps at the half turn, so neither does the reading. The order about a vertex and the nesting both ask it.
 fn chordOf(a: Vec2, b: Vec2, arc: Arc, zone: f64, size: f64) canonical.Verdict {
-    if (Overlay.bulge(a, b, arc) != null) return oneToZone(a, b, arc, null, zone, size);
-    const inner = @min(vec.distance2(a, arc.c), vec.distance2(b, arc.c));
-    return canonical.verdict(&.{canonical.Comparison.distance(arc.r + inner, zone, size)});
+    const at_end = canonical.verdict(&.{canonical.Comparison.distance(roundEnd(a, b, arc), zone, size)});
+    return canonical.either(oneToZone(a, b, arc, null, zone, size), at_end);
+}
+
+/// How far `arc`'s circle goes from the nearer of `a` and `b`, all round.
+fn roundEnd(a: Vec2, b: Vec2, arc: Arc) f64 {
+    return arc.r + @min(vec.distance2(a, arc.c), vec.distance2(b, arc.c));
 }
 
 /// The curve from `a` to `b` (straight, or along `arc`) read as its chord, a line to
 /// its far end, with how far it bows from it (`Leaving.bulge`) and how far from it its
 /// circle may run (`Leaving.strays`): the one reading of a piece
 /// as its chord, by `leavingAt` and by `sortAbout`'s second reading of a piece at the zone
-/// to rounding. A loop at one of its ends all round (`chordOf`) is that line and no more: its
-/// circle lies at the vertex and has no side.
+/// to rounding. A loop nearer one of its ends all round than it is its chord (`chordOf`) is
+/// that line and no more: its circle lies at the vertex and has no side.
 fn asChord(a: Vec2, b: Vec2, arc: ?Arc, zone: f64) Leaving {
     const length = vec.distance2(a, b);
-    const bulge = Overlay.bulge(a, b, arc) orelse return asChord(a, b, null, zone);
+    const bulge = Overlay.bulge(a, b, arc);
+    if (arc) |loop| if (roundEnd(a, b, loop) < @abs(bulge)) return asChord(a, b, null, zone);
     return .{
         .sample = b,
         .reach = @min(ORDER_REACH * zone, length),
@@ -5166,6 +5190,46 @@ pub fn arcSweep(a: Vec2, b: Vec2, arc: Arc) f64 {
     return arcSpan(a, b, arc).sweep;
 }
 
+/// Whether the arc from `a` to `b` turns less than a half turn, exactly one, more than one or
+/// a whole turn: the one exact reading of it, by the side of `b` from the radius through `a`
+/// (`orient2d` about the centre). Ends on one ray from the centre, the same point among them,
+/// are a whole turn; an end at the centre has no ray, and its arc is read as half a turn.
+fn halfTurnsOf(a: Vec2, b: Vec2, arc: Arc) enum { under, half, over, whole } {
+    const turn = predicates.orient2d(arc.c, a, b);
+    if (turn != 0) return if ((turn > 0) == arc.ccw) .under else .over;
+    return if (vec.dot2(vec.sub2(a, arc.c), vec.sub2(b, arc.c)) > 0) .whole else .half;
+}
+
+/// The sine and the size of the cosine of half the turn from `a` to `b` about `arc`'s centre, by
+/// the directions of the two from it, neither at it.
+fn halfTurnSine(a: Vec2, b: Vec2, arc: Arc) f64 {
+    return vec.distance2(rayTo(arc, a), rayTo(arc, b)) / 2;
+}
+
+fn halfTurnCosine(a: Vec2, b: Vec2, arc: Arc) f64 {
+    return vec.length2(vec.add2(rayTo(arc, a), rayTo(arc, b))) / 2;
+}
+
+fn rayTo(arc: Arc, p: Vec2) Vec2 {
+    const out = vec.sub2(p, arc.c);
+    return vec.scale2(out, 1 / vec.length2(out));
+}
+
+/// Whether the arc from `a` to `b` turns past a half turn and comes back towards `a`
+/// (`Leaving.returns`). Its far side is then the farthest it goes, a point of the circle and
+/// no vertex, so the reading does change at the half turn; an arc drawn as half a turn is
+/// never past it, whichever way its ends were rounded. Its centre stands `r·|cos(turn/2)|`
+/// off the middle of its feet's chord, nothing at the half turn, and is known to no better
+/// than the rounding of the centre's and the ends' coordinates (`canonical.roundingAt` of the
+/// largest): within that the arc is half a turn.
+fn comesBack(a: Vec2, b: Vec2, arc: Arc, size: f64) bool {
+    return switch (halfTurnsOf(a, b, arc)) {
+        .under, .half => false,
+        .over => arc.r * halfTurnCosine(a, b, arc) > canonical.roundingAt(size),
+        .whole => true,
+    };
+}
+
 /// The arc's span from `a` to `b`. Whether it turns less than a half turn or more is the
 /// side of `b` from the radius through `a`, exact (`orient2d` about the centre), never an
 /// angle's size: the difference of the ends' angles is kept where it agrees, and where
@@ -5179,17 +5243,18 @@ fn arcSpan(a: Vec2, b: Vec2, arc: Arc) Span {
     const start = trig.atan2(a[1] - arc.c[1], a[0] - arc.c[0]);
     const end = trig.atan2(b[1] - arc.c[1], b[0] - arc.c[0]);
     var sweep = @mod(if (arc.ccw) end - start else start - end, 2 * std.math.pi);
-    const u = vec.sub2(a, arc.c);
-    const v = vec.sub2(b, arc.c);
-    const turn = predicates.orient2d(arc.c, a, b);
-    if (turn == 0) {
-        sweep = if (vec.dot2(u, v) > 0) 2 * std.math.pi else std.math.pi;
-    } else {
-        const short = (turn > 0) == arc.ccw;
-        if (short != (sweep < std.math.pi)) {
-            const between = trig.atan2(@abs(vec.cross2(u, v)), vec.dot2(u, v));
-            sweep = if (short) between else 2 * std.math.pi - between;
-        }
+    switch (halfTurnsOf(a, b, arc)) {
+        .half => sweep = std.math.pi,
+        .whole => sweep = 2 * std.math.pi,
+        .under, .over => |turns| {
+            const short = turns == .under;
+            if (short != (sweep < std.math.pi)) {
+                const u = vec.sub2(a, arc.c);
+                const v = vec.sub2(b, arc.c);
+                const between = trig.atan2(@abs(vec.cross2(u, v)), vec.dot2(u, v));
+                sweep = if (short) between else 2 * std.math.pi - between;
+            }
+        },
     }
     return .{ .start = start, .sweep = sweep, .ccw = arc.ccw };
 }
@@ -5445,11 +5510,18 @@ pub const Segment = struct {
 /// the segments up from it tie at its x, and the most clockwise of them (the tangent,
 /// then the bend) bounds the region east of it. A clockwise cycle found that way lies in
 /// the same face and reaches further left, so the owners resolve in a bounded chain.
+/// The hole's own component (`Component`) is east of that vertex, all of it, so its segments
+/// are no hits of the ray whatever a rounding says of them: an arc ending a zone past its
+/// circle's west extreme lay a rounding west of the vertex, and the one outer boundary of a
+/// sheet was nested in its own face, in one frame of ten (the test of circle splits,
+/// 2026-12-29).
 /// `AtTolerance` where a ray's crossings have no nearest (`nearestOf`).
 pub fn nestCycles(allocator: std.mem.Allocator, segments: []const Segment, starts: []const u32, areas: []const f64, zone: f64, source_size: f64, owner: []u32) NestError!void {
     const n = areas.len;
     const parent = try allocator.alloc(u32, n);
     defer allocator.free(parent);
+    const components = try componentsOf(allocator, segments, n);
+    defer allocator.free(components);
     var search = try NestSearch.init(allocator, if (segments.len > SCAN_MOST) segments else &.{});
     defer search.deinit(allocator);
     // A piece whose bulge from its chord is the zone to rounding is read both ways, on its
@@ -5461,7 +5533,7 @@ pub fn nestCycles(allocator: std.mem.Allocator, segments: []const Segment, start
         owner[i] = UNBOUNDED;
         parent[i] = UNBOUNDED;
         if (areas[i] > 0) continue;
-        parent[i] = try holeParent(allocator, &search, segments, starts, i, zone, source_size, false);
+        parent[i] = try holeParent(allocator, &search, segments, starts, components, i, zone, source_size, false);
     }
     for (0..n) |i| owner[i] = ownerOf(parent, areas, i);
     if (!at_tolerance) return;
@@ -5469,9 +5541,45 @@ pub fn nestCycles(allocator: std.mem.Allocator, segments: []const Segment, start
     // never the cycle its ray meets first, which may be another hole of the same face
     for (0..n) |i| {
         if (areas[i] > 0) continue;
-        parent[i] = try holeParent(allocator, &search, segments, starts, i, zone, source_size, true);
+        parent[i] = try holeParent(allocator, &search, segments, starts, components, i, zone, source_size, true);
     }
     for (0..n) |i| if (ownerOf(parent, areas, i) != owner[i]) return error.ReadingsDiffer;
+}
+
+/// The cycles one component of the map runs, each named by one of them (`of`, by cycle):
+/// cycles either side of a segment (`Segment.beyond`) are of one component, and a cycle
+/// nothing is known beyond is one alone. A ray from the leftmost point of `own` meets none
+/// of its segments.
+const Component = struct {
+    of: []const u32 = &.{},
+    own: u32 = UNBOUNDED,
+
+    fn holds(self: Component, s: Segment) bool {
+        return self.own != UNBOUNDED and self.of[s.cycle] == self.own;
+    }
+};
+
+/// Each of the `n` cycles' component, as `Component` names them.
+fn componentsOf(allocator: std.mem.Allocator, segments: []const Segment, n: usize) error{OutOfMemory}![]u32 {
+    const of = try allocator.alloc(u32, n);
+    for (of, 0..) |*c, i| c.* = @intCast(i);
+    for (segments) |s| {
+        if (s.beyond == UNBOUNDED) continue;
+        const a = rootOf(of, s.cycle);
+        const b = rootOf(of, s.beyond);
+        of[@max(a, b)] = @min(a, b);
+    }
+    for (0..n) |i| of[i] = rootOf(of, @intCast(i));
+    return of;
+}
+
+fn rootOf(of: []u32, from: u32) u32 {
+    var i = from;
+    while (of[i] != i) {
+        of[i] = of[of[i]];
+        i = of[i];
+    }
+    return i;
 }
 
 /// The counter-clockwise cycle clockwise cycle `i` lies in by `parent` (each hole's cycle
@@ -5494,12 +5602,12 @@ fn ownerOf(parent: []const u32, areas: []const f64, i: usize) u32 {
 /// (`nestCycles`), `UNBOUNDED` for none: each piece read as the map's order reads it, on
 /// its circle or as its chord (`readAsChord`), a piece at the zone of its chord to
 /// rounding as its chord where `chord_at_tolerance`.
-fn holeParent(allocator: std.mem.Allocator, search: *NestSearch, segments: []const Segment, starts: []const u32, i: usize, zone: f64, source_size: f64, chord_at_tolerance: bool) NestError!u32 {
+fn holeParent(allocator: std.mem.Allocator, search: *NestSearch, segments: []const Segment, starts: []const u32, components: []const u32, i: usize, zone: f64, source_size: f64, chord_at_tolerance: bool) NestError!u32 {
     // The cycle's leftmost point: a vertex, or an arc's west extreme when the arc
     // bulges past its ends. The point is compared with the crossings as what it is:
     // a vertex by its own x, an extreme as the arc's own crossing there (its x as a
     // number is a rounding of `cx − r`, which the exact comparison would put a hair
-    // off the arc's crossing, and the cycle's own segment must be passed, never hit).
+    // off the arc's crossing).
     // An extreme within the zone of the arc's end is that end, as the welding has it:
     // every edge leaving the vertex crosses the ray there a rounding to either side of
     // the extreme, and one taken for a hit to its west nests the cycle in its own
@@ -5522,7 +5630,8 @@ fn holeParent(allocator: std.mem.Allocator, search: *NestSearch, segments: []con
             }
         };
     }
-    const nearest = if (segments.len > SCAN_MOST) try search.nearest(allocator, v, v_at, zone, source_size, chord_at_tolerance) else try nearestRead(allocator, segments, v, v_at, zone, source_size, chord_at_tolerance);
+    const own: Component = .{ .of = components, .own = components[i] };
+    const nearest = if (segments.len > SCAN_MOST) try search.nearest(allocator, v, v_at, own, zone, source_size, chord_at_tolerance) else try nearestRead(allocator, segments, v, v_at, own, zone, source_size, chord_at_tolerance);
     return if (nearest) |hit| hit.cycle else UNBOUNDED;
 }
 
@@ -5598,8 +5707,8 @@ const NestSearch = struct {
     }
 
     /// The hit `consider` keeps for the ray from `v` (`v_at` as the crossings compare it)
-    /// to −x, or null when it crosses nothing.
-    fn nearest(self: *NestSearch, allocator: std.mem.Allocator, v: Vec2, v_at: Crossing, zone: f64, source_size: f64, chord_at_tolerance: bool) NestError!?Hit {
+    /// to −x, or null when it crosses nothing but `own`.
+    fn nearest(self: *NestSearch, allocator: std.mem.Allocator, v: Vec2, v_at: Crossing, own: Component, zone: f64, source_size: f64, chord_at_tolerance: bool) NestError!?Hit {
         self.queue.clearRetainingCapacity();
         self.hits.clearRetainingCapacity();
         // The search, and each node and segment it takes from the queue
@@ -5614,6 +5723,7 @@ const NestSearch = struct {
             work.add(.overlay_nest, 1);
             if (westmost) |w| if (entry.x < west_end and compareCrossings(.{ .point = entry.x }, w, y) < 0) break;
             if (entry.item) {
+                if (own.holds(self.segments[entry.index])) continue;
                 const from = self.hits.items.len;
                 try hitsOf(allocator, self.segments[entry.index], entry.index, v, v_at, zone, readAsChord(self.segments[entry.index], zone, source_size, chord_at_tolerance), &self.hits);
                 for (self.hits.items[from..]) |kept| {
@@ -5673,16 +5783,16 @@ const NestSearch = struct {
 /// what `NestSearch.nearest` finds without the scan, taken for a few segments
 /// (`SCAN_MOST`), and by the tests that hold the two alike.
 pub fn nearestByScan(allocator: std.mem.Allocator, segments: []const Segment, v: Vec2, v_at: Crossing, zone: f64, source_size: f64) NestError!?Hit {
-    return nearestRead(allocator, segments, v, v_at, zone, source_size, false);
+    return nearestRead(allocator, segments, v, v_at, .{}, zone, source_size, false);
 }
 
-/// `nearestByScan`, a piece at the zone of its chord to rounding read as its chord where
-/// `chord_at_tolerance` (`readAsChord`).
-fn nearestRead(allocator: std.mem.Allocator, segments: []const Segment, v: Vec2, v_at: Crossing, zone: f64, source_size: f64, chord_at_tolerance: bool) NestError!?Hit {
+/// `nearestByScan`, but for the segments of `own`, a piece at the zone of its chord to
+/// rounding read as its chord where `chord_at_tolerance` (`readAsChord`).
+fn nearestRead(allocator: std.mem.Allocator, segments: []const Segment, v: Vec2, v_at: Crossing, own: Component, zone: f64, source_size: f64, chord_at_tolerance: bool) NestError!?Hit {
     var hits: std.ArrayList(NestSearch.Kept) = .empty;
     defer hits.deinit(allocator);
     work.add(.overlay_nest, segments.len);
-    for (segments, 0..) |s, index| try hitsOf(allocator, s, @intCast(index), v, v_at, zone, readAsChord(s, zone, source_size, chord_at_tolerance), &hits);
+    for (segments, 0..) |s, index| if (!own.holds(s)) try hitsOf(allocator, s, @intCast(index), v, v_at, zone, readAsChord(s, zone, source_size, chord_at_tolerance), &hits);
     return nearestOf(hits.items, v[1], zone, source_size);
 }
 
@@ -5691,7 +5801,7 @@ fn nearestRead(allocator: std.mem.Allocator, segments: []const Segment, v: Vec2,
 pub fn nearestBySearch(allocator: std.mem.Allocator, segments: []const Segment, v: Vec2, v_at: Crossing, zone: f64, source_size: f64) NestError!?Hit {
     var search = try NestSearch.init(allocator, segments);
     defer search.deinit(allocator);
-    return search.nearest(allocator, v, v_at, zone, source_size, false);
+    return search.nearest(allocator, v, v_at, .{}, zone, source_size, false);
 }
 
 /// The crossings of the ray from `v` (`v_at`) to −x that segment `s`, the `index`th,

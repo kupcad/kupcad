@@ -56,7 +56,8 @@ const TWO_PI: f64 = 2 * std.math.pi;
 const GRID_MERGE: f64 = 1e-9;
 /// How often a free-form face is triangulated again with the midpoints that stood off.
 const MAX_REFINE_ROUNDS: usize = 8;
-/// The most points a face's triangulation takes before refinement stops.
+/// The most points a face's triangulation takes before refinement stops, and its edges' own
+/// lines give its grid (`Builder.collectInterior`).
 const MAX_FACE_POINTS: usize = 1 << 18;
 
 /// The caps of a provisional mesh: interior points per edge, per face (its grid and
@@ -151,7 +152,11 @@ pub fn tessellateWithin(allocator: std.mem.Allocator, body: *const Body, resolut
     while (true) : (round += 1) {
         var attempt = Diagnostics.init(allocator);
         defer attempt.deinit();
-        var mesh = try build(allocator, body, resolution, doublings, budget, options, &attempt);
+        var mesh = build(allocator, body, resolution, doublings, budget, options, &attempt) catch |err| {
+            // What it was refused for is the caller's to read
+            for (attempt.findings.items) |finding| try diag.add(finding);
+            return err;
+        };
         errdefer mesh.deinit(allocator);
         var refined = false;
         if (round < edges_mod.MAX_DOUBLINGS) {
@@ -228,12 +233,15 @@ const Builder = struct {
     /// The current face's loops in UV, their mesh vertices, and where each ring starts.
     ring_uv: std.ArrayList(Vec2) = .empty,
     ring_id: std.ArrayList(u32) = .empty,
+    /// Whether each ring point's step to the next is one no refinement cuts (`isFinest`).
+    ring_finest: std.ArrayList(bool) = .empty,
     starts: std.ArrayList(u32) = .empty,
     /// Scratch: a loop's points before its slits are taken out, the edge each one's step
     /// runs along, and the rings `triangulate.splitSlits` makes of it.
     loop_uv: std.ArrayList(Vec2) = .empty,
     loop_id: std.ArrayList(u32) = .empty,
     loop_step: std.ArrayList(u32) = .empty,
+    loop_finest: std.ArrayList(bool) = .empty,
     loop_order: std.ArrayList(u32) = .empty,
     loop_split: std.ArrayList(u32) = .empty,
     /// Scratch: the rings scaled near-isometric, the interior points, their mesh vertices.
@@ -243,10 +251,15 @@ const Builder = struct {
     extra_id: std.ArrayList(u32) = .empty,
     grid_u: std.ArrayList(f64) = .empty,
     grid_v: std.ArrayList(f64) = .empty,
+    /// Scratch: the resolution's own lines of a face (`naturalGrid`).
+    own_u: std.ArrayList(f64) = .empty,
+    own_v: std.ArrayList(f64) = .empty,
     /// The current face's cap on interior points, and whether any cap cut the mesh.
     face_cap: usize = std.math.maxInt(usize),
     provisional: bool = false,
-    /// Whether the current face's rings had a spike pruned.
+    /// Where the current face's triangles start: its rings' folds are the first (`pruneSpikes`).
+    face_first: u32 = 0,
+    /// Whether the current face's rings had a spike pruned that a finer mesh may resolve.
     spiked: bool = false,
 
     fn deinit(self: *Builder) void {
@@ -255,10 +268,12 @@ const Builder = struct {
         self.faces.deinit(self.allocator);
         self.ring_uv.deinit(self.allocator);
         self.ring_id.deinit(self.allocator);
+        self.ring_finest.deinit(self.allocator);
         self.starts.deinit(self.allocator);
         self.loop_uv.deinit(self.allocator);
         self.loop_id.deinit(self.allocator);
         self.loop_step.deinit(self.allocator);
+        self.loop_finest.deinit(self.allocator);
         self.loop_order.deinit(self.allocator);
         self.loop_split.deinit(self.allocator);
         self.scaled.deinit(self.allocator);
@@ -267,6 +282,8 @@ const Builder = struct {
         self.extra_id.deinit(self.allocator);
         self.grid_u.deinit(self.allocator);
         self.grid_v.deinit(self.allocator);
+        self.own_u.deinit(self.allocator);
+        self.own_v.deinit(self.allocator);
     }
 
     /// Body vertex `v`'s mesh vertex in the solid of shell `s`.
@@ -283,20 +300,23 @@ const Builder = struct {
     /// line; not a seam, whose two sides lie apart in UV) bound nothing and are taken out
     /// (`triangulate.splitSlits`), spikes pruned, rings of fewer than three points left
     /// out, every ring counter-clockwise about the face's outward normal.
-    fn collectRings(self: *Builder, f: types.FaceIndex, surface: surfaces.Surface, diag: *Diagnostics) Error!void {
+    fn collectRings(self: *Builder, f: types.FaceIndex, surface: surfaces.Surface, scale: Vec2, resolution: tolerance.Resolution, diag: *Diagnostics) Error!void {
         const body = self.body;
         const face = body.face(f);
         const shell = face.shell;
         self.ring_uv.clearRetainingCapacity();
         self.ring_id.clearRetainingCapacity();
+        self.ring_finest.clearRetainingCapacity();
         self.starts.clearRetainingCapacity();
         self.spiked = false;
+        self.face_first = @intCast(self.triangles.items.len);
         try self.starts.append(self.allocator, 0);
         var loops = traverse.Loops.init(body, f);
         while (loops.next() catch return corrupt(diag)) |l| {
             self.loop_uv.clearRetainingCapacity();
             self.loop_id.clearRetainingCapacity();
             self.loop_step.clearRetainingCapacity();
+            self.loop_finest.clearRetainingCapacity();
             var coedges = traverse.Coedges.init(body, l);
             while (coedges.next() catch return corrupt(diag)) |c| {
                 const coedge = body.coedge(c);
@@ -308,10 +328,12 @@ const Builder = struct {
                     try self.loop_uv.append(self.allocator, body.geometry.pcurve(coedge.pcurve).eval(t));
                     try self.loop_id.append(self.allocator, self.idOf(e.start, shell));
                     try self.loop_step.append(self.allocator, along);
+                    try self.loop_finest.append(self.allocator, true);
                     continue;
                 }
                 const pts = self.edge_points.of(coedge.edge);
                 const params = self.edge_points.paramsOf(coedge.edge);
+                const curve = body.geometry.curve(e.curve);
                 for (0..pts.len - 1) |step| {
                     const k = if (coedge.same_sense) step else pts.len - 1 - step;
                     const id = if (k == 0) self.idOf(e.start, shell) else if (k == pts.len - 1) self.idOf(e.end, shell) else self.interior_start[@backingInt(coedge.edge)] + @as(u32, @intCast(k - 1));
@@ -319,6 +341,8 @@ const Builder = struct {
                     try self.loop_uv.append(self.allocator, uv);
                     try self.loop_id.append(self.allocator, id);
                     try self.loop_step.append(self.allocator, along);
+                    const next = if (coedge.same_sense) k + 1 else k - 1;
+                    try self.loop_finest.append(self.allocator, edges_mod.isFinest(curve, params[k], params[next], resolution));
                 }
             }
             self.loop_order.clearRetainingCapacity();
@@ -330,8 +354,9 @@ const Builder = struct {
                 for (self.loop_order.items[from..to]) |k| {
                     try self.ring_uv.append(self.allocator, self.loop_uv.items[k]);
                     try self.ring_id.append(self.allocator, self.loop_id.items[k]);
+                    try self.ring_finest.append(self.allocator, self.loop_finest.items[k]);
                 }
-                try self.finishRing(face.same_sense, ring_start);
+                try self.finishRing(face.same_sense, scale, ring_start);
             }
         }
     }
@@ -339,17 +364,18 @@ const Builder = struct {
     /// The ring from `ring_start` to the end of `ring_uv` and `ring_id`, a loop's or a
     /// part of one between its slits: its spikes pruned, left out when fewer than three
     /// points are left, run counter-clockwise, and its end recorded in `starts`.
-    fn finishRing(self: *Builder, same_sense: bool, ring_start: usize) Error!void {
+    fn finishRing(self: *Builder, same_sense: bool, scale: Vec2, ring_start: usize) Error!void {
         // A lens thinner than its chords (a line and a slight arc between two vertices, the
         // arc's polyline fallen onto the line; two arcs from one vertex to points of one
         // line, their chords fallen onto it) is a spike of no area in the polygon: pruned,
         // its area within the chords' error, and the face's arcs refined. A ring that is
         // all spike at this resolution is left out
-        if (pruneSpikes(&self.ring_uv, &self.ring_id, ring_start)) self.spiked = true;
+        if (try self.pruneSpikes(scale, ring_start)) self.spiked = true;
         if (self.ring_uv.items.len - ring_start < 3) {
             if (self.ring_uv.items.len > ring_start) self.spiked = true;
             self.ring_uv.shrinkRetainingCapacity(ring_start);
             self.ring_id.shrinkRetainingCapacity(ring_start);
+            self.ring_finest.shrinkRetainingCapacity(ring_start);
             return;
         }
         // Loops run counter-clockwise in UV about the surface's normal (`du × dv`) when the
@@ -359,6 +385,63 @@ const Builder = struct {
             std.mem.reverse(u32, self.ring_id.items[ring_start..]);
         }
         try self.starts.append(self.allocator, @intCast(self.ring_uv.items.len));
+    }
+
+    /// Removes every spike from the ring at `start`, a point where the ring turns back on
+    /// itself: one whose neighbours are one mesh vertex goes with the step back; one whose
+    /// neighbours lie along one ray from it to rounding (`foldAt`) goes alone, the ring
+    /// running on from the one neighbour to the other along that ray. Again until none is
+    /// left (a spike of several steps shrinks from its tip). Whether any was that a finer
+    /// mesh may resolve.
+    ///
+    /// One of the second kind whose two steps no refinement cuts (`edges.isFinest`) is none,
+    /// nor is a point one place with its neighbour (`Fold.point`): it is a lens as thin as it
+    /// is, two arcs tangent at the tip with a point each, a circle's seam or its grid's, a few
+    /// zones on. Its area is nothing to rounding and stays in the mesh as the triangle of the
+    /// tip and its neighbours, which the faces beside it share their sides with. Refined for it, a crescent came to 17,222 triangles for 84, its caps open
+    /// at the tip all the same (find nn).
+    fn pruneSpikes(self: *Builder, scale: Vec2, start: usize) Error!bool {
+        const zone = self.body.tol.zone;
+        var any = false;
+        var pruned = true;
+        while (pruned) {
+            pruned = false;
+            const ids = self.ring_id.items[start..];
+            const uvs = self.ring_uv.items[start..];
+            const finest = self.ring_finest.items[start..];
+            const n = ids.len;
+            if (n < 3) return any;
+            var size: f64 = 0;
+            for (uvs) |p| size = @max(size, @abs(p[0]) * scale[0], @abs(p[1]) * scale[1]);
+            var i: usize = 0;
+            while (i < n) : (i += 1) {
+                const before = (i + n - 1) % n;
+                const after = (i + 1) % n;
+                if (ids[before] != ids[after]) {
+                    const fold = foldAt(scaledBy(uvs[before], scale), scaledBy(uvs[i], scale), scaledBy(uvs[after], scale), size, zone);
+                    if (fold == .none) continue;
+                    any = any or !(fold == .point or (finest[before] and finest[i]));
+                    try self.triangles.append(self.allocator, .{ ids[before], ids[i], ids[after] });
+                    finest[before] = finest[before] and finest[i];
+                    self.dropPoint(start + i);
+                } else {
+                    // Drop the tip `i` and the step back to `before`: the later index first
+                    any = true;
+                    finest[before] = finest[after];
+                    self.dropPoint(start + @max(i, after));
+                    self.dropPoint(start + @min(i, after));
+                }
+                pruned = true;
+                break;
+            }
+        }
+        return any;
+    }
+
+    fn dropPoint(self: *Builder, at: usize) void {
+        _ = self.ring_uv.orderedRemove(at);
+        _ = self.ring_id.orderedRemove(at);
+        _ = self.ring_finest.orderedRemove(at);
     }
 
     /// The interior points of a curved face: the tensor grid of the rings' distinct `u`
@@ -375,7 +458,21 @@ const Builder = struct {
             try self.grid_u.append(self.allocator, uv[0]);
             try self.grid_v.append(self.allocator, uv[1]);
         }
-        try naturalGrid(self.allocator, surface, box, resolution, &self.grid_u, &self.grid_v, diag);
+        distinct(&self.grid_u);
+        distinct(&self.grid_v);
+        self.own_u.clearRetainingCapacity();
+        self.own_v.clearRetainingCapacity();
+        try naturalGrid(self.allocator, surface, box, resolution, &self.own_u, &self.own_v, diag);
+        // The rings' lines multiply, as the square of a trimmed face's outline and by up to
+        // 2^`edges.MAX_DOUBLINGS` each way where a neighbour had its edges refined: past the
+        // limit fewer of them, and the surface's own all the same. Every point of the edges is
+        // the polygon's anyway
+        while ((self.grid_u.items.len + self.own_u.items.len) * (self.grid_v.items.len + self.own_v.items.len) > MAX_FACE_POINTS and self.grid_u.items.len + self.grid_v.items.len > 2) {
+            thin(&self.grid_u, 2);
+            thin(&self.grid_v, 2);
+        }
+        try self.grid_u.appendSlice(self.allocator, self.own_u.items);
+        try self.grid_v.appendSlice(self.allocator, self.own_v.items);
         distinct(&self.grid_u);
         distinct(&self.grid_v);
         // Under a budget, both grids thinned alike until their product fits the cap
@@ -421,14 +518,14 @@ const Builder = struct {
     /// most and `MAX_FACE_POINTS` points at most. The face's range.
     fn meshFace(self: *Builder, f: types.FaceIndex, kind: Kind, surface: surfaces.Surface, scale: Vec2, resolution: tolerance.Resolution, diag: *Diagnostics) Error!FaceRange {
         const face = self.body.face(f);
-        const first: u32 = @intCast(self.triangles.items.len);
+        const first = self.face_first;
         if (self.starts.items.len < 2) return .{ .face = f, .first = first, .count = 0, .status = .ok };
         const points = if (kind == .planar) self.ring_uv.items else self.scaled.items;
         const polygon: triangulate.Polygon = .{ .points = points, .starts = self.starts.items };
         var round: usize = 0;
         while (true) : (round += 1) {
             self.extra_scaled.clearRetainingCapacity();
-            for (self.extra.items) |uv| try self.extra_scaled.append(self.allocator, .{ uv[0] * scale[0], uv[1] * scale[1] });
+            for (self.extra.items) |uv| try self.extra_scaled.append(self.allocator, scaledBy(uv, scale));
             try self.extra_id.resize(self.allocator, self.extra.items.len);
             @memset(self.extra_id.items, NONE);
             var face_diag = Diagnostics.init(self.allocator);
@@ -596,16 +693,15 @@ fn build(allocator: std.mem.Allocator, body: *const Body, resolution: tolerance.
             const face = body.face(f);
             const surface = body.geometry.surface(face.surface);
             const kind = kindOf(surface);
-            try b.collectRings(f, surface, diag);
-            var scale = Vec2{ 1, 1 };
+            const scale = if (kind == .planar) Vec2{ 1, 1 } else isometricScale(surface, face.uv_box);
+            try b.collectRings(f, surface, scale, resolution, diag);
             b.extra.clearRetainingCapacity();
             if (kind != .planar) {
                 // The face's share of the body's budget: what the edges left
                 const remaining = @as(usize, budget.points_per_body) -| b.positions.items.len;
                 b.face_cap = @min(@as(usize, budget.points_per_face), remaining);
-                scale = isometricScale(surface, face.uv_box);
                 b.scaled.clearRetainingCapacity();
-                for (b.ring_uv.items) |uv| try b.scaled.append(allocator, .{ uv[0] * scale[0], uv[1] * scale[1] });
+                for (b.ring_uv.items) |uv| try b.scaled.append(allocator, scaledBy(uv, scale));
                 if (b.starts.items.len >= 2) try b.collectInterior(surface, face.uv_box, resolution, scale, diag);
             }
             var range = try b.meshFace(f, kind, surface, scale, resolution, diag);
@@ -634,6 +730,10 @@ fn thin(values: *std.ArrayList(f64), step: usize) void {
         kept += 1;
     }
     values.shrinkRetainingCapacity(kept);
+}
+
+fn scaledBy(uv: Vec2, scale: Vec2) Vec2 {
+    return .{ uv[0] * scale[0], uv[1] * scale[1] };
 }
 
 /// The factors that make the face's UV near-isometric: the lengths of the surface's
@@ -758,51 +858,14 @@ fn segmentDistanceSq(a: Vec2, b: Vec2, p: Vec2) f64 {
     return vec.distanceSq2(p, incidence.segmentFoot2(a, b, p));
 }
 
-/// Removes every spike from the ring at `start`, a point where the ring turns back on
-/// itself: one whose neighbours are one mesh vertex goes with the step back; one whose
-/// neighbours lie along one ray from it to rounding (`foldsBack`) goes alone, the ring
-/// running on from the one neighbour to the other along that ray. Again until none is
-/// left (a spike of several steps shrinks from its tip). Whether any was.
-fn pruneSpikes(ring_uv: *std.ArrayList(Vec2), ring_id: *std.ArrayList(u32), start: usize) bool {
-    var any = false;
-    var pruned = true;
-    while (pruned) {
-        pruned = false;
-        const ids = ring_id.items[start..];
-        const uvs = ring_uv.items[start..];
-        const n = ids.len;
-        if (n < 3) return any;
-        var size: f64 = 0;
-        for (uvs) |p| size = @max(size, @abs(p[0]), @abs(p[1]));
-        var i: usize = 0;
-        while (i < n) : (i += 1) {
-            const before = (i + n - 1) % n;
-            const after = (i + 1) % n;
-            const tip = start + i;
-            if (ids[before] != ids[after]) {
-                if (!foldsBack(uvs[before], uvs[i], uvs[after], size)) continue;
-                _ = ring_uv.orderedRemove(tip);
-                _ = ring_id.orderedRemove(tip);
-            } else {
-                // Drop the tip `i` and the step back to `before`: the later index first
-                const back = start + after;
-                const hi = @max(tip, back);
-                const lo = @min(tip, back);
-                _ = ring_uv.orderedRemove(hi);
-                _ = ring_id.orderedRemove(hi);
-                _ = ring_uv.orderedRemove(lo);
-                _ = ring_id.orderedRemove(lo);
-            }
-            pruned = true;
-            any = true;
-            break;
-        }
-    }
-    return any;
-}
+/// What a ring does at a point: nothing (`none`), turn back on itself (`lens`), or stand where a
+/// neighbour does (`point`), to rounding, or within the zone of it where the ring turns back
+/// there. A finer mesh does not part the two of the last: two seams' vertices 3e-9 apart past a
+/// cusp were on one line with the next grid point, the nearer that came.
+const Fold = enum { none, lens, point };
 
 /// Whether a ring turns back on itself at `tip`, from `before` to `after`: both lie on
-/// one side of it, the nearer within the rounding of the ring's coordinates (`size`, the
+/// one side of it, the nearer within the rounding of the ring's coordinates (near-isometric; `size`, the
 /// largest of them; D27's band there, `canonical.Comparison.distance`) of the line from
 /// the tip through the farther. The triangulator's own reading of a point touching an
 /// edge (`triangulate.crossingPair`, the band at the polygon's coordinates) at the
@@ -819,14 +882,17 @@ fn pruneSpikes(ring_uv: *std.ArrayList(Vec2), ring_id: *std.ArrayList(u32), star
 /// onto that line (a sheet's region between two such arcs and the line, extruded: its
 /// cap's polygon three points of one line, meshed as one triangle of no area, the 2D
 /// chain fuzzer's find cf, 2026-11-22).
-fn foldsBack(before: Vec2, tip: Vec2, after: Vec2, size: f64) bool {
+fn foldAt(before: Vec2, tip: Vec2, after: Vec2, size: f64, zone: f64) Fold {
     const u = vec.sub2(before, tip);
     const v = vec.sub2(after, tip);
-    if (!(vec.dot2(u, v) > 0)) return false;
+    const band = canonical.Comparison.distance(0, 0, size).band;
+    if (@min(vec.length2(u), vec.length2(v)) <= band) return .point;
+    if (!(vec.dot2(u, v) > 0)) return .none;
     const far = if (vec.length2(u) >= vec.length2(v)) u else v;
     const near = if (vec.length2(u) >= vec.length2(v)) v else u;
     const off = @abs(vec.cross2(far, near)) / vec.length2(far);
-    return off <= canonical.Comparison.distance(0, 0, size).band;
+    if (off > band) return .none;
+    return if (vec.length2(near) <= zone) .point else .lens;
 }
 
 fn corrupt(diag: *Diagnostics) Error {

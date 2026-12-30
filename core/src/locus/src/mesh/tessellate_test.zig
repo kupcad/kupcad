@@ -164,6 +164,32 @@ const PAST_STEP: f64 = 0.1;
 const PAST_SPAN: f64 = 0.25;
 const PAST_MOST: f64 = 1e-6;
 
+/// The crescents of the test of a point beside a cusp (find nn): between arcs of radius `NEAR_R`
+/// and a share `NEAR_SHARES` of it, tangent inside, each `NEAR_SPAN` long, with the seams of
+/// their circles or a point of their grids `NEAR_PAST` zones past the cusp; the mesh's segments,
+/// how many steps of the grid the point is from the seam, and the triangles the same crescent
+/// has at the most for those of one with neither there.
+const NEAR_R = [_]f64{ 1, 100, 1e5 };
+const NEAR_SHARES = [_]f64{ 0.6, 0.95, 0.9999 };
+const NEAR_PAST = [_]f64{ 1.5, 3, 10, 50, 900 };
+const NEAR_SPAN: f64 = 1.1;
+const NEAR_SEGMENTS: f64 = 48;
+const NEAR_STEPS = [_]f64{ 0, 6 };
+const NEAR_MOST = 2;
+/// How far past its vertex, in zones, an arc's range starts in the test of one, and how far on
+/// the tighter arc's vertex is; the gaps of the edge and the vertex that allow it.
+const LATE_START: f64 = 1.7;
+const LATE_POINT: f64 = 1.4;
+/// The solid of the test of a face's grid: where a circle's segments go from 28 to 32 at the
+/// default resolution, how near its features are, its long arc's radius, and the angle on it of
+/// the hole's corner; and the most triangles a face of it has, one for each point of the limit
+/// and the outline's.
+const GRID_JUMP: f64 = 3.18076;
+const GRID_NEAR: f64 = 3e-5;
+const GRID_ARC_R: f64 = 30;
+const GRID_AT: f64 = -PI / 4.0 + 0.03;
+const GRID_MOST_TRIANGLES: usize = 1 << 18;
+
 fn meshOf(body: *const Body, resolution: tolerance.Resolution) !Mesh {
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
@@ -1386,4 +1412,118 @@ test "tessellate: a square with hundreds of holes, twelve-sided or round, is mes
         const holes = HOLES_SIDE * HOLES_SIDE;
         try testing.expectEqual(corners.len + HOLE_SIDES * holes + 2 * holes - 2, mesh.triangles.len);
     }
+}
+
+/// A crescent of `NEAR_R` and the like, its cusp at the angle `cusp` of both circles.
+fn nearCusp(r: f64, share: f64, cusp: f64, diag: *Diagnostics) !Body {
+    const tight = r * share;
+    const at = struct {
+        fn at(c: Vec2, radius: f64, t: f64) Vec2 {
+            return .{ c[0] + radius * @cos(t), c[1] + radius * @sin(t) };
+        }
+    }.at;
+    // Clear of the axis it is turned about
+    const o: Vec2 = .{ 3 * r, 0 };
+    const c = at(o, r - tight, cusp);
+    const tip = at(o, r, cusp);
+    const a = at(o, r, cusp + NEAR_SPAN);
+    const b = at(c, tight, cusp + NEAR_SPAN);
+    return primitives.outlines(talloc.allocator(), tol, &.{&.{
+        .{ .a = tip, .b = a, .arc = .{ .c = o, .r = r, .ccw = true } },
+        .{ .a = a, .b = b },
+        .{ .a = b, .b = tip, .arc = .{ .c = c, .r = tight, .ccw = false } },
+    }}, diag);
+}
+
+test "tessellate: two arcs tangent at a cusp with their circles' seams or their grids' points a few zones past it are meshed closed at the resolution asked for, not refined to the last (find nn)" {
+    // The two circles are one picture at two sizes about the cusp, so points at one angle lie
+    // on one line through it: the first chords were one line at every doubling, a fold taken
+    // for a lens a finer mesh would open. 17,222 triangles for 84, minutes for some revolved,
+    // and the caps open at the tip all the same
+    talloc.begin();
+    defer talloc.end();
+    const resolution: tolerance.Resolution = .{ .segments = @intFromFloat(NEAR_SEGMENTS) };
+    for (NEAR_R) |r| for (NEAR_SHARES) |share| for ([_]bool{ false, true }) |turned| {
+        var away: usize = 0;
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        for (0..1 + NEAR_STEPS.len * NEAR_PAST.len) |k| {
+            const step = NEAR_STEPS[(k -| 1) / NEAR_PAST.len] * 2 * PI / NEAR_SEGMENTS;
+            const past = if (k == 0) 0 else NEAR_PAST[(k - 1) % NEAR_PAST.len];
+            errdefer std.debug.print("radius {d}, share {d}, turned {}, {d} zones past {d}: {f}\n", .{ r, share, turned, past, step, diag });
+            // The first is away from both: half a step from the grid, far from the seam
+            var sheet = try nearCusp(r, share, if (k == 0) 6.5 * 2 * PI / NEAR_SEGMENTS else step - past * tol.zone / r, &diag);
+            defer sheet.deinit();
+            var solid = if (turned) try sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, 2, .{}, &diag) else try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, r / 10 }, .{}, &diag);
+            defer solid.deinit();
+            var mesh = try tessellate.tessellate(talloc.allocator(), &solid, resolution, .{}, &diag);
+            defer mesh.deinit(talloc.allocator());
+            try testing.expectEqual(0, countStatus(mesh, .failed));
+            for (mesh.faces) |range| try testing.expect(!range.spikes_pruned);
+            try expectEdgePairs(mesh);
+            if (k == 0) away = mesh.triangles.len;
+            try testing.expect(mesh.triangles.len <= NEAR_MOST * away);
+        }
+    };
+}
+
+test "edges: a cusp's point between an arc's vertex and where its range starts, both gaps past it, is the vertex's" {
+    // A point of the tighter arc there is no point of the flatter one's range: a turn on it was
+    // past its end, and the mesh was refused
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const r: f64 = 1;
+    const share: f64 = 0.6;
+    var sheet = try nearCusp(r, share, -LATE_POINT * tol.zone / (r * share), &diag);
+    defer sheet.deinit();
+    var moved: usize = 0;
+    for (sheet.edges.items) |*e| {
+        if (e.curve.kind != .circle or sheet.geometry.curve(e.curve).circle.r != r) continue;
+        // Only the piece that leaves the cusp, the one with a seam next to it
+        if ((e.t1 - e.t0) * r > 10 * tol.zone) continue;
+        moved += 1;
+        e.t0 += LATE_START * tol.zone / r;
+        e.gap = tol.zone;
+        sheet.vertices.items[@backingInt(e.start)].gap = tol.zone;
+    }
+    try testing.expectEqual(1, moved);
+    var points = try edges.discretize(talloc.allocator(), &sheet, .{ .segments = @intFromFloat(NEAR_SEGMENTS) }, &diag);
+    defer points.deinit(talloc.allocator());
+    try expectPointsInOrder(&sheet, points);
+}
+
+test "edge matrix, tessellate: a curved face whose edges are refined both ways for their neighbours takes fewer of their lines for its grid, and is closed" {
+    // A step of a few zones whose two circles have counts of segments apart, and a hole's corner
+    // as near the profile's long arc: the round face between has both its latitude and its
+    // generator refined some 2^7 times. A million triangles, and as much as 2^16 times the grid
+    if (!@import("test_paths").edge_matrix_full) return error.SkipZigTest;
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const x0 = GRID_JUMP - GRID_NEAR / 2;
+    const x1 = GRID_JUMP + GRID_NEAR / 2;
+    const resolution: tolerance.Resolution = .{};
+    try testing.expect(resolution.segmentsFor(x0) != resolution.segmentsFor(x1));
+    const near: Vec2 = .{ x1 + (GRID_ARC_R - GRID_NEAR) * @cos(GRID_AT), GRID_ARC_R + (GRID_ARC_R - GRID_NEAR) * @sin(GRID_AT) };
+    const far = [_]Vec2{ .{ near[0] - 2, near[1] + 1 }, .{ near[0] - 1, near[1] + 2 } };
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{
+        &.{
+            .{ .a = .{ x0, 0 }, .b = .{ x1, 0 } },
+            .{ .a = .{ x1, 0 }, .b = .{ x1 + GRID_ARC_R, GRID_ARC_R }, .arc = .{ .c = .{ x1, GRID_ARC_R }, .r = GRID_ARC_R, .ccw = true } },
+            .{ .a = .{ x1 + GRID_ARC_R, GRID_ARC_R }, .b = .{ x0, GRID_ARC_R } },
+            .{ .a = .{ x0, GRID_ARC_R }, .b = .{ x0, 0 } },
+        },
+        &.{ .{ .a = near, .b = far[0] }, .{ .a = far[0], .b = far[1] }, .{ .a = far[1], .b = near } },
+    }, &diag);
+    defer sheet.deinit();
+    var solid = try sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, 6, .{}, &diag);
+    defer solid.deinit();
+    var mesh = try meshOf(&solid, resolution);
+    defer mesh.deinit(talloc.allocator());
+    try testing.expectEqual(0, countStatus(mesh, .failed));
+    for (mesh.faces) |range| try testing.expect(range.count <= GRID_MOST_TRIANGLES);
+    try expectEdgePairs(mesh);
 }
