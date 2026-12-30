@@ -341,11 +341,12 @@ fn threemfOf(allocator: std.mem.Allocator, vm: *VM, solids: []const value.Value,
 /// Raises that the engine refused the mesh of one of `parts` (error.MeshExtractionFailed of a
 /// writer): the part named, with the engine's reason. A wall too thin to mesh, or a face no
 /// resolution meshes, is an error of the export, never a file. The part is the first, as a writer
-/// goes, the engine gives no mesh of when asked again: one whose mesher failed outright has no mesh
+/// goes, the engine gives no mesh of when asked again as the writer asked (a preview's part for its
+/// picture, which one an export refuses may have): one whose mesher failed outright has no mesh
 /// to tell of it by (`kernel.meshFlaw`), and a flawed part after it was named in its place.
 fn meshRefused(vm: *VM, parts: []const MeshPart) error{RuntimeError} {
     for (parts) |part| {
-        if (kernel.getMesh(vm.allocator, part.handle)) |mesh| {
+        if (mesh_part.floatMesh(vm.allocator, part.handle, part.preview) catch null) |mesh| {
             vm.allocator.free(mesh.vert_props);
             vm.allocator.free(mesh.tri_verts);
             continue;

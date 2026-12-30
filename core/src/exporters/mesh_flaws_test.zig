@@ -42,20 +42,22 @@ const FORMATS = [_]api.ExportFormat{ .obj, .glb, .gltf };
 fn mark(vm: *VM, from: usize, flaw: geom.MeshFlaw) !void {
     var model = try model_mod.collectModel(testing.allocator, vm);
     defer model.deinit(testing.allocator);
-    for (model.solids.items[from..]) |solid| {
-        const handle = try vm.ensureConcrete(solid);
-        const mesh = kernel.getMesh(testing.allocator, handle) orelse return error.NoMesh;
-        testing.allocator.free(mesh.vert_props);
-        testing.allocator.free(mesh.tri_verts);
-        const kept = &@as(*brep.BrepSolid, @ptrCast(@alignCast(handle.ptr))).mesh.?;
-        switch (flaw) {
-            .face_unmeshed => kept.faces[1].status = .failed,
-            .walls_off => kept.walls_off = .{ .faces = .{ .of(0), .of(1) }, .what = .crossing, .off = 1, .allowed = 0.1 },
-            .gap_off => kept.walls_off = .{ .faces = .{ .of(0), .of(1) }, .what = .gap, .off = 1, .allowed = 0.1 },
-            .sliver_flat => kept.faces[1].spikes_pruned = true,
-        }
-        try testing.expectEqual(@as(?geom.MeshFlaw, flaw), kernel.meshFlaw(handle));
+    for (model.solids.items[from..]) |solid| try markOne(try vm.ensureConcrete(solid), flaw);
+}
+
+/// Sets `flaw` on the mesh of one part.
+fn markOne(handle: geom.GeometryHandle, flaw: geom.MeshFlaw) !void {
+    const mesh = kernel.getMesh(testing.allocator, handle) orelse return error.NoMesh;
+    testing.allocator.free(mesh.vert_props);
+    testing.allocator.free(mesh.tri_verts);
+    const kept = &@as(*brep.BrepSolid, @ptrCast(@alignCast(handle.ptr))).mesh.?;
+    switch (flaw) {
+        .face_unmeshed => kept.faces[1].status = .failed,
+        .walls_off => kept.walls_off = .{ .faces = .{ .of(0), .of(1) }, .what = .crossing, .off = 1, .allowed = 0.1 },
+        .gap_off => kept.walls_off = .{ .faces = .{ .of(0), .of(1) }, .what = .gap, .off = 1, .allowed = 0.1 },
+        .sliver_flat => kept.faces[1].spikes_pruned = true,
     }
+    try testing.expectEqual(@as(?geom.MeshFlaw, flaw), kernel.meshFlaw(handle));
 }
 
 test "mesh flaws: a part whose mesh is a picture only is no file's: the export is refused, the part named with the reason" {
@@ -196,6 +198,28 @@ test "mesh flaws: a part the mesher gives no mesh of at all is the one named, no
         errdefer std.debug.print("{s}\n", .{why});
         try testing.expect(std.mem.startsWith(u8, why, "GeometryError: the mesh of lid failed: "));
     }
+}
+
+test "mesh flaws: a preview the mesher gives no mesh of names that part, not one before it whose picture is shown" {
+    var vm = try support.initVm();
+    defer vm.deinit();
+    try testing.expectEqual(.ok, try support.runOn(&vm, TWO_PARTS));
+    var model = try model_mod.collectModel(testing.allocator, &vm);
+    defer model.deinit(testing.allocator);
+    // The last part cut off its first loop, and a crossing set on the two before it, which an
+    // export refuses and a preview shows
+    const handle = try vm.ensureConcrete(model.solids.items[2]);
+    const last = @as(*brep.BrepSolid, @ptrCast(@alignCast(handle.ptr)));
+    const second = last.body.coedge(last.body.loops.items[0].first).next;
+    const back = &last.body.coedges.items[@backingInt(last.body.coedge(second).next)].next;
+    const kept = back.*;
+    for (model.solids.items[0..2]) |solid| try markOne(try vm.ensureConcrete(solid), .walls_off);
+    back.* = second;
+    defer back.* = kept;
+    try testing.expectError(error.RuntimeError, api.exportModelFromVm(testing.allocator, &vm, .glb, .{ .preview = true }));
+    const why = vm.last_error orelse return error.NoReason;
+    errdefer std.debug.print("{s}\n", .{why});
+    try testing.expect(std.mem.startsWith(u8, why, "GeometryError: the mesh of box_2 failed: "));
 }
 
 test "mesh flaws: a picture of bounded size tells of its own crossing, and what an export does" {
