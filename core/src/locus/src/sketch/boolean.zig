@@ -55,6 +55,7 @@ pub fn boolean(allocator: std.mem.Allocator, sheets: []const *const Body, op: Op
     defer o.deinit();
     for (sheets) |s| {
         _ = o.addInput() catch |e| return mapError(diag, e);
+        try refuseTilted(s, diag);
         try addSheet(&o, s, diag);
     }
     try options.checkCancel();
@@ -150,6 +151,46 @@ pub fn addSheet(o: *Overlay, sheet: *const Body, diag: *Diagnostics) Error!void 
             }
         }
     }
+}
+
+/// Refuses a sheet with a tilted face (`facesDown`): an operation makes its result in the
+/// sketch's plane. The sheet's own check (`overlap.check`) reads a tilted one by its shadow.
+fn refuseTilted(sheet: *const Body, diag: *Diagnostics) Error!void {
+    var shells = traverse.Shells.init(sheet);
+    while (shells.next() catch return corrupt(diag)) |s| {
+        var faces = traverse.Faces.init(sheet, s);
+        while (faces.next() catch return corrupt(diag)) |f| _ = try facesDown(sheet, f, diag);
+    }
+}
+
+/// Whether face `f` of `sheet` faces down, its loops running counter-clockwise about −z: a
+/// sheet mirrored in z or turned over, its region on its loops' right as the sketch's plane is
+/// seen from above. What asks which side of a loop the region is on asks it here first (the
+/// offset, the hull, the queries; finds la and lw). A face whose plane is tilted, some of it
+/// more than the zone higher than the rest, is no sketch, and refused: read by x and y alone
+/// (`flat`) it was flattened, a square of 144 turned 26° offset as one of 129.
+pub fn facesDown(sheet: *const Body, f: types.FaceIndex, diag: *Diagnostics) Error!bool {
+    const face = sheet.face(f);
+    const normal = switch (sheet.geometry.surface(face.surface)) {
+        .plane => |plane| plane.outward(face.same_sense),
+        .cylinder, .cone, .sphere, .torus, .extrusion, .revolution, .nurbs => return corrupt(diag),
+    };
+    const tilt = @sqrt(normal[0] * normal[0] + normal[1] * normal[1]);
+    if (tilt > 0) {
+        var box = Box3.empty;
+        var reach: f64 = 0;
+        var it = traverse.Coedges.init(sheet, face.first_loop);
+        while (it.next() catch return corrupt(diag)) |c| {
+            box.grow(sheet.point(sheet.coedgeStart(c)));
+            switch (sheet.geometry.curve(sheet.edge(sheet.coedge(c).edge).curve)) {
+                .circle => |circle| reach = @max(reach, 2 * circle.r),
+                .line, .ellipse, .nurbs => {},
+            }
+        }
+        const height = tilt * (vec.length(box.size()) + reach);
+        if (!(height <= sheet.tol.zone)) return diag.fail(error.NotRepresentable, .{ .code = .not_implemented, .entity = .of(.face, @backingInt(f)), .label = "a sketch whose plane is tilted: lay it flat first", .measured = height, .threshold = sheet.tol.zone });
+    }
+    return normal[2] < 0;
 }
 
 /// Coedge `c` of `sheet` as the overlay takes an edge: from its start to its end, a

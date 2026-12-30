@@ -154,6 +154,13 @@ pub const InputEdge = struct {
         if (self.arc) |arc| return arcTangent(self.b, arc);
         return vec.normalized2(vec.sub2(self.b, self.a)) orelse .{ 1, 0 };
     }
+
+    /// The edge run the other way.
+    pub fn reversed(self: InputEdge) InputEdge {
+        var out: InputEdge = .{ .a = self.b, .b = self.a, .arc = self.arc };
+        if (out.arc) |*arc| arc.ccw = !arc.ccw;
+        return out;
+    }
 };
 
 /// Whether segments `p` and `q` cross, inside both, by the exact turns.

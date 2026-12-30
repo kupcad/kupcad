@@ -242,6 +242,7 @@ const Walk = struct {
         while (shells.next() catch return corrupt(self.diag)) |s| {
             var faces = traverse.Faces.init(sheet, s);
             while (faces.next() catch return corrupt(self.diag)) |f| {
+                const down = try sketch_boolean.facesDown(sheet, f, self.diag);
                 var it = traverse.Coedges.init(sheet, sheet.face(f).first_loop);
                 while (it.next() catch return corrupt(self.diag)) |ci| {
                     const e = sheet.edge(sheet.coedge(ci).edge);
@@ -249,10 +250,12 @@ const Walk = struct {
                         .line => {},
                         .circle => {
                             if (e.start == e.end) return self.diag.fail(error.NotRepresentable, .{ .code = .not_implemented, .label = "a sketch arc that is a whole circle on one vertex" });
-                            const input = try sketch_boolean.inputEdge(sheet, ci, self.diag);
+                            // The way that has the face on its left
+                            const given = try sketch_boolean.inputEdge(sheet, ci, self.diag);
+                            const input = if (down) given.reversed() else given;
                             if (!input.arc.?.ccw) continue;
-                            const from = sheet.coedgeStart(ci);
-                            const to = sheet.coedgeEnd(ci);
+                            const from = if (down) sheet.coedgeEnd(ci) else sheet.coedgeStart(ci);
+                            const to = if (down) sheet.coedgeStart(ci) else sheet.coedgeEnd(ci);
                             const gop = try runs.getOrPut(allocator, @bitCast(e.curve));
                             if (!gop.found_existing) gop.value_ptr.* = .empty;
                             try gop.value_ptr.append(allocator, .{

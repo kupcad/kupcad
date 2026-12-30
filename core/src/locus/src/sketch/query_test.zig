@@ -13,6 +13,7 @@ const mass = @import("../measure/mass.zig");
 const boolean = @import("boolean.zig");
 const query = @import("query.zig");
 const hull = @import("hull.zig");
+const offset = @import("offset.zig");
 const Vec2 = vec.Vec2;
 
 const tol = tolerance.Tolerance.fromZone(1e-5);
@@ -355,4 +356,81 @@ test "hull: a convex side's points merge into as many edges whatever the ring's 
     };
     // The top's three edges and the side's two, the fewest its points allow
     try testing.expectEqual(@as(usize, 5), want.?);
+}
+
+/// The signed area of a contour with its arcs, positive run counter-clockwise.
+fn signedArea(outline: *const query.Outlines, i: usize) f64 {
+    const points = outline.contour(i);
+    var sum: f64 = 0;
+    for (points, outline.arcsOf(i), 0..) |p, maybe, k| {
+        sum += p[0] * points[(k + 1) % points.len][1] - p[1] * points[(k + 1) % points.len][0];
+        if (maybe) |arc| sum += (if (arc.ccw) arc.r * arc.r else -arc.r * arc.r) * (arc.angle - @sin(arc.angle));
+    }
+    return sum / 2;
+}
+
+test "query: a sheet that faces down (mirrored in z, turned over) has the outlines, the convexity and the hull of one that faces up; a tilted one is refused by all, not flattened" {
+    // The loops of a face that faces down run clockwise seen from above: a disc with a square
+    // hulled to 8.4 for 22.24 (its arcs taken for concave), and was not convex; its outlines
+    // ran the wrong way round (find lw)
+    const allocator = testing.allocator;
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    const side = 6.0;
+    const r = 1.5;
+    var plate = try primitives.square(allocator, tol, side, side, true, &diag);
+    defer plate.deinit();
+    var disc = try primitives.circle(allocator, tol, r, &diag);
+    defer disc.deinit();
+    var ring = try boolean.boolean(allocator, &.{ &plate, &disc }, .difference, .{}, &diag);
+    defer ring.deinit();
+    // Past a square's side, so that its arc is on the hull: the half disc and two tangents
+    const far = 5.0;
+    var beside = try transform.transform(allocator, &disc, &mat.Affine.translate(.{ far, 0, 0 }), .{}, &diag);
+    defer beside.deinit();
+    var together = try hull.hull(allocator, &.{ &plate, &beside }, .{}, &diag);
+    defer together.deinit();
+    const want = (try mass.mass(&together, .{}, &diag)).area;
+    const over = [_]mat.Affine{ .identity, mat.Affine.mirror(vec.Z3), mat.Affine.rotate(vec.X3, PI), mat.Affine.rotate(vec.Y3, PI).compose(&mat.Affine.rotate(vec.Z3, 0.3)) };
+    for (over, 0..) |move, m| {
+        errdefer std.debug.print("move {d}: {f}\n", .{ m, diag });
+        var ring_moved = try transform.transform(allocator, &ring, &move, .{}, &diag);
+        defer ring_moved.deinit();
+        var outline = try query.outlines(allocator, &ring_moved, .{}, &diag);
+        defer outline.deinit(allocator);
+        try testing.expectEqual(@as(usize, 2), outline.count());
+        try testing.expectApproxEqAbs(side * side, signedArea(&outline, 0), 1e-9);
+        try testing.expectApproxEqAbs(-PI * r * r, signedArea(&outline, 1), 1e-9);
+        try testing.expect(!try query.isConvex(&ring_moved, &diag));
+
+        var plate_moved = try transform.transform(allocator, &plate, &move, .{}, &diag);
+        defer plate_moved.deinit();
+        var beside_moved = try transform.transform(allocator, &beside, &move, .{}, &diag);
+        defer beside_moved.deinit();
+        try testing.expect(try query.isConvex(&plate_moved, &diag));
+        try testing.expect(try query.isConvex(&beside_moved, &diag));
+        var joined = try hull.hull(allocator, &.{ &plate_moved, &beside_moved }, .{}, &diag);
+        defer joined.deinit();
+        try testing.expectApproxEqAbs(want, (try mass.mass(&joined, .{}, &diag)).area, 1e-9);
+        // Corners turning the other way are told as they are facing up
+        for (DENTS) |case| {
+            var house = try primitives.polygon(allocator, tol, &.{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 3 }, .{ 2, 3 - case.dent }, .{ 0, 3 } }, &diag);
+            defer house.deinit();
+            var house_moved = try transform.transform(allocator, &house, &move, .{}, &diag);
+            defer house_moved.deinit();
+            try testing.expectEqual(case.convex, try query.isConvex(&house_moved, &diag));
+        }
+    }
+    for ([_]f64{ 0.46, 1e-5 }) |angle| {
+        var tilted = try transform.transform(allocator, &plate, &mat.Affine.rotate(vec.X3, angle), .{}, &diag);
+        defer tilted.deinit();
+        try testing.expectError(error.NotRepresentable, query.outlines(allocator, &tilted, .{}, &diag));
+        try testing.expectError(error.NotRepresentable, query.isConvex(&tilted, &diag));
+        try testing.expectError(error.NotRepresentable, query.contains(&tilted, .{ 0, 0 }, 0, &diag));
+        try testing.expectError(error.NotRepresentable, query.boundaryDistance(&tilted, .{ 0, 0 }, &diag));
+        try testing.expectError(error.NotRepresentable, hull.hull(allocator, &.{&tilted}, .{}, &diag));
+        try testing.expectError(error.NotRepresentable, offset.offset(allocator, &tilted, 1, .round, 2, .{}, &diag));
+        try testing.expectError(error.NotRepresentable, boolean.boolean(allocator, &.{ &plate, &tilted }, .difference, .{}, &diag));
+        diag.clear();
+    }
 }

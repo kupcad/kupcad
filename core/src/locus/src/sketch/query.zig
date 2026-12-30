@@ -116,9 +116,11 @@ fn walk(allocator: std.mem.Allocator, sheet: *const Body, resolution: tolerance.
     while (shells.next() catch return corrupt(diag)) |s| {
         var faces = traverse.Faces.init(sheet, s);
         while (faces.next() catch return corrupt(diag)) |f| {
+            const down = try boolean.facesDown(sheet, f, diag);
             var loops = traverse.Loops.init(sheet, f);
             while (loops.next() catch return corrupt(diag)) |l| {
-                try starts.append(allocator, @intCast(points.items.len));
+                const start = points.items.len;
+                try starts.append(allocator, @intCast(start));
                 var it = traverse.Coedges.init(sheet, l);
                 while (it.next() catch return corrupt(diag)) |c| {
                     const coedge = sheet.coedge(c);
@@ -140,6 +142,7 @@ fn walk(allocator: std.mem.Allocator, sheet: *const Body, resolution: tolerance.
                         try arcs.append(allocator, null);
                     }
                 }
+                if (down) turnAround(points.items[start..], arcs.items[start..]);
             }
         }
     }
@@ -149,6 +152,17 @@ fn walk(allocator: std.mem.Allocator, sheet: *const Body, resolution: tolerance.
     const owned_starts = try starts.toOwnedSlice(allocator);
     errdefer allocator.free(owned_starts);
     return .{ .points = owned_points, .starts = owned_starts, .arcs = try arcs.toOwnedSlice(allocator) };
+}
+
+/// A contour run the other way, its first point last: a face's that faces down
+/// (`boolean.facesDown`), whose loops run clockwise about the region seen from above.
+fn turnAround(points: []Vec2, arcs: []?OutlineArc) void {
+    std.mem.reverse(Vec2, points);
+    // The edge from a point to the one before it is now that one's, the closing edge the last
+    std.mem.reverse(?OutlineArc, arcs[0 .. arcs.len - 1]);
+    for (arcs) |*arc| if (arc.*) |*a| {
+        a.ccw = !a.ccw;
+    };
 }
 
 /// Whether `p` is in the sketch: on an outline within `within` of it, or inside its
@@ -165,6 +179,7 @@ pub fn contains(sheet: *const Body, p: Vec2, within: f64, diag: *Diagnostics) Er
     while (shells.next() catch return corrupt(diag)) |s| {
         var faces = traverse.Faces.init(sheet, s);
         while (faces.next() catch return corrupt(diag)) |f| {
+            _ = try boolean.facesDown(sheet, f, diag);
             var loops = traverse.Loops.init(sheet, f);
             while (loops.next() catch return corrupt(diag)) |l| {
                 var it = traverse.Coedges.init(sheet, l);
@@ -188,6 +203,7 @@ pub fn boundaryDistance(sheet: *const Body, p: Vec2, diag: *Diagnostics) Error!f
     while (shells.next() catch return corrupt(diag)) |s| {
         var faces = traverse.Faces.init(sheet, s);
         while (faces.next() catch return corrupt(diag)) |f| {
+            _ = try boolean.facesDown(sheet, f, diag);
             var loops = traverse.Loops.init(sheet, f);
             while (loops.next() catch return corrupt(diag)) |l| {
                 var it = traverse.Coedges.init(sheet, l);
@@ -204,18 +220,22 @@ pub fn boundaryDistance(sheet: *const Body, p: Vec2, diag: *Diagnostics) Error!f
 pub fn isConvex(sheet: *const Body, diag: *Diagnostics) Error!bool {
     const counts = sheet.counts();
     if (counts.faces != 1 or counts.loops != 1) return false;
-    const face = sheet.face(sheet.shell(sheet.first_shell).first_face);
+    const f = sheet.shell(sheet.first_shell).first_face;
+    const face = sheet.face(f);
+    const down = try boolean.facesDown(sheet, f, diag);
     var first: ?Edge = null;
     var previous: ?Edge = null;
     var it = traverse.Coedges.init(sheet, face.first_loop);
     while (it.next() catch return corrupt(diag)) |c| {
-        const edge = try boolean.inputEdge(sheet, c, diag);
+        const given = try boolean.inputEdge(sheet, c, diag);
+        // The way that has the face on its left; its loop then runs backwards
+        const edge = if (down) given.reversed() else given;
         if (edge.arc) |arc| if (!arc.ccw) return false;
-        if (previous) |prev| if (!turnsLeft(prev, edge, sheet.tol)) return false;
+        if (previous) |prev| if (!turnsLeft(if (down) edge else prev, if (down) prev else edge, sheet.tol)) return false;
         if (first == null) first = edge;
         previous = edge;
     }
-    return turnsLeft(previous.?, first.?, sheet.tol);
+    return if (down) turnsLeft(first.?, previous.?, sheet.tol) else turnsLeft(previous.?, first.?, sheet.tol);
 }
 
 /// An edge of a sketch as its coedge runs it: from `a` to `b`, straight or an arc.
