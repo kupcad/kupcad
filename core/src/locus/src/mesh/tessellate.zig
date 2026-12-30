@@ -87,10 +87,12 @@ pub const FaceRange = struct {
     /// Why the face `.failed`; null otherwise.
     reason: ?diagnostics.Code = null,
     /// A loop of the face had a lens thinner than its chords (an arc's polyline fallen
-    /// onto another edge's), pruned from the polygon: its arcs are refined like a failed
-    /// face's, so this stays set only past `edges.MAX_DOUBLINGS` (a sliver no resolution
-    /// the tessellator uses resolves; on a solid, the mesh there encloses nothing), and a
-    /// warning names the face.
+    /// onto another edge's), pruned from the polygon and kept as the flat triangles of its
+    /// folds, or left out where its two sides are one polyline (`Builder.pruneSpikes`). Its
+    /// arcs are refined like a failed face's, so this stays set only past
+    /// `edges.MAX_DOUBLINGS` (a sliver no resolution the tessellator uses resolves; on a
+    /// solid, the mesh there encloses nothing), and a warning names the face. A fold no
+    /// refinement opens is not counted: two arcs tangent at a cusp are as thin as they are.
     spikes_pruned: bool = false,
 };
 
@@ -168,11 +170,11 @@ pub fn tessellateWithin(allocator: std.mem.Allocator, body: *const Body, resolut
         }
         if (!refined) {
             for (attempt.findings.items) |finding| try diag.add(finding);
-            // A lens still thinner than its chords past the last refinement is left out of
-            // the face's mesh (on a solid its two sides one quad there): said, not silent
+            // A lens still thinner than its chords past the last refinement is flat in the
+            // face's mesh, or left out of it (on a solid its two sides one quad there): said, not silent
             // (the mesher audit, 2026-11-22)
             for (mesh.faces) |range| {
-                if (range.spikes_pruned) try diag.warn(.{ .code = .limit_exceeded, .entity = .of(.face, @backingInt(range.face)), .label = "the refinements of a face's lens thinner than its chords (left out of the mesh)", .measured = @floatFromInt(round), .threshold = @floatFromInt(edges_mod.MAX_DOUBLINGS) });
+                if (range.spikes_pruned) try diag.warn(.{ .code = .limit_exceeded, .entity = .of(.face, @backingInt(range.face)), .label = "the refinements of a face's lens thinner than its chords (flat in the mesh, or left out)", .measured = @floatFromInt(round), .threshold = @floatFromInt(edges_mod.MAX_DOUBLINGS) });
             }
             return mesh;
         }
@@ -519,7 +521,8 @@ const Builder = struct {
     fn meshFace(self: *Builder, f: types.FaceIndex, kind: Kind, surface: surfaces.Surface, scale: Vec2, resolution: tolerance.Resolution, diag: *Diagnostics) Error!FaceRange {
         const face = self.body.face(f);
         const first = self.face_first;
-        if (self.starts.items.len < 2) return .{ .face = f, .first = first, .count = 0, .status = .ok };
+        // No ring left: the folds alone (`pruneSpikes`)
+        if (self.starts.items.len < 2) return .{ .face = f, .first = first, .count = @intCast(self.triangles.items.len - first), .status = .ok };
         const points = if (kind == .planar) self.ring_uv.items else self.scaled.items;
         const polygon: triangulate.Polygon = .{ .points = points, .starts = self.starts.items };
         var round: usize = 0;

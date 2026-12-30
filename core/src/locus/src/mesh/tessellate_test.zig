@@ -170,8 +170,8 @@ const PAST_MOST: f64 = 1e-6;
 /// how many steps of the grid the point is from the seam, and the triangles the same crescent
 /// has at the most for those of one with neither there.
 const NEAR_R = [_]f64{ 1, 100, 1e5 };
-const NEAR_SHARES = [_]f64{ 0.6, 0.95, 0.9999 };
-const NEAR_PAST = [_]f64{ 1.5, 3, 10, 50, 900 };
+const NEAR_SHARES = [_]f64{ 0.6, 0.95, 0.999, 0.9999 };
+const NEAR_PAST = [_]f64{ 1.5, 3, 10, 90, 900 };
 const NEAR_SPAN: f64 = 1.1;
 const NEAR_SEGMENTS: f64 = 48;
 const NEAR_STEPS = [_]f64{ 0, 6 };
@@ -180,10 +180,38 @@ const NEAR_MOST = 2;
 /// the tighter arc's vertex is; the gaps of the edge and the vertex that allow it.
 const LATE_START: f64 = 1.7;
 const LATE_POINT: f64 = 1.4;
+/// The same past what the gaps allow for: no point of the edge at all.
+const LOST_START: f64 = 7.5;
+const LOST_POINT: f64 = 5;
+/// The crescent and the wedge of the tests of two tighter arcs at one cusp: the flatter arc's
+/// radius, the tighter ones' shares of it, how far on the crescent's inner seam or grid point
+/// is, and how far past the flatter arc's place for it the wedge's arc ends, in zones.
+const Wedged = struct { r: f64, share: f64, wedge: f64, past: f64, off: f64 };
+/// Its places within the zone of each other, in either order; and the wedge's end welded to the
+/// crescent's arcs, most of the zone off both.
+const WEDGE_BESIDE = [_]Wedged{ .{ .r = 1, .share = 0.9995, .wedge = 0.3, .past = 800, .off = -0.6 }, .{ .r = 1, .share = 0.9995, .wedge = 0.3, .past = 800, .off = 0.7 }, .{ .r = 2, .share = 0.999, .wedge = 0.6, .past = 900, .off = 0.95 } };
+const WEDGE_WELDED = [_]Wedged{.{ .r = 10, .share = 0.9999, .wedge = 0.3, .past = 900, .off = 0 }};
+const WEDGE_MOST: usize = 60;
+/// A flatter arc split `SPLIT_AT` past its cusp and on to `SPLIT_END`, its tighter one
+/// `SPLIT_SHARE` of it; how far off its circle the split's vertex is, and how far along from it
+/// the tighter arc's place, along the tangent, in zones; and nearer than what the two are one.
+const SPLIT_AT: f64 = 0.5;
+const SPLIT_END: f64 = 0.8;
+const SPLIT_SHARE: f64 = 0.6;
+const SPLIT_OFF = [_]f64{ -0.8, 0, 0.8 };
+const SPLIT_ALONG = [_]f64{ -0.8, -0.4, -1e-5, 1e-7, 1e-3, 0.4, 0.8 };
+const SPLIT_ONE: f64 = 1e-4;
+/// A lens on one chord with no point of its arc's grid but one `FLAT_PAST` zones past its corner,
+/// however often the grid is doubled: `FLAT_FAR` out that is on the chord to rounding.
+const FLAT_R: f64 = 3000;
+const FLAT_LONG: f64 = 1;
+const FLAT_PAST: f64 = 3;
+const FLAT_FAR: f64 = 1e6;
 /// The solid of the test of a face's grid: where a circle's segments go from 28 to 32 at the
 /// default resolution, how near its features are, its long arc's radius, and the angle on it of
-/// the hole's corner; and the most triangles a face of it has, one for each point of the limit
-/// and the outline's.
+/// the hole's corner; and the most triangles a face of it has. A mesh has up to two a point and
+/// the grid may come to the limit's 2^18 points: this is what the points inside the face's ring
+/// give, a quarter of the million it had.
 const GRID_JUMP: f64 = 3.18076;
 const GRID_NEAR: f64 = 3e-5;
 const GRID_ARC_R: f64 = 30;
@@ -1467,6 +1495,115 @@ test "tessellate: two arcs tangent at a cusp with their circles' seams or their 
     };
 }
 
+fn onCircle(c: Vec2, r: f64, t: f64) Vec2 {
+    return .{ c[0] + r * @cos(t), c[1] + r * @sin(t) };
+}
+
+/// Two arcs' crescent, and a wedge under a third tighter still, all tangent at one tip; the
+/// wedge drawn first or last, so that the flatter arc is matched to either first.
+fn wedged(w: Wedged, step: f64, first: bool, diag: *Diagnostics) !Body {
+    const on = w.past * tol.zone / w.r;
+    const cusp = step - on;
+    const o: Vec2 = .{ 3 * w.r, 0 };
+    const r1 = w.r * w.share;
+    const r2 = w.r * w.wedge;
+    const c1 = onCircle(o, w.r - r1, cusp);
+    const c2 = onCircle(o, w.r - r2, cusp);
+    const tip = onCircle(o, w.r, cusp);
+    const a = onCircle(o, w.r, cusp + NEAR_SPAN);
+    const b = onCircle(c1, r1, cusp + NEAR_SPAN);
+    const end = onCircle(c2, r2, cusp + std.math.asin((r1 * @sin(on) + w.off * tol.zone) / r2));
+    const low = onCircle(o, 0.7 * w.r, cusp + 0.3 * on);
+    const crescent = [_]primitives.OutlineEdge{ .{ .a = tip, .b = a, .arc = .{ .c = o, .r = w.r, .ccw = true } }, .{ .a = a, .b = b }, .{ .a = b, .b = tip, .arc = .{ .c = c1, .r = r1, .ccw = false } } };
+    const wedge = [_]primitives.OutlineEdge{ .{ .a = tip, .b = end, .arc = .{ .c = c2, .r = r2, .ccw = true } }, .{ .a = end, .b = low }, .{ .a = low, .b = tip } };
+    return primitives.outlines(talloc.allocator(), tol, if (first) &.{ &wedge, &crescent } else &.{ &crescent, &wedge }, diag);
+}
+
+test "tessellate: a flatter arc takes the places of two tighter ones at its cusp, within the zone of each other or measured from a vertex off its circle" {
+    // The second place was left out for the first, and one measured from the vertex was as far
+    // off the arc: chords crossed at every doubling, thousands of triangles for some thirty
+    talloc.begin();
+    defer talloc.end();
+    for (WEDGE_BESIDE ++ WEDGE_WELDED) |w| for (NEAR_STEPS) |step| for ([_]bool{ false, true }) |first| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{any}, step {d}, the wedge first {}: {f}\n", .{ w, step, first, diag });
+        var sheet = try wedged(w, step * 2 * PI / NEAR_SEGMENTS, first, &diag);
+        defer sheet.deinit();
+        var mesh = try tessellate.tessellate(talloc.allocator(), &sheet, .{ .segments = @intFromFloat(NEAR_SEGMENTS) }, .{}, &diag);
+        defer mesh.deinit(talloc.allocator());
+        try testing.expectEqual(0, countStatus(mesh, .failed));
+        try testing.expectEqual(0, diag.warnings());
+        try testing.expect(mesh.triangles.len <= WEDGE_MOST);
+    };
+}
+
+test "tessellate: a vertex off its circle stands for a cusp's place beside it, and one on it for its own place alone" {
+    // A line leaves the vertex back along the flatter arc: the place kept beside it, the arc's
+    // last chord ran from there out to the vertex across that line
+    talloc.begin();
+    defer talloc.end();
+    var one: ?usize = null;
+    for (SPLIT_OFF) |off| for (SPLIT_ALONG) |along| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{d} zones off, {d} along: {f}\n", .{ off, along, diag });
+        const cusp: f64 = 0.31;
+        const o: Vec2 = .{ 3, 0 };
+        const c = onCircle(o, 1 - SPLIT_SHARE, cusp);
+        const tip = onCircle(o, 1, cusp);
+        const a = onCircle(o, 1, cusp + SPLIT_AT);
+        const end = onCircle(o, 1, cusp + SPLIT_END);
+        const b = onCircle(c, SPLIT_SHARE, cusp + std.math.asin((@sin(SPLIT_AT) + along * tol.zone) / SPLIT_SHARE));
+        const back = onCircle(o, 0.985, cusp + 0.3);
+        const low = onCircle(o, 0.8, cusp + 0.7);
+        var sheet = try primitives.outlines(talloc.allocator(), tol, &.{
+            &.{ .{ .a = tip, .b = a, .arc = .{ .c = o, .r = 1, .ccw = true } }, .{ .a = a, .b = back }, .{ .a = back, .b = b }, .{ .a = b, .b = tip, .arc = .{ .c = c, .r = SPLIT_SHARE, .ccw = false } } },
+            &.{ .{ .a = a, .b = end, .arc = .{ .c = o, .r = 1, .ccw = true } }, .{ .a = end, .b = low }, .{ .a = low, .b = a } },
+        }, &diag);
+        defer sheet.deinit();
+        // The split's vertex put off its circle, as a weld leaves one
+        const to = onCircle(o, 1 + off * tol.zone, cusp + SPLIT_AT);
+        var moved: usize = 0;
+        for (sheet.geometry.points.items) |*p| {
+            if (vec.distance2(.{ p[0], p[1] }, a) > CLOSE) continue;
+            p.* = .{ to[0], to[1], 0 };
+            moved += 1;
+        }
+        try testing.expectEqual(1, moved);
+        var mesh = try tessellate.tessellate(talloc.allocator(), &sheet, .{ .segments = @intFromFloat(NEAR_SEGMENTS) }, .{}, &diag);
+        defer mesh.deinit(talloc.allocator());
+        try testing.expectEqual(0, countStatus(mesh, .failed));
+        try testing.expectEqual(0, diag.warnings());
+        // One point more only where the vertex is on its circle and the place is another
+        const apart = off == 0 and @abs(along) > SPLIT_ONE;
+        const want = mesh.triangles.len - @intFromBool(apart);
+        if (one == null) one = want;
+        try testing.expectEqual(one.?, want);
+    };
+}
+
+/// The sheet of `nearCusp` with the seams `point` zones past its cusp, its flatter arc's range
+/// started `start` zones past it, within the gaps of the edge and its vertex or not.
+fn lateCusp(point: f64, start: f64, diag: *Diagnostics) !Body {
+    const r: f64 = 1;
+    const share: f64 = 0.6;
+    var sheet = try nearCusp(r, share, -point * tol.zone / (r * share), diag);
+    errdefer sheet.deinit();
+    var moved: usize = 0;
+    for (sheet.edges.items) |*e| {
+        if (e.curve.kind != .circle or sheet.geometry.curve(e.curve).circle.r != r) continue;
+        // Only the piece that leaves the cusp, the one with a seam next to it
+        if ((e.t1 - e.t0) * r > 10 * tol.zone) continue;
+        moved += 1;
+        e.t0 += start * tol.zone / r;
+        e.gap = tol.zone;
+        sheet.vertices.items[@backingInt(e.start)].gap = tol.zone;
+    }
+    try testing.expectEqual(1, moved);
+    return sheet;
+}
+
 test "edges: a cusp's point between an arc's vertex and where its range starts, both gaps past it, is the vertex's" {
     // A point of the tighter arc there is no point of the flatter one's range: a turn on it was
     // past its end, and the mesh was refused
@@ -1474,24 +1611,48 @@ test "edges: a cusp's point between an arc's vertex and where its range starts, 
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    const r: f64 = 1;
-    const share: f64 = 0.6;
-    var sheet = try nearCusp(r, share, -LATE_POINT * tol.zone / (r * share), &diag);
+    var sheet = try lateCusp(LATE_POINT, LATE_START, &diag);
     defer sheet.deinit();
-    var moved: usize = 0;
-    for (sheet.edges.items) |*e| {
-        if (e.curve.kind != .circle or sheet.geometry.curve(e.curve).circle.r != r) continue;
-        // Only the piece that leaves the cusp, the one with a seam next to it
-        if ((e.t1 - e.t0) * r > 10 * tol.zone) continue;
-        moved += 1;
-        e.t0 += LATE_START * tol.zone / r;
-        e.gap = tol.zone;
-        sheet.vertices.items[@backingInt(e.start)].gap = tol.zone;
-    }
-    try testing.expectEqual(1, moved);
     var points = try edges.discretize(talloc.allocator(), &sheet, .{ .segments = @intFromFloat(NEAR_SEGMENTS) }, &diag);
     defer points.deinit(talloc.allocator());
     try expectPointsInOrder(&sheet, points);
+}
+
+test "tessellate: a mesh refused for a point outside its edge's range says so, and names the edge" {
+    // The finding was the attempt's alone: the caller had the error and no word of what
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var sheet = try lateCusp(LOST_POINT, LOST_START, &diag);
+    defer sheet.deinit();
+    try testing.expectError(error.NotValid, tessellate.tessellate(talloc.allocator(), &sheet, .{ .segments = @intFromFloat(NEAR_SEGMENTS) }, .{}, &diag));
+    const finding = diag.first() orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(.limit_exceeded, finding.code);
+    try testing.expect(sheet.edges.items[finding.entity.index].curve.kind == .circle);
+}
+
+test "tessellate: a face that is one fold at every resolution holds its flat triangle" {
+    // Its ring of three points folded away, the face's range was empty and the triangle no
+    // face's: which face it is of was read from memory never written
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const from = 6 * 2 * PI / NEAR_SEGMENTS - FLAT_PAST * tol.zone / FLAT_R;
+    const c: Vec2 = .{ FLAT_FAR - FLAT_R, 0 };
+    const a: Vec2 = .{ c[0] + FLAT_R * @cos(from), c[1] + FLAT_R * @sin(from) };
+    const b: Vec2 = .{ c[0] + FLAT_R * @cos(from + FLAT_LONG / FLAT_R), c[1] + FLAT_R * @sin(from + FLAT_LONG / FLAT_R) };
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&.{
+        .{ .a = a, .b = b, .arc = .{ .c = c, .r = FLAT_R, .ccw = true } },
+        .{ .a = b, .b = a },
+    }}, &diag);
+    defer sheet.deinit();
+    var mesh = try tessellate.tessellate(talloc.allocator(), &sheet, .{ .segments = @intFromFloat(NEAR_SEGMENTS) }, .{}, &diag);
+    defer mesh.deinit(talloc.allocator());
+    try testing.expectEqual(1, mesh.triangles.len);
+    try testing.expectEqual(1, mesh.faces.len);
+    try testing.expectEqual(mesh.triangles.len, mesh.of(mesh.faces[0]).len);
 }
 
 test "edge matrix, tessellate: a curved face whose edges are refined both ways for their neighbours takes fewer of their lines for its grid, and is closed" {

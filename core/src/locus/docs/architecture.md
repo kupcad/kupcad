@@ -1260,8 +1260,10 @@ zone apart at most, the zone apart to rounding
 (`Overlay.bulge`, `r·(1 − cos(turn/2))`), one smooth measure from nothing to the whole circle's
 width: an arc past a half turn had none and was apart from every other curve, so arcs drawn as
 half a turn were one or two by their ends' last bits (find oh, 2026-12-29). The half turn is asked
-only where a reading must change there, the farthest an arc goes from its vertex (`comesBack`),
-and there an arc within its coordinates' rounding of it is half a turn. Half the welded ends' distance as the circle's chord is far
+only where a reading must change there: the farthest an arc goes from its vertex (`comesBack`),
+whether an arc closes on one vertex (`closesRound`) and whether a piece turned back is its chord
+(`piece`). All three ask `halfTurnsTo`, to which an arc within its coordinates' rounding of it is
+half a turn. Half the welded ends' distance as the circle's chord is far
 off near a half turn (0.66 zones for 2.32, find mb, 2026-12-25), and the centre's distance to
 the welded chord counts the welding's move as the arc's bow. An arc bowing over the zone by it
 has its middle farther than the zone from its vertex, wherever the welding put that, so what is
@@ -3961,8 +3963,13 @@ on from piece to piece where either circle is split (`onward`, by its record), a
 the flatter arc's own grid within the zone of a tangent coordinate moves there: two circles
 tangent at a point are one picture at two sizes about it, so their points at one angle, two
 seams or two grid points, lie on one line through the cusp, and the first chords were one
-line however fine the grid (find nn, 2026-12-30: 17,222 triangles for 84). A vertex on its
-circle a part of the zone past the coordinate keeps the point beside it (`standsFor`). A sketch arc across its circle's seam is two edges from the start (§7.5, D7).
+line however fine the grid (find nn, 2026-12-30: 17,222 triangles for 84). A point that is
+already another tighter arc's stays, and the two are kept beside each other. The points are
+measured from the cusp's foot on the flatter circle, not from the vertex, which may lie the zone
+off it. A vertex on its circle a part of the zone past the coordinate keeps the point beside it;
+one off its circle stands for it (`standsFor`): the chord between them has the direction of the
+miss, and crossed a line leaving the vertex back along the arc. A sketch arc across its circle's
+seam is two edges from the start (§7.5, D7).
 
 Per face: the loops' pcurves, evaluated at the edge points' parameters, become a
 UV polygon with holes (a plane's by projection; a degenerate edge, a pole or an apex, its

@@ -1,4 +1,4 @@
-//! Where a circle is split decides nothing (D7), through everything that is made of a sketch: six
+//! Where a circle is split decides nothing (D7), through everything that is made of a sketch: seven
 //! ordinary profiles with arcs, each drawn whole, with its arcs cut near its corners or anywhere,
 //! and turned so that a circle's own seam, the point to +x of its centre, falls a zone or so to
 //! either side of a corner. Every one is made; its area, and its volume swept straight or round,
@@ -28,6 +28,7 @@ const mass = @import("measure/mass.zig");
 const tessellate = @import("mesh/tessellate.zig");
 const step_write = @import("io/step_write.zig");
 const body_json = @import("io/body_json.zig");
+const Smooth = @import("topology/smooth.zig").Smooth;
 const FaceIndex = @import("query/index.zig").FaceIndex;
 const point_in_body = @import("query/point_in_body.zig");
 const raycast = @import("query/raycast.zig");
@@ -59,7 +60,7 @@ const CLOSE: f64 = 0.02;
 /// Points and rays asked of each body.
 const PLACES: usize = if (FULL) 40 else 8;
 /// Offsets, as shares of the size, and slices, as shares of what the body reaches.
-const OFFSETS = [_]struct { by: f64, join: offset.Join }{ .{ .by = 0.1, .join = .round }, .{ .by = -0.1, .join = .round }, .{ .by = 0.1, .join = .miter }, .{ .by = 0.1, .join = .square } };
+const OFFSETS = [_]struct { by: f64, join: offset.Join }{ .{ .by = 0.1, .join = .round }, .{ .by = -0.1, .join = .round }, .{ .by = 0.1, .join = .miter }, .{ .by = 0.1, .join = .square }, .{ .by = 0.03, .join = .round }, .{ .by = 0.03, .join = .bevel }, .{ .by = -0.03, .join = .miter } };
 const SLICES = [_]f64{ 0.13, 0.61 };
 /// How many more triangles a mesh may take for where the circles are split.
 const MORE_TRIANGLES: usize = 2;
@@ -74,7 +75,7 @@ const HalfTurn = enum { exact, digits, zones };
 const SUM_CLOSE: f64 = 4;
 const FRAME_CLOSE: f64 = 0.02;
 
-const Profile = enum { segment, slot, bent_slot, crescent, disc, half_disc };
+const Profile = enum { segment, long_segment, slot, bent_slot, crescent, disc, half_disc };
 
 /// A side of a profile: a line, or an arc of a circle from an angle by a turn, as drawn.
 const Side = struct {
@@ -126,6 +127,11 @@ fn sidesOf(profile: Profile, r: f64, out: *[4]Side) []const Side {
     switch (profile) {
         .segment => {
             const round = Side.round(at, r, -1.1, 2.2);
+            out[0..2].* = .{ round, between(round, round) };
+            return out[0..2];
+        },
+        .long_segment => {
+            const round = Side.round(at, r, -1.9, 4.4);
             out[0..2].* = .{ round, between(round, round) };
             return out[0..2];
         },
@@ -237,10 +243,22 @@ fn areaOf(body: *const Body, diag: *Diagnostics) !f64 {
     return (try mass.mass(body, .{}, diag)).area;
 }
 
+/// The vertices of `body` that decide something: all but a circle's seams (`Smooth.at`).
+fn cornersOf(allocator: std.mem.Allocator, body: *const Body) !usize {
+    var smooth = try Smooth.init(allocator, body);
+    defer smooth.deinit(allocator);
+    var count: usize = 0;
+    for (body.vertices.items, 0..) |v, i| count += @intFromBool(!v.tombstone and !smooth.at(@fromBackingInt(@intCast(i))));
+    return count;
+}
+
 /// What a profile's first drawing gives, for the others to give too.
 const Seen = struct {
     offsets: [OFFSETS.len]f64 = @splat(0),
     hull: f64 = 0,
+    /// The corners of the offsets, then of the hull.
+    corners: [OFFSETS.len + 1]usize = @splat(0),
+    drawn: usize = 0,
     solids: [1 + ANGLES.len]Solid = @splat(.{}),
 
     const Solid = struct {
@@ -278,13 +296,22 @@ fn expectSame(allocator: std.mem.Allocator, sides: []const Side, r: f64, cut: Cu
     }
     const sheet = try sheetOf(allocator, sides, cut, random, frame, &diag);
     try expectClose("area", try areaOf(&sheet, &diag), area, length);
-    for (OFFSETS, &seen.offsets) |how, *was| {
-        const x = try areaOf(&try offset.offset(allocator, &sheet, how.by * r, how.join, 4, .{}, &diag), &diag);
+    var corners: [OFFSETS.len + 1]usize = undefined;
+    for (OFFSETS, &seen.offsets, corners[0..OFFSETS.len]) |how, *was, *count| {
+        const grown = try offset.offset(allocator, &sheet, how.by * r, how.join, 4, .{}, &diag);
+        count.* = try cornersOf(allocator, &grown);
+        const x = try areaOf(&grown, &diag);
         if (first) was.* = x else try expectClose("an offset", x, was.*, length);
     }
-    const around = try areaOf(&try sketch_hull.hull(allocator, &.{&sheet}, .{}, &diag), &diag);
+    const hulled = try sketch_hull.hull(allocator, &.{&sheet}, .{}, &diag);
+    corners[OFFSETS.len] = try cornersOf(allocator, &hulled);
+    if (first) seen.corners = corners else try testing.expectEqual(seen.corners, corners);
+    const around = try areaOf(&hulled, &diag);
     if (first) seen.hull = around else try expectClose("the hull", around, seen.hull, length);
+    seen.drawn += 1;
     for (0..1 + ANGLES.len) |how| {
+        // Every way of the first drawing, and of the others a third each in the fast tier
+        if (!FULL and !first and (how + seen.drawn) % 3 != 0) continue;
         errdefer std.debug.print("  swept way {d}\n", .{how});
         const angle = if (how == 0) 0 else ANGLES[how - 1] + PAST_HALF[how - 1] * zone / r;
         // A mirror turns the axis round
@@ -412,12 +439,22 @@ test "edge matrix, circle splits: two sheets with an arc of about half a turn ar
                 .zones => x.* += 6 * (random.float(f64) - 0.5) * zone / r,
             };
             const from: f64 = if (random.boolean()) 0 else std.math.tau * random.float(f64);
-            // Beside each other, or one past the other along the arcs' middle
-            const off: Vec2 = if (random.boolean()) .{ 3 * (random.float(f64) - 0.5) * zone, 3 * (random.float(f64) - 0.5) * zone } else on(.{ 0, 0 }, 4 * (random.float(f64) - 0.5) * zone, from + PI / 2.0);
-            const other = r + 3 * (random.float(f64) - 0.5) * zone;
+            // Beside each other, or one past the other along the arcs' middle, or over one chord
+            var off: Vec2 = if (random.boolean()) .{ 3 * (random.float(f64) - 0.5) * zone, 3 * (random.float(f64) - 0.5) * zone } else on(.{ 0, 0 }, 4 * (random.float(f64) - 0.5) * zone, from + PI / 2.0);
+            var other = r + 3 * (random.float(f64) - 0.5) * zone;
             const long: [2]f64 = .{ if (random.boolean()) 0 else 2 * r, if (random.boolean()) 0 else 3 * r };
             var buffers: [2][4]Side = undefined;
-            const sheets = [2][]const Side{ capped(.{ 0, 0 }, r, from, turns[0], long[0], &buffers[0]), capped(off, other, from, turns[1], long[1], &buffers[1]) };
+            var second = from;
+            if (case % 3 == 0) {
+                // Its circle through the first's ends, its centre up to three zones along the middle
+                turns[0] = PI;
+                const past = 6 * (random.float(f64) - 0.5) * zone;
+                off = on(.{ 0, 0 }, past, from + PI / 2.0);
+                other = std.math.hypot(r, past);
+                turns[1] = PI + 2 * std.math.atan2(past, r);
+                second = from - std.math.atan2(past, r);
+            }
+            const sheets = [2][]const Side{ capped(.{ 0, 0 }, r, from, turns[0], long[0], &buffers[0]), capped(off, other, second, turns[1], long[1], &buffers[1]) };
             var areas: [PAIR_FRAMES.len][3]?f64 = undefined;
             for (PAIR_FRAMES, &areas) |frame, *all| {
                 var arena = std.heap.ArenaAllocator.init(talloc.allocator());

@@ -1648,14 +1648,17 @@ pub const Overlay = struct {
     }
 
     /// Whether one of smooth vertex `v`'s arcs (`its`) goes from it to `w`, or back, by a half
-    /// turn to rounding or more (a circle's two halves may both read a rounding less), the vertices gone so far read where they went (`moved`).
+    /// turn to rounding or more (`halfTurnsTo`: a circle's two halves may both read a rounding
+    /// less), the vertices gone so far read where they went (`moved`).
     fn closesRound(self: *const Overlay, its: []const ArcAt, v: u32, w: u32, moved: *const std.AutoHashMapUnmanaged(u32, u32)) bool {
         for (its) |x| {
             const g = self.given.items[x.given];
             const a = moved.get(g.a) orelse g.a;
             const b = moved.get(g.b) orelse g.b;
             if ((if (a == v) b else a) != w) continue;
-            if (arcSweep(self.placeOf(a, g.at_a), self.placeOf(b, g.at_b), g.arc.?) >= std.math.pi - canonical.roundingAt(std.math.pi)) return true;
+            const from = self.placeOf(a, g.at_a);
+            const to = self.placeOf(b, g.at_b);
+            if (halfTurnsTo(from, to, g.arc.?, pieceSize(from, to, g.arc, self.source_size)) != .under) return true;
         }
         return false;
     }
@@ -3297,8 +3300,10 @@ pub const Overlay = struct {
         // An arc cut at a crossing past its end's foot has the piece between the two, the
         // other way round by their feet, its chord
         const placed = start.at != AT_VERTEX or end.at != AT_VERTEX;
-        const back = placed and turnsBack(self.placeOf(from.v, from.at), self.placeOf(to.v, to.at), self.point(from.v), self.point(to.v), g.arc.?);
-        if (back and arcSweep(self.placeOf(from.v, from.at), self.placeOf(to.v, to.at), g.arc.?) > std.math.pi) return error.NotPlanar;
+        const p = self.placeOf(from.v, from.at);
+        const q = self.placeOf(to.v, to.at);
+        const back = placed and turnsBack(p, q, self.point(from.v), self.point(to.v), g.arc.?);
+        if (back and halfTurnsTo(p, q, g.arc.?, pieceSize(p, q, g.arc, self.source_size)) == .over) return error.NotPlanar;
         // A piece keeps its given edge's curve, however short it is (D28's rule in the
         // plane): an arc piece within the zone of its chord is still an arc of its circle,
         // and one edge with a line between its ends only where there is such a line
@@ -5215,19 +5220,25 @@ fn rayTo(arc: Arc, p: Vec2) Vec2 {
     return vec.scale2(out, 1 / vec.length2(out));
 }
 
-/// Whether the arc from `a` to `b` turns past a half turn and comes back towards `a`
-/// (`Leaving.returns`). Its far side is then the farthest it goes, a point of the circle and
-/// no vertex, so the reading does change at the half turn; an arc drawn as half a turn is
-/// never past it, whichever way its ends were rounded. Its centre stands `r·|cos(turn/2)|`
-/// off the middle of its feet's chord, nothing at the half turn, and is known to no better
-/// than the rounding of the centre's and the ends' coordinates (`canonical.roundingAt` of the
-/// largest): within that the arc is half a turn.
-fn comesBack(a: Vec2, b: Vec2, arc: Arc, size: f64) bool {
+/// Whether the arc from `a` to `b` turns less than a half turn, one to rounding, or more, a
+/// whole turn among these: `halfTurnsOf` for a reading that must change at the half turn, where
+/// an arc drawn as one is one whichever way its ends were rounded. Its centre stands
+/// `r·|cos(turn/2)|` off the middle of its feet's chord, nothing at the half turn, and is known
+/// to no better than the rounding of the centre's and the ends' coordinates
+/// (`canonical.roundingAt` of the largest, `size`): within that the arc is half a turn.
+fn halfTurnsTo(a: Vec2, b: Vec2, arc: Arc, size: f64) enum { under, half, over } {
     return switch (halfTurnsOf(a, b, arc)) {
-        .under, .half => false,
-        .over => arc.r * halfTurnCosine(a, b, arc) > canonical.roundingAt(size),
-        .whole => true,
+        .half => .half,
+        .whole => .over,
+        .under, .over => |turns| if (arc.r * halfTurnCosine(a, b, arc) <= canonical.roundingAt(size)) .half else if (turns == .under) .under else .over,
     };
+}
+
+/// Whether the arc from `a` to `b` turns past a half turn (`halfTurnsTo`) and comes back
+/// towards `a` (`Leaving.returns`). Its far side is then the farthest it goes, a point of the
+/// circle and no vertex, so the reading does change at the half turn.
+fn comesBack(a: Vec2, b: Vec2, arc: Arc, size: f64) bool {
+    return halfTurnsTo(a, b, arc, size) == .over;
 }
 
 /// The arc's span from `a` to `b`. Whether it turns less than a half turn or more is the

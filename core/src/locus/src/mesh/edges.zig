@@ -203,7 +203,7 @@ fn applyCap(allocator: std.mem.Allocator, body: *const Body, interior: []std.Arr
 const Interior = struct {
     t: f64,
     p: Vec3,
-    /// Whether another arc's polyline goes by its place (`matchCusp`): one that has none
+    /// Whether another arc's polyline goes by its place (`matchCusp`): one that no arc's does
     /// may move along its curve within the zone.
     fixed: bool = false,
 
@@ -290,7 +290,7 @@ fn leaving(body: *const Body, end: End) Leaving {
     var along = vec.add(vec.scale(circle.x, -@sin(t)), vec.scale(circle.y, @cos(t)));
     if (!end.at_start) along = vec.scale(along, -1);
     const v = body.point(if (end.at_start) e.start else e.end);
-    return .{ .along = along, .inward = vec.scale(vec.sub(circle.c, v), 1.0 / circle.r), .circle = circle };
+    return .{ .along = along, .inward = vec.scale(vec.sub(circle.c, v), 1.0 / vec.distance(circle.c, v)), .circle = circle };
 }
 
 /// The vertex of a circle edge at its end `end`, or with `far` at its other one.
@@ -357,28 +357,39 @@ fn cuspOf(body: *const Body, first: End, second: End, tol: Tolerance) ?Cusp {
 }
 
 /// Whether vertex `v` of an edge on `circle` stands for the edge's point at `p`: within the
-/// zone of it, as for a grid point, where the vertex is off its circle: the chord between the
-/// two then has the direction of the miss, not the arc's. A vertex on its circle does only
-/// where their own rounding would turn that chord as much. Left out by the zone, a vertex just
+/// zone of it along the circle, as for a grid point, where the vertex is off it: the chord
+/// between the two then has the direction of the miss, not the arc's, and crossed a line that
+/// leaves the vertex back along the arc at every doubling. A vertex on its circle does only
+/// where the two are one place (`onePlace`). Left out by the zone, a vertex just
 /// past a point of the tighter arc had the flatter arc's chord cross the tighter one's until
 /// both were as fine as the miss (two circles 1e-4 of their radius apart, a seam on each).
 fn standsFor(circle: curves.Circle, v: Vec3, p: Vec3, tol: Tolerance) bool {
-    const apart = vec.distance(v, p);
-    const rounding = canonical.roundingAt(vec.length(v) + circle.r);
-    const off = @abs(vec.distance(v, circle.c) - circle.r) > rounding;
-    // Turned by `rounding / apart` against moved by `apart` of the zone: alike at their mean
-    return apart <= if (off) tol.zone else @sqrt(rounding * tol.zone);
+    const out = vec.sub(v, circle.c);
+    const foot = vec.addScaled(circle.c, out, circle.r / vec.length(out));
+    const off = vec.distance(v, foot) > canonical.roundingAt(vec.length(v) + circle.r);
+    return vec.distance(foot, p) <= if (off) tol.zone else onePlace(circle, v, tol);
+}
+
+/// How near two points of `circle` about `p` are one: where their own rounding would turn the
+/// chord between them, by `rounding / apart`, as much as one moved to the other is moved, in
+/// zones: alike at the mean of the two.
+fn onePlace(circle: curves.Circle, p: Vec3, tol: Tolerance) f64 {
+    return @sqrt(canonical.roundingAt(vec.length(p) + circle.r) * tol.zone);
 }
 
 /// The flatter arc of `cusp` sampled at the tighter one's points' tangent coordinates. A point
 /// of its own grid within the zone of one is moved there: kept, it stood for it, and since two
 /// circles tangent at the vertex are one picture at two sizes about it, grid points at one
 /// angle of the two lie on one line through the vertex, the first two chords one line at every
-/// doubling (find nn).
+/// doubling (find nn). One already another tighter arc's place stays, and this is one more
+/// beside it: with the second left out, that arc had none, its first chord the flatter one's.
 fn matchCusp(allocator: std.mem.Allocator, body: *const Body, ends: []const End, interior: []std.ArrayList(Interior), cusp: Cusp, tol: Tolerance) Error!void {
     const tight = leaving(body, cusp.tight);
     const flat = leaving(body, cusp.flat);
     const v = vertexAt(body, cusp.tight, false);
+    // Measured from the vertex's place on the flatter circle: the vertex may lie the zone off it,
+    // and points measured from there did too, under the tighter arc however fine the grid
+    const foot = vec.sub(flat.circle.c, vec.scale(flat.inward, flat.circle.r));
     const reach = @min(reachOf(body, ends, cusp.flat, flat.circle.r) - tol.zone, flat.circle.r);
     // The flatter arc's piece the places have come to, and how far round from the vertex it ends
     var piece = cusp.flat;
@@ -413,7 +424,7 @@ fn matchCusp(allocator: std.mem.Allocator, body: *const Body, ends: []const End,
             // The flatter circle's point at tangent coordinate `s`, below the tangent by the
             // circle's drop there
             const drop = flat.circle.r - @sqrt(flat.circle.r * flat.circle.r - s * s);
-            const p = vec.add(vec.add(v, vec.scale(flat.along, s)), vec.scale(flat.inward, drop));
+            const p = vec.add(vec.add(foot, vec.scale(flat.along, s)), vec.scale(flat.inward, drop));
             if (standsFor(flat.circle, vertexAt(body, piece, false), p, tol) or standsFor(flat.circle, vertexAt(body, piece, true), p, tol)) continue;
             // In the edge's own turn, which may start before 0 (a revolved copy on the profile's
             // circle): left a turn on, the point was put after the edge's end, the polyline
@@ -427,8 +438,8 @@ fn matchCusp(allocator: std.mem.Allocator, body: *const Body, ends: []const End,
             if (t <= edge.t0 or (t >= edge.t1 and t <= edge.t1 + past)) continue;
             const matched: Interior = .{ .t = t, .p = p, .fixed = true };
             for (interior[piece.edge].items) |*have| {
-                if (vec.distance(have.p, p) > tol.zone) continue;
-                if (!have.fixed) have.* = matched;
+                if (vec.distance(have.p, p) > if (have.fixed) onePlace(flat.circle, p, tol) else tol.zone) continue;
+                have.* = matched;
                 break;
             } else try interior[piece.edge].append(allocator, matched);
         }

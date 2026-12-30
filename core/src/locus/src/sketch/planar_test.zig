@@ -627,6 +627,17 @@ const SPECK_GAPS = [_]f64{ -0.3, -0.1, 0, 0.1, 0.5 };
 const SPECK_TURNS = 24;
 /// A vertex of theirs is moved to the touch, by half the gap.
 const SPECK_CLOSE: f64 = 0.35;
+/// A disc 0.9 zones in radius and a sector with a corner beside its crossing, a thousand out.
+const FAR_CIRCLE: overlay.Arc = .{ .c = .{ 1000, -2000 }, .r = 0.000008943744959463473, .ccw = false };
+const FAR_DISC = [_]overlay.InputEdge{
+    .{ .a = .{ 1000.0000086037238, -2000.0000024426442 }, .b = .{ 1000.0000067774934, -2000.0000058357655 }, .arc = FAR_CIRCLE },
+    .{ .a = .{ 1000.0000067774934, -2000.0000058357655 }, .b = .{ 1000.0000086037238, -2000.0000024426442 }, .arc = FAR_CIRCLE },
+};
+const FAR_SECTOR = [_]overlay.InputEdge{
+    .{ .a = .{ 1000.0000002239084, -1999.999999529897 }, .b = .{ 999.9999968883404, -1999.9999813650898 } },
+    .{ .a = .{ 999.9999968883404, -1999.9999813650898 }, .b = .{ 1000.0000114302478, -1999.9999699800487 } },
+    .{ .a = .{ 1000.0000114302478, -1999.9999699800487 }, .b = .{ 1000.0000002239084, -1999.999999529897 }, .arc = .{ .c = .{ 999.9999968883404, -1999.9999813650898 }, .r = 0.00001846851998682302, .ccw = true } },
+};
 /// The first piece's start round the disc, no axis's.
 const FINE_AT: f64 = 0.3;
 /// How far a third copy's seams stand from the first's: a rounding.
@@ -1732,6 +1743,26 @@ test "planar: a disc a zone or so across, touching another, is made or refused, 
             try testing.expectApproxEqRel(std.math.pi * r * r, woundArea(&o, i), SPECK_CLOSE);
         }
     };
+}
+
+test "planar: a small disc far out keeps two vertices where its halves are half a turn to its coordinates alone" {
+    // A sector's corner takes one of the disc's two vertices, and the other lies within the zone of
+    // it too. Whether a half closes there was asked of the angle's rounding, not the coordinates',
+    // so at a thousand out the second gave way, and the sheets made at the origin were refused
+    talloc.begin();
+    defer talloc.end();
+    for ([_]bool{ false, true }) |reversed| {
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        for (0..2) |i| {
+            _ = try o.addInput();
+            for (if ((i == 0) != reversed) &FAR_DISC else &FAR_SECTOR) |e| try o.addEdge(e);
+        }
+        try o.run();
+        const r = FAR_DISC[0].arc.?.r;
+        // Clockwise as drawn
+        try testing.expectApproxEqRel(-std.math.pi * r * r, woundArea(&o, @intFromBool(reversed)), SPECK_CLOSE);
+    }
 }
 
 test "planar: an arc whose two seams give way to one crossing is a point, never the circle round" {

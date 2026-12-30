@@ -109,6 +109,11 @@ const GAP_ANGLES = [3]f64{ -0.6, 0.3, 2.2 };
 const GAP_HEIGHTS = [_]f64{ -0.5, 0, 0.13, 0.5, 0.9 };
 const GAP_DEPTHS = [_]f64{ 0, 0.075, 0.5 };
 const GAP_ALONG = [_]f64{ 3, 30, 1000 };
+/// The test of a seam near another sheet's arc: a square plate's side, the radius of the hole in
+/// its middle, and of the disc in the hole.
+const SEAM_PLATE: f64 = 10;
+const SEAM_HOLE: f64 = 2;
+const SEAM_DISC: f64 = 1;
 
 /// A case's hull in place: its corners, straight edges, runs of arcs and area.
 const Expect = struct { corners: usize, lines: usize, arc_runs: usize, area: f64 };
@@ -436,6 +441,34 @@ test "hull: a vertex or an arc within the zone of the rest is left off it, past 
     var under = try disc(1, .{ 2, 1 - ZONE });
     defer under.deinit();
     try expectMadeOrRefused(&.{ &sq, &under }, 16);
+}
+
+test "hull: a circle's seam is no point of it: a hole whose seam lies the zone from another sheet's arc has the hull it has with the seam elsewhere" {
+    // As a point it was at the tolerance from the disc's circle, and the hull refused for where
+    // the build split the hole
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var square = try polygon(&.{ .{ 0, 0 }, .{ SEAM_PLATE, 0 }, .{ SEAM_PLATE, SEAM_PLATE }, .{ 0, SEAM_PLATE } });
+    defer square.deinit();
+    const c: Vec2 = .{ SEAM_PLATE / 2, SEAM_PLATE / 2 };
+    var hole = try disc(SEAM_HOLE, c);
+    defer hole.deinit();
+    var plate = try boolean.boolean(talloc.allocator(), &.{ &square, &hole }, .difference, .{}, &diag);
+    defer plate.deinit();
+    // Where the build split the circle, whichever points those are
+    var smooth = try smooth_mod.Smooth.init(talloc.allocator(), &plate);
+    defer smooth.deinit(talloc.allocator());
+    var seams: usize = 0;
+    for (0..plate.vertices.items.len) |i| {
+        if (!smooth.at(.of(i))) continue;
+        seams += 1;
+        const p = plate.point(.of(i));
+        const share = 1 - (SEAM_DISC + ZONE) / SEAM_HOLE;
+        var beside = try disc(SEAM_DISC, .{ c[0] + (p[0] - c[0]) * share, c[1] + (p[1] - c[1]) * share });
+        defer beside.deinit();
+        try expectFamily(&.{ &plate, &beside }, .{ .corners = 4, .lines = 4, .arc_runs = 0, .area = SEAM_PLATE * SEAM_PLATE }, 1e-12);
+    }
+    try testing.expect(seams > 0);
 }
 
 /// Under every move and both orders the hull of `sheets` is refused `at_tolerance`, or
