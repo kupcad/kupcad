@@ -3994,7 +3994,8 @@ cross product of the stored points, and what a curved edge adds beyond its chord
 volume's integrals take it, `integrals.bulge`; by Green's integral in the plane's frame, a face 1e5 long and 1e-3 wide
 had its centroid up to 6,500 zones off, find re; two nearly concentric arcs cancel
 still: a ring about 1e8 times longer than wide has it up to 2,992 zones off, what an ulp of
-its coordinates does to such a face); the
+its coordinates does to such a face; a plate's side 1e6 long and 1e-3 wide, turned, 510 zones, all of it
+the turn's rounding of its corners: of the corners stored it is the centroid within 1e-4 zones, find qh); the
 driver merges the faces at the farthest plane into one handle, as the mesh engine does.
 The fuzz chains cast vertical and horizontal rays at every extruded solid: the running
 count of crossings stays 0 or 1 and ends 0, and at the ray's midpoint it is the

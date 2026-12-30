@@ -5,8 +5,9 @@
 //! the volume's integrals take it, `integrals.bulge`) and its tag. Both are to rounding between
 //! straight sides, however long and thin the face, and beside arcs, ellipses and splines. But what
 //! two nearly concentric arcs add cancels: of a ring about 1e8 times longer than wide the
-//! centroid is off by up to 2,992 zones, as far as one ulp of its coordinates moves it. A curved
-//! face has no one normal and is never matched.
+//! centroid is off by up to 2,992 zones, as far as one ulp of its coordinates moves it. It is
+//! the centroid of the corners the body holds: a turn rounds those, and of a side 1e6 long and 1e-3
+//! wide that alone moves it 510 zones (find qh). A curved face has no one normal and is never matched.
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
