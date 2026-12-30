@@ -265,7 +265,7 @@ const Totals = struct {
     /// The length the coordinates' rounding changes the area along: the edges', each once a
     /// face it bounds, and the folds' of free-form faces (`foldLength`).
     length: f64 = 0,
-    /// The folds' part of it, times the field: what that rounding changes the volume by.
+    /// The folds' part of it, times how far the shell goes: what that rounding changes the volume by.
     folded: f64 = 0,
     /// The length the quadrature may put a face off its place by: its share of the zone, and
     /// what the coordinates round by, which no rule sees through.
@@ -330,7 +330,7 @@ const Totals = struct {
     /// Counts folds of free-form geometry `long` together (`foldLength`).
     fn fold(self: *Totals, long: f64) void {
         self.length += long;
-        self.folded += long * self.field.most;
+        self.folded += long * self.field.far;
     }
 
     /// What a free-form edge's spans add to the face's budget.
@@ -406,13 +406,11 @@ const Field = struct {
     along: Vec3,
     /// The size of the largest numbers its points are computed from.
     reach: f64,
-    /// At least the field's largest value at the points it was taken from.
-    most: f64,
     /// Two directions that make an orthonormal three with `along`.
     sides: [2]Vec3,
-    /// At least how far apart any two of those points lie: about how far from the centre the shell
-    /// goes in any direction. Along `along` too, where `most` can say nothing: a ball's points are
-    /// its poles and two between, all in one plane.
+    /// At least how far apart any two of the points it was taken from lie: about how far from the
+    /// centre the shell goes in any direction. How far along `along` those points alone go says
+    /// nothing of a round shell: a ball's, or a spline's turned whole, all lie in one plane.
     far: f64,
 
     /// By the spread of the shell's corners and of points inside its curved edges: the axis of
@@ -423,26 +421,8 @@ const Field = struct {
         const reach = try eachPoint(body, s, &points, diag);
         const along = points.thinnest();
         const side = vec.perpendicular(along);
-        var out: Field = .{ .centre = points.middle(), .along = along, .reach = reach, .most = 0, .sides = .{ side, vec.cross(along, side) }, .far = points.wide() };
-        for (AXES) |axis| if (std.meta.eql(axis, along)) {
-            out.most = points.across(along);
-            return out;
-        };
-        // Askew, the box says nothing of how thin the shell is
-        var highest: Highest = .{ .field = out };
-        _ = try eachPoint(body, s, &highest, diag);
-        out.most = highest.most;
-        return out;
+        return .{ .centre = points.middle(), .along = along, .reach = reach, .sides = .{ side, vec.cross(along, side) }, .far = points.wide() };
     }
-
-    const Highest = struct {
-        field: Field,
-        most: f64 = 0,
-
-        fn add(self: *Highest, p: Vec3) void {
-            self.most = @max(self.most, @abs(self.field.height(p)));
-        }
-    };
 
     /// Adds the shell's corners and points inside its curved edges to `sink`; the size of the
     /// largest numbers its points are computed from.
@@ -513,13 +493,6 @@ const Spread = struct {
     fn middle(self: *const Spread) Vec3 {
         if (self.count == 0) return vec.ZERO3;
         return vec.addScaled(self.first, self.sum, 1 / self.count);
-    }
-
-    /// At least how far apart along `d` two of the points lie.
-    fn across(self: *const Spread, d: Vec3) f64 {
-        if (self.count == 0) return 0;
-        const size = vec.sub(self.box.max, self.box.min);
-        return @abs(size[0] * d[0]) + @abs(size[1] * d[1]) + @abs(size[2] * d[2]);
     }
 
     /// At least how far any two of the points lie apart.
@@ -1251,7 +1224,7 @@ pub fn arcLength(curve: curves.Curve, from: f64, to: f64) ?f64 {
 
 /// The sums of an edge measured by itself.
 fn alone(slack: f64) Totals {
-    return .{ .field = .{ .centre = vec.ZERO3, .along = vec.Z3, .reach = 0, .most = 0, .sides = .{ vec.X3, vec.Y3 }, .far = 0 }, .slack = slack, .budget = .{ .left = std.math.maxInt(u32), .depth = MAX_HALVINGS } };
+    return .{ .field = .{ .centre = vec.ZERO3, .along = vec.Z3, .reach = 0, .sides = .{ vec.X3, vec.Y3 }, .far = 0 }, .slack = slack, .budget = .{ .left = std.math.maxInt(u32), .depth = MAX_HALVINGS } };
 }
 
 const Speed = struct {
