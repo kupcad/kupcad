@@ -190,6 +190,39 @@ fn prismUnion(n: usize) !void {
     u.deinit();
 }
 
+/// `n` bars side by side joined to the same bars moved half their width along: every bar has a wall
+/// in one plane with its copy's, and all the tops are in one.
+fn barsMoved(n: usize) !void {
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var bodies: [2]Body = undefined;
+    var made: usize = 0;
+    defer for (bodies[0..made]) |*b| b.deinit();
+    const bars = try allocator.alloc([4]Vec2, n);
+    defer allocator.free(bars);
+    const contours = try allocator.alloc([]const Vec2, n);
+    defer allocator.free(contours);
+    for (&bodies, [_]f64{ 0, 0.5 }) |*body, along| {
+        for (bars, contours, 0..) |*bar, *contour, i| {
+            const x: f64 = @floatFromInt(3 * i);
+            // Each leaning its own way and all of them turned: else every crossing is as steep as
+            // the next, or as near to the bit
+            const lean = 0.01 * @as(f64, @floatFromInt(i * 37 % 41));
+            bar.* = .{ .{ x, along }, .{ x + 1, along + lean }, .{ x + 1, along + lean + 1 }, .{ x, along + 1 } };
+            for (bar) |*p| p.* = .{ p[0] * @cos(0.3) - p[1] * @sin(0.3), p[0] * @sin(0.3) + p[1] * @cos(0.3) };
+            contour.* = bar;
+        }
+        var sheet = try primitives.polygonsEvenOdd(allocator, tol, contours, &diag);
+        defer sheet.deinit();
+        body.* = try sweep.extrude(allocator, &sheet, .{ 0, 0, 1 }, .{}, &diag);
+        made += 1;
+    }
+    work.reset();
+    var u = try pipeline.boolean(allocator, &bodies[0], &bodies[1], .@"union", .{}, &diag, null);
+    u.deinit();
+}
+
 /// A comb standing up, `n` notches a unit apart down to the slicing plane, sliced: each tip is a
 /// station on the plane, asked about beside the trace the face's marks are along.
 fn combSliced(n: usize) !void {
@@ -791,6 +824,12 @@ test "Complexity: the union of two prisms" {
     talloc.begin();
     defer talloc.end();
     try expectGrowth(prismUnion, PRISM_SIDES, 4 * PRISM_SIDES, &.{ .pave_pairs, .pave_merges, .overlay_passes, .overlay_pairs, .overlay_faces, .overlay_nest, .weld_near, .bvh_visits, .walk_steps, .check_pairs }, &.{.mesh_steps});
+}
+
+test "Complexity: many bars joined to their copies ask each plane and edge they share of the faces and features beside it alone (find su)" {
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(barsMoved, PRISM_SIDES, 4 * PRISM_SIDES, &.{ .result_sources, .pave_order, .pave_pairs, .bvh_visits, .walk_steps, .check_pairs }, &.{});
 }
 
 test "Complexity: a comb's slice at its notches' tips asks each tip of the trace beside it alone" {

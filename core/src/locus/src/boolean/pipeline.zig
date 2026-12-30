@@ -1634,6 +1634,21 @@ fn faceMap(allocator: std.mem.Allocator, result: *Body, made: *const Made, log: 
         }
     };
     std.mem.sort(Source, sources.items, {}, Order.lessThan);
+    // Each result face's sources: the first, whether another is another face, and whether one is
+    // the other operand's
+    const Of = struct { first: ?Source = null, several: bool = false, both: bool = false };
+    const all = try allocator.alloc(Of, result.faces.items.len);
+    defer allocator.free(all);
+    @memset(all, .{});
+    for (sources.items) |src| {
+        const of = &all[src.result];
+        const first = of.first orelse {
+            of.first = src;
+            continue;
+        };
+        of.both = of.both or first.operand != src.operand;
+        of.several = of.several or first.operand != src.operand or first.input != src.input;
+    }
     for (sources.items, 0..) |src, k| {
         if (k > 0) {
             const prev = sources.items[k - 1];
@@ -1641,12 +1656,8 @@ fn faceMap(allocator: std.mem.Allocator, result: *Body, made: *const Made, log: 
         }
         // Merged when the result face has a source of each operand; preserved when its
         // only source is this face, whole
-        var both = false;
-        var alone = true;
-        for (sources.items) |other| if (other.result == src.result) {
-            both = both or other.operand != src.operand;
-            alone = alone and other.operand == src.operand and other.input == src.input;
-        };
+        const both = all[src.result].both;
+        const alone = !all[src.result].several;
         const whole = made.pieces[src.operand][src.input] == 1;
         const role: Role = if (both) .merged else if (alone and whole) .preserved else .split;
         try r.faces.append(r.allocator, .{ .operand = src.operand, .input = src.input, .result = src.result, .role = role, .reversed = src.reversed });
@@ -1710,12 +1721,110 @@ const Provenance = struct {
     /// Scratch: a face's points, each with how far it reaches (`Reaching`).
     points: std.ArrayList(Reaching) = .empty,
     merged: std.ArrayList(u32) = .empty,
-    /// The faces of the group `samePlanes` is deciding, by node (`nodeFace`).
-    in_group: std.DynamicBitSetUnmanaged = .{},
     /// Each operand face's fragments (`fragmentsOf`): face `f` of operand `k` holds
     /// `fragment_order[fragment_start[k][f]..fragment_start[k][f + 1]]`.
     fragment_start: [2][]u32 = .{ &.{}, &.{} },
     fragment_order: []u32 = &.{},
+    /// Every piece of the kept fragments' loops, by piece, then by fragment (`alongPiece`).
+    pieces: std.ArrayList(Beside) = .empty,
+    pieces_known: bool = false,
+    /// Of the group `samePlanes` is deciding: its fragments that count (`counted`), in index
+    /// order; the merged vertices on its faces, as a set and listed; and the box its faces fill,
+    /// where a feature may come near one.
+    group_fragments: std.ArrayList(u32) = .empty,
+    on_group: std.DynamicBitSetUnmanaged = .{},
+    on_group_list: std.ArrayList(u32) = .empty,
+    group_box: Box3 = .empty,
+    /// The merged vertices and the operands' vertices and straight edges in a tree (`Features`).
+    features: ?Features = null,
+    /// Scratch: the features near a group (`Features.near`).
+    near: std.ArrayList(u32) = .empty,
+
+    /// A piece between two merged vertices (the smaller first) and a kept fragment along it.
+    const Beside = struct {
+        piece: [2]u32,
+        fragment: u32,
+
+        fn less(_: void, x: Beside, y: Beside) bool {
+            if (x.piece[0] != y.piece[0]) return x.piece[0] < y.piece[0];
+            if (x.piece[1] != y.piece[1]) return x.piece[1] < y.piece[1];
+            return x.fragment < y.fragment;
+        }
+    };
+
+    /// What may come near a face: the merged vertices, then each operand's vertices and edges,
+    /// numbered in that order.
+    const Features = struct {
+        tree: bvh_mod.Bvh,
+        boxes: []Box3,
+        /// Where the operands' vertices and edges start in the numbering.
+        starts: [2][2]u32,
+        /// Farther from a group's faces than this no feature can be near one: a few times the
+        /// farthest any vertex or edge reaches, for a foot off the face and a plane off its own.
+        reach: f64,
+
+        const REACHES: f64 = 8;
+
+        fn init(allocator: std.mem.Allocator, p: *const pave.Paves) Error!Features {
+            var boxes: std.ArrayList(Box3) = .empty;
+            errdefer boxes.deinit(allocator);
+            var gap: f64 = 0;
+            for (p.points.items, p.gaps.items) |q, g| {
+                try boxes.append(allocator, .ofPoint(q));
+                gap = @max(gap, g);
+            }
+            var starts: [2][2]u32 = undefined;
+            for (p.operands, 0..) |body, k| {
+                starts[k][0] = @intCast(boxes.items.len);
+                for (body.vertices.items, p.vertex_of[k]) |v, m| {
+                    // One that is none is passed over by whoever asks
+                    try boxes.append(allocator, .ofPoint(if (v.tombstone or m == pave.NONE) vec.ZERO3 else p.point(m)));
+                    if (!v.tombstone) gap = @max(gap, v.gap);
+                }
+            }
+            for (p.operands, 0..) |body, k| {
+                starts[k][1] = @intCast(boxes.items.len);
+                for (body.edges.items) |e| {
+                    if (e.flags.tombstone or e.flags.degenerate) {
+                        try boxes.append(allocator, .ofPoint(vec.ZERO3));
+                        continue;
+                    }
+                    try boxes.append(allocator, .merge(.ofPoint(body.point(e.start)), .ofPoint(body.point(e.end))));
+                    gap = @max(gap, e.gap);
+                }
+            }
+            const owned = try boxes.toOwnedSlice(allocator);
+            errdefer allocator.free(owned);
+            return .{ .tree = try .build(allocator, owned), .boxes = owned, .starts = starts, .reach = REACHES * (p.tol.xsect + gap) };
+        }
+
+        fn deinit(self: *Features, allocator: std.mem.Allocator) void {
+            self.tree.deinit(allocator);
+            allocator.free(self.boxes);
+        }
+
+        /// The features near `box`, in the order of their numbers.
+        fn near(self: *const Features, allocator: std.mem.Allocator, box: Box3, out: *std.ArrayList(u32)) Error!void {
+            const Found = struct {
+                allocator: std.mem.Allocator,
+                out: *std.ArrayList(u32),
+                failed: bool = false,
+
+                fn visit(found: *@This(), item: u32) bool {
+                    found.out.append(found.allocator, item) catch {
+                        found.failed = true;
+                        return false;
+                    };
+                    return true;
+                }
+            };
+            var found: Found = .{ .allocator = allocator, .out = out };
+            self.tree.query(box.inflated(self.reach), &found, Found.visit);
+            if (found.failed) return error.OutOfMemory;
+            std.mem.sort(u32, out.items, {}, std.sort.asc(u32));
+            work.add(.result_sources, out.items.len);
+        }
+    };
 
     const Face = struct { operand: u1, face: u32 };
     const Run = struct { start: u32 = 0, len: u32 = 0 };
@@ -1847,7 +1956,7 @@ const Provenance = struct {
         try lines.ensureTotalCapacity(self.allocator, further.len + 1);
         for (0..further.len + 1) |i| {
             const source = if (i == 0) first else further[i - 1].source;
-            lines.appendAssumeCapacity(.{ .line = self.edgeLine(source.operand, source.edge), .height = self.offFaces(source.operand, source.edge, vertices).height });
+            lines.appendAssumeCapacity(.{ .line = self.edgeLine(source.operand, source.edge), .height = (try self.offFaces(source.operand, source.edge, vertices)).height });
         }
         const nearest = canonical.nearestLine(self.paves.tol, lines.items, ends);
         if (nearest.other == null) {
@@ -1863,12 +1972,12 @@ const Provenance = struct {
     /// How far the line of edge `e` of `operand` lies off the planes of the kept
     /// fragments' faces along the piece between merged vertices `ends` (the smaller first),
     /// at the line's feet at the two ends (`canonical.LineOff`).
-    fn offFaces(self: *const Provenance, operand: u1, e: u32, ends: [2]u32) canonical.LineOff {
+    fn offFaces(self: *Provenance, operand: u1, e: u32, ends: [2]u32) Error!canonical.LineOff {
         const line = self.edgeLine(operand, e);
         const at = [2]Vec3{ self.paves.point(ends[0]), self.paves.point(ends[1]) };
         var off: canonical.LineOff = .{};
-        for (self.fragments.items.items, self.keeps, 0..) |fragment, keep, i| {
-            if (keep == .drop or !self.alongBlock(i, ends)) continue;
+        for (try self.alongPiece(ends)) |along| {
+            const fragment = self.fragments.items.items[along.fragment];
             off.over(line, planeOf(self.paves.operands[fragment.operand], fragment.face), at);
         }
         return off;
@@ -1996,9 +2105,8 @@ const Provenance = struct {
             // is linear)
             var every: u2 = 0b11;
             var off = [2]canonical.LineOff{ .{}, .{} };
-            for (self.fragments.items.items, self.keeps, 0..) |fragment, keep, i| {
-                if (keep == .drop) continue;
-                if (!self.alongBlock(i, block.vertices)) continue;
+            for (try self.alongPiece(block.vertices)) |along| {
+                const fragment = self.fragments.items.items[along.fragment];
                 // A group's middle plane stands for its planes alike, either operand's
                 if (self.middle_of[fragment.operand][fragment.face]) |middle| {
                     measureOff(self.middles.items[middle], lines, ends, &off);
@@ -2078,14 +2186,14 @@ const Provenance = struct {
     /// (`incidence.Decider.lineOnPlane`, the one reading, the paves' `runOnPlane` too).
     /// Else which line the piece takes hangs on the rounding that made the tie: refused
     /// (`at_tolerance`).
-    fn madeHolds(self: *const Provenance, vertices: [2]u32, made: curves.Line, diag: *Diagnostics) Error!void {
+    fn madeHolds(self: *Provenance, vertices: [2]u32, made: curves.Line, diag: *Diagnostics) Error!void {
         const p = self.paves;
         const ends = [2]Vec3{ p.point(vertices[0]), p.point(vertices[1]) };
         const gaps = [2]f64{ p.gaps.items[vertices[0]], p.gaps.items[vertices[1]] };
         var tally: canonical.Tally = .{};
         var worst: ?canonical.Comparison = null;
-        for (self.fragments.items.items, self.keeps, 0..) |fragment, keep, i| {
-            if (keep == .drop or !self.alongBlock(i, vertices)) continue;
+        for (try self.alongPiece(vertices)) |along| {
+            const fragment = self.fragments.items.items[along.fragment];
             const middle = self.middle_of[fragment.operand][fragment.face];
             const planes = self.planesOf(fragment.operand, fragment.face);
             for (0..if (middle != null) 1 else planes.len) |k| {
@@ -2108,17 +2216,40 @@ const Provenance = struct {
         return self.alike_faces.items[run.start..][0..run.len];
     }
 
-    /// Whether fragment `i`'s loops run along the piece between merged vertices `ends`
-    /// (the smaller first).
-    fn alongBlock(self: *const Provenance, i: usize, ends: [2]u32) bool {
-        for (self.fragments.loopsOf(i)) |loop| {
-            const vertices = self.fragments.loopVertices(loop);
-            for (vertices, 0..) |x, j| {
-                const y = vertices[(j + 1) % vertices.len];
-                if (@min(x, y) == ends[0] and @max(x, y) == ends[1]) return true;
+    /// The kept fragments whose loops run along the piece between merged vertices `ends` (the
+    /// smaller first), each once, in index order.
+    fn alongPiece(self: *Provenance, ends: [2]u32) Error![]const Beside {
+        if (!self.pieces_known) {
+            for (self.keeps, 0..) |keep, i| {
+                if (keep == .drop) continue;
+                for (self.fragments.loopsOf(i)) |loop| {
+                    const vertices = self.fragments.loopVertices(loop);
+                    for (vertices, 0..) |x, j| {
+                        const y = vertices[(j + 1) % vertices.len];
+                        try self.pieces.append(self.allocator, .{ .piece = .{ @min(x, y), @max(x, y) }, .fragment = @intCast(i) });
+                    }
+                }
             }
+            std.mem.sort(Beside, self.pieces.items, {}, Beside.less);
+            // A loop going out along a piece and back holds it once
+            var kept: usize = 0;
+            for (self.pieces.items) |along| {
+                if (kept > 0 and std.meta.eql(self.pieces.items[kept - 1], along)) continue;
+                self.pieces.items[kept] = along;
+                kept += 1;
+            }
+            self.pieces.shrinkRetainingCapacity(kept);
+            self.pieces_known = true;
         }
-        return false;
+        const first = std.sort.lowerBound(Beside, self.pieces.items, Beside{ .piece = ends, .fragment = 0 }, struct {
+            fn order(at: Beside, along: Beside) std.math.Order {
+                return if (Beside.less({}, at, along)) .lt else if (Beside.less({}, along, at)) .gt else .eq;
+            }
+        }.order);
+        var end = first;
+        while (end < self.pieces.items.len and std.mem.eql(u32, &self.pieces.items[end].piece, &ends)) end += 1;
+        work.add(.result_sources, 1 + end - first);
+        return self.pieces.items[first..end];
     }
 
     /// The line of edge `e` of `operand`.
@@ -2140,9 +2271,14 @@ const Provenance = struct {
         self.lines.deinit(self.allocator);
         self.points.deinit(self.allocator);
         self.merged.deinit(self.allocator);
-        self.in_group.deinit(self.allocator);
         for (self.fragment_start) |list| self.allocator.free(list);
         self.allocator.free(self.fragment_order);
+        self.pieces.deinit(self.allocator);
+        self.group_fragments.deinit(self.allocator);
+        self.on_group.deinit(self.allocator);
+        self.on_group_list.deinit(self.allocator);
+        self.near.deinit(self.allocator);
+        if (self.features) |*features| features.deinit(self.allocator);
     }
 
     /// The groups of faces the paves found in one plane (`Paves.coplanar`), each every face
@@ -2260,7 +2396,7 @@ const Provenance = struct {
         };
         std.mem.sort(u32, order.items, ByFirst{ .first = root_of }, ByFirst.lessThan);
         try self.indexFragments();
-        self.in_group = try .initEmpty(self.allocator, n);
+        self.on_group = try .initEmpty(self.allocator, p.points.items.len);
         // Each group decided on its own, in the order of its first face: a set no measure
         // orders, its refusals gathered and the first by `Code.outranks` reported
         // (`diagnostics.Refusals`, architecture §4.1)
@@ -2271,8 +2407,7 @@ const Provenance = struct {
             while (end < order.items.len and root_of[order.items[end]] == root_of[order.items[start]]) end += 1;
             defer start = end;
             const group = order.items[start..end];
-            for (group) |node| self.in_group.set(node);
-            defer for (group) |node| self.in_group.unset(node);
+            try self.gather(group, n_a, diag);
             const mark = diagnostics.Refusals.mark(diag);
             const taken = self.representative(group, n_a, diag) catch |err| {
                 try refusals.caught(diag, mark, err);
@@ -2286,6 +2421,35 @@ const Provenance = struct {
             }
         }
         return refusals.settle(diag);
+    }
+
+    /// Reads what deciding `group` asks of it again and again (`group_fragments`, `on_group`,
+    /// `group_box`), in place of the last group's.
+    fn gather(self: *Provenance, group: []const u32, n_a: u32, diag: *Diagnostics) Error!void {
+        const p = self.paves;
+        for (self.on_group_list.items) |m| self.on_group.unset(m);
+        self.on_group_list.clearRetainingCapacity();
+        self.group_fragments.clearRetainingCapacity();
+        self.group_box = .empty;
+        for (group) |member| {
+            const g = nodeFace(member, n_a);
+            for (self.fragmentsOf(g)) |i| if (self.counted(i)) try self.group_fragments.append(self.allocator, i);
+            try p.verticesOn(g.operand, g.face, &self.merged);
+            for (self.merged.items) |m| {
+                self.group_box.grow(p.point(m));
+                if (self.on_group.isSet(m)) continue;
+                self.on_group.set(m);
+                try self.on_group_list.append(self.allocator, m);
+            }
+            const body = p.operands[g.operand];
+            var loops = traverse.Loops.init(body, types.FaceIndex.of(g.face));
+            while (loops.next() catch return corrupt(diag)) |l| {
+                var it = traverse.Coedges.init(body, l);
+                while (it.next() catch return corrupt(diag)) |c| self.group_box.grow(body.point(body.coedgeStart(c)));
+            }
+        }
+        std.mem.sort(u32, self.group_fragments.items, {}, std.sort.asc(u32));
+        work.add(.result_sources, self.group_fragments.items.len + self.on_group_list.items.len);
     }
 
     /// The node of face `face`'s plane record among both operands' (`samePlanes`), the
@@ -2366,7 +2530,7 @@ const Provenance = struct {
                 tally.add(held);
                 if (farthest == null or held.measured - held.limit > farthest.?.measured - farthest.?.limit) farthest = held;
             }
-            const taken: PlaneCandidate = .{ .face = c, .plane = candidate_plane, .moved = self.moved(n_a, candidate_plane) };
+            const taken: PlaneCandidate = .{ .face = c, .plane = candidate_plane, .moved = self.moved(candidate_plane) };
             switch (tally.verdict()) {
                 .same => try holding.append(self.allocator, taken),
                 .at_tolerance => |comparison| try undecided.append(self.allocator, .{ .candidate = taken, .comparison = comparison }),
@@ -2381,7 +2545,7 @@ const Provenance = struct {
         const start: u32 = @intCast(self.alike_faces.items.len);
         const picked_order = try self.pick(group, n_a, holding.items, centroid, &self.alike_faces, diag);
         const pressed = picked_order.pressed;
-        const keeps = self.keepsAny(n_a);
+        const keeps = self.group_fragments.items.len > 0;
         // The planes alike, and their middle where they are not one plane (a group nothing
         // of which is kept gives no face its plane, and takes none)
         const middle: ?surfaces.Plane = if (keeps and self.alike_faces.items.len > start) self.middleOf(self.alike_faces.items[start..], centroid) else null;
@@ -2732,23 +2896,10 @@ const Provenance = struct {
     fn keepsApart(self: *Provenance, group: []const u32, n_a: u32, target: surfaces.Plane, diag: *Diagnostics) Error!Press {
         const p = self.paves;
         var to_rounding: ?Press = null;
-        // The merged vertices on the group's faces, found once: asked of every vertex and
-        // edge of both operands per member, a box flush with 400 comb teeth took 32.6 s
-        // (audit 2026-12-04, C2)
-        var on_group = try std.DynamicBitSetUnmanaged.initEmpty(p.allocator, p.points.items.len);
-        defer on_group.deinit(p.allocator);
-        {
-            var on: std.ArrayList(u32) = .empty;
-            defer on.deinit(p.allocator);
-            for (group) |member| {
-                const g = nodeFace(member, n_a);
-                try p.verticesOn(g.operand, g.face, &on);
-                for (on.items) |m| on_group.set(m);
-            }
-        }
         // The features that may come near: the vertices and edges within reach of the
-        // plane or crossing it, found once, in order (a group of a faceted cap's every
-        // triangle, each a member, asks them all). An operand's vertex is read as its merged
+        // plane or crossing it, near the group's faces, found once, in order (a group of a
+        // faceted cap's every triangle, each a member, asks them all; every vertex and edge of
+        // both operands asked by each of many groups, a union was quadratic in its parts, su). An operand's vertex is read as its merged
         // vertex, its point and gap, as the paves place it (`pave.Filler.placedIn`): by its
         // own, a vertex merged with the other operand's near a face's edge read outside the
         // face where the paves put it on the boundary
@@ -2764,30 +2915,43 @@ const Provenance = struct {
         // group, is asked as a vertex (find iq)
         var near_crossings: std.ArrayList(u32) = .empty;
         defer near_crossings.deinit(p.allocator);
-        for (p.points.items, p.owners.items, 0..) |q, owners, m| {
-            if (owners != 0 or on_group.isSet(m)) continue;
-            if (reachOf(target, q, target.height(q), incidence.reach(p.tol, p.gaps.items[m])) == .apart) continue;
-            try near_crossings.append(p.allocator, @intCast(m));
-        }
-        for (p.operands, 0..) |other, k| {
-            for (other.vertices.items, 0..) |v, vi| {
-                const m = p.vertex_of[k][vi];
-                if (v.tombstone or m == pave.NONE or on_group.isSet(m)) continue;
+        if (self.features == null) self.features = try .init(self.allocator, p);
+        const features = &self.features.?;
+        self.near.clearRetainingCapacity();
+        try features.near(self.allocator, self.group_box, &self.near);
+        for (self.near.items) |number| {
+            if (number < p.points.items.len) {
+                if (p.owners.items[number] != 0 or self.on_group.isSet(number)) continue;
+                const q = p.point(number);
+                if (reachOf(target, q, target.height(q), incidence.reach(p.tol, p.gaps.items[number])) == .apart) continue;
+                try near_crossings.append(p.allocator, number);
+                continue;
+            }
+            const is_edge = number >= features.starts[0][1];
+            const k: u1 = @intFromBool(number >= features.starts[1][@intFromBool(is_edge)]);
+            const index = number - features.starts[k][@intFromBool(is_edge)];
+            const other = p.operands[k];
+            if (!is_edge) {
+                const m = p.vertex_of[k][index];
+                if (other.vertices.items[index].tombstone or m == pave.NONE or self.on_group.isSet(m)) continue;
                 const q = p.point(m);
                 if (reachOf(target, q, target.height(q), incidence.reach(p.tol, p.gaps.items[m])) == .apart) continue;
                 try near_vertices[k].append(p.allocator, m);
+                continue;
             }
-            edges: for (other.edges.items, 0..) |e, ei| {
-                if (e.flags.tombstone or e.flags.degenerate or e.coedge == .none or e.curve.kind != .line) continue;
-                for (p.edge_paves[k][ei].items) |at| if (on_group.isSet(at.vertex)) continue :edges;
-                const a = other.point(e.start);
-                const b = other.point(e.end);
-                const reach = planar_faces.edgeReach(other, &e, p.tol);
-                const ha = target.height(a);
-                const hb = target.height(b);
-                if (beyond(target, a, ha, reach) and beyond(target, b, hb, reach) and (ha > 0) == (hb > 0)) continue;
-                try near_edges[k].append(p.allocator, @intCast(ei));
-            }
+            const e = other.edges.items[index];
+            if (e.flags.tombstone or e.flags.degenerate or e.coedge == .none or e.curve.kind != .line) continue;
+            const on = for (p.edge_paves[k][index].items) |at| {
+                if (self.on_group.isSet(at.vertex)) break true;
+            } else false;
+            if (on) continue;
+            const a = other.point(e.start);
+            const b = other.point(e.end);
+            const reach = planar_faces.edgeReach(other, &e, p.tol);
+            const ha = target.height(a);
+            const hb = target.height(b);
+            if (beyond(target, a, ha, reach) and beyond(target, b, hb, reach) and (ha > 0) == (hb > 0)) continue;
+            try near_edges[k].append(p.allocator, index);
         }
         for (group) |member| {
             const g = nodeFace(member, n_a);
@@ -2979,7 +3143,7 @@ const Provenance = struct {
         return .{ .surface = entry.value_ptr.*, .same_sense = vec.dot(record.outward(true), outward) > 0 };
     }
 
-    /// How far `target` moves the kept fragments of the group's faces (`in_group`) over
+    /// How far `target` moves the kept fragments of the group's faces (`group_fragments`) over
     /// their area: the volume between each fragment, in its own face's plane, and `target`
     /// (the height of its area centroid times its area, a height over a plane being
     /// linear), as a mean thickness; 0 for a group with nothing kept, and for a fragment its own plane holds.
@@ -2993,11 +3157,11 @@ const Provenance = struct {
     /// it, times the area, a bound and no measure), whose corner reading charges a hole's
     /// corners, off the face's plane by their gaps, to the face's own plane (a plate's side
     /// with a peg's face in it, 1e-5 out, took the peg's plane).
-    fn moved(self: *const Provenance, n_a: u32, target: surfaces.Plane) f64 {
+    fn moved(self: *const Provenance, target: surfaces.Plane) f64 {
         var volume: f64 = 0;
         var area: f64 = 0;
-        for (self.fragments.items.items, 0..) |fragment, i| {
-            if (!self.counted(i) or !self.in_group.isSet(faceNode(fragment.operand, fragment.face, n_a))) continue;
+        for (self.group_fragments.items) |i| {
+            const fragment = self.fragments.items.items[i];
             const own = planeOf(self.paves.operands[fragment.operand], fragment.face);
             const at = areaCentroid(self.paves, self.fragments, i, own) orelse continue;
             volume += at.area * @abs(target.height(at.centroid));
@@ -3012,15 +3176,6 @@ const Provenance = struct {
     fn counted(self: *const Provenance, i: usize) bool {
         const twin = self.classes[i].twin;
         return self.keeps[i] != .drop or (twin != classify.NONE and self.keeps[twin] != .drop);
-    }
-
-    /// Whether the result keeps any fragment of the group's faces (`in_group`, `counted`):
-    /// else the plane the group takes is no face's.
-    fn keepsAny(self: *const Provenance, n_a: u32) bool {
-        for (self.fragments.items.items, 0..) |fragment, i| {
-            if (self.counted(i) and self.in_group.isSet(faceNode(fragment.operand, fragment.face, n_a))) return true;
-        }
-        return false;
     }
 
     /// The edge from merged vertex `x` to `y` (result vertices `u`, `w`) on its source line,
@@ -3056,11 +3211,6 @@ const Provenance = struct {
 
     fn nodeFace(node: u32, n_a: u32) Face {
         return if (node < n_a) .{ .operand = 0, .face = node } else .{ .operand = 1, .face = node - n_a };
-    }
-
-    /// The node of face `face` of `operand` (`nodeFace`'s inverse).
-    fn faceNode(operand: u1, face: u32, n_a: u32) u32 {
-        return if (operand == 0) face else n_a + face;
     }
 
     fn planeOf(body: *const Body, face: u32) surfaces.Plane {

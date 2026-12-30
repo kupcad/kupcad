@@ -808,12 +808,13 @@ const Crossing = struct {
         while (i < sorted.len) {
             var j = i + 1;
             while (j < sorted.len and canonical.tieToRounding(tol, sorted[j].gap, sorted[i].gap)) j += 1;
-            std.sort.insertion(Crossing, sorted[i..j], {}, steeper);
+            std.mem.sort(Crossing, sorted[i..j], {}, steeper);
             i = j;
         }
     }
 
     fn steeper(_: void, x: Crossing, y: Crossing) bool {
+        work.add(.pave_order, 1);
         return x.sine > y.sine;
     }
 

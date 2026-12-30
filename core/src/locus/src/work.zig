@@ -20,6 +20,8 @@ pub const Counter = enum {
     pave_pairs,
     /// The paves: merge searches, a point against the merged vertices near it.
     pave_merges,
+    /// The paves: crossings compared to put those as near the steeper first.
+    pave_order,
     /// The overlay (sketch/overlay.zig): passes of cutting.
     overlay_passes,
     /// The overlay's broad phase: pairs of given edges, and vertex–edge pairs, asked.
@@ -84,6 +86,9 @@ pub const Counter = enum {
     /// The checker's Euler–Poincaré counts (topology/check.zig): a shell's vertices and edges
     /// marked through its faces.
     shell_marks,
+    /// Where the result's geometry comes from (boolean/pipeline.zig, `Provenance`): the fragments
+    /// along a piece and of a group of faces in one plane, and the vertices and edges near one.
+    result_sources,
     /// A chain's operands met by another's box when they are put in groups (boolean/pipeline.zig).
     chain_neighbours,
     /// The faces of a chain's running map followed through its steps, and its steps' faces.
