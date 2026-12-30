@@ -84,7 +84,7 @@ test "mesh flaws: a file whose mesh holds a sliver flat, or a gap off its width,
         const bytes = try api.exportModelFromVm(testing.allocator, &vm, format, .{});
         testing.allocator.free(bytes);
         try testing.expectEqual(@as(usize, 1), vm.report.warnings.items.len);
-        try testing.expectEqualStrings(if (flaw == .gap_off) "part box: a gap between two faces is too narrow for its mesh, and is wider or narrower in it" else "part box: a sliver of a face is thinner than the finest mesh tells, and is flat in it", vm.report.warnings.items[0].message);
+        try testing.expectEqualStrings(if (flaw == .gap_off) "part box: a gap between two faces is too narrow for its mesh, and is narrower still in it" else "part box: a sliver of a face is thinner than the finest mesh tells, and is flat in it", vm.report.warnings.items[0].message);
     };
 }
 

@@ -120,8 +120,8 @@ pub const MeshFlaw = enum {
     /// Two faces near each other whose meshes cross, or whose wall has not its thickness, at the
     /// finest the engine goes: too thin for its chords.
     walls_off,
-    /// The gap between two faces near each other is wider or narrower than the part's at the finest
-    /// the engine goes; every wall is the part's.
+    /// The gap between two faces near each other is narrower than the part's at the finest the engine
+    /// goes; every wall is the part's.
     gap_off,
     /// A part of a face thinner than its chords at the finest, flat in the mesh.
     sliver_flat,
@@ -139,7 +139,7 @@ pub const MeshFlaw = enum {
         return switch (self) {
             .face_unmeshed => "a face could not be meshed at its resolution",
             .walls_off => "a wall or a gap is too thin for its mesh, whose two sides cross or lose the wall's thickness",
-            .gap_off => "a gap between two faces is too narrow for its mesh, and is wider or narrower in it",
+            .gap_off => "a gap between two faces is too narrow for its mesh, and is narrower still in it",
             .sliver_flat => "a sliver of a face is thinner than the finest mesh tells, and is flat in it",
         };
     }

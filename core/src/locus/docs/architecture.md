@@ -4076,8 +4076,10 @@ asked two rules:
 
 * their meshes neither pass through each other by more than the zone nor lie on one another where
   the faces are farther apart than that;
-* the wall between them, or the gap beside it, keeps its thickness within a tenth (`SHARE`), besides
-  what two alike polygons lose at any thickness. This is a mean, by area and thickness, over the
+* the wall between them keeps its thickness within a tenth (`SHARE`), besides what two alike polygons
+  lose at any thickness, and the gap beside it is no narrower than by as much. A gap the chords widen
+  is let be: it parts the two all the more, by the resolution's own error (find sk: 62 of 298
+  parts with thin places had up to six times the triangles for it). This is a mean, by area and thickness, over the
   part near enough for chords of the resolution to tell, not a bound at each place: beside an edge
   where two faces part at no angle the share is the same however fine the mesh, and a wall thin at
   one place of many (an eccentric bush, a ball off the middle of a ball) may lose more than a tenth
@@ -4218,7 +4220,7 @@ a hole, and so does a `.failed` face (its lenient fan is a picture, not a mesh: 
 measure or a count of the part is refused with the face's finding, as OCCT leaves such a
 face unmeshed with a failure status; the driver dropped the status and an export wrote
 the fan until the mesher audit of 2026-11-22), and so does a `Mesh.walls_off` whose material is not the body's (`What.material`): two faces that
-still cross, or a wall not of its thickness, in the finest mesh. A gap wider or narrower than the
+still cross, or a wall not of its thickness, in the finest mesh. A gap narrower than the
 body's leaves every wall right, so it is written with a warning and a measure answers. What is wrong with a mesh at hand is `kernel.meshFlaw`'s to say: the
 preview keeps the picture and its run warns of the part, an export names the part it refuses, and
 a sliver left flat (`spikes_pruned`) is written with a warning. **A bounded provisional mesh** for

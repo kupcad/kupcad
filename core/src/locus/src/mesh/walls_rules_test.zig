@@ -123,12 +123,14 @@ test "walls: rules: what is between two faces is measured to the nearest that lo
         .{ .by = .{ 0, 0, 0, 0.11 }, .faults = &.{.{ .sheets = .{ 2, 3 }, .what = .wall, .off = 0.11 }} },
         // A wall thicker and the gap beside it narrower
         .{ .by = .{ 0, 0.2, 0, 0 }, .faults = &.{ .{ .sheets = .{ 0, 1 }, .what = .wall, .off = 0.2 }, .{ .sheets = .{ 1, 2 }, .what = .gap, .off = 0.2 } } },
-        // Both walls moved: the gap alone
-        .{ .by = .{ -0.2, -0.2, 0, 0 }, .faults = &.{.{ .sheets = .{ 1, 2 }, .what = .gap, .off = 0.2 }} },
+        // The first wall moved: the gap alone, where it is narrower, and nothing where it is wider
+        .{ .by = .{ 0.2, 0.2, 0, 0 }, .faults = &.{.{ .sheets = .{ 1, 2 }, .what = .gap, .off = 0.2 }} },
+        .{ .by = .{ -0.2, -0.2, 0, 0 }, .faults = &.{} },
+        .{ .by = .{ -0.8, -0.8, 0, 0 }, .faults = &.{} },
         // The last face is 3 from the first, past another wall and a gap: no wall of theirs
         .{ .by = .{ 0, 0, 0, 0.4 }, .faults = &.{.{ .sheets = .{ 2, 3 }, .what = .wall, .off = 0.4 }} },
         // A wall gone, a gap closed: one mesh on the other
-        .{ .by = .{ 0, -1, 0, 0 }, .faults = &.{ .{ .sheets = .{ 0, 1 }, .what = .crossing, .off = 1 }, .{ .sheets = .{ 1, 2 }, .what = .gap, .off = 1 } } },
+        .{ .by = .{ 0, -1, 0, 0 }, .faults = &.{.{ .sheets = .{ 0, 1 }, .what = .crossing, .off = 1 }} },
         .{ .by = .{ 0, 0, -1, 0 }, .faults = &.{ .{ .sheets = .{ 1, 2 }, .what = .crossing, .off = 1 }, .{ .sheets = .{ 2, 3 }, .what = .wall, .off = 1 } } },
     };
     for (cases) |case| {
@@ -142,12 +144,12 @@ test "walls: rules: what is between two faces is measured to the nearest that lo
 test "walls: rules: a mesh with several faults is told of by one of its material, wherever the gaps stand" {
     talloc.begin();
     defer talloc.end();
-    // A gap and the wall after it, then a wall gone and the gap after that
-    for ([_][4]f64{ .{ 0, 0, 0.2, 0 }, .{ 0, -1, 0, 0 } }, [_]What{ .wall, .crossing }) |by, what| {
+    // A gap and the wall after it, then a wall gone, the gap after that, and the wall after it
+    for ([_][4]f64{ .{ 0, 0, -0.2, 0 }, .{ 0, -1, -1.2, 0 } }, [_]What{ .wall, .crossing }, [_]usize{ 2, 3 }) |by, what, faults| {
         var scene = try prongs(by);
         defer scene.deinit();
         const found = try scene.find();
-        try testing.expectEqual(@as(usize, 2), found.len);
+        try testing.expectEqual(faults, found.len);
         try testing.expectEqual(what, walls.worst(found).what);
     }
 }
@@ -270,7 +272,7 @@ test "walls: rules: the far side of a bore is no gap of the near one" {
 test "walls: rules: each direction is refined where its chords err, and one that errs by a fourth of the most with it" {
     talloc.begin();
     defer talloc.end();
-    // A torus' side beside a plane aslant to its axis: how far it turns about the axis, and about
+    // A wall between a torus' side and a plane aslant to its axis: how far it turns about the axis, and about
     // the tube, and what is to be refined
     const Case = struct { turns: [2]f64, refine: [2]bool };
     for ([_]Case{
@@ -281,9 +283,9 @@ test "walls: rules: each direction is refined where its chords err, and one that
         errdefer std.debug.print("turns {any}\n", .{case.turns});
         var scene: Scene = .init();
         defer scene.deinit();
-        _ = try scene.layer(5.003, -1);
+        _ = try scene.layer(5.003, 1);
         try scene.square(.{ -6, -6 }, .{ 6, 6 }, vec.ZERO3);
-        _ = try scene.sheet(try scene.body.geometry.addTorus(talloc.allocator(), .{ .frame = Frame.init(vec.ZERO3, vec.X3, vec.Z3), .major = 4, .minor = 1 }), true);
+        _ = try scene.sheet(try scene.body.geometry.addTorus(talloc.allocator(), .{ .frame = Frame.init(vec.ZERO3, vec.X3, vec.Z3), .major = 4, .minor = 1 }), false);
         const half: Vec2 = .{ case.turns[0] / 2, case.turns[1] / 2 };
         try scene.square(.{ -half[0], -half[1] }, half, vec.ZERO3);
         const found = try scene.find();
@@ -291,11 +293,11 @@ test "walls: rules: each direction is refined where its chords err, and one that
         try testing.expectEqual([2]bool{ false, false }, found[0].refine[0]);
         try testing.expectEqual(case.refine, found[0].refine[1]);
     }
-    // Two bars crossing, alike to the last digit: neither's bow is made good by the other's
+    // The wall between two bores crossing, alike to the last digit: neither's bow is made good by the other's
     var bars: Scene = .init();
     defer bars.deinit();
-    try patch(&bars, Frame.init(vec.ZERO3, vec.X3, vec.Z3), 1, true, -0.4, 0.8);
-    try patch(&bars, Frame.init(.{ 2.05, 0, 0 }, .{ -1, 0, 0 }, vec.Y3), 1, true, -0.4, 0.8);
+    try patch(&bars, Frame.init(vec.ZERO3, vec.X3, vec.Z3), 1, false, -0.4, 0.8);
+    try patch(&bars, Frame.init(.{ 2.05, 0, 0 }, .{ -1, 0, 0 }, vec.Y3), 1, false, -0.4, 0.8);
     const found = try bars.find();
     try testing.expectEqual(@as(usize, 1), found.len);
     for (found[0].refine) |way| try testing.expectEqual([2]bool{ true, false }, way);

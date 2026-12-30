@@ -14,7 +14,7 @@
 //! * **What is between the two keeps its thickness**, the wall of the body or the gap beside it
 //!   (`Kind`): from the middle of each triangle along its normal, to either side, to the nearest
 //!   face that looks back at it (`OPPOSED`), the meshes' distance and the surfaces' own there differ
-//!   by no more than `SHARE`, besides what a wall between two alike polygons loses at any thickness
+//!   by no more than `SHARE` (a gap only where the meshes' is the narrower), besides what a wall between two alike polygons loses at any thickness
 //!   (a tube of `segments: 6` is a hexagon in a hexagon). It is the mean over the part of the two
 //!   surfaces where chords of this resolution could tell (`Neighbours.reach`), each place by its area
 //!   and its thickness: a wall thin at one place of many may lose more than that there (an eccentric
@@ -104,14 +104,14 @@ pub const Fault = struct {
     /// Which directions of each face to refine, `u` and `v`.
     refine: [2][2]bool,
 
-    /// The worst first: material that is not the body's shape, and then a gap that is wider or
-    /// narrower than the body's.
+    /// The worst first: material that is not the body's shape, and then a gap narrower than the
+    /// body's.
     pub const What = enum {
         /// The two cross or lie on one another.
         crossing,
         /// The wall between them has not its thickness.
         wall,
-        /// The gap between them has not its width: every wall is the body's.
+        /// The gap between them is narrower than the body's: every wall is the body's.
         gap,
 
         /// Whether the mesh has material the body has not, or lacks some it has.
@@ -542,7 +542,9 @@ const Walk = struct {
         const kind: usize = @backingInt(@as(Kind, if ((hit.exact > 0) == (facing > 0)) .gap else .wall));
         const out = &self.read[hit.pair];
         out.volume[kind][hit.side] += self.doubled * @abs(hit.exact);
-        const off = @abs(hit.at - hit.exact);
+        // A gap the chords only widen parts the two all the more, by no more than the resolution's
+        // own: it is right as it is. One they narrow may close
+        const off = if (kind == @backingInt(Kind.gap)) (hit.exact - hit.at) * std.math.sign(hit.exact) else @abs(hit.at - hit.exact);
         // Off by no more than the zone, it is as near as the body itself says
         if (off <= self.zone) return;
         out.off[kind][hit.side] += self.doubled * off;
