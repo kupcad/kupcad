@@ -129,10 +129,24 @@ pub const Bvh = struct {
         }
     }
 
+    /// The `past` of a query that passes over no node.
+    fn neverPast(comptime Ctx: type) fn (Ctx, u32) bool {
+        return struct {
+            fn past(_: Ctx, _: u32) bool {
+                return false;
+            }
+        }.past;
+    }
+
     /// Calls `visit(ctx, item)` for every item whose box, grown by `grow`, the segment
     /// `origin + t·dir`, `t` in `[lo, hi]`, meets (the slab test, RTCD §5.3.3); `visit`
     /// returns false to stop.
     pub fn querySegment(self: *const Bvh, origin: Vec3, dir: Vec3, lo: f64, hi: f64, grow: f64, ctx: anytype, comptime visit: fn (@TypeOf(ctx), u32) bool) void {
+        self.querySegmentPast(origin, dir, lo, hi, grow, ctx, visit, neverPast(@TypeOf(ctx)));
+    }
+
+    /// `querySegment`, a node `past(ctx, node)` answers true for passed over with all under it.
+    pub fn querySegmentPast(self: *const Bvh, origin: Vec3, dir: Vec3, lo: f64, hi: f64, grow: f64, ctx: anytype, comptime visit: fn (@TypeOf(ctx), u32) bool, comptime past: fn (@TypeOf(ctx), u32) bool) void {
         const segment = Segment.init(origin, dir, lo, hi);
         if (scan.scanning()) {
             for (self.boxes, 0..) |b, item| if (segment.meets(b.inflated(grow)) and !visit(ctx, @intCast(item))) return;
@@ -147,7 +161,7 @@ pub const Bvh = struct {
             const index = stack[top];
             const node = self.nodes[index];
             work.add(.bvh_visits, 1 + node.count);
-            if (!segment.meets(node.box.inflated(grow))) continue;
+            if (!segment.meets(node.box.inflated(grow)) or past(ctx, index)) continue;
             if (node.isLeaf()) {
                 var i = node.right;
                 while (i < node.right + node.count) : (i += 1) {
@@ -165,6 +179,11 @@ pub const Bvh = struct {
     /// Calls `visit(ctx, item)` for every item whose box, grown by `grow`, the plane
     /// through `origin` of unit normal `normal` meets; `visit` returns false to stop.
     pub fn queryPlane(self: *const Bvh, origin: Vec3, normal: Vec3, grow: f64, ctx: anytype, comptime visit: fn (@TypeOf(ctx), u32) bool) void {
+        self.queryPlanePast(origin, normal, grow, ctx, visit, neverPast(@TypeOf(ctx)));
+    }
+
+    /// `queryPlane`, a node `past(ctx, node)` answers true for passed over with all under it.
+    pub fn queryPlanePast(self: *const Bvh, origin: Vec3, normal: Vec3, grow: f64, ctx: anytype, comptime visit: fn (@TypeOf(ctx), u32) bool, comptime past: fn (@TypeOf(ctx), u32) bool) void {
         if (scan.scanning()) {
             for (self.boxes, 0..) |b, item| if (planeMeetsBox(b.inflated(grow), origin, normal) and !visit(ctx, @intCast(item))) return;
             return;
@@ -178,7 +197,7 @@ pub const Bvh = struct {
             const index = stack[top];
             const node = self.nodes[index];
             work.add(.bvh_visits, 1 + node.count);
-            if (!planeMeetsBox(node.box.inflated(grow), origin, normal)) continue;
+            if (!planeMeetsBox(node.box.inflated(grow), origin, normal) or past(ctx, index)) continue;
             if (node.isLeaf()) {
                 var i = node.right;
                 while (i < node.right + node.count) : (i += 1) {

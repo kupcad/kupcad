@@ -20,15 +20,14 @@
 //! records within `canonical.tieToRounding` of the least largest distance, one record
 //! the group's, two or more records a tie (two lines as near, or one line to rounding
 //! given from two origins or ways: S16, finds ju and kf). For planes, the least largest
-//! distance; where two or more are as near to the rounding at the largest coordinate the
-//! tolerance takes (`canonical.tieToRounding`), one nearest, and one record to that
-//! rounding over the group, the nearest member's, the group in one place whichever it
-//! takes; where they are two records, or two members' records are as near exactly and
-//! not one record (every exactly coplanar group: the least member's before, S16), a tie.
+//! distance; two or more as near to the rounding at the largest coordinate the tolerance
+//! takes (`canonical.tieToRounding`) that are not exactly one record, a tie, as every
+//! coplanar group is (the least member's before, S16; planes one to rounding the nearest
+//! member's until 2026-12-30, which of them the rounding said).
 //! A tie takes the one record it names whatever the order: for lines the line through the
 //! group's two farthest ends, its way `canonical.unoriented` (site 32's rule, D28; OCCT's
 //! `ShapeUpgrade_UnifySameDomain` `MergeSubSeq`), for planes the middle plane, the tied
-//! normals' sum through the corners' centroid (D28's third exception), refused
+//! normals' sum at the tied planes' mean height (D28's third exception), refused
 //! `at_tolerance` where it does not hold the group. A group no
 //! member's record holds whole keeps each member's own, alike in every order (OCCT shares a
 //! curve or a surface only by construction). A link at the tolerance to rounding between
@@ -73,6 +72,8 @@ const MAX_DIRECTION_CHORD: f64 = 0.1;
 /// A direction cell's width in chords: the box a query takes about a direction, a chord
 /// each side, spans at most two cells along each axis.
 const DIRECTION_CELL_CHORDS: f64 = 4;
+/// No item: a tree's node whose items are not known to be of one group (`Index.groups`).
+const MIXED: u32 = std.math.maxInt(u32);
 /// The most direction cells a set's grid has an item (every cell a count, so a lookup is
 /// an index): a smaller set's cells are widened until it holds.
 const DIRECTION_CELLS_PER_ITEM: usize = 32;
@@ -207,9 +208,10 @@ const LineKind = struct {
         return q.meets(grown);
     }
 
-    /// The items of `tree` whose boxes, grown by `reach`, the search passes through.
-    fn inTree(tree: *const bvh.Bvh, q: Query, reach: f64, ctx: anytype, comptime visit: fn (@TypeOf(ctx), u32) bool) void {
-        tree.querySegment(q.origin, q.dir, q.lo, q.hi, reach, ctx, visit);
+    /// The items of `tree` whose boxes, grown by `reach`, the search passes through, those
+    /// under a node `past` passes over left out.
+    fn inTree(tree: *const bvh.Bvh, q: Query, reach: f64, ctx: anytype, comptime visit: fn (@TypeOf(ctx), u32) bool, comptime past: fn (@TypeOf(ctx), u32) bool) void {
+        tree.querySegmentPast(q.origin, q.dir, q.lo, q.hi, reach, ctx, visit, past);
     }
 
     /// The stretch a group's records are ranked over and a tie's line drawn through: the
@@ -333,60 +335,79 @@ const PlaneKind = struct {
         return bvh.planeMeetsBox(grown, q.origin, q.normal);
     }
 
-    /// The items of `tree` whose boxes, grown by `reach`, the plane meets.
-    fn inTree(tree: *const bvh.Bvh, q: Query, reach: f64, ctx: anytype, comptime visit: fn (@TypeOf(ctx), u32) bool) void {
-        tree.queryPlane(q.origin, q.normal, reach, ctx, visit);
+    /// The items of `tree` whose boxes, grown by `reach`, the plane meets, those under a node
+    /// `past` passes over left out.
+    fn inTree(tree: *const bvh.Bvh, q: Query, reach: f64, ctx: anytype, comptime visit: fn (@TypeOf(ctx), u32) bool, comptime past: fn (@TypeOf(ctx), u32) bool) void {
+        tree.queryPlanePast(q.origin, q.normal, reach, ctx, visit, past);
     }
 
-    /// Whether planes `a` and `b` are one plane over the group to rounding: `b` through
-    /// `a`'s point under every corner (`canonical.tieToRounding`).
-    fn same(tol: Tolerance, items: []const Item, members: []const u32, a: Record, b: Record, ends: Span) bool {
-        _ = ends;
+    /// Whether each of `members` is a record holding the whole group within rounding, told
+    /// without measuring each against every corner: the angle of each plane to one of them
+    /// and its greatest height over the corners' box about that one bound both measures.
+    /// True only where measuring finds every member `same` and all tied
+    /// (`canonical.tieToRounding`); false says nothing.
+    fn flat(tol: Tolerance, items: []const Item, members: []const u32) bool {
+        // About the member of the largest box: a sliver's plane is tilted by its rounding,
+        // and the box about it is thick
+        var widest = members[0];
+        var width: f64 = 0;
+        for (members) |m| {
+            const w = box(items[m]).extent();
+            if (w > width) {
+                width = w;
+                widest = m;
+            }
+        }
+        const about = items[widest].frame;
+        const axes = [3]Vec3{ about.x, vec.cross(about.z, about.x), about.z };
+        var over = Box3.empty;
         for (members) |m| for (items[m].holds) |p| {
-            const on = vec.addScaled(p, a.frame.z, -a.height(p));
-            if (!canonical.tieToRounding(tol, @abs(b.height(on)), 0)) return false;
+            const d = vec.sub(p, about.origin);
+            over.grow(.{ vec.dot(d, axes[0]), vec.dot(d, axes[1]), vec.dot(d, axes[2]) });
         };
+        const half = vec.scale(over.size(), 0.5);
+        const mid = over.center();
+        var centre = about.origin;
+        for (axes, 0..) |axis, k| centre = vec.addScaled(centre, axis, mid[k]);
+        // Two members each within a chord of `about` are within two of one another: four
+        // times its `1 − cos`
+        const angle = canonical.Comparison.angle(0, tol.angle);
+        for (members) |m| {
+            const n = items[m].frame.z;
+            if (!(4 * canonical.parallel(about.z, n, tol).measured <= (angle.limit - angle.band) / 2)) return false;
+            var most = @abs(own(items[m]).height(centre));
+            for (axes, 0..) |axis, k| most += half[k] * @abs(vec.dot(n, axis));
+            // Half the band for the bound, the rest for its rounding (a few units of the
+            // coordinates' last place, of which the band is `AT_TOLERANCE_ULPS` at the largest)
+            if (!(most <= canonical.largestBand(tol) / 2)) return false;
+        }
         return true;
     }
 
-    /// A plane's stretch: none, its measure every corner (`same`, `Held`).
-    const Span = void;
-
-    fn span(allocator: std.mem.Allocator, scratch: *Scratch, tol: Tolerance, items: []const Item, members: []const u32, record: Record) Error!Span {
-        _ = allocator;
-        _ = scratch;
-        _ = tol;
-        _ = items;
-        _ = members;
-        _ = record;
-    }
-
-    /// Plane `x`, the group's farthest corner `x_stray` off it, against `y`: nearer by the
-    /// exact distance; as far exactly, a tie unless they are one record (a plane has no
-    /// ends a second measure is read at, as a line's `canonical.nearestLine`).
-    fn rank(tol: Tolerance, x: Record, x_stray: f64, y: Record, y_stray: f64, ends: Span) Rank {
-        _ = tol;
-        _ = ends;
-        if (x_stray != y_stray) return if (x_stray < y_stray) .nearer else .farther;
-        return if (std.meta.eql(x, y)) .same_place else .tied;
-    }
-
-    /// The plane a tie names: the middle plane, the tied planes' normals summed, each turned
-    /// the way `best`'s faces (the record faces as its faces ask it, which way a face takes
-    /// it is its sense, `Builder.facingPlane`), through the centroid of the group's corners
-    /// (`centroid`), so neither the members' order nor a mirror moves it.
-    fn tie(allocator: std.mem.Allocator, scratch: *Scratch, tol: Tolerance, items: []const Item, members: []const u32, tied: []const u32, best: Record, ends: Span) Error!?Record {
-        _ = tol;
-        _ = ends;
+    /// The plane a tie names: the middle plane of the tied planes, their normals summed, each
+    /// turned the way the first's faces (the record faces as its faces ask it, which way a face
+    /// takes it is its sense, `Builder.facingPlane`), at their mean height, taken at the centroid
+    /// of the group's corners (`centroid`), so neither the members' order nor a mirror moves it.
+    /// A corner's height over it is the mean of its heights over the tied planes, so it holds the
+    /// group no worse than they do. Through the centroid itself, the group's corners that lie off
+    /// a plane all the tied ones are drew the plane from them, by up to 0.4 zones, and it held no
+    /// longer a corner on the other side.
+    fn tie(allocator: std.mem.Allocator, scratch: *Scratch, items: []const Item, members: []const u32, tied: []const u32) Error!Record {
         var sum = vec.ZERO3;
         for (tied) |m| {
             const n = items[m].frame.z;
-            sum = vec.add(sum, if (vec.dot(n, best.frame.z) < 0) vec.neg(n) else n);
+            sum = vec.add(sum, if (vec.dot(n, items[tied[0]].frame.z) < 0) vec.neg(n) else n);
         }
         const normal = vec.normalized(sum).?;
         scratch.points.clearRetainingCapacity();
         for (members) |m| try scratch.points.appendSlice(allocator, items[m].holds);
-        return .{ .frame = Frame.fromAxis(try centroid(allocator, scratch, scratch.points.items), normal) };
+        const centre = try centroid(allocator, scratch, scratch.points.items);
+        // Each tied plane's foot under the centroid, along its own normal: the same whichever
+        // way it faces
+        scratch.points.clearRetainingCapacity();
+        for (tied) |m| try scratch.points.append(allocator, vec.scale(items[m].frame.z, own(items[m]).height(centre)));
+        const off = vec.dot(try centroid(allocator, scratch, scratch.points.items), normal);
+        return .{ .frame = Frame.fromAxis(vec.addScaled(centre, normal, -off), normal) };
     }
 };
 
@@ -442,6 +463,11 @@ fn centroid(allocator: std.mem.Allocator, scratch: *Scratch, points: []const Vec
 /// which a test's reference scan asks of every item's box in index order, as the tree of
 /// every box did (2026-12-10: asked through one tree, a sphere's faces each met a hundred
 /// boxes, the planes of their neighbours, all apart by their angle).
+///
+/// Of a tree's items those in the asker's group already are passed over a node at a time
+/// (`InCell.past`): one more link joins nothing, and groups only grow, so a node whose items
+/// are all of one group stays so. A flat side of 12,800 triangles asked each one of all the
+/// others (find sf, 2026-12-30).
 fn Index(comptime Kind: type) type {
     return struct {
         const Self = @This();
@@ -453,6 +479,9 @@ fn Index(comptime Kind: type) type {
         order: []u32 = &.{},
         /// The trees of the cells holding more than `TREE_CELL` items, by cell.
         trees: std.ArrayList(bvh.Bvh) = .empty,
+        /// Of each tree's nodes, an item of the one group all under it are of; `MIXED` where
+        /// they are not, or are not known to be.
+        groups: std.ArrayList([]u32) = .empty,
         tree_of: std.AutoHashMapUnmanaged(u32, u32) = .empty,
         /// The chord about a direction a query takes, a cell's width, the grid's least cell
         /// along x and y (z's is 0), and its cells along each axis.
@@ -516,8 +545,12 @@ fn Index(comptime Kind: type) type {
                 defer allocator.free(cell_boxes);
                 for (cell_boxes, items) |*b, item| b.* = boxes[item];
                 try self.trees.ensureUnusedCapacity(allocator, 1);
+                try self.groups.ensureUnusedCapacity(allocator, 1);
                 try self.tree_of.put(allocator, @intCast(k), @intCast(self.trees.items.len));
                 self.trees.appendAssumeCapacity(try bvh.Bvh.build(allocator, cell_boxes));
+                const groups = try allocator.alloc(u32, self.trees.getLast().nodes.len);
+                @memset(groups, MIXED);
+                self.groups.appendAssumeCapacity(groups);
             }
             return self;
         }
@@ -525,6 +558,8 @@ fn Index(comptime Kind: type) type {
         fn deinit(self: *Self, allocator: std.mem.Allocator) void {
             for (self.trees.items) |*tree| tree.deinit(allocator);
             self.trees.deinit(allocator);
+            for (self.groups.items) |groups| allocator.free(groups);
+            self.groups.deinit(allocator);
             self.tree_of.deinit(allocator);
             allocator.free(self.order);
             allocator.free(self.starts);
@@ -556,6 +591,34 @@ fn Index(comptime Kind: type) type {
         const InCell = struct {
             out: *std.ArrayList(u32),
             items: []const u32,
+            tree: *const bvh.Bvh,
+            groups: []u32,
+            root: []u32,
+            asker: u32,
+
+            /// Whether every item under the node is of the asker's group. A node learns its
+            /// group from its items, or from what its two children have learnt before it: a
+            /// query more a level, and then a node's all are passed over at once.
+            fn past(self: *const InCell, at_node: u32) bool {
+                const group = &self.groups[at_node];
+                if (group.* == MIXED) {
+                    const node = self.tree.nodes[at_node];
+                    if (node.isLeaf()) {
+                        const first = self.items[self.tree.items[node.right]];
+                        for (self.tree.items[node.right..][0..node.count]) |k| {
+                            if (componentOf(self.root, self.items[k]) != componentOf(self.root, first)) return false;
+                        }
+                        group.* = first;
+                    } else {
+                        const left = self.groups[at_node + 1];
+                        const right = self.groups[node.right];
+                        if (left == MIXED or right == MIXED) return false;
+                        if (componentOf(self.root, left) != componentOf(self.root, right)) return false;
+                        group.* = left;
+                    }
+                }
+                return componentOf(self.root, group.*) == componentOf(self.root, self.asker);
+            }
 
             fn visit(self: *const InCell, k: u32) bool {
                 self.out.appendAssumeCapacity(self.items[k]);
@@ -563,9 +626,9 @@ fn Index(comptime Kind: type) type {
             }
         };
 
-        /// The items `record` (searching by `q`) may hold, into `out` (room for every
-        /// item), each once, the record's own item among them.
-        fn near(self: *const Self, record: Kind.Record, q: Kind.Query, reach: f64, out: *std.ArrayList(u32)) void {
+        /// The items `record` (searching by `q`), item `asker`'s own, may hold, into `out`
+        /// (room for every item), each once; some of `asker`'s group (`root`) are left out.
+        fn near(self: *const Self, record: Kind.Record, q: Kind.Query, reach: f64, root: []u32, asker: u32, out: *std.ArrayList(u32)) void {
             if (scan.scanning() or self.every) {
                 for (self.boxes, 0..) |b, j| {
                     work.add(.set_steps, 1);
@@ -595,8 +658,10 @@ fn Index(comptime Kind: type) type {
                             const k = self.index(x, y, z);
                             const items = self.order[self.starts[k]..self.starts[k + 1]];
                             if (items.len > TREE_CELL) {
-                                const in_cell: InCell = .{ .out = out, .items = items };
-                                Kind.inTree(&self.trees.items[self.tree_of.get(@intCast(k)).?], q, reach, &in_cell, InCell.visit);
+                                const t = self.tree_of.get(@intCast(k)).?;
+                                const tree = &self.trees.items[t];
+                                const in_cell: InCell = .{ .out = out, .items = items, .tree = tree, .groups = self.groups.items[t], .root = root, .asker = asker };
+                                Kind.inTree(tree, q, reach, &in_cell, InCell.visit, InCell.past);
                                 continue;
                             }
                             for (items) |j| {
@@ -646,10 +711,6 @@ const AtBand = struct {
 /// A member's record as the group's: its verdict over every member, and how far the
 /// farthest point lies off it, with that distance's band.
 const Candidate = struct { member: u32, verdict: canonical.Verdict, stray: f64, band: f64 };
-
-/// How a plane record ranks against another for a group (`PlaneKind.rank`): nearer or
-/// farther the group, one record, or tied.
-const Rank = enum { nearer, farther, same_place, tied };
 
 /// The one rule of a set of items of `Kind` (the module's doc).
 fn Set(comptime Kind: type) type {
@@ -771,7 +832,7 @@ fn Set(comptime Kind: type) type {
             try near.ensureTotalCapacity(allocator, n);
             for (own, 0..) |record, i| {
                 near.clearRetainingCapacity();
-                index.near(record, Kind.query(all, record, reach), reach, &near);
+                index.near(record, Kind.query(all, record, reach), reach, root, @intCast(i), &near);
                 for (near.items) |j| {
                     if (j == i) continue;
                     // Two items of one group already: whatever the record says joins
@@ -802,22 +863,38 @@ fn Set(comptime Kind: type) type {
             return .{ .member = member, .verdict = held.tally.verdict(), .stray = held.stray, .band = held.band };
         }
 
+        /// The record of a plane group whose members `tied` lie as near to rounding: the one
+        /// they are where they are exactly one, else their middle plane (as a boolean's
+        /// coplanar group takes, find kh: which of planes one to rounding is nearest is the
+        /// rounding's to say).
+        fn middleOf(allocator: std.mem.Allocator, scratch: *Scratch, items: []const Item, own: []const Record, members: []const u32, tied: []const u32) Error!Record {
+            for (tied[1..]) |m| {
+                if (!std.meta.eql(own[m], own[tied[0]])) return PlaneKind.tie(allocator, scratch, items, members, tied);
+            }
+            return own[tied[0]];
+        }
+
         /// The group's one record; separate where no member's record holds the whole group
         /// (each member keeps its own); refused where the choice hangs on a comparison at
         /// the tolerance to rounding, or the record a tie names does not hold the group.
         fn decideGroup(allocator: std.mem.Allocator, tol: Tolerance, items: []const Item, own: []const Record, members: []const u32, candidates: *std.ArrayList(Candidate), tied: *std.ArrayList(u32), scratch: *Scratch) Error!Decision {
+            // A flat side given as many faces: every member's record holds it and ties, told at
+            // once and not by each measured over all (k² measures of k faces: find sf). A test's
+            // reference scan measures them all
+            if (Kind == PlaneKind and !scan.scanning() and PlaneKind.flat(tol, items, members)) {
+                const named = try middleOf(allocator, scratch, items, own, members, members);
+                if (measure(tol, items, own, members, members[0], named).verdict == .same) return .{ .one = named };
+            }
             candidates.clearRetainingCapacity();
             for (members) |c| try candidates.append(allocator, measure(tol, items, own, members, c, own[c]));
             // The nearest of the members' records holding the group over the group's
             // stretch, and whether the set as near is a tie: for lines
             // `canonical.nearestLine`'s, the one owner with `simplify.hold` (two records as
             // near are a tie, never the one asked first: the least member's, the audit of
-            // 2026-12-14, S16; finds ju, kf); for planes by `PlaneKind.rank`, another as near
-            // by every measure and another record a tie
+            // 2026-12-14, S16; finds ju, kf); for planes every record as near to rounding
             var nearest: ?Candidate = null;
-            var ends: Kind.Span = undefined;
-            var alike = false;
             var line_tie: ?Candidate = null;
+            var ends: LineKind.Span = undefined;
             if (Kind == LineKind) {
                 scratch.lines.clearRetainingCapacity();
                 scratch.of.clearRetainingCapacity();
@@ -833,22 +910,7 @@ fn Set(comptime Kind: type) type {
                     if (pick.other) |o| line_tie = candidates.items[scratch.of.items[o]];
                 }
             } else for (candidates.items) |c| {
-                if (c.verdict != .same) continue;
-                const n = nearest orelse {
-                    nearest = c;
-                    ends = try Kind.span(allocator, scratch, tol, items, members, own[c.member]);
-                    continue;
-                };
-                switch (Kind.rank(tol, own[c.member], c.stray, own[n.member], n.stray, ends)) {
-                    .nearer => {
-                        nearest = c;
-                        alike = false;
-                    },
-                    // At the same feet the place is one, but which member's record (its
-                    // origin, its way) is the order's: the record the tie names stands
-                    .tied, .same_place => alike = alike or !std.meta.eql(own[c.member], own[n.member]),
-                    .farther => {},
-                }
+                if (c.verdict == .same and (nearest == null or c.stray < nearest.?.stray)) nearest = c;
             }
             const best = nearest orelse {
                 for (candidates.items) |c| switch (c.verdict) {
@@ -862,7 +924,7 @@ fn Set(comptime Kind: type) type {
             // placement's (D27): `at` is the member's own comparison, at this placement's
             // band. `largestBand` (`tieToRounding`) only says whether the choice depends on
             // it: taken as holding, the member would join the as-near set the D28 tie rule
-            // reads at that band (`canonical.nearestLine`, `PlaneKind.rank`) and the group
+            // reads at that band (`canonical.nearestLine`, the planes' tied set) and the group
             // would take the tie's record, kept apart the nearest's own. A line holding a
             // piece's end at the zone exactly, its stray 1e-8 past the nearest's (which the
             // placement tells apart clearly): clearly inside the zone the group took the
@@ -874,27 +936,23 @@ fn Set(comptime Kind: type) type {
                 .at_tolerance => |at| if (c.stray - c.band <= best.stray or canonical.tieToRounding(tol, c.stray, best.stray)) return .{ .refused = at },
                 else => {},
             };
-            // The members whose records tie with the nearest, for planes (a line's tie is
-            // `canonical.nearestLine`'s, its record through the group's ends)
+            // The planes that tie with the nearest (a line's tie is `canonical.nearestLine`'s,
+            // its record through the group's ends)
             tied.clearRetainingCapacity();
-            var other: ?Candidate = null;
-            if (Kind != LineKind) for (candidates.items) |c| {
+            var other = line_tie;
+            if (Kind == PlaneKind) for (candidates.items) |c| {
                 if (c.verdict != .same or !canonical.tieToRounding(tol, c.stray, best.stray)) continue;
                 try tied.append(allocator, c.member);
                 if (c.member != best.member and other == null) other = c;
             };
-            const second = if (Kind == LineKind) line_tie orelse return .{ .one = own[best.member] } else other orelse return .{ .one = own[best.member] };
-            // Planes one record to rounding put the group in one place whichever it takes:
-            // no tie of two, the nearest member's, where it is the one nearest
-            if (Kind != LineKind and !alike) {
-                for (tied.items) |m| {
-                    if (!Kind.same(tol, items, members, own[best.member], own[m], ends)) break;
-                } else return .{ .one = own[best.member] };
-            }
+            const second = other orelse return .{ .one = own[best.member] };
             // A tie no measure breaks: the record it names, which must hold the group as a
             // member's does
             const apart = canonical.Comparison.distance(second.stray, best.stray, @max(second.stray, best.stray));
-            const named = try Kind.tie(allocator, scratch, tol, items, members, tied.items, own[best.member], ends) orelse return .{ .refused = apart };
+            const named = if (Kind == PlaneKind)
+                try middleOf(allocator, scratch, items, own, members, tied.items)
+            else
+                try Kind.tie(allocator, scratch, tol, items, members, tied.items, own[best.member], ends) orelse return .{ .refused = apart };
             const held = measure(tol, items, own, members, best.member, named);
             return switch (held.verdict) {
                 .same => .{ .one = named },

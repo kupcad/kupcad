@@ -10,6 +10,7 @@ const vec = @import("../math/vec.zig");
 const canonical = @import("../geometry/canonical.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const intern_set = @import("intern_set.zig");
+const scan = @import("scan.zig");
 const curves = @import("../geometry/curves.zig");
 const surfaces = @import("../geometry/surfaces.zig");
 const Frame = @import("../geometry/types.zig").Frame;
@@ -401,5 +402,100 @@ test "intern_set: two faces exactly in one plane, their own planes as near exact
         };
         try testing.expect(vec.distance(plane.frame.origin, vec.scale(sum, 1.0 / 6.0)) <= 1e-12 * @max(1, @abs(at[0])));
         try testing.expect(std.meta.eql(plane.frame.z, faces[0].frame.z));
+    };
+}
+
+test "intern_set: a flat side of many triangles takes the record measuring every one over all finds, each corner lifted by nothing up to the zone, level, turned and far out" {
+    // `PlaneKind.flat` tells the group's tie from its box; the reference scan measures it
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    const SIDE = 7;
+    const CASES = 6;
+    var prng = std.Random.DefaultPrng.init(0x5f);
+    const random = prng.random();
+    var alike: usize = 0;
+    var apart: usize = 0;
+    // Up to the lifts at which a tie ends (about 1e-7) and past them, to the zone
+    for ([_]f64{ 0, 1e-15, 1e-12, 1e-9, 1e-8, 5e-8, 1e-7, 2e-7, 1e-6, 0.4 * tol.zone, 1.2 * tol.zone }) |lift| for ([_]Vec3{ vec.ZERO3, FAR }) |at| for (0..CASES) |k| {
+        errdefer std.debug.print("lift {e} at {any} case {d}\n", .{ lift, at, k });
+        const a: f64 = if (k < 2) 0 else random.float(f64) * 6;
+        const b: f64 = if (k < 2) 0 else random.float(f64) * 6;
+        const frame = Frame.fromAxis(at, .{ @sin(a) * @cos(b), @sin(a) * @sin(b), @cos(a) });
+        const y = vec.cross(frame.z, frame.x);
+        var grid: [SIDE + 1][SIDE + 1]Vec3 = undefined;
+        for (&grid, 0..) |*row, i| for (row, 0..) |*p, j| {
+            p.* = vec.addScaled(vec.addScaled(vec.addScaled(at, frame.x, @floatFromInt(i)), y, @floatFromInt(j)), frame.z, lift * (2 * random.float(f64) - 1));
+        };
+        var corners: [2 * SIDE * SIDE][3]Vec3 = undefined;
+        for (0..SIDE) |i| for (0..SIDE) |j| {
+            corners[2 * (i * SIDE + j)] = .{ grid[i][j], grid[i + 1][j], grid[i + 1][j + 1] };
+            corners[2 * (i * SIDE + j) + 1] = .{ grid[i][j], grid[i + 1][j + 1], grid[i][j + 1] };
+        };
+        var faces: [corners.len]intern_set.Face = undefined;
+        for (&faces, &corners) |*face, *c| {
+            const x = vec.normalized(vec.sub(c[1], c[0])).?;
+            const n = vec.normalized(vec.cross(vec.sub(c[1], c[0]), vec.sub(c[2], c[0]))).?;
+            face.* = .{ .frame = Frame.init(c[0], x, n), .holds = c };
+        }
+        var got: [2]intern_set.Decided(surfaces.Plane) = .{ .{}, .{} };
+        defer for (&got) |*g| g.deinit(allocator);
+        var refused: [2]bool = .{ false, false };
+        for (&got, &refused, [_]bool{ false, true }) |*g, *no, scanning| {
+            scan.reference = scanning;
+            defer scan.reference = false;
+            intern_set.planes(allocator, tol, &faces, g) catch |err| switch (err) {
+                error.AtTolerance => no.* = true,
+                else => return err,
+            };
+        }
+        try testing.expectEqual(refused[1], refused[0]);
+        if (refused[0]) continue;
+        try testing.expectEqualSlices(u32, got[1].of.items, got[0].of.items);
+        for (got[1].records.items, got[0].records.items) |x, z| try testing.expect(std.meta.eql(x, z));
+        if (got[0].records.items.len == 1) alike += 1 else apart += 1;
+    };
+    // The sides within the tolerance are one plane, those past it several
+    try testing.expect(alike > 0 and apart > 0);
+}
+
+test "intern_set: a flat side with corners lifted within the zone to both sides keeps the plane its flat faces share, in any order, mirrored, turned and far out" {
+    // Through its corners' centroid the plane lay 0.4 zones off that of the flat faces, and past
+    // the zone from the corner on the other side: a solid was refused for it
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    const SIDE = 4;
+    const LIFT = 0.9 * tol.zone;
+    var prng = std.Random.DefaultPrng.init(0x5f2);
+    const random = prng.random();
+    for ([_]Vec3{ vec.ZERO3, FAR }) |at| for (std.enums.values(Move)) |m| for (0..4) |order| {
+        errdefer std.debug.print("at {any} {t} order {d}\n", .{ at, m, order });
+        var grid: [SIDE + 1][SIDE + 1]Vec3 = undefined;
+        for (&grid, 0..) |*row, i| for (row, 0..) |*p, j| {
+            // Two rows up, the corner across from them down, the rest in the plane
+            const lift: f64 = if (i < 2) LIFT else if (i == SIDE and j == SIDE) -LIFT else 0;
+            p.* = vec.add(at, m.apply(.{ @floatFromInt(i), @floatFromInt(j), lift }));
+        };
+        var corners: [2 * SIDE * SIDE][3]Vec3 = undefined;
+        for (0..SIDE) |i| for (0..SIDE) |j| {
+            corners[2 * (i * SIDE + j)] = .{ grid[i][j], grid[i + 1][j], grid[i + 1][j + 1] };
+            corners[2 * (i * SIDE + j) + 1] = .{ grid[i][j], grid[i + 1][j + 1], grid[i][j + 1] };
+        };
+        if (order > 0) random.shuffle([3]Vec3, &corners);
+        var faces: [corners.len]intern_set.Face = undefined;
+        for (&faces, &corners) |*face, *c| {
+            const x = vec.normalized(vec.sub(c[1], c[0])).?;
+            const n = vec.normalized(vec.cross(vec.sub(c[1], c[0]), vec.sub(c[2], c[0]))).?;
+            face.* = .{ .frame = Frame.init(c[0], x, n), .holds = c };
+        }
+        var got: intern_set.Decided(surfaces.Plane) = .{};
+        defer got.deinit(allocator);
+        try intern_set.planes(allocator, tol, &faces, &got);
+        try testing.expectEqual(1, got.records.items.len);
+        const plane = got.records.items[0];
+        for ([_]Vec3{ grid[2][0], grid[2][SIDE], grid[SIDE][0] }) |p| {
+            try testing.expect(@abs(plane.height(p)) <= canonical.largestBand(tol));
+        }
     };
 }

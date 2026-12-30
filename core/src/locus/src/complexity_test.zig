@@ -85,6 +85,8 @@ const TREE_BOXES = 1000;
 /// Latitude bands of the sets' sphere (its faces four times the square, its staircase's
 /// steps as many).
 const SET_BANDS = 8;
+/// Cells along a side of `flatSideOf`'s grid, two triangles each.
+const SIDE_CELLS = 12;
 
 /// A sound wedge clear of a plate whose top and bottom share a corner off the line of the
 /// others (`overlap_test.stripWedge`; a pair `overlap.foldsBack` hands out): its place along the
@@ -647,6 +649,53 @@ fn setsOf(bands: usize) !void {
     stairs.deinit();
 }
 
+/// A block whose bottom is `2·side²` triangles, level or `slanted` (the whole turned about x):
+/// one flat side's faces, each on a plane of its own to rounding.
+fn flatSideOf(side: usize, slanted: bool) !void {
+    const allocator = talloc.allocator();
+    const n: u32 = @intCast(side + 1);
+    var points: std.ArrayList([3]f64) = .empty;
+    defer points.deinit(allocator);
+    var triangles: std.ArrayList([3]u32) = .empty;
+    defer triangles.deinit(allocator);
+    const turn: f64 = if (slanted) 0.7 else 0;
+    for (0..n) |i| for (0..n) |j| {
+        const y: f64 = @floatFromInt(j);
+        try points.append(allocator, .{ @floatFromInt(i), y * @cos(turn), y * @sin(turn) });
+    };
+    const apex: u32 = @intCast(points.items.len);
+    const middle = @as(f64, @floatFromInt(side)) / 2;
+    try points.append(allocator, .{ middle, middle * @cos(turn) - middle * @sin(turn), middle * @sin(turn) + middle * @cos(turn) });
+    for (0..n - 1) |i| for (0..n - 1) |j| {
+        const a: u32 = @intCast(i * n + j);
+        try triangles.appendSlice(allocator, &.{ .{ a, a + n + 1, a + n }, .{ a, a + 1, a + n + 1 } });
+    };
+    // The four sides from the rim to a point over the middle
+    for (0..n - 1) |k| {
+        const at: u32 = @intCast(k);
+        const last = (n - 1) * n;
+        try triangles.appendSlice(allocator, &.{
+            .{ at * n, (at + 1) * n, apex },
+            .{ (at + 1) * n + n - 1, at * n + n - 1, apex },
+            .{ at + 1, at, apex },
+            .{ last + at, last + at + 1, apex },
+        });
+    }
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    work.reset();
+    var body = try primitives.polyhedron(allocator, tol, points.items, triangles.items, &diag);
+    body.deinit();
+}
+
+fn flatSideLevel(side: usize) !void {
+    try flatSideOf(side, false);
+}
+
+fn flatSideSlanted(side: usize) !void {
+    try flatSideOf(side, true);
+}
+
 /// A star polygon's `n` points, alternating radii 10 and 6.
 fn starPoints(allocator: std.mem.Allocator, n: usize) ![]Vec2 {
     const points = try allocator.alloc(Vec2, n);
@@ -869,6 +918,15 @@ test "Complexity: the interner's sets of a sphere's facets and a staircase's sid
     talloc.begin();
     defer talloc.end();
     try expectGrowth(setsOf, SET_BANDS, 2 * SET_BANDS, &.{ .set_steps, .bvh_visits }, &.{});
+}
+
+test "Complexity: the planes of a flat side's many triangles are decided near linearly in them" {
+    // Each triangle's plane was asked of every other's corners, and measured over them all as
+    // the side's: 26,240 faces, 12,800 of them the bottom, took 3.1 s for 0.3 (find sf)
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(flatSideLevel, SIDE_CELLS, 2 * SIDE_CELLS, &.{ .set_steps, .bvh_visits }, &.{});
+    try expectGrowth(flatSideSlanted, SIDE_CELLS, 2 * SIDE_CELLS, &.{ .set_steps, .bvh_visits }, &.{});
 }
 
 test "Complexity: a star's near features measure no pair of its slanted edges, whose boxes alone meet" {

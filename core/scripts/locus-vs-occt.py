@@ -45,7 +45,6 @@ MEASURED = "measured"
 # ru_maxrss is bytes on macOS, kilobytes on Linux
 RSS_UNIT = 1e6 if sys.platform == "darwin" else 1e3
 
-FLAT = "each of a flat side's triangles is asked against all of them (find sf)"
 TEETH = "an offset wider than the outline's teeth is an overlay of every tooth (find sa)"
 STAR = "a prism of many sides grows faster than its sides (not traced yet)"
 
@@ -238,10 +237,9 @@ CASES = {
     },
     "ground of triangles": {
         "sizes": (1600, 6400),
-        "time": 2.0,
+        "time": 1.0,
         "memory": 1.0,
-        "growth": 20,
-        "known": FLAT,
+        "growth": 10,
         "script": lambda n: f"puts polyhedron({', '.join(map(listed, ground(n)))}).volume",
     },
     "sketch with square holes": {
