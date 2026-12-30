@@ -53,11 +53,13 @@ const bbox = @import("../topology/bbox.zig");
 const diagnostics = @import("../diagnostics.zig");
 const types = @import("../topology/types.zig");
 const body_mod = @import("../topology/body.zig");
+const beside = @import("../topology/beside.zig");
 const traverse = @import("../topology/traverse.zig");
 const check = @import("../topology/check.zig");
 const cover = @import("../topology/cover.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const trace = @import("../io/trace.zig");
+const work = @import("../work.zig");
 const primitives = @import("../construct/primitives.zig");
 const sew = @import("../construct/sew.zig");
 const in_face = @import("../query/in_face.zig");
@@ -348,12 +350,21 @@ pub fn boolean(allocator: std.mem.Allocator, a: *const Body, b: *const Body, op:
     return result;
 }
 
-/// `operands[0] op operands[1] op …`, folded from the left as KupCAD's chains and the mesh
-/// engine's batch are (the union of all, the first less the rest, the intersection of
-/// all), each step a boolean of the running result and the next operand (§7.4: batches
-/// run as a sequence until General Fuse, D17). The report composes the steps': each
-/// operand's faces followed to the final result's (`FaceMap.operand` the operand's index),
-/// the largest gap, any coincidence, every step's contacts; a refusal's stage and step.
+/// `operands[0] op operands[1] op …` as KupCAD's chains and the mesh engine's batch are: the
+/// union of all, the first less the rest, the intersection of all, at the largest of the
+/// operands' tolerances unless the options give one.
+///
+/// The operands of a union, and what a difference takes away, are taken in groups lying apart
+/// (`Groups`), each group's bodies side by side in one (`topology/beside.zig`), which is their
+/// union: one boolean a group, where one an operand, each over the whole of what was made so
+/// far, took time by the list's square and more (400 boxes apart 5 s, 1,600 over 25; 2026-12-30).
+/// A group is an operand like any other, so every rule of a boolean holds of a chain. Batches
+/// run as a sequence of the groups until General Fuse (§7.4, D17); an intersection's operands
+/// follow one by one.
+///
+/// The report composes the steps': each operand's faces followed to the final result's
+/// (`FaceMap.operand` the operand's index), the largest gap, any coincidence, every step's
+/// contacts; a refusal's stage and step, the step the first operand of the group it took.
 /// One operand gives its copy, at the tolerance the options give if they give one.
 pub fn chain(allocator: std.mem.Allocator, operands: []const *const Body, op: Op, options: Options, diag: *Diagnostics, report: ?*Report) Error!Body {
     if (operands.len == 0) return diag.fail(error.InvalidInput, .{ .code = .empty_input, .label = "a chain's operands" });
@@ -361,26 +372,70 @@ pub fn chain(allocator: std.mem.Allocator, operands: []const *const Body, op: Op
     defer own.deinit();
     const r = report orelse &own;
     r.op = op;
-    // The first operand's faces, each its own so far
+    var steps = options;
+    var tol = operands[0].tol;
+    for (operands[1..]) |operand| tol = Tolerance.merge(tol, operand.tol);
+    tol = options.common.tolerance orelse tol;
+    steps.common.tolerance = tol;
+    if (operands.len == 1) {
+        try diagnostics.input.tolerance(diag, tol);
+        try wholeFaces(allocator, &r.faces, 0, operands[0], 0);
+        try trace.data(allocator, &options.common, "chain", "report", r.view());
+        return heldAt(allocator, operands[0], tol, 0, options.common, diag);
+    }
+    errdefer trace.data(allocator, &options.common, "chain", "report", r.view()) catch {};
+    var fewest = try Groups.of(allocator, operands, op, tol, .fewest, diag, r);
+    defer fewest.deinit(allocator);
+    if (!fewest.reordered) return inGroups(allocator, operands, op, &fewest, steps, diag, r);
+    // Two operands near each other taken the other way round: a refusal there may be of what is
+    // made on the way alone (two pockets meeting along an edge, before the one between them that
+    // takes the edge away), so it is no answer; in the list's order it is
+    var trial = Report.init(allocator);
+    defer trial.deinit();
+    trial.op = op;
+    var found = Diagnostics.init(allocator);
+    defer found.deinit();
+    const made = inGroups(allocator, operands, op, &fewest, steps, &found, &trial);
+    if (made) |_| {} else |e| switch (e) {
+        error.Degenerate, error.TooSmallEdge => {
+            var kept = try Groups.of(allocator, operands, op, tol, .in_order, diag, r);
+            defer kept.deinit(allocator);
+            return inGroups(allocator, operands, op, &kept, steps, diag, r);
+        },
+        else => {},
+    }
+    std.mem.swap(Report, r, &trial);
+    errdefer if (made) |body| {
+        var b = body;
+        b.deinit();
+    } else |_| {};
+    for (found.findings.items) |f| try diag.add(f);
+    return made;
+}
+
+/// The chain in the steps `groups` gives (two at least), at the tolerance `options` give.
+fn inGroups(allocator: std.mem.Allocator, operands: []const *const Body, op: Op, groups: *const Groups, options: Options, diag: *Diagnostics, r: *Report) Error!Body {
+    const tol = options.common.tolerance.?;
     var map: std.ArrayList(FaceMap) = .empty;
     defer map.deinit(allocator);
-    for (operands[0].faces.items, 0..) |f, i| {
-        if (!f.flags.tombstone) try map.append(allocator, .{ .operand = 0, .input = @intCast(i), .result = @intCast(i), .role = .preserved, .reversed = false });
-    }
     var held: ?Body = null;
     errdefer if (held) |*h| h.deinit();
-    for (operands[1..], 1..) |next, k| {
+    var first = try groups.take(allocator, operands, 0, tol, options.common, diag, r);
+    defer first.deinit(allocator);
+    for (first.members, first.first_face) |k, at| try wholeFaces(allocator, &map, k, operands[k], at);
+    for (1..groups.len()) |g| {
+        var next = try groups.take(allocator, operands, g, tol, options.common, diag, r);
+        defer next.deinit(allocator);
         var step = Report.init(allocator);
         defer step.deinit();
-        const current = if (held) |*h| h else operands[0];
-        var made = boolean(allocator, current, next, op, options, diag, &step) catch |e| {
+        const current = if (held) |*h| h else first.body;
+        var made = boolean(allocator, current, next.body, op, options, diag, &step) catch |e| {
             r.failed_in = step.failed_in;
-            r.failed_step = @intCast(k);
-            trace.data(allocator, &options.common, "chain", "report", r.view()) catch {};
+            r.failed_step = next.members[0];
             return e;
         };
         errdefer made.deinit();
-        try compose(allocator, &map, &step, @intCast(k));
+        try compose(allocator, &map, &step, &next);
         r.max_gap = @max(r.max_gap, step.max_gap);
         r.coincident = r.coincident or step.coincident;
         for (&r.interferences, step.interferences) |*total, n| total.* += n;
@@ -398,27 +453,225 @@ pub fn chain(allocator: std.mem.Allocator, operands: []const *const Body, op: Op
     }
     try r.faces.appendSlice(allocator, map.items);
     try trace.data(allocator, &options.common, "chain", "report", r.view());
-    if (held) |h| return h;
-    // One operand: its copy, at the options' tolerance where they give one
-    const tol = options.common.tolerance orelse operands[0].tol;
-    try diagnostics.input.tolerance(diag, tol);
-    return heldAt(allocator, operands[0], tol, 0, options.common, diag);
+    // Two groups at least (`Groups.of`), so one step was made
+    return held.?;
 }
+
+/// Operand `k`'s faces, each its own, from face `at` of a body it is in.
+fn wholeFaces(allocator: std.mem.Allocator, map: *std.ArrayList(FaceMap), k: u32, operand: *const Body, at: u32) Error!void {
+    for (operand.faces.items, 0..) |f, i| {
+        if (!f.flags.tombstone) try map.append(allocator, .{ .operand = k, .input = @intCast(i), .result = at + @as(u32, @intCast(i)), .role = .preserved, .reversed = false });
+    }
+}
+
+/// A chain's operands in groups, each a step's operand. In a group of a union, or of what a
+/// difference takes away, no two operands come within reach of each other: their boxes lie
+/// farther apart than anything in a boolean or its result reaches (`CLEAR`), so side by side
+/// they are a valid body, their union, and what one boolean decides at one of them hangs on no
+/// other. Each operand goes into the first group it is clear of, in the operands' order
+/// (`.fewest`: boxes in a row, each on the next, two), or into the first after every group an
+/// earlier operand near it is in (`.in_order`): each two operands near each other are then taken
+/// as the list has them, so what is made on the way is, about any point, what one boolean an
+/// operand makes on the way there.
+const Groups = struct {
+    /// The operands, group after group, in increasing order in each.
+    members: []u32,
+    /// Where each group starts in `members`, and the end.
+    starts: []u32,
+    /// Whether an operand is taken before an earlier one of the list near it.
+    reordered: bool,
+
+    const Way = enum { fewest, in_order };
+
+    /// How many times the farthest a boolean's features may lie apart and still be near
+    /// (`overlap.nearest`: twice the intersection tolerance and two vertices' gaps) a group's
+    /// boxes lie apart at least. Any number from 1 up holds; two operands left in two groups by
+    /// it cost a step, never an answer.
+    const CLEAR = 2;
+
+    fn of(allocator: std.mem.Allocator, operands: []const *const Body, op: Op, tol: Tolerance, way: Way, diag: *Diagnostics, r: *Report) Error!Groups {
+        errdefer r.failed_in = .operands;
+        try diagnostics.input.tolerance(diag, tol);
+        const NONE = std.math.maxInt(u32);
+        const group = try allocator.alloc(u32, operands.len);
+        defer allocator.free(group);
+        // One of two, one of an intersection's, or a difference's first is a group of its own
+        const alone: usize = if (op == .intersection or operands.len == 2) operands.len else if (op == .difference) 1 else 0;
+        for (group, 0..) |*g, k| g.* = if (k < alone) @intCast(k) else NONE;
+        var count: u32 = @intCast(alone);
+        var reordered = false;
+        if (alone < operands.len) {
+            const boxes = try allocator.alloc(Box3, operands.len - alone);
+            defer allocator.free(boxes);
+            var largest: f64 = 0;
+            // What a boolean refuses of an operand, before a box is read of any
+            for (operands, 0..) |operand, k| {
+                errdefer r.failed_step = @intCast(k);
+                if (operand.kind != .solid) return diag.fail(error.InvalidInput, .{ .code = .empty_input, .label = "an operand: a solid" });
+                try planarOnly(operand, diag);
+                try diagnostics.input.scale(diag, try magnitudeOf(operand, diag), tol);
+                largest = @max(largest, check.extentOf(operand));
+            }
+            const decide: incidence.Decider = .{ .tol = tol, .scale = largest };
+            const clear = CLEAR * (2 * tol.xsect + 2 * tol.zone + decide.band());
+            for (operands[alone..], boxes) |operand, *box| {
+                // An empty body has no place: any will do
+                const own = if (operand.isEmpty()) Box3.ofPoint(vec.ZERO3) else bbox.bodyBounds(operand) catch return corrupt(diag);
+                box.* = own.inflated(clear / 2);
+            }
+            var tree = try bvh_mod.Bvh.build(allocator, boxes);
+            defer tree.deinit(allocator);
+            // The groups an operand's neighbours are in, marked with the operand
+            const taken = try allocator.alloc(u32, operands.len + 1);
+            defer allocator.free(taken);
+            @memset(taken, NONE);
+            var near: Neighbours = .{ .group = group[alone..], .taken = taken };
+            for (boxes, group[alone..], 0..) |box, *g, i| {
+                near.of = @intCast(i);
+                near.last = NONE;
+                tree.query(box, &near, Neighbours.mark);
+                g.* = switch (way) {
+                    .fewest => for (@intCast(alone)..count + 1) |c| {
+                        if (taken[c] != i) break @intCast(c);
+                    } else unreachable,
+                    .in_order => if (near.last == NONE) @intCast(alone) else near.last + 1,
+                };
+                if (near.last != NONE and near.last > g.*) reordered = true;
+                count = @max(count, g.* + 1);
+            }
+            // All clear of each other: the first and the rest, so that a boolean makes the result
+            if (count == 1) {
+                @memset(group[1..], 1);
+                count = 2;
+            }
+        }
+        const starts = try allocator.alloc(u32, count + 1);
+        errdefer allocator.free(starts);
+        @memset(starts, 0);
+        for (group) |g| starts[g + 1] += 1;
+        for (starts[1..], starts[0..count]) |*at, before| at.* += before;
+        const members = try allocator.alloc(u32, operands.len);
+        const next = allocator.dupe(u32, starts[0..count]) catch |e| {
+            allocator.free(members);
+            return e;
+        };
+        defer allocator.free(next);
+        for (group, 0..) |g, k| {
+            members[next[g]] = @intCast(k);
+            next[g] += 1;
+        }
+        return .{ .members = members, .starts = starts, .reordered = reordered };
+    }
+
+    const Neighbours = struct {
+        group: []const u32,
+        taken: []u32,
+        of: u32 = 0,
+        /// The last group a neighbour before it is in, or none (`maxInt`).
+        last: u32 = std.math.maxInt(u32),
+
+        fn mark(self: *Neighbours, other: u32) bool {
+            work.add(.chain_neighbours, 1);
+            if (other < self.of) {
+                const g = self.group[other];
+                self.taken[g] = self.of;
+                if (self.last == std.math.maxInt(u32) or g > self.last) self.last = g;
+            }
+            return true;
+        }
+    };
+
+    fn deinit(self: *Groups, allocator: std.mem.Allocator) void {
+        allocator.free(self.members);
+        allocator.free(self.starts);
+        self.* = undefined;
+    }
+
+    fn len(self: *const Groups) usize {
+        return self.starts.len - 1;
+    }
+
+    /// Group `g` as a boolean's operand: its one member, or its members side by side at `tol`,
+    /// each valid there first (`validAt`), as a boolean takes an operand.
+    fn take(self: *const Groups, allocator: std.mem.Allocator, operands: []const *const Body, g: usize, tol: Tolerance, common: diagnostics.Options, diag: *Diagnostics, r: *Report) Error!Taken {
+        const members = self.members[self.starts[g]..self.starts[g + 1]];
+        const first_face = try allocator.alloc(u32, members.len);
+        errdefer allocator.free(first_face);
+        first_face[0] = 0;
+        if (members.len == 1) return .{ .members = members, .first_face = first_face, .body = operands[members[0]], .placed = null };
+        const bodies = try allocator.alloc(*const Body, members.len);
+        defer allocator.free(bodies);
+        for (members, bodies) |k, *body| {
+            errdefer {
+                r.failed_in = .operands;
+                r.failed_step = k;
+            }
+            body.* = operands[k];
+            try common.checkCancel();
+            try validAt(allocator, body.*, tol, k, common, diag);
+        }
+        const placed = try allocator.create(Body);
+        errdefer allocator.destroy(placed);
+        placed.* = beside.place(allocator, bodies, tol, first_face) catch |e| return tooMany(diag, e);
+        return .{ .members = members, .first_face = first_face, .body = placed, .placed = placed };
+    }
+
+    /// A group taken as an operand: the operands in it, and where each one's faces start.
+    const Taken = struct {
+        members: []const u32,
+        first_face: []u32,
+        body: *const Body,
+        placed: ?*Body,
+
+        fn deinit(self: *Taken, allocator: std.mem.Allocator) void {
+            allocator.free(self.first_face);
+            if (self.placed) |body| {
+                body.deinit();
+                allocator.destroy(body);
+            }
+            self.* = undefined;
+        }
+
+        /// The operand that face `f` of the group's body is of, and the face of it.
+        fn source(self: *const Taken, f: u32) struct { u32, u32 } {
+            const at = std.sort.upperBound(u32, self.first_face, f, order) - 1;
+            return .{ self.members[at], f - self.first_face[at] };
+        }
+
+        fn order(f: u32, at: u32) std.math.Order {
+            return std.math.order(f, at);
+        }
+    };
+};
 
 /// The running face map through one more step of a chain: each entry's face of the running
 /// result followed to the step's result faces, the roles composed (merged over split over
-/// preserved), and the step's second operand (the chain's operand `k`) added.
-fn compose(allocator: std.mem.Allocator, map: *std.ArrayList(FaceMap), step: *const Report, k: u32) Error!void {
+/// preserved), and the faces of the step's second operand, the group `taken`, added.
+fn compose(allocator: std.mem.Allocator, map: *std.ArrayList(FaceMap), step: *const Report, taken: *const Groups.Taken) Error!void {
     var next: std.ArrayList(FaceMap) = .empty;
     defer next.deinit(allocator);
+    // The step's faces are sorted by operand, then input face
+    const faces = step.faces.items;
+    const second = std.sort.partitionPoint(FaceMap, faces, {}, struct {
+        fn ofFirst(_: void, s: FaceMap) bool {
+            return s.operand == 0;
+        }
+    }.ofFirst);
+    work.add(.chain_faces, map.items.len + faces.len);
     for (map.items) |e| {
-        for (step.faces.items) |s| {
-            if (s.operand != 0 or s.input != e.result) continue;
+        const from = std.sort.lowerBound(FaceMap, faces[0..second], e.result, struct {
+            fn order(input: u32, s: FaceMap) std.math.Order {
+                return std.math.order(input, s.input);
+            }
+        }.order);
+        for (faces[from..second]) |s| {
+            if (s.input != e.result) break;
             try next.append(allocator, .{ .operand = e.operand, .input = e.input, .result = s.result, .role = stronger(e.role, s.role), .reversed = e.reversed or s.reversed });
         }
     }
-    for (step.faces.items) |s| {
-        if (s.operand == 1) try next.append(allocator, .{ .operand = k, .input = s.input, .result = s.result, .role = s.role, .reversed = s.reversed });
+    for (faces[second..]) |s| {
+        const k, const input = taken.source(s.input);
+        try next.append(allocator, .{ .operand = k, .input = input, .result = s.result, .role = s.role, .reversed = s.reversed });
     }
     const Order = struct {
         fn lessThan(_: void, x: FaceMap, y: FaceMap) bool {

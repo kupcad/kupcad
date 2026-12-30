@@ -76,6 +76,10 @@ pub const Counter = enum {
     /// The checker's Euler–Poincaré counts (topology/check.zig): a shell's vertices and edges
     /// marked through its faces.
     shell_marks,
+    /// A chain's operands met by another's box when they are put in groups (boolean/pipeline.zig).
+    chain_neighbours,
+    /// The faces of a chain's running map followed through its steps, and its steps' faces.
+    chain_faces,
 };
 
 const COUNTERS = std.enums.values(Counter).len;

@@ -28,6 +28,7 @@ const offset = @import("sketch/offset.zig");
 const overlay = @import("sketch/overlay.zig");
 const body_json = @import("io/body_json.zig");
 const test_moves = @import("test_moves.zig");
+const beside = @import("topology/beside.zig");
 const Body = body_mod.Body;
 const Vec3 = vec.Vec3;
 const Vec2 = vec.Vec2;
@@ -57,7 +58,7 @@ pub const EXERCISED = [_][]const u8{
     "sketch/hull.zig:hull",                     "sketch/offset.zig:offset",
     "construct/decompose.zig:decompose",        "io/body_json.zig:load",
     "topology/body.zig:init",                   "topology/body.zig:empty",
-    "topology/body.zig:clone",
+    "topology/body.zig:clone",                  "topology/beside.zig:place",
 };
 
 /// The moves of a sketch in z = 0: the test moves that keep the plane and its facing (all
@@ -127,6 +128,10 @@ test "producers: the primitives, the empty body and a body read back or cloned p
         var copy = try box.clone(allocator);
         defer copy.deinit();
         try expectGraded(&copy, "clone", move.name);
+        var first: [1]u32 = undefined;
+        var placed = try beside.place(allocator, &.{&box}, box.tol, &first);
+        defer placed.deinit();
+        try expectGraded(&placed, "place", move.name);
         const text = try body_json.dump(allocator, &box);
         defer allocator.free(text);
         var read = try body_json.load(allocator, text);

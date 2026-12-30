@@ -76,6 +76,26 @@ pub const Table = struct {
         return Tag.of(self.rows.items.len);
     }
 
+    /// Adds a copy of `other`'s rows after this table's and returns how far their tags moved:
+    /// tag `t` of `other` is `t` and that here (`moved`), an untagged one untagged.
+    pub fn append(self: *Table, allocator: std.mem.Allocator, other: *const Table) Error!u32 {
+        const by: u32 = @intCast(self.rows.items.len);
+        if (self.rows.items.len + other.rows.items.len >= std.math.maxInt(u32)) return error.TooMany;
+        try self.rows.appendSlice(allocator, other.rows.items);
+        for (self.rows.items[by..]) |*r| switch (r.source) {
+            .named => {},
+            .split => |*parent| parent.* = moved(parent.*, by),
+            .merged, .pair => |*parents| for (parents) |*parent| {
+                parent.* = moved(parent.*, by);
+            },
+        };
+        return by;
+    }
+
+    pub fn moved(tag: Tag, by: u32) Tag {
+        return if (tag == .untagged) .untagged else .of(@backingInt(tag) + by);
+    }
+
     /// The tag a host names: `op` and its own `name`.
     pub fn named(self: *Table, allocator: std.mem.Allocator, op: u32, name: u32) Error!Tag {
         return self.add(allocator, .{ .op = op, .source = .{ .named = name } });

@@ -34,6 +34,65 @@ pub const NurbsSurfaceRec = struct { degree_u: u8, degree_v: u8, knots_u: Range,
 pub const ExtrusionRec = struct { curve: CurveRef, d: Vec3 };
 pub const RevolutionRec = struct { curve: CurveRef, frame: types.Frame };
 
+/// Where an arena's records went in the arena they were added to (`Geometry.append`): the
+/// first of each kind, and the references to them there.
+pub const Placed = struct {
+    points: u32,
+    lines: u32,
+    circles: u32,
+    ellipses: u32,
+    nurbs_curves: u32,
+    planes: u32,
+    cylinders: u32,
+    cones: u32,
+    spheres: u32,
+    tori: u32,
+    extrusions: u32,
+    revolutions: u32,
+    nurbs_surfaces: u32,
+    lines2: u32,
+    circles2: u32,
+    nurbs_pcurves: u32,
+    knot_pool: u32,
+    point4_pool: u32,
+    point3_pool: u32,
+
+    pub fn point(self: Placed, i: PointIndex) PointIndex {
+        return if (i == .none) .none else PointIndex.of(@backingInt(i) + self.points);
+    }
+
+    pub fn curve(self: Placed, ref: CurveRef) CurveRef {
+        return .of(ref.kind, ref.index + switch (ref.kind) {
+            .line => self.lines,
+            .circle => self.circles,
+            .ellipse => self.ellipses,
+            .nurbs => self.nurbs_curves,
+        });
+    }
+
+    pub fn surface(self: Placed, ref: SurfaceRef) SurfaceRef {
+        return .of(ref.kind, ref.index + switch (ref.kind) {
+            .plane => self.planes,
+            .cylinder => self.cylinders,
+            .cone => self.cones,
+            .sphere => self.spheres,
+            .torus => self.tori,
+            .extrusion => self.extrusions,
+            .revolution => self.revolutions,
+            .nurbs => self.nurbs_surfaces,
+        });
+    }
+
+    pub fn pcurve(self: Placed, ref: PCurveRef) PCurveRef {
+        if (ref.isNone()) return ref;
+        return .of(ref.kind, ref.index + switch (ref.kind) {
+            .line2 => self.lines2,
+            .circle2 => self.circles2,
+            .nurbs2 => self.nurbs_pcurves,
+        });
+    }
+};
+
 pub const Geometry = struct {
     points: std.ArrayList(Vec3) = .empty,
 
@@ -77,6 +136,38 @@ pub const Geometry = struct {
             try @field(out, name).appendSlice(allocator, @field(self, name).items);
         }
         return out;
+    }
+
+    /// Adds a copy of everything `other` holds after what this arena holds, equal records or
+    /// not (nothing here compares), and tells where each kind of it starts (`Placed`).
+    pub fn append(self: *Geometry, allocator: std.mem.Allocator, other: *const Geometry) Error!Placed {
+        var at: Placed = undefined;
+        inline for (comptime std.meta.fieldNames(Geometry)) |name| {
+            const list = &@field(self, name);
+            const more = @field(other, name).items;
+            const pool = comptime std.mem.endsWith(u8, name, "_pool") or std.mem.eql(u8, name, "points");
+            const most: usize = if (pool) std.math.maxInt(u32) else types.MAX_PER_KIND;
+            if (list.items.len + more.len > most) return error.TooMany;
+            @field(at, name) = @intCast(list.items.len);
+            try list.appendSlice(allocator, more);
+        }
+        // The records that name others of their arena
+        for (self.nurbs_curves.items[at.nurbs_curves..]) |*rec| {
+            rec.knots.start += at.knot_pool;
+            rec.points.start += at.point4_pool;
+        }
+        for (self.nurbs_pcurves.items[at.nurbs_pcurves..]) |*rec| {
+            rec.knots.start += at.knot_pool;
+            rec.points.start += at.point3_pool;
+        }
+        for (self.nurbs_surfaces.items[at.nurbs_surfaces..]) |*rec| {
+            rec.knots_u.start += at.knot_pool;
+            rec.knots_v.start += at.knot_pool;
+            rec.points.start += at.point4_pool;
+        }
+        for (self.extrusions.items[at.extrusions..]) |*rec| rec.curve = at.curve(rec.curve);
+        for (self.revolutions.items[at.revolutions..]) |*rec| rec.curve = at.curve(rec.curve);
+        return at;
     }
 
     // --- points ---

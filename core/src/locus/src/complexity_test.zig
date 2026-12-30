@@ -23,6 +23,7 @@ const sweep = @import("construct/sweep.zig");
 const transform = @import("construct/transform.zig");
 const hull = @import("construct/hull.zig");
 const pipeline = @import("boolean/pipeline.zig");
+const pipeline_test = @import("boolean/pipeline_test.zig");
 const section = @import("boolean/section.zig");
 const sketch_boolean = @import("sketch/boolean.zig");
 const overlay = @import("sketch/overlay.zig");
@@ -53,6 +54,7 @@ const QUADRATIC: f64 = 20;
 /// grid, rings along a side, points of a hull and of a polygon, boxes of a tree, bands of
 /// a sphere's facets.
 const PRISM_SIDES = 48;
+const LIST_SIDE = 6;
 const GRID_SIDE = 4;
 const RINGS_SIDE = 8;
 /// Discs along a side of a square grid, a unit apart, and their radius: each overlaps the
@@ -267,6 +269,36 @@ fn platePegs(side: usize) !void {
     work.reset();
     var u = try pipeline.boolean(allocator, &base, &pegs, .@"union", .{}, &diag, null);
     u.deinit();
+}
+
+/// `side²` boxes in one list, joined: apart (`reach` 1), or each across its neighbours along
+/// both ways.
+fn listJoined(comptime reach: f64) fn (usize) anyerror!void {
+    return struct {
+        fn run(side: usize) !void {
+            const allocator = talloc.allocator();
+            var diag = Diagnostics.init(allocator);
+            defer diag.deinit();
+            const boxes = try allocator.alloc(Body, side * side);
+            defer allocator.free(boxes);
+            const list = try allocator.alloc(*const Body, boxes.len);
+            defer allocator.free(list);
+            var made: usize = 0;
+            defer for (boxes[0..made]) |*b| b.deinit();
+            for (boxes, list, 0..) |*b, *at, i| {
+                const x: f64 = @floatFromInt(2 * (i % side));
+                const y: f64 = @floatFromInt(2 * (i / side));
+                // A step up with each, so no two tops are in one plane
+                const z = 0.1 * @as(f64, @floatFromInt(i % 7));
+                b.* = try pipeline_test.box(.{ x, y, z }, .{ x + reach, y + reach, z + 1 });
+                made += 1;
+                at.* = b;
+            }
+            work.reset();
+            var u = try pipeline.chain(allocator, list, .@"union", .{}, &diag, null);
+            u.deinit();
+        }
+    }.run;
 }
 
 /// A plate of many holes and a folded wedge clear of it, joined.
@@ -650,6 +682,15 @@ test "Complexity: a plate joined to a sheet of pegs" {
     talloc.begin();
     defer talloc.end();
     try expectGrowth(platePegs, GRID_SIDE, 2 * GRID_SIDE, &.{ .canary_pairs, .pave_pairs, .pave_merges, .overlay_passes, .overlay_pairs, .overlay_faces, .overlay_nest, .weld_near, .bvh_visits, .walk_steps, .check_pairs }, &.{});
+}
+
+test "Complexity: a list of solids joined, apart or each across its neighbours, takes few steps" {
+    talloc.begin();
+    defer talloc.end();
+    const counters = [_]Counter{ .chain_neighbours, .chain_faces, .pave_pairs, .pave_merges, .bvh_visits, .walk_steps, .check_pairs, .shell_marks, .canary_pairs };
+    // Apart, no pair of the paves' is asked
+    try expectGrowth(listJoined(1), LIST_SIDE, 2 * LIST_SIDE, &.{ .chain_neighbours, .chain_faces, .bvh_visits, .walk_steps, .shell_marks, .canary_pairs }, &.{});
+    try expectGrowth(listJoined(2.5), LIST_SIDE, 2 * LIST_SIDE, &counters, &.{});
 }
 
 test "Complexity: a sketch of many islands" {

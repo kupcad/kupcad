@@ -3421,9 +3421,22 @@ importing only those before it, which the layering test holds):**
   fast_paths = false` runs that alone; a test holds the two to the same counts, shells,
   volume and face map on every operation), and the report says it answered
   (`by_containment`).
-- Chains (`pipeline.chain`): the operands folded from the left, as KupCAD's chains and the
-  mesh engine's batch are (the union of all, the first less the rest, the intersection of
-  all), one boolean per step until General Fuse (D17); the report composed through the
+- Chains (`pipeline.chain`): the union of all, the first less the rest, the intersection of
+  all, as KupCAD's chains and the mesh engine's batch are, at the largest of the operands'
+  tolerances from the start. The operands of a union, and what a difference takes away, go in
+  groups whose boxes lie clear of each other by twice the minimum feature size
+  (`pipeline.Groups`: each into the first group it is clear of), a group's bodies are put side
+  by side in one (`topology/beside.zig`), which is their union, and the groups are folded from
+  the left, one boolean each until General Fuse (D17); an intersection's operands one by one.
+  So two operands near each other may be taken the other way round, and what is made on the way
+  may be no solid where the list's own order makes one: a plate less two pockets that meet along
+  an edge, before the pocket between them that takes the edge away. A refusal of such groups is
+  therefore not the answer: the list is taken again in groups that keep every two near operands
+  in the list's order (`Groups.Way.in_order`), and those decide (the review of 2026-12-30: of the lists of
+  boxes on a grid, no gap in them, that one boolean at a time makes, the first groups alone
+  refused 25 of 4,644).
+  Before (2026-12-30), a boolean an operand over the whole of what was made so far: 400 boxes
+  apart took 5 s, a plate less 3,600 pockets 15, now 0.04 and 3. The report is composed through the
   steps, each operand's faces followed to the final result's (`FaceMap.operand` its
   index, roles composed, the stronger standing), and a refusal's step (`failed_step`) and
   stage. An empty step goes on (an empty operand answers at once); one operand gives its

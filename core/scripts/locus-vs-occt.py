@@ -41,7 +41,6 @@ VOLUME = 1e-9
 RSS_UNIT = 1e6 if sys.platform == "darwin" else 1e3
 
 STAR = "a prism of many sides grows faster than its sides (not traced yet)"
-FOLD = "a list of solids is joined one at a time (pipeline.chain)"
 
 
 def grid(n):
@@ -79,35 +78,31 @@ def plate(n):
 # is the same shape.
 CASES = {
     "square holes": {
-        "sizes": (100, 400),
-        "time": 6.0,
+        "sizes": (400, 1600),
+        "time": 1.0,
         "memory": 1.0,
-        "growth": 25,
-        "known": FOLD,
+        "growth": 8,
         "script": lambda n: f"puts ({plate(n)} - union({boxes(n, '[3, 3, 7]', -1)})).volume",
     },
     "pegs on a plate": {
-        "sizes": (100, 400),
-        "time": 16.0,
+        "sizes": (400, 1600),
+        "time": 1.0,
         "memory": 1.0,
-        "growth": 25,
-        "known": FOLD,
+        "growth": 8,
         "script": lambda n: f"puts union([{plate(n)}] + {boxes(n, '[3, 3, 7]', 2)}).volume",
     },
     "boxes apart": {
-        "sizes": (100, 400),
-        "time": 42.0,
+        "sizes": (400, 1600),
+        "time": 1.0,
         "memory": 1.0,
-        "growth": 27,
-        "known": FOLD,
+        "growth": 8,
         "script": lambda n: f"puts union({boxes(n, '[3, 3, 3]', 0)}).volume",
     },
     "chain of turned boxes": {
-        "sizes": (100, 400),
-        "time": 21.0,
+        "sizes": (400, 1600),
+        "time": 1.0,
         "memory": 1.0,
-        "growth": 24,
-        "known": FOLD,
+        "growth": 8,
         "script": lambda n: (
             f"puts union((0...{n}).map {{ |i| cube(5).rotate(0, 0, 10 + i % 7)"
             ".translate(i * 4, 0, (i % 3) * 0.7) }).volume"

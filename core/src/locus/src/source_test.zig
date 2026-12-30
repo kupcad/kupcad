@@ -568,6 +568,7 @@ const PRODUCERS = [_]struct { at: []const u8, must: []const Closing, reason: []c
     .{ .at = "topology/body.zig:init", .must = &.{}, .reason = "an empty body to build in" },
     .{ .at = "topology/body.zig:empty", .must = &.{}, .reason = "the empty body" },
     .{ .at = "topology/body.zig:clone", .must = &.{}, .reason = "a copy of a body, as valid as it" },
+    .{ .at = "topology/beside.zig:place", .must = &.{}, .reason = "copies of bodies side by side, as valid as they where they lie apart, which the chain that asks knows; an operand of its next boolean" },
 };
 
 /// Words a call's name is never: what precedes `(` in a statement.
