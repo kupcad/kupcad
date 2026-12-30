@@ -442,7 +442,7 @@ test "kupcad: -p gives an Array or a Map parameter JSON, -P arrays, objects and 
         defer run.deinit();
         errdefer std.debug.print("{s}\n", .{run.stderr});
         try testing.expectEqual(@as(u8, 0), run.code);
-        try testing.expectEqualStrings(case.printed, run.stderr);
+        try testing.expectEqualStrings(case.printed, run.stdout);
     }
     // [[3]] isn't numbers, as the default's are: the element is named
     const refused = try kupcad(sb.path, &.{ "run", "params.kup", "-P", "values.json" });
@@ -481,8 +481,9 @@ test "kupcad: a script imports its neighbours however it is named, from wherever
         defer run.deinit();
         errdefer std.debug.print("{s}\n", .{run.stderr});
         try testing.expectEqual(@as(u8, 0), run.code);
-        // What it prints (on stderr, as `run` prints), and nothing else
-        try testing.expectEqualStrings("6\n", run.stderr);
+        // What it prints, on stdout as `run` prints, and nothing else on either stream
+        try testing.expectEqualStrings("6\n", run.stdout);
+        try testing.expectEqualStrings("", run.stderr);
     }
 }
 
@@ -503,7 +504,8 @@ test "kupcad: a script in a project below the current directory imports the proj
         defer run.deinit();
         errdefer std.debug.print("{s}\n", .{run.stderr});
         try testing.expectEqual(@as(u8, 0), run.code);
-        try testing.expectEqualStrings("4\n", run.stderr);
+        try testing.expectEqualStrings("4\n", run.stdout);
+        try testing.expectEqualStrings("", run.stderr);
     }
 }
 
@@ -925,7 +927,7 @@ const Watchdog = struct {
 };
 
 /// `kupcad build --watch` or `run --watch` running in the background, what it says read line
-/// by line: its builds' writes on stdout, the rest on stderr.
+/// by line: a build's writes and what a run's script prints on stdout, the rest on stderr.
 const Watching = struct {
     child: std.process.Child,
     out: Stream = .{},
@@ -1021,23 +1023,23 @@ test "kupcad: run --watch runs the script again on each change, an import's incl
     var watching: Watching = undefined;
     try watching.start(sb.path, &.{ "run", "--watch", "main.kup" });
     defer watching.stop();
-    try watching.waitFor(&watching.err, "width 5");
+    try watching.waitFor(&watching.out, "width 5");
     try watching.waitFor(&watching.err, "Ran main.kup");
 
     // An edit of the import that changes what the script prints
     try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "lib.kup", .data = "w = 7\nexport { w }\n" });
     try watching.waitFor(&watching.err, "Changed: lib.kup");
-    try watching.waitFor(&watching.err, "width 7");
+    try watching.waitFor(&watching.out, "width 7");
     try watching.waitFor(&watching.err, "Ran main.kup");
     // One that leaves its output the same: the script runs again all the same
     try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "lib.kup", .data = "# the width\nw = 7\nexport { w }\n" });
-    try watching.waitFor(&watching.err, "width 7");
+    try watching.waitFor(&watching.out, "width 7");
     try watching.waitFor(&watching.err, "Ran main.kup");
     // A failure is told, and the next edit runs again
     try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "main.kup", .data = "puts undefined_name\n" });
     try watching.waitFor(&watching.err, "NameError");
     try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "main.kup", .data = "puts \"fixed\"\ncube(1)\n" });
-    try watching.waitFor(&watching.err, "fixed");
+    try watching.waitFor(&watching.out, "fixed");
     try watching.waitFor(&watching.err, "Ran main.kup");
     // No model: the folder holds the two scripts alone
     try testing.expectError(error.FileNotFound, sb.tmp.dir.access(testing.io, "main.stl", .{}));

@@ -33,6 +33,29 @@ test "kupcad run: runs the script with its parameters and writes no model" {
     try testing.expectEqual(@as(usize, 1), entries);
 }
 
+test "kupcad run: what the script prints is the command's output, and what it warns of is not" {
+    // It all went to stderr, as under build: `kupcad run a.kup > out.txt` wrote an empty
+    // file. The script is the program here, so its puts, print and inspect are stdout's;
+    // warn, benchmark and the errors stay on stderr.
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "say.kup", .data = "puts \"one\"\nprint \"two\"\nwarn \"careful\"\ninspect(3)\nbenchmark(\"step\") { 1 }\nraise \"stop\"\n" });
+    const input = try tmp.dir.realPathFileAlloc(testing.io, "say.kup", testing.allocator);
+    defer testing.allocator.free(input);
+
+    var said: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer said.deinit();
+    var printed: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer printed.deinit();
+    var it: Args = .{ .items = &.{input} };
+    var environ: std.process.Environ.Map = .init(testing.allocator);
+    defer environ.deinit();
+    try testing.expectEqual(run_cmd.Outcome.failure, try run_cmd.run(testing.allocator, &it, &environ, .{ .io = testing.io, .capture = &said.writer, .capture_out = &printed.writer }));
+    try testing.expectEqualStrings("one\ntwo[line 4, col 1] 3\n", printed.written());
+    try testing.expect(std.mem.startsWith(u8, said.written(), "[Warning] careful\n[Benchmark] step: "));
+    try testing.expect(std.mem.find(u8, printed.written(), "stop") == null);
+}
+
 test "kupcad run: --timeout ends a script that runs past it, as build's does" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();

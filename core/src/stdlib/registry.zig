@@ -26,7 +26,9 @@ const module_compiler = @import("../compiler/module_compiler.zig");
 const log = @import("../log.zig");
 
 /// What the script prints goes to stderr through log.zig, as every other print there does,
-/// so the CLI's progress line comes off first instead of the two garbling each other.
+/// so the CLI's progress line comes off first instead of the two garbling each other, and a
+/// command's stdout stays its own (a JSON document, the language server's protocol).
+/// `kupcad run` alone sends it to stdout (cli/reporter.zig's takeScriptOutput).
 fn defaultPrintHandler(vm: *VM, message: []const u8) void {
     log.writeStderr(vm.io, message);
 }
@@ -200,11 +202,16 @@ pub fn registerStandardLibrary(vm: *VM) !void {
     // Bind Core Class Methods Natively
     try core_classes.registerCoreClasses(vm);
 
-    // Bind Host Platform Interface Hooks
+    // Bind Host Platform Interface Hooks. Where prints go is the embedder's to choose, and
+    // stays as chosen (`kupcad run`'s stdout): a session binds the library again for every
+    // module it runs, which put each one's prints back on stderr.
+    const chosen = vm.host;
     vm.host = .{
         .binary_handler = manifest.cadBinaryHandler,
         .missing_method_hint = manifest.missingMethodHint,
-        .print_handler = if (vm.previewing) keepPrinted else defaultPrintHandler,
+        .print_handler = chosen.print_handler orelse if (vm.previewing) keepPrinted else defaultPrintHandler,
+        .note_handler = chosen.note_handler,
+        .handler_context = chosen.handler_context,
         .mesh_destructor = kernel.destruct,
         .compile_module = module_compiler.compileModule,
     };

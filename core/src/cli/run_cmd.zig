@@ -55,5 +55,6 @@ pub fn run(allocator: std.mem.Allocator, args: anytype, environ: *const std.proc
     progress.start(reporter, "Running {s}", .{std.fs.path.basename(input_path)});
     defer progress.stop();
     session.vm.progress = progress.core();
+    reporter.takeScriptOutput(&session.vm);
     return if (try build_cmd.runScript(allocator, &session, &root, &options, null, reporter)) .success else .failure;
 }

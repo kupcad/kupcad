@@ -233,7 +233,7 @@ pub fn nativeWarn(vm: *VM, args: []const value.Value) anyerror!value.Value {
     try out.writeAll(WARNING_PREFIX);
     for (args) |arg| try out.stringify(arg, false);
     try out.writeAll("\n");
-    if (vm.host.print_handler) |print_handler| print_handler(vm, out.written());
+    if (vm.host.noteHandler()) |say| say(vm, out.written());
     // The report keeps the parts alone, in a copy of its own
     const message = out.written();
     vm.keepWarning(try vm.allocator.dupe(u8, message[WARNING_PREFIX.len .. message.len - 1]));
@@ -258,9 +258,9 @@ pub fn nativeBenchmark(vm: *VM, label_str: ?*value.ObjString, block: *value.ObjC
     const elapsed_ns: u64 = @intCast(@max(0, duration_ns));
     const duration_ms = @as(f64, @floatFromInt(elapsed_ns)) / 1_000_000.0;
 
-    if (vm.host.print_handler) |print_handler| {
+    if (vm.host.noteHandler()) |say| {
         if (vm.fmtScratch("[Benchmark] {s}: {d:.3} ms\n", .{ label, duration_ms })) |msg| {
-            print_handler(vm, msg);
+            say(vm, msg);
         } else |_| {}
     }
 

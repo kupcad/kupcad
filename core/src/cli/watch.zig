@@ -33,6 +33,8 @@ pub fn run(allocator: std.mem.Allocator, options: *ScriptOptions, exports: ?*con
     defer script_session.deinit();
     // The watcher holds it for the life of the process
     const session = &script_session;
+    // `run --watch`: what the script prints is the command's output, as under `run`
+    if (exports == null) reporter.takeScriptOutput(&session.vm);
     // As a single run sets up, but a long-lived session caps the script heap: without a
     // limit given or the project's, the interactive default, so a runaway loop ends with an
     // error instead of the machine. --timeout holds each run, which evaluateWorkspace

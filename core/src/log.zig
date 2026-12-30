@@ -100,20 +100,32 @@ pub fn printAround(w: *std.Io.Writer, hook: ?*const StderrHook, ends_line: bool,
 
 /// Safely prints raw data (like JSON or code) to stdout for piping.
 pub fn printStdout(io: std.Io, comptime fmt: []const u8, args: anytype) void {
+    stdoutAround(io, true, fmt, args);
+}
+
+/// Writes `bytes` to stdout as they are: what a script prints under `kupcad run`, which may
+/// end mid-line, as writeStderr's may.
+pub fn writeStdout(io: std.Io, bytes: []const u8) void {
+    if (bytes.len == 0) return;
+    stdoutAround(io, bytes[bytes.len - 1] == '\n', "{s}", .{bytes});
+}
+
+/// Prints to stdout; `ends_line` is whether the text ends its line.
+fn stdoutAround(io: std.Io, ends_line: bool, comptime fmt: []const u8, args: anytype) void {
     // On a terminal stdout and stderr share the screen: the progress line, drawn on stderr,
     // comes off first, or the text would be written after it on its line
     if (stderr_hook.load(.acquire)) |hook| {
         var err_buf: [64]u8 = undefined;
-        const locked = hook.io.lockStderr(&err_buf, null) catch return writeStdout(io, fmt, args);
+        const locked = hook.io.lockStderr(&err_buf, null) catch return stdoutPrint(io, fmt, args);
         defer hook.io.unlockStderr();
         hook.before(hook.context, &locked.file_writer.interface);
-        defer hook.after(hook.context, true);
-        return writeStdout(io, fmt, args);
+        defer hook.after(hook.context, ends_line);
+        return stdoutPrint(io, fmt, args);
     }
-    writeStdout(io, fmt, args);
+    stdoutPrint(io, fmt, args);
 }
 
-fn writeStdout(io: std.Io, comptime fmt: []const u8, args: anytype) void {
+fn stdoutPrint(io: std.Io, comptime fmt: []const u8, args: anytype) void {
     var buf: [8192]u8 = undefined;
 
     // A streaming writer, which writes where the stream is: a positional one starts each

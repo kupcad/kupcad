@@ -16,8 +16,22 @@ pub const Host = struct {
     /// Compiles an imported module's source into its own namespace (see
     /// compiler/module_compiler.zig); the chunk is the caller's. Without one, imports fail.
     compile_module: ?*const fn (vm: *VM, path: []const u8, source: []const u8, namespace: *value.Namespace) anyerror!*chunk.Chunk = null,
-    print_handler: ?*const fn (vm: *VM, message: []const u8) void = null,
+    /// Where the script's prints go (puts, print, inspect); none: nowhere.
+    print_handler: ?PrintHandler = null,
+    /// Where what a run says besides its output goes (warn, benchmark), when that isn't
+    /// where it prints: `kupcad run` prints on stdout and says these on stderr. None: the
+    /// print handler takes them too.
+    note_handler: ?PrintHandler = null,
+    /// The embedder's own, for its handlers to find (the CLI's Reporter).
+    handler_context: ?*const anyopaque = null,
     /// What to add to a NoMethodError, when the embedder knows why the method is missing
     /// (a Path asked to extrude).
     missing_method_hint: ?*const fn (class: []const u8, name: []const u8) ?[]const u8 = null,
+
+    pub const PrintHandler = *const fn (vm: *VM, message: []const u8) void;
+
+    /// The handler for what a run says besides its output, if anything hears it.
+    pub fn noteHandler(self: *const Host) ?PrintHandler {
+        return self.note_handler orelse self.print_handler;
+    }
 };
