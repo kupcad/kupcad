@@ -145,7 +145,7 @@ Paths are under `core/src/` unless they start elsewhere.
 | Add a lint rule | `tools/lint/rules/<rule>.zig`, a field of `Linter.RuleSet` named by its id (`tools/lint/linter.zig`) and its level in `tools/lint/config.zig` | A snapshot in `tools/lint/snapshots/` |
 | Add an export format or change one | `exporters/format.zig` (the formats and what each needs), the writer in `exporters/3d/` or `exporters/2d/` | A test that reads the file back, and the format's check script in `core/scripts/` |
 | Add a geometry operation | `kernel/kernel.zig` (the interface), the drivers in `kernel/engines/manifold/` and `kernel/engines/brep/`, its node in the geometry graph (`vm/dag.zig`) | `kernel/parity_test.zig` and `kernel/invariants_test.zig` |
-| Work on the B-Rep kernel | `locus/src/` | Read [developing.md](core/src/locus/docs/developing.md) first: the steps, who decides what, the checklist |
+| Work on the B-Rep kernel | `locus/src/` | Read [developing.md](core/src/locus/docs/developing.md) first: the steps, who decides what, the checklist. When it can do more than before, the fuzzers, the checks beside OpenCascade and the docs website learn of it [too](core/src/locus/docs/developing.md#when-the-kernel-can-do-more) |
 | Add or change a `kupcad` command | `main.zig` (the list of commands) and `cli/<command>.zig` | The usage in the [README](README.md#usage) |
 | Change the language server | `cli/lsp.zig` and the `cli/lsp_*.zig` beside it | `cli/lsp_test.zig` drives a server in process |
 | Change what a front end receives (a preview frame, a finding, the parameter schema) | `preview/frame.zig` (and its `PROTOCOL_VERSION`), `tools/lint/finding.zig`, `tools/doc/extractor.zig` | `packages/kupcad-protocol/src/types.d.ts`, field for field, and its fixtures |

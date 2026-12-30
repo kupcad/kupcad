@@ -207,7 +207,24 @@ finding the same things; each one caught here saves a round.
       order the cases are met in.
 - [ ] **Changed expectations:** each says why the old one was wrong.
 - [ ] **Comments and architecture.md** are true for the new code; dead code is gone.
+- [ ] **The kernel can do more now?** Then the [three things below](#when-the-kernel-can-do-more).
 - [ ] `pnpm test:locus:all` passes on exactly the commit, and the matrix differs only where meant.
+
+## When the kernel can do more
+
+A shape or an operation it takes now and refused before (a boolean of round solids, a fillet, a new
+curve) is done when all of these know of it, in the same landing:
+
+- [ ] **The fuzzers draw it.** `fuzz_test.zig` makes the new shape or operation, on its own and with
+      those that were there, and judges the result by a rule of its own. The edge matrix gets its
+      degenerate places, and `runtime_programs` its script form.
+- [ ] **OpenCascade is asked too.** Results are read back (`pnpm check:locus-step`; `check:step` for
+      what a script exports), a case in `core/scripts/locus-vs-occt.py` compares the volume, the time
+      and the memory (`pnpm check:locus-speed`, nightly), and real parts that need it join
+      `core/bench/brep-corpus/`.
+- [ ] **The website says so.** In the docs repository, "The B-Rep engine today" (Engine settings) and
+      the pages of the methods: what works now, what is still refused, with an example that
+      `pnpm check:examples` runs there.
 
 ## Reviewing
 
