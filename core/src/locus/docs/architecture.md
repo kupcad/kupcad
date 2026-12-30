@@ -229,7 +229,7 @@ locus/
     local/            offset.zig shell.zig chamfer.zig fillet.zig
     measure/          mass.zig
     query/            point_in_body.zig raycast.zig distance.zig faces.zig overlap.zig
-    mesh/             edges.zig triangulate.zig neighbours.zig walls.zig
+    mesh/             edges.zig triangulate.zig neighbours.zig walls.zig within.zig
                       tessellate.zig
     io/               step_write.zig step_read.zig body_json.zig debug_obj.zig
     parallel.zig
@@ -4059,6 +4059,12 @@ of an arc shorter than a segment of its circle doubles the grid until it cuts th
 (`segmentsOf`): an arc 14 long of radius 4,900 was one chord at every doubling. Two edges between
 the same vertices that are one chord each would be one side of four triangles; the curved ones are
 refined (`refineDoubled`).
+
+**The grid's points** (`mesh/within.zig`, find sh, 2026-12-30). A curved face's grid gives points
+its polygon holds, and a free-form face's refinement more. They are asked row by row, the edges that
+row meets sorted along it, and each point is measured against the edges near it alone. Asking every
+edge of every point took half the time of a torus at 1,024 segments a circle (2,097,152 triangles);
+the answers are the same, bit for bit.
 
 **Walls** (`mesh/walls.zig`, find qj, 2026-12-30). A face's polygon says nothing of the face beside
 it. A wall 14 high and 0.24 thick, turned whole, was two sheets of the same 64 triangles at the

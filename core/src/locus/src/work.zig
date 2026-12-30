@@ -44,6 +44,9 @@ pub const Counter = enum {
     /// The triangulator (mesh/triangulate.zig): sweep events, status probes and moves,
     /// stack steps, crossing tests and flips.
     mesh_steps,
+    /// The points a face's polygon holds (mesh/within.zig): edges asked of a row of points, and of
+    /// a point near them.
+    mesh_inside,
     /// The mesh's walls (mesh/walls.zig): pairs of faces asked whether what is between them keeps
     /// its thickness.
     wall_pairs,

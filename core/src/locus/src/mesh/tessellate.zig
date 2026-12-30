@@ -45,8 +45,8 @@ const triangulate = @import("triangulate.zig");
 const chords = @import("chords.zig");
 const overlap = @import("../query/overlap.zig");
 const walls = @import("walls.zig");
+const within = @import("within.zig");
 const canonical = @import("../geometry/canonical.zig");
-const incidence = @import("../geometry/incidence.zig");
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 const Body = body_mod.Body;
@@ -836,10 +836,18 @@ const Builder = struct {
         var extent = geometry.Box2.empty;
         for (self.scaled.items) |p| extent.grow(p);
         const near = GRID_MERGE * vec.distance2(extent.min, extent.max);
-        for (self.grid_u.items) |u| {
-            for (self.grid_v.items) |v| {
-                if (!inside(polygon, .{ u * scale[0], v * scale[1] }, near)) continue;
-                try self.extra.append(self.allocator, .{ u, v });
+        const across = self.grid_u.items.len;
+        const xs = try self.allocator.alloc(f64, across);
+        defer self.allocator.free(xs);
+        for (xs, self.grid_u.items) |*x, u| x.* = u * scale[0];
+        const holds = try self.allocator.alloc(bool, across * self.grid_v.items.len);
+        defer self.allocator.free(holds);
+        var rows = try within.Rows.init(self.allocator, polygon, near);
+        defer rows.deinit();
+        for (self.grid_v.items, 0..) |v, j| try rows.row(v * scale[1], xs, holds[j * across ..][0..across]);
+        for (self.grid_u.items, 0..) |u, i| {
+            for (self.grid_v.items, 0..) |v, j| {
+                if (holds[j * across + i]) try self.extra.append(self.allocator, .{ u, v });
             }
         }
     }
@@ -933,6 +941,9 @@ const Builder = struct {
         const before = self.extra.items.len;
         var seen: std.AutoHashMapUnmanaged(u64, void) = .empty;
         defer seen.deinit(self.allocator);
+        // Those that stand off, to be asked together whether the polygon holds them
+        var asked: std.ArrayList(Vec2) = .empty;
+        defer asked.deinit(self.allocator);
         const polygon: triangulate.Polygon = .{ .points = self.scaled.items, .starts = self.starts.items };
         var extent = geometry.Box2.empty;
         for (self.scaled.items) |p| extent.grow(p);
@@ -952,14 +963,21 @@ const Builder = struct {
                 const mid_uv = vec.lerp2(uvs[k], uvs[(k + 1) % 3], 0.5);
                 const chord = vec.distance(corners[k], corners[(k + 1) % 3]);
                 const off = vec.distance(surface.eval(mid_uv[0], mid_uv[1]), vec.lerp(corners[k], corners[(k + 1) % 3], 0.5));
-                if (off > share * resolution.chordBow(chord) and inside(polygon, .{ mid_uv[0] * scale[0], mid_uv[1] * scale[1] }, near)) try self.extra.append(self.allocator, mid_uv);
+                if (off > share * resolution.chordBow(chord)) try asked.append(self.allocator, mid_uv);
             }
             const centre_uv = vec.scale2(vec.add2(vec.add2(uvs[0], uvs[1]), uvs[2]), 1.0 / 3.0);
             const centre = vec.scale(vec.add(vec.add(corners[0], corners[1]), corners[2]), 1.0 / 3.0);
             const longest = @max(vec.distance(corners[0], corners[1]), @max(vec.distance(corners[1], corners[2]), vec.distance(corners[2], corners[0])));
             const off = vec.distance(surface.eval(centre_uv[0], centre_uv[1]), centre);
-            if (off > share * resolution.chordBow(longest) and inside(polygon, .{ centre_uv[0] * scale[0], centre_uv[1] * scale[1] }, near)) try self.extra.append(self.allocator, centre_uv);
+            if (off > share * resolution.chordBow(longest)) try asked.append(self.allocator, centre_uv);
         }
+        const points = try self.allocator.alloc(Vec2, asked.items.len);
+        defer self.allocator.free(points);
+        for (points, asked.items) |*p, uv| p.* = .{ uv[0] * scale[0], uv[1] * scale[1] };
+        const holds = try self.allocator.alloc(bool, points.len);
+        defer self.allocator.free(holds);
+        try within.holdsEach(self.allocator, polygon, points, near, holds);
+        for (asked.items, holds) |uv, held| if (held) try self.extra.append(self.allocator, uv);
         return self.extra.items.len > before;
     }
 
@@ -1208,28 +1226,6 @@ fn distinct(values: *std.ArrayList(f64)) void {
         kept += 1;
     }
     values.shrinkRetainingCapacity(kept);
-}
-
-/// Whether `p` is inside the polygon by the even-odd rule along a ray to +x, and farther
-/// than `near` from every ring's edge.
-fn inside(polygon: triangulate.Polygon, p: Vec2, near: f64) bool {
-    var crossings: usize = 0;
-    for (0..polygon.rings()) |r| {
-        const ring = polygon.ring(r);
-        for (ring, 0..) |a, i| {
-            const b = ring[(i + 1) % ring.len];
-            if (segmentDistanceSq(a, b, p) <= near * near) return false;
-            if ((a[1] > p[1]) == (b[1] > p[1])) continue;
-            const x = a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
-            if (x > p[0]) crossings += 1;
-        }
-    }
-    return crossings % 2 == 1;
-}
-
-/// The squared distance from `p` to the segment `a b` (from `incidence.segmentFoot2`, the one 2D reading).
-fn segmentDistanceSq(a: Vec2, b: Vec2, p: Vec2) f64 {
-    return vec.distanceSq2(p, incidence.segmentFoot2(a, b, p));
 }
 
 /// What a ring does at a point: nothing (`none`), turn back on itself (`lens`), or stand where a

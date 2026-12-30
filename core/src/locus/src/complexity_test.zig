@@ -55,6 +55,8 @@ const QUADRATIC: f64 = 20;
 /// a sphere's facets.
 const PRISM_SIDES = 48;
 const LIST_SIDE = 6;
+/// A circle's segments in the round face's mesh, and twice as many.
+const TORUS_SEGMENTS = 64;
 const GRID_SIDE = 4;
 const RINGS_SIDE = 8;
 /// Rings turned about one axis, along it and along a radius of it.
@@ -466,6 +468,18 @@ fn ringsTurnedMeshed(side: usize) !void {
     mesh.deinit(allocator);
 }
 
+/// A ring (a torus) at `segments` a circle, meshed: its grid's points grow as their square.
+fn torusMeshed(segments: usize) !void {
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var body = try primitives.torus(allocator, tol, 20, 5, &diag);
+    defer body.deinit();
+    work.reset();
+    var mesh = try tessellate.tessellate(allocator, &body, .{ .segments = @intCast(segments) }, .{}, &diag);
+    mesh.deinit(allocator);
+}
+
 fn holedPlateMeshed(side: usize) !void {
     const allocator = talloc.allocator();
     var body = try plate(side, true);
@@ -851,6 +865,12 @@ test "Complexity: the mesh of a plate of many holes grows near linearly in them"
     talloc.begin();
     defer talloc.end();
     try expectGrowth(holedPlateMeshed, GRID_SIDE, 2 * GRID_SIDE, &.{ .mesh_steps, .walk_steps }, &.{});
+}
+
+test "Complexity: the mesh of a round face grows near linearly in its grid's points, however many edges its rings have" {
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(torusMeshed, TORUS_SEGMENTS, 2 * TORUS_SEGMENTS, &.{ .mesh_steps, .mesh_inside }, &.{});
 }
 
 test "Complexity: the mesh of many rings about one axis asks each ring of those beside it alone" {
