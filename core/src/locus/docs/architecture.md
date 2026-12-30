@@ -229,7 +229,8 @@ locus/
     local/            offset.zig shell.zig chamfer.zig fillet.zig
     measure/          mass.zig
     query/            point_in_body.zig raycast.zig distance.zig faces.zig overlap.zig
-    mesh/             edges.zig triangulate.zig tessellate.zig
+    mesh/             edges.zig triangulate.zig neighbours.zig walls.zig
+                      tessellate.zig
     io/               step_write.zig step_read.zig body_json.zig debug_obj.zig
     parallel.zig
     work.zig          the work counters the complexity guards read (test builds only)
@@ -4035,6 +4036,73 @@ one off its circle stands for it (`standsFor`): the chord between them has the d
 miss, and crossed a line leaving the vertex back along the arc. A sketch arc across its circle's
 seam is two edges from the start (§7.5, D7).
 
+Two arcs that leave a vertex at a slight angle and curve to one side are no cusp, and their
+chords cross near the vertex until they turn less than the arcs part by: eight doublings of both
+for two arcs 1e-3 rad apart (find qs: a lens turned part of the way was 472,146 triangles in 31 s,
+and 7,952 in 24 ms since). Where a mesh found them crossing, or their caps folded, such **twins**
+(`edges.Twins`) are cut at one another's places as seen from the tighter arc's centre: between two
+rays the nearer of two chords stays the nearer, since a line's distance along the ray is one over a
+linear form of the ray's direction. Elsewhere each keeps its circle's points. The first refinement
+of an arc shorter than a segment of its circle doubles the grid until it cuts the arc
+(`segmentsOf`): an arc 14 long of radius 4,900 was one chord at every doubling. Two edges between
+the same vertices that are one chord each would be one side of four triangles; the curved ones are
+refined (`refineDoubled`).
+
+**Walls** (`mesh/walls.zig`, find qj, 2026-12-30). A face's polygon says nothing of the face beside
+it. A wall 14 high and 0.24 thick, turned whole, was two sheets of the same 64 triangles at the
+default resolution, a file of no volume, and nothing said so; at 1,024 segments it was 0.45 % too
+large, its inner arc still one chord. OCCT checks a face's wires alone
+(`BRepMesh_FaceChecker`, `BRepMesh_ModelHealer`) and meshes the same wall to 67 % of its volume at a
+deflection of 0.5 and 89 % at 0.1, its status clean. So every two faces whose meshes come near are
+asked two rules:
+
+* their meshes neither pass through each other by more than the zone nor lie on one another where
+  the faces are farther apart than that;
+* the wall between them, or the gap beside it, keeps its thickness within a tenth (`SHARE`), besides
+  what two alike polygons lose at any thickness. This is a mean, by area and thickness, over the
+  part near enough for chords of the resolution to tell, not a bound at each place: beside an edge
+  where two faces part at no angle the share is the same however fine the mesh, and a wall thin at
+  one place of many (an eccentric bush, a ball off the middle of a ball) may lose more than a tenth
+  there. Every face of the two surfaces counts together, since a seam cuts no wall in two, and what
+  is within the zone counts for nothing.
+
+The thickness is read from each triangle's middle along its normal, on either side to the nearest
+face that looks back at it within 45° (`OPPOSED`), so no wall is read through another, and a cap is
+no side of a wall with the ring it ends at. A corner at a pole or an apex has no
+angle of its own: it takes the middle of its triangle's other two (`tessellate.besidePole`), or a
+place read between the corners lies up to half a turn away. Which side of the face's outward normal it is on says
+whether it is a wall or a gap (`Kind`). A place where the two surfaces are within the zone of each
+other is one place and has no thickness, and across a bore, past the middle of the circle a face
+curls round, is no gap: both run to nothing at an axis or a shared corner, where the share of a
+thickness is noise and refining never ended (a part turned about an axis 0.069 from it was refused
+though 458 triangles hold it).
+
+What breaks a rule is refined in the direction that errs, told by the difference of what the two bow
+there: a tube's circles bow alike and stay as they are, and what a chord about the axis lies aside
+along the profile is the axis's own (`walls.stand`), or a lens's one side is cut again and again and
+the other never. Two faces cut at the same angles about one axis lose nothing to those chords
+(`Neighbours.turnAlike`): a crescent 0.008 thick turned 30,000 from its axis errs along its profile
+alone, whatever the rounding of its bows about the axis. The resolution asked for is the least a user
+gets, and a body whose walls its chords do not thin keeps its mesh.
+
+Which faces to ask is `mesh/neighbours.zig`'s. In space the boxes of faces turned about one axis all
+lie in one another, and 400 rings were asked pair by pair; so the faces of one axis are compared in
+the half plane beside it, and only those of different axes by their boxes (`complexity_test.zig`
+holds the count for rings about one axis).
+
+Refining stops after `NEAR_ROUNDS` rounds, or where the next would make far more triangles than
+`Budget.triangles_for_walls` (524,288, or four times the resolution's own where that is more), and
+`Mesh.walls_off` and a warning then name the worst fault and its faces. Rejected: one angular
+grid for the two faces (concentric circles only, and a crescent's are not); a bound from each face's
+bow beforehand (it refines every tube and every ball in a ball, which need nothing, and misses an
+edge near a face); a share at each triangle (a cusp never passes); refining everything.
+
+Where solids touch, each has mesh vertices of its own at the vertices and along the edges they
+share (`Others`, `Builder.idOnEdge`), or one mesh edge is of four triangles. A revolve gives each
+solid its own circle where two touch along one, so only a boolean of curved operands (M5) will
+make a curved edge two solids hold; its inner points were one for both until 2026-12-30 (find qr).
+An STL has no indices: whoever reads it welds the two by place, as they do two cubes'.
+
 Per face: the loops' pcurves, evaluated at the edge points' parameters, become a
 UV polygon with holes (a plane's by projection; a degenerate edge, a pole or an apex, its
 pcurve's start, so the ring runs along the pole line), scaled to be near-isometric by the
@@ -4107,7 +4175,8 @@ refused, not certified by luck (fuzz find, 2026-11-12). A free-form face (an ext
 revolution of such a curve, a NURBS patch) gets the generator's certified chords and the
 patch's knots as its grid lines (a revolution's `u` the circle grid of its farthest
 radius), then is refined where a link's or a triangle's midpoint on the surface stands
-off the mesh by more than `chordBow` of its length, `MAX_REFINE_ROUNDS` times at most: the
+off the mesh by more than `chordBow` of its length (of a refined face half of it a doubling
+after the first, since a link between two rings may span two of their steps), `MAX_REFINE_ROUNDS` times at most: the
 face test is sampled, the edge certificate is not. Output:
 positions, normals, triangles (`f64` inside Locus; the adapter narrows to KupCAD's
 `f32`), per-face triangle ranges so KupCAD can colour parts and map a hovered triangle to
@@ -4130,8 +4199,12 @@ changes); a free-form edge no chord certifies refuses the whole mesh, so no expo
 a hole, and so does a `.failed` face (its lenient fan is a picture, not a mesh: an export, a
 measure or a count of the part is refused with the face's finding, as OCCT leaves such a
 face unmeshed with a failure status; the driver dropped the status and an export wrote
-the fan until the mesher audit of 2026-11-22). The preview keeps the picture and the
-preview frame's run warns of the part (`kernel.previewIsDamaged`). **A bounded provisional mesh** for the viewer while a part is being edited
+the fan until the mesher audit of 2026-11-22), and so does a `Mesh.walls_off` whose material is not the body's (`What.material`): two faces that
+still cross, or a wall not of its thickness, in the finest mesh. A gap wider or narrower than the
+body's leaves every wall right, so it is written with a warning and a measure answers. What is wrong with a mesh at hand is `kernel.meshFlaw`'s to say: the
+preview keeps the picture and its run warns of the part, an export names the part it refuses, and
+a sliver left flat (`spikes_pruned`) is written with a warning. **A bounded provisional mesh** for
+the viewer while a part is being edited
 (research/solidcraft.md §2, 2026-11-11): `tessellateWithin(body, resolution, Budget)`
 caps the interior points per edge (resampled evenly at the cap), per face (the grid
 thinned, refinement stopped; a whole mesh too takes fewer of the outline's own lines past
@@ -4143,7 +4216,9 @@ built, else one under `PREVIEW_BUDGET` (32 points per edge, 4096 per face, 2¹�
 kept as the part's mesh when whole and as its preview when cut, so a large exact part is a
 bounded picture at once rather than a late one (a cache miss, never a late picture); the
 frame says `provisional: true` for such a part, and an export always builds the full
-mesh. A capped mesh is a picture, not a measure: never exported, never certified.
+mesh. A capped mesh is a picture, not a measure: never exported, never certified. Its walls are
+asked as a whole mesh's are, by the chords it has (`Near.sheetOf`), and it is refined for none: a
+preview whose walls cross says so, and that the export is refined first.
 
 ### 7.8 Local operations (later)
 

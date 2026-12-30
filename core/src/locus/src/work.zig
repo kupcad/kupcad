@@ -44,6 +44,9 @@ pub const Counter = enum {
     /// The triangulator (mesh/triangulate.zig): sweep events, status probes and moves,
     /// stack steps, crossing tests and flips.
     mesh_steps,
+    /// The mesh's walls (mesh/walls.zig): pairs of faces asked whether what is between them keeps
+    /// its thickness.
+    wall_pairs,
     /// The BVH (spatial/bvh.zig): nodes and leaf items a query visited.
     bvh_visits,
     /// The walks over a body's lists (topology/traverse.zig): every step of every walk.

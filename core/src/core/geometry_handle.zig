@@ -113,6 +113,38 @@ pub const Mesh = struct {
     provisional: bool = false,
 };
 
+/// What is wrong with the mesh an engine has at hand for a part (`kernel.meshFlaw`).
+pub const MeshFlaw = enum {
+    /// A face the engine could not mesh, filled roughly for the picture.
+    face_unmeshed,
+    /// Two faces near each other whose meshes cross, or whose wall has not its thickness, at the
+    /// finest the engine goes: too thin for its chords.
+    walls_off,
+    /// The gap between two faces near each other is wider or narrower than the part's at the finest
+    /// the engine goes; every wall is the part's.
+    gap_off,
+    /// A part of a face thinner than its chords at the finest, flat in the mesh.
+    sliver_flat,
+
+    /// Whether the mesh is a picture only: no file, measure or count takes it.
+    pub fn refuses(self: MeshFlaw) bool {
+        return switch (self) {
+            .face_unmeshed, .walls_off => true,
+            .gap_off, .sliver_flat => false,
+        };
+    }
+
+    /// What it is, for the part's author: "part x: ...".
+    pub fn describe(self: MeshFlaw) []const u8 {
+        return switch (self) {
+            .face_unmeshed => "a face could not be meshed at its resolution",
+            .walls_off => "a wall or a gap is too thin for its mesh, whose two sides cross or lose the wall's thickness",
+            .gap_off => "a gap between two faces is too narrow for its mesh, and is wider or narrower in it",
+            .sliver_flat => "a sliver of a face is thinner than the finest mesh tells, and is flat in it",
+        };
+    }
+};
+
 /// A mesh with, for each vertex, the vertex of the surface it is: itself, or for a vertex
 /// the engine split where its properties change (a red face meeting a blue one; a mesh
 /// vertex has one set), the first of its copies. What a file judged by its indices needs

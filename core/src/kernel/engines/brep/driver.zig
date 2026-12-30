@@ -268,7 +268,7 @@ pub const driver = struct {
     pub const getPreviewMeshFn = getPreviewMeshImpl;
     pub const getMeshMergedFn = getMeshMergedImpl;
     pub const previewIsProvisionalFn = previewIsProvisionalImpl;
-    pub const previewIsDamagedFn = previewIsDamagedImpl;
+    pub const meshFlawFn = meshFlawImpl;
     pub const containsPointFn = containsPointImpl;
     pub const minGapFn = minGapImpl;
     pub const rayCastFn = rayCastImpl;
@@ -1032,48 +1032,61 @@ fn previewIsProvisionalImpl(handle: geom.GeometryHandle) bool {
 }
 
 /// The solid's mesh at its resolution, built on the first ask and kept; null, the reason
-/// remembered, when a face of it could not be meshed: the tessellator fills such a face
-/// leniently (a fan of its outer loop, holes left out, triangles that may overlap), a
-/// picture a preview may show but no file, measure or count may take (OCCT leaves such a
-/// face unmeshed with a failure status for its caller to read; the mesher audit,
+/// remembered, when it is not the body's: a face of it could not be meshed, which the
+/// tessellator fills leniently (a fan of its outer loop, holes left out, triangles that may
+/// overlap), or two faces near each other have meshes that cross or lose the wall between them.
+/// A preview may show such a picture, but no file, measure or count may take it (OCCT leaves
+/// such a face unmeshed with a failure status for its caller to read; the mesher audit,
 /// 2026-11-22: the driver dropped the status, and an export wrote the fan).
 fn fullMesh(src: *BrepSolid) ?*const locus.mesh.tessellate.Mesh {
     if (src.mesh == null) src.mesh = meshWithin(src, locus.mesh.tessellate.Budget.unbounded) orelse return null;
-    if (failedFace(&src.mesh.?)) |range| {
-        rememberFailedFace(range);
+    if (refusalOf(&src.mesh.?)) |finding| {
+        var diag = locus.Diagnostics.init(backend_allocator);
+        defer diag.deinit();
+        diag.add(finding) catch return null;
+        remember(&diag);
         return null;
     }
     return &src.mesh.?;
 }
 
-/// The first face of `mesh` the tessellator could not mesh (`.failed`, filled leniently).
-fn failedFace(mesh: *const locus.mesh.tessellate.Mesh) ?locus.mesh.tessellate.FaceRange {
-    for (mesh.faces) |range| if (range.status == .failed) return range;
-    return null;
+/// Why no file, measure or count may take `mesh` (`MeshFlaw.refuses`): the first face the
+/// tessellator could not mesh, its polygon as it was found, or two whose wall it does not keep.
+/// Null for one they may, one with a gap off its width among them: its material is the body's.
+fn refusalOf(mesh: *const locus.mesh.tessellate.Mesh) ?locus.diagnostics.Finding {
+    for (mesh.faces) |range| {
+        if (range.status == .failed) return .{ .code = range.reason orelse .not_simple, .entity = .of(.face, @backingInt(range.face)), .label = "the mesh of a face (its polygon at the part's resolution)" };
+    }
+    const off = mesh.walls_off orelse return null;
+    const face: u32 = @backingInt(off.faces[0]);
+    return switch (off.what) {
+        .crossing => .{ .code = .limit_exceeded, .entity = .of(.face, face), .label = "the refinement of a face's mesh, which still crosses that of a face near it (a wall or a gap too thin to mesh)" },
+        .wall => .{ .code = .limit_exceeded, .entity = .of(.face, face), .label = "the share of a wall's thickness its mesh is off by (a wall too thin to mesh)", .measured = off.off, .threshold = off.allowed },
+        .gap => null,
+    };
 }
 
-/// Remembers why the mesh is refused: face `range`'s polygon, as the tessellator found it.
-fn rememberFailedFace(range: locus.mesh.tessellate.FaceRange) void {
-    var diag = locus.Diagnostics.init(backend_allocator);
-    defer diag.deinit();
-    diag.add(.{ .code = range.reason orelse .not_simple, .entity = .of(.face, @backingInt(range.face)), .label = "the mesh of a face (its polygon at the part's resolution)" }) catch return;
-    remember(&diag);
+/// What is wrong with the mesh the part has at hand, a file's or a preview's (`kernel.meshFlaw`).
+/// The tessellator's own warnings end with it: each is of a flaw the mesh keeps.
+pub fn meshFlaw(handle: geom.GeometryHandle) ?geom.MeshFlaw {
+    return meshFlawImpl(handle);
 }
 
-/// Whether the preview mesh the part has at hand has a face the tessellator could not
-/// mesh, filled leniently: the preview shows it and says so; an export refuses it.
-pub fn previewIsDamaged(handle: geom.GeometryHandle) bool {
-    return previewIsDamagedImpl(handle);
-}
-
-fn previewIsDamagedImpl(handle: geom.GeometryHandle) bool {
+fn meshFlawImpl(handle: geom.GeometryHandle) ?geom.MeshFlaw {
     const src = solidOf(handle.ptr);
-    const mesh = if (src.mesh) |*m| m else if (src.preview) |*m| m else return false;
-    return failedFace(mesh) != null;
+    const mesh = if (src.mesh) |*m| m else if (src.preview) |*m| m else return null;
+    var flat = false;
+    for (mesh.faces) |range| {
+        if (range.status == .failed) return .face_unmeshed;
+        flat = flat or range.spikes_pruned;
+    }
+    const off = mesh.walls_off orelse return if (flat) .sliver_flat else null;
+    return if (off.what.material()) .walls_off else .gap_off;
 }
 
 /// Locus's mesh of the solid within `budget`, in the backend's memory; null with the
-/// reason remembered when the tessellator refuses (a free-form edge no chord certifies).
+/// reason remembered when the tessellator refuses (a free-form edge no chord certifies). What it
+/// warns of is in the mesh itself, and `meshFlaw` tells it.
 fn meshWithin(src: *const BrepSolid, budget: locus.mesh.tessellate.Budget) ?locus.mesh.tessellate.Mesh {
     var diag = locus.Diagnostics.init(backend_allocator);
     defer diag.deinit();

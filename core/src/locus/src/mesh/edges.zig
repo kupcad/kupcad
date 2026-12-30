@@ -7,9 +7,11 @@
 //! mesh engine builds for the same circle (kernel parity), and two arcs of one circle
 //! meet on the grid. A degenerate edge is one point. Two arcs tangent at a vertex and
 //! curving the same way bound a cusp, and there the flatter arc takes the tighter one's
-//! points' tangent coordinates too (`matchCusps`), so the two polylines cannot cross. A free-form edge (an ellipse, a NURBS curve) is cut
-//! where its certified chords say (`chords.zig`): each span's enclosure within the bow the
-//! resolution allows a circle's segment of that chord.
+//! points' tangent coordinates too (`matchCusps`), so the two polylines cannot cross; two that
+//! leave it at a slight angle are cut alike where a mesh found them crossing (`Twins`). A
+//! free-form edge (an ellipse, a NURBS curve) is cut where its certified chords say
+//! (`chords.zig`): each span's enclosure within the bow the resolution allows a circle's segment
+//! of that chord.
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
@@ -36,16 +38,42 @@ const TWO_PI = geometry.TWO_PI;
 /// the gaps of the edge and its vertex, a zone each at most. An edge with none ends at its
 /// vertex (the checker's `endsAtVertices`).
 const ARC_END_PAST: f64 = 2;
-/// How often a circle's grid may be doubled: 2^8 times the resolution's count at most.
+/// How often a circle's grid may be doubled past the first that cuts the edge (`segmentsOf`).
 pub const MAX_DOUBLINGS: u8 = 8;
+/// The most two arcs may part by at their vertex and be twins, as a cosine: a chord turns less at
+/// any resolution of eight segments or more.
+const TWINS_COSINE: f64 = 0.7;
+/// How near the tighter twin's centre may come to the flatter one's circle, as a share of its
+/// radius: from outside of it a ray meets that circle twice or not at all.
+const TWINS_CENTRE: f64 = 0.99;
+/// How often twins are matched for one that is a twin of two (`matchTwins`).
+const TWIN_PASSES: usize = 4;
+
+/// The segments of the whole circle of radius `r` whose grid cuts a stretch of it turning
+/// `turn`, `doublings` times refined: the resolution's, doubled once each; the first refinement
+/// of a stretch shorter than a segment doubles until the segments are no longer than it. An
+/// arc 14 long of radius 4,900 turns a seventieth of a segment, and eight doublings of the
+/// circle's grid left it a chord beside a wall as thin as it bows (find qj). A stretch that bows
+/// within `zone` is its chord, and cutting it opens nothing: its circle's grid is doubled alone.
+pub fn segmentsOf(resolution: tolerance.Resolution, r: f64, turn: f64, zone: f64, doublings: u8) u64 {
+    const n: u64 = resolution.segmentsFor(r);
+    if (doublings == 0) return n;
+    if (r * turn * turn <= 8 * zone) return n << @intCast(@min(doublings, MAX_DOUBLINGS));
+    // What the count has room for, its doublings after: a turn that far down bows nothing
+    const most = @clz(n) - 1 - MAX_DOUBLINGS;
+    var slight: u8 = 0;
+    while (slight < most and TWO_PI / @as(f64, @floatFromInt(n << @intCast(slight))) > turn * (1 + END_SLACK)) slight += 1;
+    return n << @intCast(slight + @min(doublings, MAX_DOUBLINGS));
+}
 
 /// Whether no refinement cuts the step of a polyline between parameters `from` and `to` of
-/// `curve`: a line's, or an arc's no longer than the finest grid's (`MAX_DOUBLINGS`). A
-/// free-form step may always be halved once more (its certified spans say, not its length).
-pub fn isFinest(curve: curves.Curve, from: f64, to: f64, resolution: tolerance.Resolution) bool {
+/// `curve`, an edge's that turns `turn`: a line's, or an arc's no longer than its finest grid's
+/// (`segmentsOf`). A free-form step may always be halved once more (its certified spans say, not
+/// its length).
+pub fn isFinest(curve: curves.Curve, turn: f64, from: f64, to: f64, resolution: tolerance.Resolution, zone: f64) bool {
     return switch (curve) {
         .line => true,
-        .circle => |circle| @abs(to - from) <= TWO_PI / @as(f64, @floatFromInt(@as(u64, resolution.segmentsFor(circle.r)) << MAX_DOUBLINGS)),
+        .circle => |circle| @abs(to - from) <= TWO_PI / @as(f64, @floatFromInt(segmentsOf(resolution, circle.r, turn, zone, MAX_DOUBLINGS))),
         .ellipse, .nurbs => false,
     };
 }
@@ -79,7 +107,7 @@ pub const EdgePoints = struct {
 
 /// The edges of `body` as polylines at `resolution`; owned by `allocator`.
 pub fn discretize(allocator: std.mem.Allocator, body: *const Body, resolution: tolerance.Resolution, diag: *Diagnostics) Error!EdgePoints {
-    return discretizeRefined(allocator, body, resolution, null, Cap.none, null, diag);
+    return discretizeRefined(allocator, body, resolution, null, &.{}, Cap.none, null, diag);
 }
 
 /// The most interior points an edge, and all edges together, may have in a provisional
@@ -98,7 +126,7 @@ pub const Cap = struct {
 /// more interior points than its share is resampled evenly at that many (the edges'
 /// shares of the total in proportion to their counts), and `capped`, when given, is set
 /// whenever that happened: such a polyline is a bounded picture, not the resolution's.
-pub fn discretizeRefined(allocator: std.mem.Allocator, body: *const Body, resolution: tolerance.Resolution, doublings: ?[]const u8, cap: Cap, capped: ?*bool, diag: *Diagnostics) Error!EdgePoints {
+pub fn discretizeRefined(allocator: std.mem.Allocator, body: *const Body, resolution: tolerance.Resolution, doublings: ?[]const u8, twins: []const Twins, cap: Cap, capped: ?*bool, diag: *Diagnostics) Error!EdgePoints {
     const n_edges = body.edges.items.len;
     // Each edge's points strictly between its ends, with their parameters
     const interior = try allocator.alloc(std.ArrayList(Interior), n_edges);
@@ -112,8 +140,7 @@ pub fn discretizeRefined(allocator: std.mem.Allocator, body: *const Body, resolu
         switch (body.geometry.curve(e.curve)) {
             .line => {},
             .circle => |circle| {
-                const shift: u5 = if (doublings) |d| @intCast(@min(d[i], MAX_DOUBLINGS)) else 0;
-                const n = @as(u64, resolution.segmentsFor(circle.r)) << shift;
+                const n = segmentsOf(resolution, circle.r, e.t1 - e.t0, body.tol.zone, if (doublings) |d| d[i] else 0);
                 const step = TWO_PI / @as(f64, @floatFromInt(n));
                 // The grid angles strictly between the ends; a few more steps than the
                 // range holds are tried, since a range may start anywhere on the circle.
@@ -147,6 +174,12 @@ pub fn discretizeRefined(allocator: std.mem.Allocator, body: *const Body, resolu
     }
     try applyCap(allocator, body, interior, cap, capped);
     try matchCusps(allocator, body, interior);
+    // Again while an arc of two pairs hands the points of the one on to the other
+    for (0..TWIN_PASSES) |_| {
+        const before = countOf(interior);
+        for (twins) |pair| if (pair.matched) try matchTwins(allocator, body, interior, pair);
+        if (countOf(interior) == before) break;
+    }
     var points: std.ArrayList(Vec3) = .empty;
     errdefer points.deinit(allocator);
     var params: std.ArrayList(f64) = .empty;
@@ -178,6 +211,12 @@ pub fn discretizeRefined(allocator: std.mem.Allocator, body: *const Body, resolu
     const owned_points = try points.toOwnedSlice(allocator);
     errdefer allocator.free(owned_points);
     return .{ .points = owned_points, .params = try params.toOwnedSlice(allocator), .starts = starts };
+}
+
+fn countOf(interior: []const std.ArrayList(Interior)) usize {
+    var total: usize = 0;
+    for (interior) |list| total += list.items.len;
+    return total;
 }
 
 /// Resamples evenly every edge whose interior points exceed its share of `cap`.
@@ -249,8 +288,20 @@ const End = struct {
 /// meshed alike either way, 2026-12-03).
 fn matchCusps(allocator: std.mem.Allocator, body: *const Body, interior: []std.ArrayList(Interior)) Error!void {
     const tol = body.tol;
-    var ends: std.ArrayList(End) = .empty;
+    var ends = try circleEnds(allocator, body);
     defer ends.deinit(allocator);
+    var groups: Groups = .{ .ends = ends.items };
+    while (groups.next()) |group| for (group, 0..) |first, k| for (group[k + 1 ..]) |second| {
+        if (first.edge == second.edge) continue;
+        const cusp = cuspOf(body, first, second, tol) orelse continue;
+        try matchCusp(allocator, body, ends.items, interior, cusp, tol);
+    };
+}
+
+/// The ends of every circle edge, in the order of their vertices.
+fn circleEnds(allocator: std.mem.Allocator, body: *const Body) Error!std.ArrayList(End) {
+    var ends: std.ArrayList(End) = .empty;
+    errdefer ends.deinit(allocator);
     for (body.edges.items, 0..) |e, i| {
         if (e.flags.tombstone or e.flags.degenerate) continue;
         if (body.geometry.curve(e.curve) != .circle) continue;
@@ -258,21 +309,21 @@ fn matchCusps(allocator: std.mem.Allocator, body: *const Body, interior: []std.A
         try ends.append(allocator, .{ .vertex = @backingInt(e.end), .edge = @intCast(i), .at_start = false });
     }
     std.mem.sort(End, ends.items, {}, End.lessThan);
-    var group_start: usize = 0;
-    while (group_start < ends.items.len) {
-        var group_end = group_start;
-        while (group_end < ends.items.len and ends.items[group_end].vertex == ends.items[group_start].vertex) group_end += 1;
-        const group = ends.items[group_start..group_end];
-        for (group, 0..) |first, k| {
-            for (group[k + 1 ..]) |second| {
-                if (first.edge == second.edge) continue;
-                const cusp = cuspOf(body, first, second, tol) orelse continue;
-                try matchCusp(allocator, body, ends.items, interior, cusp, tol);
-            }
-        }
-        group_start = group_end;
-    }
+    return ends;
 }
+
+/// The ends at each vertex in turn.
+const Groups = struct {
+    ends: []const End,
+
+    fn next(self: *Groups) ?[]const End {
+        if (self.ends.len == 0) return null;
+        var n: usize = 1;
+        while (n < self.ends.len and self.ends[n].vertex == self.ends[0].vertex) n += 1;
+        defer self.ends = self.ends[n..];
+        return self.ends[0..n];
+    }
+};
 
 /// Two circle edges tangent at a vertex, curving the same way: the tighter's end there
 /// and the flatter's.
@@ -425,23 +476,111 @@ fn matchCusp(allocator: std.mem.Allocator, body: *const Body, ends: []const End,
             // circle's drop there
             const drop = flat.circle.r - @sqrt(flat.circle.r * flat.circle.r - s * s);
             const p = vec.add(vec.add(foot, vec.scale(flat.along, s)), vec.scale(flat.inward, drop));
-            if (standsFor(flat.circle, vertexAt(body, piece, false), p, tol) or standsFor(flat.circle, vertexAt(body, piece, true), p, tol)) continue;
-            // In the edge's own turn, which may start before 0 (a revolved copy on the profile's
-            // circle): left a turn on, the point was put after the edge's end, the polyline
-            // crossed itself and no refinement mended it (the review of find nd)
-            const edge = body.edge(types.EdgeIndex.of(piece.edge));
-            const inside = tol.zone / flat.circle.r;
-            const past = ARC_END_PAST * inside;
-            const t = geometry.atOrAfter(flat.circle.project(p), edge.t0 - past);
-            // Past an end, between it and its vertex, the point is the vertex's. Farther out it is
-            // none of the edge's, and refused as a defect (`discretizeRefined`)
-            if (t <= edge.t0 or (t >= edge.t1 and t <= edge.t1 + past)) continue;
-            const matched: Interior = .{ .t = t, .p = p, .fixed = true };
-            for (interior[piece.edge].items) |*have| {
-                if (vec.distance(have.p, p) > if (have.fixed) onePlace(flat.circle, p, tol) else tol.zone) continue;
-                have.* = matched;
-                break;
-            } else try interior[piece.edge].append(allocator, matched);
+            try place(allocator, body, interior, piece, flat.circle, p, tol);
         }
     }
 }
+
+/// Puts `p`, a point of `circle`, among the points of the edge `piece` on it, where neither an
+/// end nor a point of its own is there already (`standsFor`).
+fn place(allocator: std.mem.Allocator, body: *const Body, interior: []std.ArrayList(Interior), piece: End, circle: curves.Circle, p: Vec3, tol: Tolerance) Error!void {
+    if (standsFor(circle, vertexAt(body, piece, false), p, tol) or standsFor(circle, vertexAt(body, piece, true), p, tol)) return;
+    // In the edge's own turn, which may start before 0 (a revolved copy on the profile's
+    // circle): left a turn on, the point was put after the edge's end, the polyline
+    // crossed itself and no refinement mended it (the review of find nd)
+    const edge = body.edge(types.EdgeIndex.of(piece.edge));
+    const inside = tol.zone / circle.r;
+    const past = ARC_END_PAST * inside;
+    const t = geometry.atOrAfter(circle.project(p), edge.t0 - past);
+    // Past an end, between it and its vertex, the point is the vertex's. Farther out it is
+    // none of the edge's, and refused as a defect (`discretizeRefined`)
+    if (t <= edge.t0 or (t >= edge.t1 and t <= edge.t1 + past)) return;
+    const matched: Interior = .{ .t = t, .p = p, .fixed = true };
+    for (interior[piece.edge].items) |*have| {
+        if (vec.distance(have.p, p) > if (have.fixed) onePlace(circle, p, tol) else tol.zone) continue;
+        have.* = matched;
+        break;
+    } else try interior[piece.edge].append(allocator, matched);
+}
+
+/// Two arcs of one plane leaving a vertex nearly the same way and curving to one side, at an
+/// angle and so no cusp: the two sides of a thin wall's end. Their chords cross near the vertex
+/// until they turn less than the arcs part by, eight doublings of both for two arcs 1e-3 rad
+/// apart; cut at the same places they cross at no resolution (`matchTwins`), which a mesh asks
+/// for where they did (`matched`, `fresh` since the last mesh): elsewhere each keeps the points
+/// of its circle.
+pub const Twins = struct { tight: End, flat: End, matched: bool = false, fresh: bool = false };
+
+/// Every two twins of `body`, in the order of their vertices.
+pub fn twinsOf(allocator: std.mem.Allocator, body: *const Body, twins: *std.ArrayList(Twins)) Error!void {
+    var ends = try circleEnds(allocator, body);
+    defer ends.deinit(allocator);
+    var groups: Groups = .{ .ends = ends.items };
+    while (groups.next()) |group| for (group, 0..) |first, k| for (group[k + 1 ..]) |second| {
+        if (first.edge == second.edge) continue;
+        if (body.edge(types.EdgeIndex.of(first.edge)).curve.eql(body.edge(types.EdgeIndex.of(second.edge)).curve)) continue;
+        const a = leaving(body, first);
+        const b = leaving(body, second);
+        if (vec.dot(a.along, b.along) < TWINS_COSINE) continue;
+        if (!body.tol.parallel(a.circle.normal(), b.circle.normal())) continue;
+        const pair: Twins = if (a.circle.r < b.circle.r) .{ .tight = first, .flat = second } else .{ .tight = second, .flat = first };
+        // Seen from the tighter one's centre each place is one place of the flatter one too, and the two
+        // curve to one side
+        const flat = if (a.circle.r < b.circle.r) b.circle else a.circle;
+        const tight = if (a.circle.r < b.circle.r) a.circle else b.circle;
+        if (vec.distance(flat.c, tight.c) >= TWINS_CENTRE * flat.r) continue;
+        try twins.append(allocator, pair);
+    };
+}
+
+/// Cuts each of two twins where the other is, seen from the tighter one's centre, from their
+/// vertex as far as the shorter goes and on from piece to piece where a circle is split. Between
+/// two rays the nearer polyline of two stays the nearer: a line's distance along the ray is one
+/// over a sum of the ray's direction, and two such sums that differ one way at both rays do
+/// between them.
+fn matchTwins(allocator: std.mem.Allocator, body: *const Body, interior: []std.ArrayList(Interior), pair: Twins) Error!void {
+    var ends = try circleEnds(allocator, body);
+    defer ends.deinit(allocator);
+    const tight = leaving(body, pair.tight);
+    const flat = leaving(body, pair.flat);
+    const centre = tight.circle.c;
+    // The angle round the centre from the vertex, the way the arcs run
+    const x = vec.scale(tight.inward, -1);
+    var stations: [2]std.ArrayList(Station) = .{ .empty, .empty };
+    defer for (&stations) |*list| list.deinit(allocator);
+    for ([_]End{ pair.tight, pair.flat }, &stations) |from, *list| {
+        var last: f64 = 0;
+        var piece: ?End = from;
+        walk: while (piece) |at| : (piece = onward(body, ends.items, at)) {
+            const own = interior[at.edge].items;
+            std.mem.sort(Interior, own, {}, Interior.lessThan);
+            for (0..own.len + 1) |k| {
+                const p = if (k == own.len) vertexAt(body, at, true) else own[if (at.at_start) k else own.len - 1 - k].p;
+                const d = vec.sub(p, centre);
+                const angle = geometry.angleOf(vec.dot(d, x), vec.dot(d, tight.along));
+                // Round to the vertex again: the circle's whole turn
+                if (angle <= last) break :walk;
+                last = angle;
+                try list.append(allocator, .{ .angle = angle, .p = p, .piece = at, .end = k == own.len });
+            }
+        }
+    }
+    for ([_]curves.Circle{ tight.circle, flat.circle }, 0..) |circle, side| {
+        const own = stations[side].items;
+        if (own.len == 0) return;
+        var at: usize = 0;
+        for (stations[1 - side].items) |s| {
+            while (at < own.len and (!own[at].end or own[at].angle < s.angle)) at += 1;
+            if (at == own.len) break;
+            const ray = vec.normalized(vec.sub(s.p, centre)) orelse continue;
+            const out = vec.sub(centre, circle.c);
+            const b = vec.dot(out, ray);
+            const far = @sqrt(@max(0, b * b + (circle.r - vec.length(out)) * (circle.r + vec.length(out)))) - b;
+            try place(allocator, body, interior, own[at].piece, circle, vec.addScaled(centre, ray, far), body.tol);
+        }
+    }
+}
+
+/// A point of an arc's polyline as `matchTwins` goes along it: the piece it is on, and whether it
+/// is that piece's far vertex.
+const Station = struct { angle: f64, p: Vec3, piece: End, end: bool };

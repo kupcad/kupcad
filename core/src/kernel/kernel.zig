@@ -209,9 +209,11 @@ inline fn dispatchOn(comptime fn_name: []const u8, engine: geom.EngineType, args
 }
 
 /// What may run between an operation's failure and the error that names it: the reason itself,
-/// and freeing the shapes at hand.
+/// what is wrong with a mesh at hand (an export asks it which part was refused), and freeing the
+/// shapes at hand.
 fn keepsFailure(comptime fn_name: []const u8) bool {
-    return std.mem.eql(u8, fn_name, "takeFailureFn") or std.mem.startsWith(u8, fn_name, "destruct");
+    for ([_][]const u8{ "takeFailureFn", "meshFlawFn" }) |keeps| if (std.mem.eql(u8, fn_name, keeps)) return true;
+    return std.mem.startsWith(u8, fn_name, "destruct");
 }
 
 /// dispatchOn for a function whose first parameter is `handle`, on `handle`'s engine.
@@ -619,11 +621,11 @@ pub inline fn previewIsProvisional(handle: geom.GeometryHandle) bool {
     return dispatch("previewIsProvisionalFn", handle, .{});
 }
 
-/// Whether the preview mesh the engine has at hand for `handle` has a face the engine could
-/// not mesh, filled roughly for the picture: `getMesh` refuses that part (a file, a
-/// measure), the preview shows it and should say so.
-pub inline fn previewIsDamaged(handle: geom.GeometryHandle) bool {
-    return dispatch("previewIsDamagedFn", handle, .{});
+/// What is wrong with the mesh the engine has at hand for `handle`, a file's or a preview's; null
+/// for nothing, and where none was built. One that `refuses` is a picture: `getMesh` returned
+/// null for it, and a preview shows it and should say so; any other goes with a word.
+pub inline fn meshFlaw(handle: geom.GeometryHandle) ?geom.MeshFlaw {
+    return dispatch("meshFlawFn", handle, .{});
 }
 
 pub fn exportStep(allocator: std.mem.Allocator, handles: []const geom.GeometryHandle) ![]const u8 {

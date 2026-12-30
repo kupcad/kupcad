@@ -81,6 +81,7 @@ pub const mesh = struct {
     pub const chords = @import("mesh/chords.zig");
     pub const tessellate = @import("mesh/tessellate.zig");
     pub const validate = @import("mesh/validate.zig");
+    pub const walls = @import("mesh/walls.zig");
 };
 /// Measures: volume, area and genus (M1; the bounding boxes and the faces' integrals they
 /// are taken from are topology's, `topology.bbox` and `topology.integrals`).
@@ -202,6 +203,10 @@ test {
     _ = @import("mesh/triangulate_test.zig");
     _ = @import("mesh/tessellate_test.zig");
     _ = @import("mesh/validate_test.zig");
+    _ = @import("mesh/walls_test.zig");
+    _ = @import("mesh/twins_test.zig");
+    _ = @import("mesh/walls_rules_test.zig");
+    _ = @import("mesh/neighbours_test.zig");
     _ = @import("mesh/chords_test.zig");
     _ = @import("math/poly_test.zig");
     _ = @import("query/raycast_test.zig");

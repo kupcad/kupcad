@@ -156,15 +156,27 @@ pub fn quarterDisc(allocator: std.mem.Allocator, tol: Tolerance, diag: *Diagnost
 /// corner above (2, 3) raised by `lift`: flat at 0, a saddle otherwise (volume
 /// `6 · (16 + lift) / 4`, the patch's height averaging its corners').
 pub fn patchTopBox(allocator: std.mem.Allocator, tol: Tolerance, lift: f64, diag: *Diagnostics) !Body {
+    return patchBox(allocator, tol, 4, 0, lift, diag);
+}
+
+/// A plate of 2 × 3, `thick` upright, twisted: its corner above (2, 3) raised by `lift`, its top and
+/// its bottom one bilinear patch `thick` apart (volume `6 · thick`).
+pub fn saddlePlate(allocator: std.mem.Allocator, tol: Tolerance, thick: f64, lift: f64, diag: *Diagnostics) !Body {
+    return patchBox(allocator, tol, thick, lift, lift, diag);
+}
+
+/// A box of 2 × 3 × `high`, the corners at (2, 3) raised, the lower by `low` and the upper by `lift`:
+/// a face with a raised corner is a bilinear patch.
+pub fn patchBox(allocator: std.mem.Allocator, tol: Tolerance, high: f64, low: f64, lift: f64, diag: *Diagnostics) !Body {
     var b = try primitives.Builder.init(allocator, tol, .solid, diag);
     defer b.deinit();
     errdefer b.body.deinit();
-    const c = [8]Vec3{ .{ 0, 0, 0 }, .{ 2, 0, 0 }, .{ 2, 3, 0 }, .{ 0, 3, 0 }, .{ 0, 0, 4 }, .{ 2, 0, 4 }, .{ 2, 3, 4 + lift }, .{ 0, 3, 4 } };
+    const c = [8]Vec3{ .{ 0, 0, 0 }, .{ 2, 0, 0 }, .{ 2, 3, low }, .{ 0, 3, 0 }, .{ 0, 0, high }, .{ 2, 0, high }, .{ 2, 3, high + lift }, .{ 0, 3, high } };
     var v: [8]types.VertexIndex = undefined;
     for (c, 0..) |p, i| v[i] = try b.vertex(p);
-    var patch = try nurbs.bilinear(allocator, c[4], c[5], c[7], c[6], .{ 0, 1 }, .{ 0, 1 });
-    defer patch.deinit(allocator);
-    const top = try b.body.geometry.addNurbsSurface(allocator, .{ .degree_u = patch.degree_u, .degree_v = patch.degree_v, .knots_u = patch.knots_u, .knots_v = patch.knots_v, .count_u = patch.count_u, .count_v = patch.count_v, .points = patch.points });
+    // Each patch's normal is up, or down: its corners taken the other way about
+    const top = try addBilinear(&b.body, allocator, c[4], c[5], c[7], c[6]);
+    const bottom = if (low == 0) null else try addBilinear(&b.body, allocator, c[0], c[3], c[1], c[2]);
     // Each face's corners counter-clockwise seen from outside
     const quads = [6][4]usize{ .{ 0, 3, 2, 1 }, .{ 0, 1, 5, 4 }, .{ 1, 2, 6, 5 }, .{ 2, 3, 7, 6 }, .{ 3, 0, 4, 7 }, .{ 4, 5, 6, 7 } };
     const normals = [5]Vec3{ vec.neg(vec.Z3), vec.neg(vec.Y3), vec.X3, vec.Y3, vec.neg(vec.X3) };
@@ -174,14 +186,22 @@ pub fn patchTopBox(allocator: std.mem.Allocator, tol: Tolerance, lift: f64, diag
     for (quads, 0..) |q, f| {
         for (0..4) |k| edges[f][k] = try b.straight(v[q[k]], v[q[(k + 1) % 4]]);
         loops[f] = .{.{ .edges = &edges[f] }};
-        if (f < 5) {
+        if (f == 0 and bottom != null) {
+            specs[f] = .{ .surface = bottom.?, .loops = &loops[f], .uv_box = .{ .min = .{ 0, 0 }, .max = .{ 1, 1 } } };
+        } else if (f < 5) {
             const frame = geometry.Frame.init(c[q[0]], vec.normalized(vec.sub(c[q[1]], c[q[0]])).?, normals[f]);
-            specs[f] = .{ .surface = try b.plane(frame, &.{ c[q[0]], c[q[1]], c[q[2]], c[q[3]] }), .loops = &loops[f], .uv_box = .{ .min = .{ 0, 0 }, .max = .{ 4 + @abs(lift), 4 + @abs(lift) } } };
+            specs[f] = .{ .surface = try b.plane(frame, &.{ c[q[0]], c[q[1]], c[q[2]], c[q[3]] }), .loops = &loops[f], .uv_box = .{ .min = .{ 0, 0 }, .max = .{ @max(3, high) + 1 + @abs(lift), @max(3, high) + 1 + @abs(lift) } } };
         } else {
             specs[f] = .{ .surface = top, .loops = &loops[f], .uv_box = .{ .min = .{ 0, 0 }, .max = .{ 1, 1 } } };
         }
     }
     return b.finish(&specs, .outer);
+}
+
+fn addBilinear(body: *Body, allocator: std.mem.Allocator, a: Vec3, b: Vec3, c: Vec3, d: Vec3) !geometry.SurfaceRef {
+    var patch = try nurbs.bilinear(allocator, a, b, c, d, .{ 0, 1 }, .{ 0, 1 });
+    defer patch.deinit(allocator);
+    return body.geometry.addNurbsSurface(allocator, .{ .degree_u = patch.degree_u, .degree_v = patch.degree_v, .knots_u = patch.knots_u, .knots_v = patch.knots_v, .count_u = patch.count_u, .count_v = patch.count_v, .points = patch.points });
 }
 
 /// A ring's point as the fuzzer writes it (fuzz_test.zig's `sheet`, `~bulge` after the

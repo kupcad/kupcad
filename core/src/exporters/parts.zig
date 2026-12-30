@@ -131,6 +131,19 @@ pub const Grouping = struct {
     /// One per Solid, in their order.
     copies: []Copy,
 
+    /// What each part is called: the name of its first copy, "part_3" for one without
+    /// (CopyNames). Owned by `arena`.
+    pub fn labels(self: *const Grouping, arena: std.mem.Allocator) ![][]const u8 {
+        const out = try arena.alloc([]const u8, self.parts.len);
+        var names = try CopyNames.init(arena, self);
+        for (self.copies) |copy| {
+            const first = names.named[copy.part] == 0;
+            const name = try names.next(arena, copy);
+            if (first) out[copy.part] = name;
+        }
+        return out;
+    }
+
     pub fn deinit(self: Grouping, allocator: std.mem.Allocator) void {
         allocator.free(self.parts);
         allocator.free(self.copies);

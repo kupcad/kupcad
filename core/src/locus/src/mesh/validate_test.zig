@@ -11,6 +11,7 @@ const primitives = @import("../construct/primitives.zig");
 const tessellate = @import("tessellate.zig");
 const validate = @import("validate.zig");
 const condition = @import("../topology/condition.zig");
+const Body = @import("../topology/body.zig").Body;
 
 const tol = tolerance.Tolerance.fromZone(1e-5);
 const TETRA = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 0, 3, 2 }, .{ 1, 2, 3 } };
@@ -108,20 +109,13 @@ test "validate: a lens thinner than its chords, extruded, is refined into a clos
     try testing.expect(volume > 0.5 * exact and volume <= exact * (1 + 1e-12));
 }
 
-test "validate: a lens no refinement resolves, its arcs sweeping less than the finest grid step, is left out of the mesh with a warning naming its face" {
-    // The mesher audit (2026-11-22, finding 8): a lens still thinner than its chords past
-    // the last doubling is pruned (its two sides one quad in the mesh), and nothing said
-    // so. Two arcs of radius 10000 between two points 1 apart: each sweeps 1e-4 rad, the
-    // lens 2.5e-5 thick at its middle, turned so that each arc's middle lies halfway
-    // between two points of the finest grid the tessellator tries (the 12° step doubled
-    // `edges.MAX_DOUBLINGS` times), so no grid ever cuts it
-    var diag = Diagnostics.init(testing.allocator);
-    defer diag.deinit();
+/// Two arcs of radius `r` between two points 1 apart, bowing to either side, turned so that each
+/// arc's middle lies halfway between two points of the finest grid of its whole circle (the 12° step
+/// doubled `edges.MAX_DOUBLINGS` times).
+fn slightLens(r: f64, diag: *Diagnostics) !Body {
     const vec = @import("../math/vec.zig");
-    const r: f64 = 10000;
     const d = @sqrt(r * r - 0.25);
-    const finest = 2 * std.math.pi / @as(f64, @floatFromInt(@as(u32, 30) << @import("edges.zig").MAX_DOUBLINGS));
-    const turn = finest / 2;
+    const turn = std.math.pi / @as(f64, @floatFromInt(@as(u32, 30) << @import("edges.zig").MAX_DOUBLINGS));
     const Turned = struct {
         fn at(p: vec.Vec2, angle: f64) vec.Vec2 {
             return .{ p[0] * @cos(angle) - p[1] * @sin(angle), p[0] * @sin(angle) + p[1] * @cos(angle) };
@@ -129,12 +123,21 @@ test "validate: a lens no refinement resolves, its arcs sweeping less than the f
     };
     const a = Turned.at(.{ -0.5, 0 }, turn);
     const b = Turned.at(.{ 0.5, 0 }, turn);
-    const Arc = primitives.OutlineArc;
     const lens = [_]primitives.OutlineEdge{
-        .{ .a = a, .b = b, .arc = Arc{ .c = Turned.at(.{ 0, d }, turn), .r = r, .ccw = true } },
-        .{ .a = b, .b = a, .arc = Arc{ .c = Turned.at(.{ 0, -d }, turn), .r = r, .ccw = true } },
+        .{ .a = a, .b = b, .arc = .{ .c = Turned.at(.{ 0, d }, turn), .r = r, .ccw = true } },
+        .{ .a = b, .b = a, .arc = .{ .c = Turned.at(.{ 0, -d }, turn), .r = r, .ccw = true } },
     };
-    var sheet = try primitives.outlines(testing.allocator, tol, &.{&lens}, &diag);
+    return primitives.outlines(testing.allocator, tol, &.{&lens}, diag);
+}
+
+test "validate: a lens whose arcs bow within the zone is left out of the mesh with a warning naming its face" {
+    // The mesher audit (2026-11-22, finding 8): a lens still thinner than its chords past
+    // the last doubling is pruned (its two sides one quad in the mesh), and nothing said
+    // so. Arcs of radius 13000 bow 0.96 of the zone each, the lens twice that thick: their
+    // circles' grids are doubled alone (`edges.segmentsOf`), and none cuts them
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var sheet = try slightLens(13000, &diag);
     defer sheet.deinit();
     var meshed = Diagnostics.init(testing.allocator);
     defer meshed.deinit();
@@ -145,4 +148,27 @@ test "validate: a lens no refinement resolves, its arcs sweeping less than the f
     const warning = meshed.findings.items[0];
     try testing.expectEqual(@import("../diagnostics.zig").Code.limit_exceeded, warning.code);
     try testing.expectEqual(@backingInt(mesh.faces[0].face), warning.entity.index);
+}
+
+test "validate: a lens whose arcs sweep less than their circle's finest grid step, but bow more than the zone, is meshed" {
+    // Radius 10000: each arc sweeps 1e-4 rad and bows 1.25 zones. No grid of the whole circle
+    // cut it, and the mesh had no triangle until the first refinement of an arc shorter than a
+    // segment cut the arc itself (find qj, 2026-12-30)
+    const vec = @import("../math/vec.zig");
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var sheet = try slightLens(10000, &diag);
+    defer sheet.deinit();
+    var mesh = try tessellate.tessellate(testing.allocator, &sheet, .{}, .{}, &diag);
+    defer mesh.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 0), diag.findings.items.len);
+    try testing.expect(!mesh.faces[0].spikes_pruned);
+    var area: f64 = 0;
+    for (mesh.triangles) |t| {
+        const cross = vec.cross(vec.sub(mesh.positions[t[1]], mesh.positions[t[0]]), vec.sub(mesh.positions[t[2]], mesh.positions[t[0]]));
+        try testing.expect(cross[2] > 0);
+        area += cross[2] / 2;
+    }
+    // Two circle segments, 2/3 of the chord times the bow each: 1/60000; the chords take a few percent
+    try testing.expectApproxEqRel(1.0 / 60000.0, area, 0.08);
 }

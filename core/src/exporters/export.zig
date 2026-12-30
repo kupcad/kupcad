@@ -33,6 +33,13 @@ const drawing_mod = @import("2d/drawing.zig");
 const curves_mod = @import("2d/curves.zig");
 const log = std.log.scoped(.@"export");
 
+/// The model's mesh as an error names it where no part is to be named.
+const MODEL_MESH = "the model's mesh";
+/// A ghost, as a warning calls it: it has no name.
+const UNNAMED_PART = "without a name";
+/// The room for a part's name in an error of its mesh; a longer one is the model's.
+const MAX_PART_MESH = 256;
+
 /// The material library (`.mtl`) of the model the script left, as its OBJ written with
 /// `ExportOptions.mtl_name` (or the files of its split) refers to them (materialLibraryOf).
 pub fn exportMaterialLibrary(allocator: std.mem.Allocator, vm: *VM) ![]u8 {
@@ -49,7 +56,7 @@ pub fn materialLibraryOf(allocator: std.mem.Allocator, vm: *VM, solids: []const 
     for (solids) |solid| {
         const handle = try vm.ensureConcrete(solid);
         try vm.requireFeature(handle.engine, .mesh);
-        const mesh = try mesh_part.floatMesh(allocator, handle, false);
+        const mesh = mesh_part.floatMesh(allocator, handle, false) catch |err| return if (err == error.MeshExtractionFailed) meshRefused(vm, &.{.{ .handle = handle }}) else err;
         defer allocator.free(mesh.vert_props);
         defer allocator.free(mesh.tri_verts);
         var tri: usize = 0;
@@ -95,6 +102,9 @@ pub const Shapes = struct {
     paths: []const value.Value = &.{},
     ghosts: []const geom.GeometryHandle = &.{},
     title: ?[]const u8 = null,
+    /// What an error calls the one Solid, a part of a model written by itself: in the file it is
+    /// the model.
+    label: ?[]const u8 = null,
 };
 
 /// `shapes` in `format`, as `options` say. error.NoGeometry when there is nothing to write
@@ -106,7 +116,7 @@ pub fn exportShapes(allocator: std.mem.Allocator, vm: *VM, format: ExportFormat,
     // package gets the model alone, decided here once for every writer
     const ghosts = if (format.showsGhosts()) shapes.ghosts else &.{};
     const written = switch (format.dimension()) {
-        .@"3d" => exportSolids(allocator, vm, format, options, shapes.solids, ghosts, shapes.title),
+        .@"3d" => exportSolids(allocator, vm, format, options, shapes.solids, ghosts, shapes.title, shapes.label),
         .@"2d" => exportDrawing(allocator, vm, format, options, shapes.sketches, shapes.solids, shapes.paths),
     };
     const bytes = written catch |err| switch (err) {
@@ -210,8 +220,8 @@ fn shapeOf(allocator: std.mem.Allocator, vm: *VM, sketch: value.Value, name: ?[]
 }
 
 /// `solids` (rooted by the caller), with the meshes of `ghosts` (none unless the format
-/// shows them), in `format`; `title` names a 3MF model. error.NoGeometry when what is
-/// written has no triangle.
+/// shows them), in `format`; `title` names a 3MF model, and `label` the one Solid in an
+/// error. error.NoGeometry when what is written has no triangle.
 fn exportSolids(
     allocator: std.mem.Allocator,
     vm: *VM,
@@ -220,15 +230,18 @@ fn exportSolids(
     solids: []const value.Value,
     ghosts: []const geom.GeometryHandle,
     title: ?[]const u8,
+    label: ?[]const u8,
 ) ![]const u8 {
     switch (format) {
         // The parts once each, placed per copy: the Solids themselves, not their meshes.
-        .@"3mf" => return threemfOf(allocator, vm, solids, title),
+        .@"3mf" => return threemfOf(allocator, vm, solids, title, label),
         .obj => {
-            var parts = try namedParts(allocator, vm, solids, ghosts, false);
+            var parts = try namedParts(allocator, vm, solids, ghosts, false, label);
             defer parts.deinit();
             for (parts.items) |part| try vm.requireFeature(part.handle.engine, .mesh);
-            return obj_exporter.build(allocator, parts.items, vm.dag_builder.materials.items, title, options.mtl_name);
+            const bytes = obj_exporter.build(allocator, parts.items, vm.dag_builder.materials.items, title, options.mtl_name) catch |err| return if (err == error.MeshExtractionFailed) meshRefused(vm, parts.items) else err;
+            tellFlaws(vm, parts.items);
+            return bytes;
         },
         .svg, .dxf => unreachable, // 2D: exportDrawing
         .step => {
@@ -244,17 +257,33 @@ fn exportSolids(
             // Refuse parts the engine can't tessellate, or unite, before any work on them.
             for (handles.items) |h| try vm.requireFeature(h.engine, .mesh);
             if (handles.items.len > 1) try vm.requireBoolean(handles.items);
-            return stl_exporter.buildStlOfParts(allocator, handles.items) catch |err| switch (err) {
+            var flaw: ?geom.MeshFlaw = null;
+            const bytes = stl_exporter.buildStlOfParts(allocator, handles.items, &flaw) catch |err| switch (err) {
                 error.UnionFailed => return vm.kernelFailed("union"),
+                // One part is itself the model, and named; a union has no name
+                error.MeshExtractionFailed => {
+                    var parts = try namedParts(allocator, vm, solids, ghosts, false, label);
+                    defer parts.deinit();
+                    return meshRefused(vm, if (parts.items.len == 1) parts.items else &.{});
+                },
                 else => return err,
             };
+            const f = flaw orelse return bytes;
+            errdefer allocator.free(bytes);
+            var parts = try namedParts(allocator, vm, solids, ghosts, false, label);
+            defer parts.deinit();
+            if (parts.items.len == 1) tellFlaws(vm, parts.items) else vm.warn("the model: {s}", .{f.describe()});
+            return bytes;
         },
         .glb, .gltf => {
-            var parts = try namedParts(allocator, vm, solids, ghosts, options.preview);
+            var parts = try namedParts(allocator, vm, solids, ghosts, options.preview, label);
             defer parts.deinit();
             for (parts.items) |part| try vm.requireFeature(part.handle.engine, .mesh);
             const container: gltf_exporter.Container = if (format == .gltf) .gltf else .glb;
-            return gltf_exporter.buildGltfBuffer(allocator, vm.dag_builder.materials.items, parts.items, if (options.draco) options.draco_bits else null, container);
+            const bytes = gltf_exporter.buildGltfBuffer(allocator, vm.dag_builder.materials.items, parts.items, if (options.draco) options.draco_bits else null, container) catch |err| return if (err == error.MeshExtractionFailed) meshRefused(vm, parts.items) else err;
+            // The preview tells its own, once a part (preview/build.zig)
+            if (!options.preview) tellFlaws(vm, parts.items);
+            return bytes;
         },
     }
 }
@@ -276,7 +305,7 @@ fn requireExactParts(vm: *VM, handles: []const geom.GeometryHandle) error{Runtim
 /// `solids` (rooted by the caller) as a 3MF package: each part of the parts list once, as
 /// made (with its material, so its mesh has the colour the viewport shows), and a build
 /// item per copy.
-fn threemfOf(allocator: std.mem.Allocator, vm: *VM, solids: []const value.Value, title: ?[]const u8) ![]u8 {
+fn threemfOf(allocator: std.mem.Allocator, vm: *VM, solids: []const value.Value, title: ?[]const u8, label: ?[]const u8) ![]u8 {
     const grouping = try parts_mod.group(vm, allocator, solids);
     defer grouping.deinit(allocator);
     // The parts as made are new Solids: rooted, in one Array, until the package is written,
@@ -285,23 +314,64 @@ fn threemfOf(allocator: std.mem.Allocator, vm: *VM, solids: []const value.Value,
     defer scope.deinit();
     const made = try scope.array();
     try made.items.ensureTotalCapacity(vm.gc.trackingAllocator(), grouping.parts.len);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const labels = try grouping.labels(arena.allocator());
+    // A part written by itself is the first here, whatever its place in the model
+    if (label) |own| if (labels.len == 1) {
+        labels[0] = own;
+    };
     const parts = try allocator.alloc(MeshPart, grouping.parts.len);
     defer allocator.free(parts);
-    for (grouping.parts, parts) |part, *written| {
+    for (grouping.parts, labels, parts) |part, called, *written| {
         const shape = try parts_mod.madeOf(vm, part);
         made.items.appendAssumeCapacity(shape);
         const handle = try vm.ensureConcrete(shape);
         try vm.requireFeature(handle.engine, .mesh);
-        written.* = .{ .handle = handle, .name = part.name };
+        written.* = .{ .handle = handle, .name = part.name, .label = called };
     }
     const items = try allocator.alloc(threemf_exporter.Item, grouping.copies.len);
     defer allocator.free(items);
     for (grouping.copies, items) |copy, *item| item.* = .{ .part = copy.part, .placement = copy.placement };
-    return threemf_exporter.build(allocator, parts, items, vm.dag_builder.materials.items, title);
+    const bytes = threemf_exporter.build(allocator, parts, items, vm.dag_builder.materials.items, title) catch |err| return if (err == error.MeshExtractionFailed) meshRefused(vm, parts) else err;
+    tellFlaws(vm, parts);
+    return bytes;
+}
+
+/// Raises that the engine refused the mesh of one of `parts` (error.MeshExtractionFailed of a
+/// writer): the part named, with the engine's reason. A wall too thin to mesh, or a face no
+/// resolution meshes, is an error of the export, never a file. The part is the first, as a writer
+/// goes, the engine gives no mesh of when asked again: one whose mesher failed outright has no mesh
+/// to tell of it by (`kernel.meshFlaw`), and a flawed part after it was named in its place.
+fn meshRefused(vm: *VM, parts: []const MeshPart) error{RuntimeError} {
+    for (parts) |part| {
+        if (kernel.getMesh(vm.allocator, part.handle)) |mesh| {
+            vm.allocator.free(mesh.vert_props);
+            vm.allocator.free(mesh.tri_verts);
+            continue;
+        }
+        var buf: [MAX_PART_MESH]u8 = undefined;
+        const mesh = std.mem.print(&buf, "the mesh of {s}", .{part.label orelse part.name orelse break}) catch break;
+        return vm.kernelFailed(mesh);
+    }
+    return vm.kernelFailed(MODEL_MESH);
+}
+
+/// Warns of what is wrong with the meshes of `parts` as written, once each part: its copies are
+/// one shape, named in turn.
+fn tellFlaws(vm: *VM, parts: []const MeshPart) void {
+    for (parts, 0..) |part, i| {
+        const flaw = kernel.meshFlaw(part.handle) orelse continue;
+        const told = part.group != null and for (parts[0..i]) |before| {
+            if (before.group == part.group and kernel.meshFlaw(before.handle) != null) break true;
+        } else false;
+        if (!told) vm.warn("part {s}: {s}", .{ part.label orelse part.name orelse UNNAMED_PART, flaw.describe() });
+    }
 }
 
 /// The parts of a glTF or an OBJ: `ghosts`, unnamed, then `solids`, evaluated and named as
-/// the parts list names their copies (parts_mod.CopyNames). Owned by `allocator`, the names
+/// the parts list names their copies (parts_mod.CopyNames); `label` calls the one Solid of a part
+/// written by itself. Owned by `allocator`, the names
 /// included; the handles are borrowed (see VM.ensureConcrete).
 const NamedParts = struct {
     arena: std.heap.ArenaAllocator,
@@ -312,7 +382,7 @@ const NamedParts = struct {
     }
 };
 
-fn namedParts(allocator: std.mem.Allocator, vm: *VM, solids: []const value.Value, ghosts: []const geom.GeometryHandle, preview: bool) !NamedParts {
+fn namedParts(allocator: std.mem.Allocator, vm: *VM, solids: []const value.Value, ghosts: []const geom.GeometryHandle, preview: bool, label: ?[]const u8) !NamedParts {
     var arena = std.heap.ArenaAllocator.init(allocator);
     errdefer arena.deinit();
     const items = try arena.allocator().alloc(MeshPart, ghosts.len + solids.len);
@@ -322,7 +392,7 @@ fn namedParts(allocator: std.mem.Allocator, vm: *VM, solids: []const value.Value
     var names = try parts_mod.CopyNames.init(allocator, &grouping);
     defer names.deinit(allocator);
     for (solids, grouping.copies, items[ghosts.len..]) |solid, copy, *item| {
-        item.* = .{ .handle = try vm.ensureConcrete(solid), .name = try names.next(arena.allocator(), copy), .preview = preview };
+        item.* = .{ .handle = try vm.ensureConcrete(solid), .name = try names.next(arena.allocator(), copy), .label = if (solids.len == 1) label else null, .group = copy.part, .preview = preview };
     }
     return .{ .arena = arena, .items = items };
 }
@@ -350,6 +420,9 @@ pub fn exportPartsFromVm(allocator: std.mem.Allocator, vm: *VM, format: ExportFo
     try model_mod.requireExportable(vm, &model, format);
     const grouping = try parts_mod.group(vm, allocator, model.solids.items);
     defer grouping.deinit(allocator);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const labels = try grouping.labels(arena.allocator());
 
     // One errdefer for the files and their list: a `defer` of the list, run before an
     // errdefer declared above it, left the errdefer walking freed memory
@@ -358,14 +431,14 @@ pub fn exportPartsFromVm(allocator: std.mem.Allocator, vm: *VM, format: ExportFo
         freePartFiles(allocator, files.items);
         files.deinit(allocator);
     }
-    for (grouping.parts) |part| {
+    for (grouping.parts, labels) |part, label| {
         // Rooted while it is evaluated and written; a scope, as an error raised in it
         // unwinds the stack
         var scope = HandleScope.init(vm);
         defer scope.deinit();
         const made = try parts_mod.madeOf(vm, part);
         vm.push(made);
-        const bytes = try exportShapes(allocator, vm, format, options, .{ .solids = &.{made}, .title = part.name });
+        const bytes = try exportShapes(allocator, vm, format, options, .{ .solids = &.{made}, .title = part.name, .label = label });
         errdefer allocator.free(bytes);
         try files.append(allocator, .{ .name = part.name, .kind = .part, .count = part.count, .bytes = bytes });
     }

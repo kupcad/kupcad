@@ -159,14 +159,20 @@ pub fn buildStlBuffer(allocator: std.mem.Allocator, handle: geom.GeometryHandle)
 
 /// The STL of `parts`: STL holds one mesh, so several parts are written as their union
 /// (error.UnionFailed when the kernel can't make it). Their engine must tessellate, and
-/// for several parts unite (kernel.supports), which the caller checks.
-pub fn buildStlOfParts(allocator: std.mem.Allocator, parts: []const geom.GeometryHandle) ![]const u8 {
+/// for several parts unite (kernel.supports), which the caller checks. `flaw` is set to what is
+/// wrong with the mesh written, or refused (`kernel.meshFlaw`): the union's is gone after.
+pub fn buildStlOfParts(allocator: std.mem.Allocator, parts: []const geom.GeometryHandle, flaw: *?geom.MeshFlaw) ![]const u8 {
+    flaw.* = null;
     switch (parts.len) {
         0 => return error.NoGeometry,
-        1 => return buildStlBuffer(allocator, parts[0]),
+        1 => {
+            defer flaw.* = kernel.meshFlaw(parts[0]);
+            return buildStlBuffer(allocator, parts[0]);
+        },
         else => {
             const united = kernel.batchBoolean(allocator, parts, .union_op) orelse return error.UnionFailed;
             defer kernel.destruct(united);
+            defer flaw.* = kernel.meshFlaw(united);
             return buildStlBuffer(allocator, united);
         },
     }

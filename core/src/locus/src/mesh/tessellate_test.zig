@@ -202,7 +202,8 @@ const SPLIT_OFF = [_]f64{ -0.8, 0, 0.8 };
 const SPLIT_ALONG = [_]f64{ -0.8, -0.4, -1e-5, 1e-7, 1e-3, 0.4, 0.8 };
 const SPLIT_ONE: f64 = 1e-4;
 /// A lens on one chord with no point of its arc's grid but one `FLAT_PAST` zones past its corner,
-/// however often the grid is doubled: `FLAT_FAR` out that is on the chord to rounding.
+/// however often the circle's grid is doubled by its own steps: `FLAT_FAR` out that is on the chord
+/// to rounding.
 const FLAT_R: f64 = 3000;
 const FLAT_LONG: f64 = 1;
 const FLAT_PAST: f64 = 3;
@@ -847,6 +848,56 @@ test "tessellate: solids touching at a corner, along an edge or apex to apex are
         const want = (try mass.mass(pair[0], .{}, &diag)).volume + (try mass.mass(pair[1], .{}, &diag)).volume;
         try testing.expectApproxEqAbs(want, signedVolume(mesh), 1e-12);
     }
+}
+
+/// Gives every solid of `body` the first one's edge where theirs is the same circle between the same
+/// vertices, as a boolean of solids touching along one leaves it; how many edges were given up.
+fn shareCircles(body: *Body) usize {
+    var given_up: usize = 0;
+    for (body.edges.items, 0..) |*e, i| {
+        if (e.flags.tombstone or e.curve.kind != .circle) continue;
+        const first = for (body.edges.items[0..i], 0..) |f, k| {
+            if (f.flags.tombstone or f.curve.kind != .circle or f.start != e.start or f.end != e.end) continue;
+            const middle = body.geometry.curve(e.curve).eval((e.t0 + e.t1) / 2);
+            if (vec.distance(middle, body.geometry.curve(f.curve).eval((f.t0 + f.t1) / 2)) <= tol.zone) break k;
+        } else continue;
+        for (body.coedges.items) |*c| {
+            if (@backingInt(c.edge) == i) c.edge = .of(first);
+        }
+        e.flags.tombstone = true;
+        given_up += 1;
+    }
+    return given_up;
+}
+
+test "tessellate: solids touching along a circle, each with an edge of its own there or all with one, are each closed by the mesh's indices (find qr)" {
+    talloc.begin();
+    defer talloc.end();
+    // An edge's inner points were one mesh vertex for all the solids that hold it, its vertices
+    // one for each: every chord but the first and the last was of four triangles, or of six
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const left = [_]Vec2{ .{ 10, 0 }, .{ 14, 0 }, .{ 12, 3 } };
+    const right = [_]Vec2{ .{ 12, 3 }, .{ 14, 6 }, .{ 10, 6 } };
+    const third = [_]Vec2{ .{ 12, 3 }, .{ 16, 2 }, .{ 16, 4 } };
+    const regions = [_][]const Vec2{ &left, &right, &third };
+    for ([_]usize{ 2, 3 }) |count| for ([_]f64{ 2 * std.math.pi, 2 }) |angle| {
+        var sheet = try boolean.evenOdd(talloc.allocator(), tol, regions[0..count], &diag);
+        defer sheet.deinit();
+        var body = try sweep.revolve(talloc.allocator(), &sheet, .{ 0, 0, 0 }, .{ 0, 1, 0 }, angle, .{}, &diag);
+        defer body.deinit();
+        try testing.expectEqual(count, body.counts().shells);
+        for ([_]bool{ false, true }) |together| {
+            if (together) try testing.expect(shareCircles(&body) >= count - 1);
+            for (MESH_RESOLUTIONS) |resolution| {
+                errdefer std.debug.print("{d} regions turned {d}, one edge {}, {any}\n", .{ count, angle, together, resolution });
+                var mesh = try meshOf(&body, resolution);
+                defer mesh.deinit(talloc.allocator());
+                const verdict = try validate.grade(talloc.allocator(), mesh.triangles, mesh.positions.len);
+                try testing.expect(verdict.isManifoldClosed());
+            }
+        }
+    };
 }
 
 /// Point `p` turned `quarter` quarter turns about the origin, then mirrored in the y axis
@@ -1632,9 +1683,11 @@ test "tessellate: a mesh refused for a point outside its edge's range says so, a
     try testing.expect(sheet.edges.items[finding.entity.index].curve.kind == .circle);
 }
 
-test "tessellate: a face that is one fold at every resolution holds its flat triangle" {
+test "tessellate: a face that is one fold at every doubling of its circle's grid is cut by its own arc's, and holds its triangles" {
     // Its ring of three points folded away, the face's range was empty and the triangle no
-    // face's: which face it is of was read from memory never written
+    // face's: which face it is of was read from memory never written. The lens bows four zones,
+    // and eight doublings of a grid longer than it left it that flat triangle: an arc's first
+    // refinement cuts the arc since (`edges.segmentsOf`)
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
@@ -1650,7 +1703,8 @@ test "tessellate: a face that is one fold at every resolution holds its flat tri
     defer sheet.deinit();
     var mesh = try tessellate.tessellate(talloc.allocator(), &sheet, .{ .segments = @intFromFloat(NEAR_SEGMENTS) }, .{}, &diag);
     defer mesh.deinit(talloc.allocator());
-    try testing.expectEqual(1, mesh.triangles.len);
+    try testing.expect(mesh.triangles.len > 1);
+    try testing.expect(!mesh.faces[0].spikes_pruned);
     try testing.expectEqual(1, mesh.faces.len);
     try testing.expectEqual(mesh.triangles.len, mesh.of(mesh.faces[0]).len);
 }

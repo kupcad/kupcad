@@ -26,7 +26,10 @@
 //! edited (research/solidcraft.md §2): caps on the interior points per edge, per face and
 //! per body, met by resampling edges evenly and thinning faces' grids, and the mesh says
 //! so (`provisional`); a body within the budget gets its full mesh, unmarked. A capped
-//! mesh is a picture, not a measure: never exported, never certified.
+//! mesh is a picture, not a measure: never exported, never certified. Two faces near each other
+//! are meshed so that their meshes stay apart and the wall between them near its thickness
+//! (`walls.zig`): where they do not, the directions that err are refined (`Near`), and a mesh
+//! that still does not keep them says so (`Mesh.walls_off`, a warning).
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
@@ -41,6 +44,7 @@ const edges_mod = @import("edges.zig");
 const triangulate = @import("triangulate.zig");
 const chords = @import("chords.zig");
 const overlap = @import("../query/overlap.zig");
+const walls = @import("walls.zig");
 const canonical = @import("../geometry/canonical.zig");
 const incidence = @import("../geometry/incidence.zig");
 const Vec2 = vec.Vec2;
@@ -50,6 +54,8 @@ const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
 
 const NONE: u32 = std.math.maxInt(u32);
+/// The corners of a triangle no rule of the walls reads: a fold's, or a failed face's fan's.
+const NO_UV: [3]Vec2 = @splat(@splat(std.math.nan(f64)));
 const TWO_PI: f64 = 2 * std.math.pi;
 /// Two parameter values closer than this share of the face's UV box are one grid line
 /// (an edge's grid point within the zone of its end is left to the vertex).
@@ -60,12 +66,30 @@ const MAX_REFINE_ROUNDS: usize = 8;
 /// lines give its grid (`Builder.collectInterior`).
 const MAX_FACE_POINTS: usize = 1 << 18;
 
+/// The most triangles a mesh is refined on from for its walls' sake (`Near.refine`), an STL of 25 MB
+/// and some seconds' work, or `MAX_NEAR_GROWTH` times what the resolution gives where that is more.
+/// Two faces whose meshes still cross beside a cusp ask for up to four times as many each round.
+const MAX_NEAR_TRIANGLES: usize = 1 << 19;
+const MAX_NEAR_GROWTH: usize = 4;
+/// How far past that one round may be reckoned to go: the reckoning is rough, a free-form face's
+/// midpoints up to a hundred times off.
+const NEAR_ROUND: usize = 2;
+/// How often the mesh is built again for its walls: a direction of a face is doubled at most
+/// `edges.MAX_DOUBLINGS` times, and a face may ask for the one direction after the other.
+const NEAR_ROUNDS: usize = 2 * @as(usize, edges_mod.MAX_DOUBLINGS);
+/// An edge runs along a direction of its face when it reaches this share as far that way as the
+/// other.
+const ALONG: f64 = 0.25;
+
 /// The caps of a provisional mesh: interior points per edge, per face (its grid and
 /// refinement) and per body (the edges' total, then the faces' share of what is left).
 pub const Budget = struct {
     points_per_edge: u32,
     points_per_face: u32,
     points_per_body: u32,
+    /// The most triangles the walls may have the mesh refined on from: a whole mesh is bounded by
+    /// it too, and says so (`Mesh.walls_off`).
+    triangles_for_walls: usize = MAX_NEAR_TRIANGLES,
 
     pub const unbounded: Budget = .{ .points_per_edge = std.math.maxInt(u32), .points_per_face = std.math.maxInt(u32), .points_per_body = std.math.maxInt(u32) };
 };
@@ -107,6 +131,9 @@ pub const EdgeRange = struct {
     regularity: types.Regularity,
 };
 
+/// Two faces of a mesh that does not keep what is between them, and how (`walls.Fault`).
+pub const WallsOff = struct { faces: [2]types.FaceIndex, what: walls.Fault.What, off: f64, allowed: f64 };
+
 pub const Mesh = struct {
     positions: []Vec3,
     /// Counter-clockwise about the face's outward normal, as indices into `positions`.
@@ -114,6 +141,10 @@ pub const Mesh = struct {
     faces: []FaceRange,
     edges: []EdgeRange,
     edge_vertices: []u32,
+    /// Two faces near each other whose meshes cross, or whose wall is off, or the gap between them
+    /// if nothing worse is, in this mesh, the finest the tessellator went or a `Budget` let it
+    /// (`walls.find`); null for a mesh that keeps the body's walls and gaps.
+    walls_off: ?WallsOff = null,
     /// Whether a `Budget` cut the mesh short of the resolution's: a picture, not a measure.
     provisional: bool = false,
 
@@ -139,7 +170,8 @@ pub const Mesh = struct {
 /// free-form edge no chord certifies. A face whose chorded outline crosses itself at the resolution (a
 /// chord of an arc cutting across a hole or a neighbouring edge that the arc itself
 /// clears) has its curved edges refined, the mesh built again, up to
-/// `edges.MAX_DOUBLINGS` times; what still fails is reported `.failed` with a warning.
+/// `edges.MAX_DOUBLINGS` times; what still fails is reported `.failed` with a warning. So are two
+/// faces nearer each other than their chords tell apart (`Near`).
 pub fn tessellate(allocator: std.mem.Allocator, body: *const Body, resolution: tolerance.Resolution, options: diagnostics.Options, diag: *Diagnostics) Error!Mesh {
     return tessellateWithin(allocator, body, resolution, Budget.unbounded, options, diag);
 }
@@ -150,23 +182,47 @@ pub fn tessellateWithin(allocator: std.mem.Allocator, body: *const Body, resolut
     const doublings = try allocator.alloc(u8, body.edges.items.len);
     defer allocator.free(doublings);
     @memset(doublings, 0);
+    const face_doublings = try allocator.alloc([2]u8, body.faces.items.len);
+    defer allocator.free(face_doublings);
+    @memset(face_doublings, .{ 0, 0 });
+    var twins: std.ArrayList(edges_mod.Twins) = .empty;
+    defer twins.deinit(allocator);
+    var twins_known = false;
+    var near: Near = .{ .most = budget.triangles_for_walls };
+    defer near.deinit(allocator);
     var round: u8 = 0;
     while (true) : (round += 1) {
         var attempt = Diagnostics.init(allocator);
         defer attempt.deinit();
-        var mesh = build(allocator, body, resolution, doublings, budget, options, &attempt) catch |err| {
+        var mesh = build(allocator, body, resolution, .{ .edges = doublings, .faces = face_doublings, .twins = twins.items }, &near, budget, options, &attempt) catch |err| {
             // What it was refused for is the caller's to read
             for (attempt.findings.items) |finding| try diag.add(finding);
             return err;
         };
         errdefer mesh.deinit(allocator);
         var refined = false;
+        for (twins.items) |*pair| pair.fresh = false;
         if (round < edges_mod.MAX_DOUBLINGS) {
+            const broken = for (mesh.faces) |range| {
+                if (range.status == .failed or range.spikes_pruned) break true;
+            } else near.faults.items.len > 0;
+            if (broken and !twins_known) {
+                try edges_mod.twinsOf(allocator, body, &twins);
+                twins_known = true;
+            }
             for (mesh.faces) |range| {
                 // A failed face, or one with a lens thinner than its chords (on a solid its
-                // two sides would collapse onto one quad): its curved edges refined
-                if ((range.status == .failed or range.spikes_pruned) and try refineCurved(body, range.face, doublings, diag)) refined = true;
+                // two sides would collapse onto one quad): the arcs of a thin wall's end cut
+                // alike, and its curved edges refined when they were or it has none
+                if (range.status == .ok and !range.spikes_pruned) continue;
+                if (try matchTwins(body, range.face, twins.items, diag) or try refineCurved(body, range.face, doublings, diag)) refined = true;
             }
+            if (try refineDoubled(allocator, body, &mesh, doublings)) refined = true;
+        }
+        if (round < NEAR_ROUNDS) {
+            // Two faces whose meshes cross, or are nearer or farther apart than the faces.
+            // A budget's mesh takes no finer one: it says what it does not keep
+            if (!refined and !mesh.provisional and try near.refine(allocator, body, twins.items, doublings, face_doublings, diag)) refined = true;
         }
         if (!refined) {
             for (attempt.findings.items) |finding| try diag.add(finding);
@@ -176,14 +232,197 @@ pub fn tessellateWithin(allocator: std.mem.Allocator, body: *const Body, resolut
             for (mesh.faces) |range| {
                 if (range.spikes_pruned) try diag.warn(.{ .code = .limit_exceeded, .entity = .of(.face, @backingInt(range.face)), .label = "the refinements of a face's lens thinner than its chords (flat in the mesh, or left out)", .measured = @floatFromInt(round), .threshold = @floatFromInt(edges_mod.MAX_DOUBLINGS) });
             }
+            if (near.faults.items.len > 0) {
+                const fault = walls.worst(near.faults.items);
+                const face = near.sheets.items[fault.sheets[0]].face;
+                try diag.warn(switch (fault.what) {
+                    .crossing => .{ .code = .limit_exceeded, .entity = .of(.face, @backingInt(face)), .label = "the refinements of two faces near each other whose meshes cross", .measured = @floatFromInt(round), .threshold = @floatFromInt(NEAR_ROUNDS) },
+                    .wall => .{ .code = .limit_exceeded, .entity = .of(.face, @backingInt(face)), .label = "the share of a wall's thickness its two faces' chords change", .measured = fault.off, .threshold = fault.allowed },
+                    .gap => .{ .code = .limit_exceeded, .entity = .of(.face, @backingInt(face)), .label = "the share of a gap's width its two faces' chords change", .measured = fault.off, .threshold = fault.allowed },
+                });
+                mesh.walls_off = .{ .faces = .{ face, near.sheets.items[fault.sheets[1]].face }, .what = fault.what, .off = fault.off, .allowed = fault.allowed };
+            }
             return mesh;
         }
         mesh.deinit(allocator);
     }
 }
 
+/// Has the twins among the edges of face `f` cut at one another's places; whether any was not in
+/// the last mesh.
+fn matchTwins(body: *const Body, f: types.FaceIndex, twins: []edges_mod.Twins, diag: *Diagnostics) Error!bool {
+    if (twins.len == 0) return false;
+    var any = false;
+    var loops = traverse.Loops.init(body, f);
+    while (loops.next() catch return corrupt(diag)) |l| {
+        var coedges = traverse.Coedges.init(body, l);
+        while (coedges.next() catch return corrupt(diag)) |c| {
+            const e = @backingInt(body.coedge(c).edge);
+            for (twins) |*pair| if (pair.tight.edge == e or pair.flat.edge == e) {
+                pair.fresh = pair.fresh or !pair.matched;
+                pair.matched = true;
+                any = any or pair.fresh;
+            };
+        }
+    }
+    return any;
+}
+
+/// How often each edge's points and each face's own lines, `u` and `v`, are doubled.
+const Refinement = struct {
+    edges: []const u8,
+    faces: []const [2]u8,
+    /// The arcs cut at one another's places where their chords crossed (`edges.Twins`).
+    twins: []const edges_mod.Twins,
+};
+
+/// The faces near each other whose meshes are not (`walls.find`), of the last mesh built.
+const Near = struct {
+    faults: std.ArrayList(walls.Fault) = .empty,
+    sheets: std.ArrayList(walls.Sheet) = .empty,
+    /// The most triangles to refine on from: by the first mesh asked.
+    most: usize,
+
+    fn deinit(self: *Near, allocator: std.mem.Allocator) void {
+        self.faults.deinit(allocator);
+        self.sheets.deinit(allocator);
+    }
+
+    fn ask(self: *Near, allocator: std.mem.Allocator, body: *const Body, resolution: tolerance.Resolution, b: *const Builder) Error!void {
+        const first = self.sheets.items.len == 0;
+        if (first) self.most = @max(self.most, MAX_NEAR_GROWTH * b.triangles.items.len);
+        for (b.faces.items, 0..) |range, i| {
+            if (first) try self.sheets.append(allocator, sheetOf(body, resolution, b, range));
+            // A budget's chords are longer than the resolution's
+            if (b.provisional) self.sheets.items[i] = sheetOf(body, resolution, b, range);
+            self.sheets.items[i].first = range.first;
+            self.sheets.items[i].count = range.count;
+        }
+        try walls.find(allocator, .{ .body = body, .positions = b.positions.items, .triangles = b.triangles.items, .uv = b.triangle_uv.items, .sheets = self.sheets.items }, &self.faults);
+    }
+
+    fn sheetOf(body: *const Body, resolution: tolerance.Resolution, b: *const Builder, range: FaceRange) walls.Sheet {
+        const face = body.face(range.face);
+        const surface = body.geometry.surface(face.surface);
+        var bow: f64 = 0;
+        var round: f64 = 0;
+        var keeps: f64 = 1;
+        const box = face.uv_box;
+        for (circleRadii(surface, box), 0..) |r, axis| {
+            if (!(r > 0)) continue;
+            var turn = @min(TWO_PI / @as(f64, @floatFromInt(resolution.segmentsFor(r))), box.max[axis] - box.min[axis]);
+            if (b.provisional) turn = @min(@max(turn, widestOf(b, range, axis)), std.math.pi);
+            const own = r * (1 - @cos(turn / 2));
+            bow += own;
+            if (axis == 0) round = own;
+            keeps *= @cos(turn / 2);
+        }
+        if (kindOf(surface) == .free_form) {
+            var longest: f64 = 0;
+            for (b.triangles.items[range.first..][0..range.count]) |t| for (0..3) |k| {
+                longest = @max(longest, vec.distance(b.positions.items[t[k]], b.positions.items[t[(k + 1) % 3]]));
+            };
+            bow = @max(bow, resolution.chordBow(longest));
+        }
+        var exact = kindOf(surface) == .planar;
+        if (exact) {
+            var loops = traverse.Loops.init(body, range.face);
+            walk: while (loops.next() catch null) |l| {
+                var coedges = traverse.Coedges.init(body, l);
+                while (coedges.next() catch null) |c| if (body.geometry.curve(body.edge(body.coedge(c).edge).curve) != .line) {
+                    exact = false;
+                    break :walk;
+                };
+            }
+        }
+        return .{ .face = range.face, .first = range.first, .count = range.count, .bow = bow, .round = round, .keeps = keeps, .exact = exact };
+    }
+
+    /// The farthest a triangle of the face goes along `u` (axis 0) or `v`.
+    fn widestOf(b: *const Builder, range: FaceRange, axis: usize) f64 {
+        var widest: f64 = 0;
+        for (b.triangle_uv.items[range.first..][0..range.count]) |t| widest = @max(widest, @max(t[0][axis], @max(t[1][axis], t[2][axis])) - @min(t[0][axis], @min(t[1][axis], t[2][axis])));
+        return widest;
+    }
+
+    /// Refines the faces of every fault once: the directions their chords err in (`Fault.refine`),
+    /// two planar faces by their curved edges. The edges along a direction are cut as fine as the
+    /// face. Whether any was refined: not past `edges.MAX_DOUBLINGS`, nor
+    /// where the mesh would have far more triangles than `most`.
+    fn refine(self: *Near, allocator: std.mem.Allocator, body: *const Body, twins: []edges_mod.Twins, doublings: []u8, face_doublings: [][2]u8, diag: *Diagnostics) Error!bool {
+        if (self.faults.items.len == 0) return false;
+        const wanted = try allocator.alloc(Wanted, self.sheets.items.len);
+        defer allocator.free(wanted);
+        @memset(wanted, .{});
+        var any = false;
+        for (self.faults.items) |fault| {
+            // Arcs cut alike cross no more, however coarse
+            var matched = false;
+            for (fault.sheets) |i| if (try matchTwins(body, self.sheets.items[i].face, twins, diag)) {
+                matched = true;
+            };
+            any = any or matched;
+            if (matched) continue;
+            var turned = false;
+            for (fault.sheets, fault.refine) |i, way| for (way, &wanted[i].lines) |yes, *w| if (yes) {
+                w.* = true;
+                turned = true;
+            };
+            if (!turned) for (fault.sheets) |i| {
+                wanted[i].edges = true;
+            };
+        }
+        if (self.tooMany(wanted)) return any;
+        for (self.sheets.items, wanted) |s, w| {
+            const have = &face_doublings[@backingInt(s.face)];
+            for (have, w.lines) |*h, yes| if (yes and h.* < edges_mod.MAX_DOUBLINGS) {
+                h.* += 1;
+                any = true;
+            };
+            if (w.lines[0] or w.lines[1]) try refineAlong(body, s.face, have.*, doublings, diag);
+            if (w.edges and try refineCurved(body, s.face, doublings, diag)) any = true;
+        }
+        return any;
+    }
+
+    /// Whether to double a sheet's own lines, `u` and `v`, and its curved edges alone.
+    const Wanted = struct { lines: [2]bool = .{ false, false }, edges: bool = false };
+
+    /// Whether the mesh would have more triangles than it may, refined so.
+    fn tooMany(self: *const Near, wanted: []const Wanted) bool {
+        var next: usize = 0;
+        for (self.sheets.items, wanted) |s, w| {
+            next += @as(usize, s.count) << (@as(u2, @intFromBool(w.lines[0])) + @intFromBool(w.lines[1]));
+        }
+        return next > NEAR_ROUND *| self.most;
+    }
+
+    /// The curved edges of face `f` that run along `u`, and along `v`, cut at least as fine as
+    /// the face's own lines there: by its pcurve's reach each way, lengths on the surface.
+    fn refineAlong(body: *const Body, f: types.FaceIndex, to: [2]u8, doublings: []u8, diag: *Diagnostics) Error!void {
+        const face = body.face(f);
+        const scale = isometricScale(body.geometry.surface(face.surface), face.uv_box);
+        var loops = traverse.Loops.init(body, f);
+        while (loops.next() catch return corrupt(diag)) |l| {
+            var coedges = traverse.Coedges.init(body, l);
+            while (coedges.next() catch return corrupt(diag)) |c| {
+                const coedge = body.coedge(c);
+                const e = body.edge(coedge.edge);
+                if (e.flags.degenerate or coedge.pcurve.isNone() or body.geometry.curve(e.curve) == .line) continue;
+                var box = geometry.Box2.empty;
+                for ([_]f64{ e.t0, (e.t0 + e.t1) / 2, e.t1 }) |t| box.grow(body.geometry.pcurve(coedge.pcurve).eval(t));
+                const reach = scaledBy(box.size(), scale);
+                for (reach, to) |r, d| if (r >= ALONG * @max(reach[0], reach[1])) {
+                    const have = &doublings[@backingInt(coedge.edge)];
+                    have.* = @max(have.*, d);
+                };
+            }
+        }
+    }
+};
+
 /// Refines every curved edge of face `f` once more (a circle's grid doubled, a free-form
-/// edge's certified spans halved, `edges.discretizeRefined`); whether it had any. An
+/// edge's certified spans halved, `edges.discretizeRefined`); whether it had any to refine. An
 /// ellipse's or a spline's chord bows up to `Resolution.chordBow` off it and can cross a
 /// hole or a neighbour the curve clears as an arc's can (an elliptic plate with a square
 /// hole 0.005 inside its rim failed at the default resolution, never refined: the mesher
@@ -196,12 +435,96 @@ fn refineCurved(body: *const Body, f: types.FaceIndex, doublings: []u8, diag: *D
         while (coedges.next() catch return corrupt(diag)) |c| {
             const e = body.coedge(c).edge;
             if (body.edge(e).flags.degenerate or body.geometry.curve(body.edge(e).curve) == .line) continue;
-            doublings[@backingInt(e)] += 1;
+            const have = &doublings[@backingInt(e)];
+            // Past the last doubling the mesh would be the same again
+            if (have.* >= edges_mod.MAX_DOUBLINGS) continue;
+            have.* += 1;
             any = true;
         }
     }
     return any;
 }
+
+/// Refines once more every curved edge that is one chord in `mesh` between the ends of another
+/// edge that is one too: the two were one side of four triangles, the mesh of a lens turned part of
+/// the way pinched along its middle seam, whose caps' refinement does not reach it. Whether any.
+fn refineDoubled(allocator: std.mem.Allocator, body: *const Body, mesh: *const Mesh, doublings: []u8) Error!bool {
+    for (mesh.edges) |range| {
+        if (isBentChord(body, range)) break;
+    } else return false;
+    // How many edges are the one chord between two vertices
+    var uses: std.AutoHashMapUnmanaged([2]u32, u32) = .empty;
+    defer uses.deinit(allocator);
+    for (mesh.edges) |range| {
+        if (range.count != 2) continue;
+        const entry = try uses.getOrPutValue(allocator, endsOf(mesh, range), 0);
+        entry.value_ptr.* += 1;
+    }
+    var any = false;
+    for (mesh.edges) |range| {
+        if (!isBentChord(body, range) or uses.get(endsOf(mesh, range)).? == 1) continue;
+        doublings[@backingInt(range.edge)] += 1;
+        any = true;
+    }
+    return any;
+}
+
+/// Whether a curved edge is one chord in its mesh.
+fn isBentChord(body: *const Body, range: EdgeRange) bool {
+    return range.count == 2 and body.geometry.curve(body.edge(range.edge).curve) != .line;
+}
+
+/// The two mesh vertices an edge runs between, the lesser first.
+fn endsOf(mesh: *const Mesh, range: EdgeRange) [2]u32 {
+    const ids = mesh.verticesOf(range);
+    return .{ @min(ids[0], ids[ids.len - 1]), @max(ids[0], ids[ids.len - 1]) };
+}
+
+/// The mesh vertices of a vertex or an edge where solids touch, for each solid after the first
+/// that uses it: a copy at the same place, or one mesh edge is of four triangles. Two cubes sharing
+/// an edge need their own vertices (research/manifold-parity.md), and two rings that hold one circle
+/// its inner points too (find qr).
+const Others = struct {
+    /// By vertex and solid, its mesh vertex.
+    vertices: Copies = .empty,
+    /// By edge and solid, where its interior points start.
+    edges: Copies = .empty,
+
+    const Copies = std.AutoHashMapUnmanaged([2]u32, u32);
+
+    fn deinit(self: *Others, allocator: std.mem.Allocator) void {
+        self.vertices.deinit(allocator);
+        self.edges.deinit(allocator);
+    }
+
+    /// Finds them by the coedges, in their order, and appends their places to `positions`.
+    fn fill(self: *Others, allocator: std.mem.Allocator, body: *const Body, solids: *const overlap.Solids, edge_points: *const edges_mod.EdgePoints, positions: *std.ArrayList(Vec3)) Error!void {
+        const first = try allocator.alloc(u32, body.vertices.items.len + body.edges.items.len);
+        defer allocator.free(first);
+        @memset(first, overlap.NO_SOLID);
+        const first_on_vertex = first[0..body.vertices.items.len];
+        const first_on_edge = first[body.vertices.items.len..];
+        for (body.coedges.items, 0..) |c, i| {
+            if (c.tombstone) continue;
+            const v = body.coedgeStart(types.CoedgeIndex.of(i));
+            const solid = solids.owner[@backingInt(body.face(body.loop(c.loop).face).shell)];
+            if (try isAnother(allocator, first_on_vertex, &self.vertices, @backingInt(v), solid, positions)) try positions.append(allocator, body.point(v));
+            if (body.edge(c.edge).flags.degenerate) continue;
+            const pts = edge_points.of(c.edge);
+            if (pts.len > 2 and try isAnother(allocator, first_on_edge, &self.edges, @backingInt(c.edge), solid, positions)) try positions.appendSlice(allocator, pts[1 .. pts.len - 1]);
+        }
+    }
+
+    /// Whether `solid` uses entity `index` after another and is met there first: its copy is then
+    /// noted as the next of `positions`.
+    fn isAnother(allocator: std.mem.Allocator, first: []u32, copies: *Copies, index: u32, solid: u32, positions: *const std.ArrayList(Vec3)) Error!bool {
+        if (first[index] == overlap.NO_SOLID) first[index] = solid;
+        if (first[index] == solid) return false;
+        const entry = try copies.getOrPut(allocator, .{ index, solid });
+        if (!entry.found_existing) entry.value_ptr.* = @intCast(positions.items.len);
+        return !entry.found_existing;
+    }
+};
 
 /// How a face is meshed, by its surface: projected flat; gridded between its edges on the
 /// circle grids; gridded and refined where the surface stands off the mesh.
@@ -220,17 +543,21 @@ const Builder = struct {
     allocator: std.mem.Allocator,
     body: *const Body,
     edge_points: *const edges_mod.EdgePoints,
+    refinement: Refinement,
     positions: std.ArrayList(Vec3) = .empty,
     /// Each body vertex's mesh vertex (`NONE` when tombstoned): for the first solid that
     /// uses it, where solids touch.
     vertex_id: []u32,
-    /// Where solids touch at a vertex: each shell's solid (`overlap.Solids`), and the mesh
-    /// vertex of each other solid using one (by vertex and solid). Null for one solid.
-    solids: ?*const overlap.Solids = null,
-    shared: ?*const std.AutoHashMapUnmanaged([2]u32, u32) = null,
-    /// Where each edge's interior points start among the mesh vertices.
+    /// Where each edge's interior points start among the mesh vertices: the first solid's that
+    /// uses it, where solids touch.
     interior_start: []u32,
+    /// Where solids touch: each shell's solid (`overlap.Solids`), and what each solid after the
+    /// first has of its own. Null for one solid.
+    solids: ?*const overlap.Solids = null,
+    others: ?*const Others = null,
     triangles: std.ArrayList([3]u32) = .empty,
+    /// Each triangle's corners on its face's surface (`walls.View.uv`).
+    triangle_uv: std.ArrayList([3]Vec2) = .empty,
     faces: std.ArrayList(FaceRange) = .empty,
     /// The current face's loops in UV, their mesh vertices, and where each ring starts.
     ring_uv: std.ArrayList(Vec2) = .empty,
@@ -263,10 +590,13 @@ const Builder = struct {
     face_first: u32 = 0,
     /// Whether the current face's rings had a spike pruned that a finer mesh may resolve.
     spiked: bool = false,
+    /// Whether the current face has a degenerate edge, a pole or an apex (`besidePole`).
+    poled: bool = false,
 
     fn deinit(self: *Builder) void {
         self.positions.deinit(self.allocator);
         self.triangles.deinit(self.allocator);
+        self.triangle_uv.deinit(self.allocator);
         self.faces.deinit(self.allocator);
         self.ring_uv.deinit(self.allocator);
         self.ring_id.deinit(self.allocator);
@@ -290,8 +620,19 @@ const Builder = struct {
 
     /// Body vertex `v`'s mesh vertex in the solid of shell `s`.
     fn idOf(self: *const Builder, v: types.VertexIndex, s: types.ShellIndex) u32 {
-        const shared = self.shared orelse return self.vertex_id[@backingInt(v)];
-        return shared.get(.{ @backingInt(v), self.solids.?.owner[@backingInt(s)] }) orelse self.vertex_id[@backingInt(v)];
+        const others = self.others orelse return self.vertex_id[@backingInt(v)];
+        return others.vertices.get(.{ @backingInt(v), self.solids.?.owner[@backingInt(s)] }) orelse self.vertex_id[@backingInt(v)];
+    }
+
+    /// The mesh vertex of point `k` of edge `e`, of `count` with its ends, in the solid of shell
+    /// `s`: the one owner of an edge's points as mesh vertices.
+    fn idOnEdge(self: *const Builder, e: types.EdgeIndex, k: usize, count: usize, s: types.ShellIndex) u32 {
+        const edge = self.body.edge(e);
+        if (k == 0) return self.idOf(edge.start, s);
+        if (k == count - 1) return self.idOf(edge.end, s);
+        const first = self.interior_start[@backingInt(e)];
+        const start = if (self.others) |others| others.edges.get(.{ @backingInt(e), self.solids.?.owner[@backingInt(s)] }) orelse first else first;
+        return start + @as(u32, @intCast(k - 1));
     }
 
     /// The face's loops as rings in UV (`ring_uv`, `ring_id`, `starts`): each coedge's
@@ -311,6 +652,7 @@ const Builder = struct {
         self.ring_finest.clearRetainingCapacity();
         self.starts.clearRetainingCapacity();
         self.spiked = false;
+        self.poled = false;
         self.face_first = @intCast(self.triangles.items.len);
         try self.starts.append(self.allocator, 0);
         var loops = traverse.Loops.init(body, f);
@@ -325,6 +667,7 @@ const Builder = struct {
                 const e = body.edge(coedge.edge);
                 const along = if (e.flags.seam) triangulate.NOT_A_SLIT else @backingInt(coedge.edge);
                 if (e.flags.degenerate) {
+                    self.poled = true;
                     if (coedge.pcurve.isNone()) continue;
                     const t = if (coedge.same_sense) e.t0 else e.t1;
                     try self.loop_uv.append(self.allocator, body.geometry.pcurve(coedge.pcurve).eval(t));
@@ -338,13 +681,13 @@ const Builder = struct {
                 const curve = body.geometry.curve(e.curve);
                 for (0..pts.len - 1) |step| {
                     const k = if (coedge.same_sense) step else pts.len - 1 - step;
-                    const id = if (k == 0) self.idOf(e.start, shell) else if (k == pts.len - 1) self.idOf(e.end, shell) else self.interior_start[@backingInt(coedge.edge)] + @as(u32, @intCast(k - 1));
+                    const id = self.idOnEdge(coedge.edge, k, pts.len, shell);
                     const uv = if (coedge.pcurve.isNone()) surface.project(pts[k], body.tol.approx, geometry.PROJECT_STEPS) else body.geometry.pcurve(coedge.pcurve).eval(params[k]);
                     try self.loop_uv.append(self.allocator, uv);
                     try self.loop_id.append(self.allocator, id);
                     try self.loop_step.append(self.allocator, along);
                     const next = if (coedge.same_sense) k + 1 else k - 1;
-                    try self.loop_finest.append(self.allocator, edges_mod.isFinest(curve, params[k], params[next], resolution));
+                    try self.loop_finest.append(self.allocator, edges_mod.isFinest(curve, e.t1 - e.t0, params[k], params[next], resolution, self.body.tol.zone));
                 }
             }
             self.loop_order.clearRetainingCapacity();
@@ -423,7 +766,7 @@ const Builder = struct {
                     const fold = foldAt(scaledBy(uvs[before], scale), scaledBy(uvs[i], scale), scaledBy(uvs[after], scale), size, zone);
                     if (fold == .none) continue;
                     any = any or !(fold == .point or (finest[before] and finest[i]));
-                    try self.triangles.append(self.allocator, .{ ids[before], ids[i], ids[after] });
+                    try self.addTriangle(.{ ids[before], ids[i], ids[after] }, NO_UV);
                     finest[before] = finest[before] and finest[i];
                     self.dropPoint(start + i);
                 } else {
@@ -440,6 +783,11 @@ const Builder = struct {
         return any;
     }
 
+    fn addTriangle(self: *Builder, t: [3]u32, uv: [3]Vec2) Error!void {
+        try self.triangles.append(self.allocator, t);
+        try self.triangle_uv.append(self.allocator, uv);
+    }
+
     fn dropPoint(self: *Builder, at: usize) void {
         _ = self.ring_uv.orderedRemove(at);
         _ = self.ring_id.orderedRemove(at);
@@ -452,7 +800,7 @@ const Builder = struct {
     /// unscaled): the grid's own lines hold the boundary's points, and two edges' ends
     /// agree only to rounding (a seam's end parameter against a circle's pcurve height),
     /// so a candidate a few ulps inside an edge is the boundary's, not a sliver's.
-    fn collectInterior(self: *Builder, surface: surfaces.Surface, box: geometry.Box2, resolution: tolerance.Resolution, scale: Vec2, diag: *Diagnostics) Error!void {
+    fn collectInterior(self: *Builder, surface: surfaces.Surface, box: geometry.Box2, resolution: tolerance.Resolution, doublings: [2]u8, scale: Vec2, diag: *Diagnostics) Error!void {
         self.extra.clearRetainingCapacity();
         self.grid_u.clearRetainingCapacity();
         self.grid_v.clearRetainingCapacity();
@@ -464,7 +812,7 @@ const Builder = struct {
         distinct(&self.grid_v);
         self.own_u.clearRetainingCapacity();
         self.own_v.clearRetainingCapacity();
-        try naturalGrid(self.allocator, surface, box, resolution, &self.own_u, &self.own_v, diag);
+        try naturalGrid(self.allocator, surface, box, resolution, self.body.tol.zone, doublings, &self.own_u, &self.own_v, diag);
         // The rings' lines multiply, as the square of a trimmed face's outline and by up to
         // 2^`edges.MAX_DOUBLINGS` each way where a neighbour had its edges refined: past the
         // limit fewer of them, and the surface's own all the same. Every point of the edges is
@@ -520,11 +868,17 @@ const Builder = struct {
     /// most and `MAX_FACE_POINTS` points at most. The face's range.
     fn meshFace(self: *Builder, f: types.FaceIndex, kind: Kind, surface: surfaces.Surface, scale: Vec2, resolution: tolerance.Resolution, diag: *Diagnostics) Error!FaceRange {
         const face = self.body.face(f);
+        const doublings = self.refinement.faces[@backingInt(f)];
         const first = self.face_first;
         // No ring left: the folds alone (`pruneSpikes`)
         if (self.starts.items.len < 2) return .{ .face = f, .first = first, .count = @intCast(self.triangles.items.len - first), .status = .ok };
         const points = if (kind == .planar) self.ring_uv.items else self.scaled.items;
         const polygon: triangulate.Polygon = .{ .points = points, .starts = self.starts.items };
+        // What a chord may bow is a share of its length (`Resolution.chordBow`), so a doubling of the
+        // grid halves it; a link between two rings' points may span two steps, so the first asks no
+        // more: held to one step, or quartered, every such link got its middle, and those links theirs
+        // (an extruded lens: 1,003,536 triangles for 804; a notch: 1,378,056)
+        const share = std.math.ldexp(@as(f64, 1), -@as(i32, @max(doublings[0], doublings[1]) -| 1));
         var round: usize = 0;
         while (true) : (round += 1) {
             self.extra_scaled.clearRetainingCapacity();
@@ -545,7 +899,7 @@ const Builder = struct {
             defer self.allocator.free(local);
             if (kind == .free_form and round < MAX_REFINE_ROUNDS) {
                 if (self.extra.items.len + self.ring_uv.items.len < @min(MAX_FACE_POINTS, self.face_cap)) {
-                    if (try self.refineWhereOff(local, surface, resolution, scale)) continue;
+                    if (try self.refineWhereOff(local, surface, resolution, share, scale)) continue;
                 } else if (self.face_cap < MAX_FACE_POINTS) {
                     self.provisional = true;
                 }
@@ -557,7 +911,9 @@ const Builder = struct {
                 if (a == b or b == c or a == c) continue;
                 // Counter-clockwise in UV is about the surface's normal: turned over when
                 // the face's outward normal is its opposite
-                try self.triangles.append(self.allocator, if (face.same_sense) .{ a, b, c } else .{ a, c, b });
+                const at: [3]Vec2 = .{ self.uvOf(t[0]), self.uvOf(t[1]), self.uvOf(t[2]) };
+                const uv = if (self.poled) besidePole(surface, at, self.body.tol.zone) else at;
+                if (face.same_sense) try self.addTriangle(.{ a, b, c }, uv) else try self.addTriangle(.{ a, c, b }, .{ uv[0], uv[2], uv[1] });
             }
             return .{ .face = f, .first = first, .count = @intCast(self.triangles.items.len - first), .status = .ok };
         }
@@ -573,7 +929,7 @@ const Builder = struct {
     /// whose point on the surface stands off the mesh by more than a chord of its length
     /// may bow (`Resolution.chordBow`); whether any was added. A midpoint on or near a
     /// ring's edge is the boundary's (its edge was cut by its own certified chords).
-    fn refineWhereOff(self: *Builder, local: []const [3]u32, surface: surfaces.Surface, resolution: tolerance.Resolution, scale: Vec2) Error!bool {
+    fn refineWhereOff(self: *Builder, local: []const [3]u32, surface: surfaces.Surface, resolution: tolerance.Resolution, share: f64, scale: Vec2) Error!bool {
         const before = self.extra.items.len;
         var seen: std.AutoHashMapUnmanaged(u64, void) = .empty;
         defer seen.deinit(self.allocator);
@@ -596,13 +952,13 @@ const Builder = struct {
                 const mid_uv = vec.lerp2(uvs[k], uvs[(k + 1) % 3], 0.5);
                 const chord = vec.distance(corners[k], corners[(k + 1) % 3]);
                 const off = vec.distance(surface.eval(mid_uv[0], mid_uv[1]), vec.lerp(corners[k], corners[(k + 1) % 3], 0.5));
-                if (off > resolution.chordBow(chord) and inside(polygon, .{ mid_uv[0] * scale[0], mid_uv[1] * scale[1] }, near)) try self.extra.append(self.allocator, mid_uv);
+                if (off > share * resolution.chordBow(chord) and inside(polygon, .{ mid_uv[0] * scale[0], mid_uv[1] * scale[1] }, near)) try self.extra.append(self.allocator, mid_uv);
             }
             const centre_uv = vec.scale2(vec.add2(vec.add2(uvs[0], uvs[1]), uvs[2]), 1.0 / 3.0);
             const centre = vec.scale(vec.add(vec.add(corners[0], corners[1]), corners[2]), 1.0 / 3.0);
             const longest = @max(vec.distance(corners[0], corners[1]), @max(vec.distance(corners[1], corners[2]), vec.distance(corners[2], corners[0])));
             const off = vec.distance(surface.eval(centre_uv[0], centre_uv[1]), centre);
-            if (off > resolution.chordBow(longest) and inside(polygon, .{ centre_uv[0] * scale[0], centre_uv[1] * scale[1] }, near)) try self.extra.append(self.allocator, centre_uv);
+            if (off > share * resolution.chordBow(longest) and inside(polygon, .{ centre_uv[0] * scale[0], centre_uv[1] * scale[1] }, near)) try self.extra.append(self.allocator, centre_uv);
         }
         return self.extra.items.len > before;
     }
@@ -617,21 +973,21 @@ const Builder = struct {
             const b = ids[i];
             const c = ids[i + 1];
             if (a == b or b == c or a == c) continue;
-            try self.triangles.append(self.allocator, if (same_sense) .{ a, b, c } else .{ a, c, b });
+            try self.addTriangle(if (same_sense) .{ a, b, c } else .{ a, c, b }, NO_UV);
         }
     }
 };
 
-fn build(allocator: std.mem.Allocator, body: *const Body, resolution: tolerance.Resolution, doublings: []const u8, budget: Budget, options: diagnostics.Options, diag: *Diagnostics) Error!Mesh {
+fn build(allocator: std.mem.Allocator, body: *const Body, resolution: tolerance.Resolution, refinement: Refinement, near: *Near, budget: Budget, options: diagnostics.Options, diag: *Diagnostics) Error!Mesh {
     var edges_capped = false;
-    var edge_points = try edges_mod.discretizeRefined(allocator, body, resolution, doublings, .{ .per_edge = budget.points_per_edge, .total = budget.points_per_body }, &edges_capped, diag);
+    var edge_points = try edges_mod.discretizeRefined(allocator, body, resolution, refinement.edges, refinement.twins, .{ .per_edge = budget.points_per_edge, .total = budget.points_per_body }, &edges_capped, diag);
     defer edge_points.deinit(allocator);
 
     const vertex_id = try allocator.alloc(u32, body.vertices.items.len);
     defer allocator.free(vertex_id);
     const interior_start = try allocator.alloc(u32, body.edges.items.len);
     defer allocator.free(interior_start);
-    var b: Builder = .{ .allocator = allocator, .body = body, .edge_points = &edge_points, .vertex_id = vertex_id, .interior_start = interior_start, .provisional = edges_capped };
+    var b: Builder = .{ .allocator = allocator, .body = body, .edge_points = &edge_points, .refinement = refinement, .vertex_id = vertex_id, .interior_start = interior_start, .provisional = edges_capped };
     defer b.deinit();
 
     // Mesh vertices: the body's vertices first, then each edge's interior points
@@ -639,35 +995,21 @@ fn build(allocator: std.mem.Allocator, body: *const Body, resolution: tolerance.
         id.* = if (v.tombstone) NONE else @intCast(b.positions.items.len);
         if (!v.tombstone) try b.positions.append(allocator, body.geometry.point(v.point));
     }
-    // A vertex solids touch at, one more for each solid after the first that uses it (two
-    // cubes sharing an edge gave one mesh edge on four triangles, research/manifold-parity.md)
-    var solids: ?overlap.Solids = if (body.counts().shells > 1) try overlap.Solids.init(allocator, body, options, diag) else null;
-    defer if (solids) |*s| s.deinit(allocator);
-    var shared: std.AutoHashMapUnmanaged([2]u32, u32) = .empty;
-    defer shared.deinit(allocator);
-    if (solids) |*s| {
-        const first = try allocator.alloc(u32, body.vertices.items.len);
-        defer allocator.free(first);
-        @memset(first, overlap.NO_SOLID);
-        for (body.coedges.items, 0..) |c, i| {
-            if (c.tombstone) continue;
-            const v = body.coedgeStart(types.CoedgeIndex.of(i));
-            const solid = s.owner[@backingInt(body.face(body.loop(c.loop).face).shell)];
-            if (first[@backingInt(v)] == overlap.NO_SOLID) first[@backingInt(v)] = solid;
-            if (first[@backingInt(v)] == solid) continue;
-            const entry = try shared.getOrPut(allocator, .{ @backingInt(v), solid });
-            if (entry.found_existing) continue;
-            entry.value_ptr.* = @intCast(b.positions.items.len);
-            try b.positions.append(allocator, body.point(v));
-        }
-        b.solids = s;
-        b.shared = &shared;
-    }
     for (body.edges.items, 0..) |e, i| {
         interior_start[i] = @intCast(b.positions.items.len);
         if (e.flags.tombstone or e.flags.degenerate) continue;
         const pts = edge_points.of(types.EdgeIndex.of(i));
         try b.positions.appendSlice(allocator, pts[1 .. pts.len - 1]);
+    }
+    // Where solids touch, each after the first has its own
+    var solids: ?overlap.Solids = if (body.counts().shells > 1) try overlap.Solids.init(allocator, body, options, diag) else null;
+    defer if (solids) |*s| s.deinit(allocator);
+    var others: Others = .{};
+    defer others.deinit(allocator);
+    if (solids) |*s| {
+        try others.fill(allocator, body, s, &edge_points, &b.positions);
+        b.solids = s;
+        b.others = &others;
     }
     // The edges' polylines, as those vertices
     var edge_ranges: std.ArrayList(EdgeRange) = .empty;
@@ -678,11 +1020,11 @@ fn build(allocator: std.mem.Allocator, body: *const Body, resolution: tolerance.
         const first: u32 = @intCast(edge_vertices.items.len);
         if (!e.flags.tombstone) {
             const shell = if (e.coedge == .none) types.ShellIndex.of(0) else body.face(body.loop(body.coedge(e.coedge).loop).face).shell;
-            try edge_vertices.append(allocator, b.idOf(e.start, shell));
-            if (!e.flags.degenerate) {
-                const n_inside = edge_points.of(types.EdgeIndex.of(i)).len - 2;
-                for (0..n_inside) |k| try edge_vertices.append(allocator, interior_start[i] + @as(u32, @intCast(k)));
-                try edge_vertices.append(allocator, b.idOf(e.end, shell));
+            if (e.flags.degenerate) {
+                try edge_vertices.append(allocator, b.idOf(e.start, shell));
+            } else {
+                const count = edge_points.of(types.EdgeIndex.of(i)).len;
+                for (0..count) |k| try edge_vertices.append(allocator, b.idOnEdge(types.EdgeIndex.of(i), k, count, shell));
             }
         }
         try edge_ranges.append(allocator, .{ .edge = types.EdgeIndex.of(i), .first = first, .count = @intCast(edge_vertices.items.len - first), .regularity = e.regularity });
@@ -705,13 +1047,15 @@ fn build(allocator: std.mem.Allocator, body: *const Body, resolution: tolerance.
                 b.face_cap = @min(@as(usize, budget.points_per_face), remaining);
                 b.scaled.clearRetainingCapacity();
                 for (b.ring_uv.items) |uv| try b.scaled.append(allocator, scaledBy(uv, scale));
-                if (b.starts.items.len >= 2) try b.collectInterior(surface, face.uv_box, resolution, scale, diag);
+                if (b.starts.items.len >= 2) try b.collectInterior(surface, face.uv_box, resolution, refinement.faces[@backingInt(f)], scale, diag);
             }
             var range = try b.meshFace(f, kind, surface, scale, resolution, diag);
             range.spikes_pruned = b.spiked;
             try b.faces.append(allocator, range);
         }
     }
+    near.faults.clearRetainingCapacity();
+    try near.ask(allocator, body, resolution, &b);
     const owned_positions = try b.positions.toOwnedSlice(allocator);
     errdefer allocator.free(owned_positions);
     const owned_triangles = try b.triangles.toOwnedSlice(allocator);
@@ -766,28 +1110,27 @@ fn isometricScale(surface: surfaces.Surface, box: geometry.Box2) Vec2 {
 /// revolution's `v`) the curve's certified chords (`chords.zig`, as its edges are cut);
 /// on a NURBS patch the knots; none along a straight direction (a cylinder's or a cone's
 /// `v`, an extrusion's `v`).
-fn naturalGrid(allocator: std.mem.Allocator, surface: surfaces.Surface, box: geometry.Box2, resolution: tolerance.Resolution, grid_u: *std.ArrayList(f64), grid_v: *std.ArrayList(f64), diag: *Diagnostics) Error!void {
+fn naturalGrid(allocator: std.mem.Allocator, surface: surfaces.Surface, box: geometry.Box2, resolution: tolerance.Resolution, zone: f64, doublings: [2]u8, grid_u: *std.ArrayList(f64), grid_v: *std.ArrayList(f64), diag: *Diagnostics) Error!void {
     if (box.isEmpty()) return;
     switch (surface) {
-        .extrusion => |s| if (box.max[0] > box.min[0]) try chords.sampleParams(allocator, s.curve, box.min[0], box.max[0], resolution, grid_u, diag, .none),
-        .revolution => |s| if (box.max[1] > box.min[1]) try chords.sampleParams(allocator, s.curve, box.min[1], box.max[1], resolution, grid_v, diag, .none),
+        .extrusion => |s| if (box.max[0] > box.min[0]) {
+            try chords.sampleParams(allocator, s.curve, box.min[0], box.max[0], resolution, grid_u, diag, .none);
+            try chords.halveSpans(allocator, box.min[0], box.max[0], grid_u, doublings[0], diag, .none);
+        },
+        .revolution => |s| if (box.max[1] > box.min[1]) {
+            try chords.sampleParams(allocator, s.curve, box.min[1], box.max[1], resolution, grid_v, diag, .none);
+            try chords.halveSpans(allocator, box.min[1], box.max[1], grid_v, doublings[1], diag, .none);
+        },
         .nurbs => |s| {
             for (s.knots_u) |k| if (k > box.min[0] and k < box.max[0]) try grid_u.append(allocator, k);
             for (s.knots_v) |k| if (k > box.min[1] and k < box.max[1]) try grid_v.append(allocator, k);
         },
         .plane, .cylinder, .cone, .sphere, .torus => {},
     }
-    const radii: [2]f64 = switch (surface) {
-        .cylinder => |s| .{ s.r, 0 },
-        .cone => |s| .{ @max(@abs(s.radiusAt(box.min[1])), @abs(s.radiusAt(box.max[1]))), 0 },
-        .sphere => |s| .{ s.r, s.r },
-        .torus => |s| .{ s.major + s.minor, s.minor },
-        .revolution => |s| .{ farthestFromAxis(s, box), 0 },
-        .plane, .extrusion, .nurbs => .{ 0, 0 },
-    };
+    const radii = circleRadii(surface, box);
     for (radii, [2]*std.ArrayList(f64){ grid_u, grid_v }, 0..) |r, grid, axis| {
         if (!(r > 0)) continue;
-        const step = TWO_PI / @as(f64, @floatFromInt(resolution.segmentsFor(r)));
+        const step = TWO_PI / @as(f64, @floatFromInt(edges_mod.segmentsOf(resolution, r, box.max[axis] - box.min[axis], zone, doublings[axis])));
         const lo = box.min[axis];
         const hi = box.max[axis];
         const first: i64 = @intFromFloat(@floor(lo / step));
@@ -798,6 +1141,19 @@ fn naturalGrid(allocator: std.mem.Allocator, surface: surfaces.Surface, box: geo
             if (angle > lo and angle < hi) try grid.append(allocator, angle);
         }
     }
+}
+
+/// The largest radius of the circles a surface runs along in `u` and in `v` over `box`; 0 where
+/// it runs along none.
+fn circleRadii(surface: surfaces.Surface, box: geometry.Box2) [2]f64 {
+    return switch (surface) {
+        .cylinder => |s| .{ s.r, 0 },
+        .cone => |s| .{ @max(@abs(s.radiusAt(box.min[1])), @abs(s.radiusAt(box.max[1]))), 0 },
+        .sphere => |s| .{ s.r, s.r },
+        .torus => |s| .{ s.major + s.minor, s.minor },
+        .revolution => |s| .{ farthestFromAxis(s, box), 0 },
+        .plane, .extrusion, .nurbs => .{ 0, 0 },
+    };
 }
 
 /// How far the revolution's generator reaches from its axis over the box's `v` range: the
@@ -815,6 +1171,21 @@ fn farthestFromAxis(s: surfaces.Revolution, box: geometry.Box2) f64 {
         }
     }
     return rho;
+}
+
+/// A triangle's corners with one at a pole or an apex, which has every `u`, turned to the middle of
+/// the other two's: the ring gives it the `u` of an end of the pole line, up to a whole turn from the
+/// triangle, and a place read between the corners would lie as far round the axis.
+fn besidePole(surface: surfaces.Surface, uv: [3]Vec2, zone: f64) [3]Vec2 {
+    switch (surface) {
+        .cone, .sphere, .torus, .revolution => {},
+        .plane, .cylinder, .extrusion, .nurbs => return uv,
+    }
+    var out = uv;
+    for (uv, &out, 0..) |c, *o, k| {
+        if (vec.length(surface.sample(c[0], c[1]).du) <= zone) o[0] = (uv[(k + 1) % 3][0] + uv[(k + 2) % 3][0]) / 2;
+    }
+    return out;
 }
 
 fn derivativeLengths(surface: surfaces.Surface, uv: Vec2) Vec2 {

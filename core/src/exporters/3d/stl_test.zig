@@ -94,13 +94,16 @@ test "STL: ASCII files are read too" {
 test "STL: several parts are written as their union, from the kernel's handles alone" {
     // The writer took the VM, to check the engine's features and raise; its caller does
     const kernel = @import("../../kernel/kernel.zig");
+    const geom = @import("../../core/geometry_handle.zig");
     const small = kernel.cube(&.{}, 10, 10, 10, false) orelse return error.KernelFailed;
     defer kernel.destruct(small);
     const large = kernel.cube(&.{}, 20, 20, 20, false) orelse return error.KernelFailed;
     defer kernel.destruct(large);
 
-    try testing.expectError(error.NoGeometry, stl.buildStlOfParts(testing.allocator, &.{}));
-    const bytes = try stl.buildStlOfParts(testing.allocator, &.{ small, large });
+    var flaw: ?geom.MeshFlaw = null;
+    try testing.expectError(error.NoGeometry, stl.buildStlOfParts(testing.allocator, &.{}, &flaw));
+    const bytes = try stl.buildStlOfParts(testing.allocator, &.{ small, large }, &flaw);
+    try testing.expectEqual(@as(?geom.MeshFlaw, null), flaw);
     defer testing.allocator.free(bytes);
     var mesh = try parse(bytes);
     defer mesh.deinit(testing.allocator);

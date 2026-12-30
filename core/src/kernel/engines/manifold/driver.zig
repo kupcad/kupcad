@@ -797,10 +797,10 @@ fn previewIsProvisionalImpl(handle: geom.GeometryHandle) bool {
     return false;
 }
 
-/// A mesh engine's part is its mesh: never a face it could not mesh.
-fn previewIsDamagedImpl(handle: geom.GeometryHandle) bool {
+/// A mesh engine's part is its mesh: nothing is wrong with it.
+fn meshFlawImpl(handle: geom.GeometryHandle) ?geom.MeshFlaw {
     std.debug.assert(handle.engine == .manifold);
-    return false;
+    return null;
 }
 
 fn numVertsImpl(handle: geom.GeometryHandle) usize {
@@ -953,7 +953,7 @@ pub const driver = struct {
     pub const getPreviewMeshFn = getMeshImpl;
     pub const getMeshMergedFn = getMeshMergedImpl;
     pub const previewIsProvisionalFn = previewIsProvisionalImpl;
-    pub const previewIsDamagedFn = previewIsDamagedImpl;
+    pub const meshFlawFn = meshFlawImpl;
     pub const containsPointFn = containsPointImpl;
     pub const minGapFn = minGapImpl;
     pub const rayCastFn = rayCastImpl;

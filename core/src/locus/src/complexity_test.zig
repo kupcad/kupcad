@@ -57,6 +57,8 @@ const PRISM_SIDES = 48;
 const LIST_SIDE = 6;
 const GRID_SIDE = 4;
 const RINGS_SIDE = 8;
+/// Rings turned about one axis, along it and along a radius of it.
+const TURNED_SIDE = 3;
 /// Discs along a side of a square grid, a unit apart, and their radius: each overlaps the
 /// four beside it and keeps clear of those across a diagonal.
 const DISCS_SIDE = 6;
@@ -445,6 +447,23 @@ fn boxesChecked(side: usize) !void {
     report.deinit(allocator);
 }
 
+/// Rings of a square section about one axis, `side` along it by `side` out from it, meshed: each
+/// one's box holds those of all within it.
+fn ringsTurnedMeshed(side: usize) !void {
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    const sections = try squares(side);
+    defer freeRings(sections);
+    var sheet = try primitives.polygonsEvenOdd(allocator, tol, @ptrCast(sections), &diag);
+    defer sheet.deinit();
+    var body = try sweep.revolve(allocator, &sheet, .{ 0, 0, 0 }, .{ 0, 1, 0 }, 2 * std.math.pi, .{}, &diag);
+    defer body.deinit();
+    work.reset();
+    var mesh = try tessellate.tessellate(allocator, &body, .{ .segments = 16 }, .{}, &diag);
+    mesh.deinit(allocator);
+}
+
 fn holedPlateMeshed(side: usize) !void {
     const allocator = talloc.allocator();
     var body = try plate(side, true);
@@ -783,6 +802,12 @@ test "Complexity: the mesh of a plate of many holes grows near linearly in them"
     talloc.begin();
     defer talloc.end();
     try expectGrowth(holedPlateMeshed, GRID_SIDE, 2 * GRID_SIDE, &.{ .mesh_steps, .walk_steps }, &.{});
+}
+
+test "Complexity: the mesh of many rings about one axis asks each ring of those beside it alone" {
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(ringsTurnedMeshed, TURNED_SIDE, 2 * TURNED_SIDE, &.{ .mesh_steps, .wall_pairs, .bvh_visits, .walk_steps }, &.{});
 }
 
 test "Complexity: a point's rays at a plate of many holes" {

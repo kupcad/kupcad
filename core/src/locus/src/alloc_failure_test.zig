@@ -32,6 +32,7 @@ const raycast = @import("query/raycast.zig");
 const distance = @import("query/distance.zig");
 const faces = @import("query/faces.zig");
 const sketch_boolean = @import("sketch/boolean.zig");
+const overlay = @import("sketch/overlay.zig");
 const sketch_offset = @import("sketch/offset.zig");
 const sketch_hull = @import("sketch/hull.zig");
 const helpers = @import("boolean/pipeline_test.zig");
@@ -210,6 +211,25 @@ fn withBody(allocator: std.mem.Allocator, op: *const fn (std.mem.Allocator, *con
     const after = try body_json.dump(talloc.allocator(), &body);
     defer talloc.allocator().free(after);
     try testing.expectEqualStrings(before, after);
+}
+
+/// `op` over a rod in the off-centre bore of a tube, each nearer the next than its chords bow: two
+/// faces about one axis and one about its own, so the mesh asks both kinds of pairs what is between
+/// them, and is refined.
+fn withThinWalls(allocator: std.mem.Allocator, op: *const fn (std.mem.Allocator, *const Body) anyerror!void) !void {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var circles: [3][2]overlay.InputEdge = undefined;
+    for (&circles, [_]f64{ 0, 0.02, 0 }, [_]f64{ 2, 1.95, 1.9 }) |*c, x, r| {
+        const a = [2]f64{ x + r, 0 };
+        const b = [2]f64{ x - r, 0 };
+        c.* = .{ .{ .a = a, .b = b, .arc = .{ .c = .{ x, 0 }, .r = r, .ccw = true } }, .{ .a = b, .b = a, .arc = .{ .c = .{ x, 0 }, .r = r, .ccw = true } } };
+    }
+    var sheet = try sketch_boolean.evenOddEdges(talloc.allocator(), tol, &.{ &circles[0], &circles[1], &circles[2] }, &diag);
+    defer sheet.deinit();
+    var body = try sweep_mod.extrude(talloc.allocator(), &sheet, .{ 0, 0, 1 }, .{}, &diag);
+    defer body.deinit();
+    try op(allocator, &body);
 }
 
 fn opTransform(allocator: std.mem.Allocator, body: *const Body) !void {
@@ -503,6 +523,7 @@ test "allocation failure: every operation on a body leaves nothing allocated and
     try sweep(withBody, .{opCompact});
     try sweep(withBody, .{opBvh});
     try sweep(withBody, .{opTessellate});
+    try sweep(withThinWalls, .{opTessellate});
 }
 
 test "cancel: a flag set before the call is error.Canceled, with nothing allocated and the input untouched" {

@@ -13,6 +13,10 @@ pub const MeshPart = struct {
     handle: geom.GeometryHandle,
     /// Null for a ghost, which the viewer shows unnamed.
     name: ?[]const u8 = null,
+    /// What an error or a warning calls it where the file gives it another name, or none.
+    label: ?[]const u8 = null,
+    /// The part of the parts list it is a copy of; null for a ghost, or where each is its own.
+    group: ?u32 = null,
     /// The part's preview mesh may stand in for its mesh (a viewer's picture, not a file).
     preview: bool = false,
 };

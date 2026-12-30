@@ -781,12 +781,12 @@ test "Driver: a part with a face the mesher could not mesh is refused for a file
     defer std.testing.allocator.free(preview.vert_props);
     defer std.testing.allocator.free(preview.tri_verts);
     try std.testing.expect(preview.tri_verts.len > 0);
-    try std.testing.expect(driver.previewIsDamaged(handle));
+    try std.testing.expectEqual(@as(?geom.MeshFlaw, .face_unmeshed), driver.meshFlaw(handle));
     // A sound part is neither
     const cube = driver.driver.cubeFn(&TEST_CONFIG, 10, 10, 10, false) orelse return error.KernelFailed;
     defer driver.driver.destructFn(cube);
     const cube_mesh = driver.driver.getPreviewMeshFn(std.testing.allocator, cube) orelse return error.KernelFailed;
     defer std.testing.allocator.free(cube_mesh.vert_props);
     defer std.testing.allocator.free(cube_mesh.tri_verts);
-    try std.testing.expect(!driver.previewIsDamaged(cube));
+    try std.testing.expectEqual(@as(?geom.MeshFlaw, null), driver.meshFlaw(cube));
 }

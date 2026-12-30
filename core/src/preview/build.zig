@@ -16,6 +16,7 @@ const extractor = @import("../tools/doc/extractor.zig");
 const model_mod = @import("../exporters/model.zig");
 const export_mod = @import("../exporters/export.zig");
 const kernel = @import("../kernel/kernel.zig");
+const geom = @import("../core/geometry_handle.zig");
 const parts_mod = @import("../exporters/parts.zig");
 const material_mod = @import("../core/material.zig");
 const MaterialDef = material_mod.MaterialDef;
@@ -26,6 +27,10 @@ const LinePosition = @import("../vm/run_report.zig").LinePosition;
 
 /// What a frame says of a run that failed with no message of its own.
 const FAILED_WITHOUT_MESSAGE = "the script failed";
+/// What a warning of a flawed picture ends with: for a part an export refuses, and for a picture of
+/// bounded size, whose part an export meshes finer.
+const REFUSED_FLAW = "; the preview shows it roughly and an export refuses the part";
+const BOUNDED_FLAW = " (in the preview, a rough picture of a large part; an export meshes it finer, and refuses the part where that does not help)";
 /// The warning of a model whose Solids hold no triangle, or whose Sketches no outline.
 const EMPTY_MODEL = "the model is empty: there is nothing to show";
 
@@ -191,19 +196,22 @@ fn partsOf(arena: std.mem.Allocator, vm: *VM, solids: []const value.Value) ![]co
     // handles, the ones the GLB was built from
     const provisional = try arena.alloc(bool, grouping.parts.len);
     @memset(provisional, false);
-    // Whether a face of a part could not be meshed and is filled roughly in the picture:
-    // the part's author is told, once a part, since an export refuses it
-    const damaged = try arena.alloc(bool, grouping.parts.len);
-    @memset(damaged, false);
+    // What is wrong with a part's picture (a face filled roughly, a wall whose sides cross):
+    // the part's author is told, once a part, and whether an export refuses it. A bounded picture
+    // tells only of itself: an export's mesh is finer
+    const flaws = try arena.alloc(?geom.MeshFlaw, grouping.parts.len);
+    @memset(flaws, null);
     for (grouping.copies, solids) |copy, solid| {
         try nodes[copy.part].append(arena, try names.next(arena, copy));
         const handle = try vm.ensureConcrete(solid);
         if (kernel.previewIsProvisional(handle)) provisional[copy.part] = true;
-        if (kernel.previewIsDamaged(handle)) damaged[copy.part] = true;
+        flaws[copy.part] = flaws[copy.part] orelse kernel.meshFlaw(handle);
     }
-    for (nodes, damaged) |part_nodes, is_damaged| {
-        if (is_damaged) vm.warn("part {s}: a face could not be meshed at its resolution; the preview fills it roughly and an export refuses the part", .{part_nodes.items[0]});
-    }
+    for (nodes, flaws, provisional) |part_nodes, flaw, bounded| if (flaw) |f| {
+        // Such a picture's gaps are as rough as all of it
+        if (bounded and f == .gap_off) continue;
+        vm.warn("part {s}: {s}{s}", .{ part_nodes.items[0], f.describe(), if (!f.refuses()) "" else if (bounded) BOUNDED_FLAW else REFUSED_FLAW });
+    };
     const out = try arena.alloc(frame.Part, grouping.parts.len);
     for (grouping.parts, nodes, provisional, out) |part, part_nodes, is_provisional, *o| {
         const measured = try parts_mod.measuresOf(vm, part, .leave_out);
