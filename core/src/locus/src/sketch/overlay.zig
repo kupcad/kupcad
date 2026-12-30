@@ -3913,20 +3913,9 @@ pub const Overlay = struct {
         return halves[(k + halves.len - 1) % halves.len];
     }
 
-    /// Twice the half-edge's share of its cycle's area (Green's theorem): the chord's
-    /// `a × b` about `from`, a point of the cycle (about the world's origin, a sliver 1e7
-    /// out summed terms of 1e14 to an area of 0), plus an arc's segment `r² (θ − sin θ)`
-    /// with the sign of its turn.
+    /// Twice the half-edge's share of its cycle's area about `from`, a point of the cycle.
     fn areaTerm(self: *const Overlay, half: u32, from: Vec2) f64 {
-        const a = self.point(self.origin(half));
-        const b = self.point(self.target(half));
-        var twice = chordTerm(a, b, from);
-        if (self.arcOf(half)) |arc| {
-            const theta = arcSpan(a, b, arc).sweep;
-            const segment = arc.r * arc.r * curves.segmentTerm(theta);
-            twice += if (arc.ccw) segment else -segment;
-        }
-        return twice;
+        return pieceTerm(self.point(self.origin(half)), self.point(self.target(half)), self.arcOf(half), from);
     }
 
     // --- faces ---
@@ -5196,6 +5185,17 @@ fn canonicalPair(p: [2]Vec2, q: [2]Vec2) [2][2]Vec2 {
 /// is the same about any point, its rounding is not).
 pub fn chordTerm(a: Vec2, b: Vec2, from: Vec2) f64 {
     return vec.cross2(vec.sub2(a, from), vec.sub2(b, from));
+}
+
+/// Twice the share a side from `a` to `b` has of its cycle's area (Green's theorem): the chord's
+/// `a × b` about `from`, a point of the cycle (about the world's origin, a sliver 1e7 out summed
+/// terms of 1e14 to an area of 0), plus an arc's segment `r² (θ − sin θ)` with the sign of its
+/// turn. The one reading of it, the overlay's cycles' and the sheet built of them (`boolean.zig`).
+pub fn pieceTerm(a: Vec2, b: Vec2, given: ?Arc, from: Vec2) f64 {
+    const chord = chordTerm(a, b, from);
+    const arc = given orelse return chord;
+    const segment = arc.r * arc.r * curves.segmentTerm(arcSpan(a, b, arc).sweep);
+    return chord + if (arc.ccw) segment else -segment;
 }
 
 pub fn arcSweep(a: Vec2, b: Vec2, arc: Arc) f64 {

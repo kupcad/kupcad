@@ -412,7 +412,7 @@ fn halfPiece(o: *const Overlay, h: u32) Piece {
 fn cycleArea(pts: *const Points, pieces: []const Piece) f64 {
     var twice: f64 = 0;
     const from = pts.at(pieces[0].a);
-    for (pieces) |piece| twice += areaTerm(pts, piece, from);
+    for (pieces) |piece| twice += overlay_mod.pieceTerm(pts.at(piece.a), pts.at(piece.b), piece.arc, from);
     return twice / 2.0;
 }
 
@@ -904,21 +904,6 @@ fn rangeOf(pts: *const Points, piece: Piece) [2]f64 {
     const first = if (arc.ccw) pa else pb;
     const from = @mod(trig.atan2(first[1] - arc.c[1], first[0] - arc.c[0]), geometry.TWO_PI);
     return .{ from, from + overlay_mod.arcSweep(pa, pb, arc) };
-}
-
-/// Twice a piece's share of its cycle's area about `from`, a point of the cycle, as the
-/// overlay reckons it.
-fn areaTerm(pts: *const Points, piece: Piece, from: Vec2) f64 {
-    const a = pts.at(piece.a);
-    const b = pts.at(piece.b);
-    var twice = overlay_mod.chordTerm(a, b, from);
-    if (piece.arc) |arc| {
-        const range = rangeOf(pts, piece);
-        const theta = range[1] - range[0];
-        const segment = arc.r * arc.r * curves.segmentTerm(theta);
-        twice += if (arc.ccw) segment else -segment;
-    }
-    return twice;
 }
 
 /// The UV box of a cycle on the world plane: its ends and its arcs' extreme points.
