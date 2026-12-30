@@ -10,7 +10,7 @@ taken as the same, as apart, or as the exact side), each paves' decision
 `tieToRounding` (exact, band doubled, halved, the answer negated), `roundingAt`,
 `largestBand`, `Decider.band()` and a comparison's band read whole (dropped, doubled,
 halved), and the listed branches (`BRANCHES`: `TieFace`'s, the weld set's zone tests,
-`Leaving.upperHalf` and `leavingSide`: negated, or their bound scaled).
+the overlay's order about a vertex: negated, or their bound scaled).
 
 How a run goes: the Locus package is copied, every site in scope rewritten at once into a
 mutant schema (`__m.site(...)`, src/mutant.zig, which reads `LOCUS_MUTANT` to pick the one
@@ -103,31 +103,44 @@ BRANCHES = [
      "o.tieFace(x).aheadAlong(o.tieFace(y), o.way, o.at, o.paves.tol) == null", "flip",
      "told apart only by the operands' order"),
     # The weld set's zone tests
-    ("spatial/weld_set.zig", "weld", "dj < dt", "flip", "the nearer fixed point takes it"),
-    ("spatial/weld_set.zig", "weld", "«2 * radius»", "reach", "the search reach"),
-    ("spatial/weld_set.zig", "components", "«2 * radius»", "reach", "the search reach"),
+    ("spatial/weld_set.zig", "weld",
+     "vec.distance(points[i], points[j]) < vec.distance(points[i], points[taken.?])", "flip",
+     "the nearer fixed point takes it"),
+    ("spatial/weld_set.zig", "weld", "«2 * radius»#1", "reach", "the search reach"),
+    ("spatial/weld_set.zig", "components", "«2 * radius»#1", "reach", "the search reach"),
     ("spatial/weld_set.zig", "decide", "@min(c.band, «radius»)", "band", "the band's cap"),
-    # Leaving.upperHalf: the half a curve leaves a vertex into
-    ("sketch/overlay.zig", "upperHalf", "@abs(d[1]) > «x.zone»", "band", "parted from the axis"),
-    ("sketch/overlay.zig", "upperHalf", "d[1] > 0#1", "flip", "the sample's half"),
-    ("sketch/overlay.zig", "upperHalf", "d[1] > 0 or (d[1] == 0 and d[0] > 0)", "flip",
-     "a line's far end's half"),
-    ("sketch/overlay.zig", "upperHalf", "@abs(end) > «x.zone»", "band", "the end past the zone"),
-    ("sketch/overlay.zig", "upperHalf", "end > 0", "flip", "the end's half"),
-    ("sketch/overlay.zig", "upperHalf", "@abs(height) <= «x.rounding»", "band",
-     "the stored circle's height to rounding"),
-    ("sketch/overlay.zig", "upperHalf", "(d[0] > 0) == (bendSign(x) > 0)", "flip",
-     "by the bend within rounding"),
-    ("sketch/overlay.zig", "upperHalf", "height > 0", "flip", "the stored circle's half"),
-    # leavingSide: which way round two curves leave a vertex
-    ("sketch/overlay.zig", "leavingSide", "@abs(side) <= «band»", "band",
+    # readingOf: which way round two curves leave a vertex, and what it asks
+    ("sketch/overlay.zig", "readingOf", "@abs(side) <= «(x.strays + y.strays)»", "band",
+     "chords as near as their curves stray"),
+    ("sketch/overlay.zig", "readingOf", "wayAt(v, x, y, near) != .same", "flip",
+     "one way at the nearer distance"),
+    ("sketch/overlay.zig", "readingOf", "@abs(side) > «band»", "band",
      "the samples' side to rounding"),
-    ("sketch/overlay.zig", "leavingSide",
-     "vec.dot2(vec.sub2(x.sample, v), vec.sub2(y.sample, v)) <= 0", "flip",
-     "leaving the opposite ways"),
-    ("sketch/overlay.zig", "leavingSide", "@abs(side) <= «@max(x.zone, y.zone)»", "band",
-     "not parted by the zone"),
-    ("sketch/overlay.zig", "leavingSide", "side > 0", "flip", "the side's sign"),
+    ("sketch/overlay.zig", "readingOf", "@abs(side) > «@max(zone, x.strays + y.strays)»", "band",
+     "parted by the zone"),
+    ("sketch/overlay.zig", "readingOf", "way == .same and wayAt(v, x, y, d) != .same", "flip",
+     "turned apart farther along"),
+    ("sketch/overlay.zig", "readingOf", "sameBits(x.end, y.end)", "flip", "a lens kept apart"),
+    ("sketch/overlay.zig", "turnOf", "side > 0", "flip", "the side's sign"),
+    ("sketch/overlay.zig", "wayAt", "along >= side#1", "flip", "leaving one way"),
+    ("sketch/overlay.zig", "wayAt", "-along >= side", "flip", "leaving the opposite ways"),
+    ("sketch/overlay.zig", "atOnePlace",
+     "vec.dot2(vec.sub2(p, circle.c), vec.sub2(q, circle.c)) <= 0", "flip",
+     "the circle's two sides"),
+    ("sketch/overlay.zig", "turnsOff", "offCircle(circle, p) <= «zone»", "band",
+     "an end on the shared circle"),
+    ("sketch/overlay.zig", "turnsOff",
+     "(predicates.inCircle(circle.c, circle.r, p) > 0) == circle.ccw", "flip",
+     "the side it turns off to"),
+    ("sketch/overlay.zig", "sideOf", "off <= «c.zone»", "band", "an end past the zone"),
+    ("sketch/overlay.zig", "sideOf", "leftOf(v, c, p) > 0", "flip", "the end's side"),
+    ("sketch/overlay.zig", "runsBeside", "«2 * c.zone»", "reach", "the ends' welding"),
+    ("sketch/overlay.zig", "farSideDiffers", "(leftOf(v, y, x.end) < 0) != (side > 0)", "flip",
+     "a loop's far side"),
+    ("sketch/overlay.zig", "lessThan", "@backingInt(pi) < @backingInt(pj)", "flip",
+     "the reference's two sides"),
+    ("sketch/overlay.zig", "sortAbout", "again[(start + i) % again.len] != k", "flip",
+     "the two readings' one order"),
 ]
 
 # The API's own definitions in canonical.zig: the rule every site shares, not a site
@@ -222,8 +235,12 @@ def functions(m):
     """Each function's name and body span."""
     out = []
     for f in FN.finditer(m):
-        brace = m.find("{", close_paren(m, f.end() - 1))
-        semi = m.find(";", close_paren(m, f.end() - 1))
+        at = close_paren(m, f.end() - 1)
+        brace = m.find("{", at)
+        semi = m.find(";", at)
+        # An error set in the return type is no body
+        while brace > 0 and re.search(r"\berror\s*$", m[at:brace]):
+            brace = m.find("{", close_paren(m, brace))
         if brace < 0 or (0 <= semi < brace):
             continue
         out.append((f.group(1), brace, close_paren(m, brace)))
@@ -339,7 +356,7 @@ def scan_file(path, text):
     for file, fname, snippet, kind, note in BRANCHES:
         if file != path:
             continue
-        occurrence = 1
+        occurrence = None
         if "#" in snippet:
             snippet, n = snippet.rsplit("#", 1)
             occurrence = int(n)
@@ -349,10 +366,9 @@ def scan_file(path, text):
             raise SystemExit(f"{file}: function {fname} found {len(body)} times")
         _, a, b = body[0]
         hits = [h.start() + a for h in re.finditer(re.escape(plain), text[a:b])]
-        if len(hits) < occurrence or (len(hits) > 1 and "#" not in snippet and occurrence == 1
-                                      and not _first_ok(fname, plain)):
+        if len(hits) < (occurrence or 1) or (occurrence is None and len(hits) > 1):
             raise SystemExit(f"{file} {fname}: {plain!r} found {len(hits)} times")
-        at = hits[occurrence - 1]
+        at = hits[(occurrence or 1) - 1]
         if "«" in snippet:
             lead = snippet.index("«")
             inner = snippet[lead + 1:snippet.index("»")]
@@ -381,12 +397,6 @@ def scan_file(path, text):
         if s.kind == "comparison":
             s.direct = any(a < s.start and s.end <= b for a, b in verdict_spans + adds)
     return sites
-
-
-def _first_ok(fname, plain):
-    # Snippets whose first occurrence is meant though later ones exist
-    return (fname, plain) in {("upperHalf", "d[1] > 0"), ("weld", "2 * radius"),
-                              ("components", "2 * radius")}
 
 
 def scan(src):

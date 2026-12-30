@@ -85,6 +85,9 @@ const MAX_CLIPPED = 64;
 /// How many intersection tolerances apart two parallel faces of the operands may lie for
 /// the warning that the result will have faces that thin.
 const NEARLY_COPLANAR: f64 = 100;
+/// How many times the farthest a point may be from an edge and on it `Paves.misread` passes
+/// points over at.
+const BESIDE: f64 = 2;
 
 /// No merged vertex.
 pub const NONE: u32 = std.math.maxInt(u32);
@@ -625,7 +628,7 @@ pub const Paves = struct {
     /// hull's corner 2.55e-5 from a union's edge's segment and 1.1e-5 from its line, read
     /// by the segment alone and missed by the tree's box, left a sliver whose loop wound
     /// backwards; since the checker leaves a sliver's sense to the sliver rule, find gs,
-    /// a sliver refusal alone). Every pair asked again here, by brute force, of the
+    /// a sliver refusal alone). Every pair asked again here, of the
     /// readings the paves take (`edgeDistance`, `lineDistance`: the very functions, so a
     /// pair the paves asked reads here as they read it, find jh), not of the trees, so a
     /// box that misses a reading is caught too. Judged on the paves' own state, never on a made body, whose
@@ -637,15 +640,46 @@ pub const Paves = struct {
     /// and the boolean made, the edge matrix's gapped-edge family, 2026-12-03). A vertex of
     /// an operand against that operand's own edges is the operand precondition's
     /// (`pipeline.featureSize`), not asked.
-    pub fn misread(self: *const Paves) ?Misread {
+    ///
+    /// Both readings are distances from a segment, the chord's or the line's between the ends'
+    /// feet, so a point outside the box of the two by more than any reach is on neither: the
+    /// points are taken in their order along an axis, and those off the box passed over (`Beside`), at `BESIDE` times the
+    /// reach, so no rounding of it leaves out a pair. The boxes are this check's own, none of the
+    /// trees'. Read against every edge, a plate less 1,600 boxes spent half its time here.
+    pub fn misread(self: *const Paves) Error!?Misread {
+        if (self.points.items.len == 0) return null;
+        var all = Box3.ofPoint(self.point(0));
+        for (self.points.items) |q| all.grow(q);
+        const size = all.size();
+        // Along the longest side, where the points lie most apart
+        const axis: usize = if (size[0] >= size[1] and size[0] >= size[2]) 0 else if (size[1] >= size[2]) 1 else 2;
+        const along = try self.allocator.alloc(u32, self.points.items.len);
+        defer self.allocator.free(along);
+        for (along, 0..) |*w, i| w.* = @intCast(i);
+        const order: Beside = .{ .points = self.points.items, .axis = axis };
+        std.mem.sortUnstable(u32, along, order, Beside.lessThan);
+        var widest: f64 = 0;
+        for (self.gaps.items) |gap| widest = @max(widest, gap);
+        const beside = BESIDE * (self.tol.xsect + 2 * widest + self.rounding);
         for (0..2) |k| {
             const operand = self.operands[k];
             for (operand.edges.items, 0..) |edge, i| {
                 if (edge.flags.tombstone or edge.coedge == .none or edge.curve.kind != .line) continue;
                 const e = types.EdgeIndex.of(i);
                 const v = self.ends(k, e);
-                for (self.points.items, self.owners.items, 0..) |q, owners, w| {
-                    if (owners & (@as(u2, 1) << @intCast(k)) != 0 or w == v[0] or w == v[1]) continue;
+                const line = operand.geometry.curve(edge.curve).line;
+                var box = Box3.ofPoint(self.point(v[0]));
+                box.grow(self.point(v[1]));
+                for (incidence.lineRange(line, self.point(v[0]), self.point(v[1]))) |t| box.grow(line.eval(t));
+                box = box.inflated(beside);
+                work.add(.canary_pairs, 1);
+                const first = std.sort.lowerBound(u32, along, Beside{ .points = order.points, .axis = axis, .from = box.min[axis] }, Beside.order);
+                for (along[first..]) |w| {
+                    const q = self.point(w);
+                    if (q[axis] > box.max[axis]) break;
+                    if (!box.contains(q)) continue;
+                    if (self.owners.items[w] & (@as(u2, 1) << @intCast(k)) != 0 or w == v[0] or w == v[1]) continue;
+                    work.add(.canary_pairs, 1);
                     const chord = self.edgeDistance(k, e, q);
                     const off_line = self.lineDistance(k, e, q);
                     const reach = incidence.reach(self.tol, self.gaps.items[w]);
@@ -654,12 +688,28 @@ pub const Paves = struct {
                     const paved = for (self.edge_paves[k][i].items) |pave| {
                         if (pave.vertex == w) break true;
                     } else false;
-                    if (!paved) return .{ .vertex = @intCast(w), .operand = @intCast(k), .edge = e, .segment = chord, .line = off_line, .reach = reach, .edge_gap = self.edgeGapOf(k, e), .at_tolerance = verdict == .at_tolerance };
+                    if (!paved) return .{ .vertex = w, .operand = @intCast(k), .edge = e, .segment = chord, .line = off_line, .reach = reach, .edge_gap = self.edgeGapOf(k, e), .at_tolerance = verdict == .at_tolerance };
                 }
             }
         }
         return null;
     }
+
+    /// The merged vertices in their order along an axis, and the first of them not before `from`
+    /// (`misread`).
+    const Beside = struct {
+        points: []const Vec3,
+        axis: usize,
+        from: f64 = 0,
+
+        fn lessThan(self: Beside, i: u32, j: u32) bool {
+            return self.points[i][self.axis] < self.points[j][self.axis];
+        }
+
+        fn order(self: Beside, w: u32) std.math.Order {
+            return std.math.order(self.from, self.points[w][self.axis]);
+        }
+    };
 
     /// Whether merged vertex `v` is on `plane`, within its reach of it (the tolerance and
     /// its gap): the verdict, not yet taken. A decision over several vertices combines
@@ -808,7 +858,7 @@ fn runThrough(allocator: std.mem.Allocator, a: *const Body, b: *const Body, tol:
     // ReleaseSafe), a pave misread stops the process, which the fuzz harness keeps as a
     // find with its run's replay line (core/scripts/fuzz_run.zig)
     if (std.debug.runtime_safety) {
-        if (p.misread()) |m| std.debug.panic("pave misread: merged vertex {d} at {any} is on edge {d} of operand {d}{s} ({e} from its segment, {e} from its line, a reach of {e} and an edge gap of {e}) but no pave of it", .{ m.vertex, p.point(m.vertex), @backingInt(m.edge), m.operand, if (m.at_tolerance) " at its reach to rounding, never asked," else "", m.segment, m.line, m.reach, m.edge_gap });
+        if (try p.misread()) |m| std.debug.panic("pave misread: merged vertex {d} at {any} is on edge {d} of operand {d}{s} ({e} from its segment, {e} from its line, a reach of {e} and an edge gap of {e}) but no pave of it", .{ m.vertex, p.point(m.vertex), @backingInt(m.edge), m.operand, if (m.at_tolerance) " at its reach to rounding, never asked," else "", m.segment, m.line, m.reach, m.edge_gap });
     }
     return p;
 }

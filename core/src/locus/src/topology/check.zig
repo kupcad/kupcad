@@ -783,17 +783,20 @@ const Checker = struct {
 
     fn eulerPoincare(self: *Checker) Error!void {
         const b = self.body;
-        // One mark per vertex and edge, cleared per shell: the counts of a shell's
-        // entities through its faces
-        const vertex_seen = try self.allocator.alloc(bool, b.vertices.items.len);
-        defer self.allocator.free(vertex_seen);
-        const edge_seen = try self.allocator.alloc(bool, b.edges.items.len);
-        defer self.allocator.free(edge_seen);
+        // The last shell each vertex and edge was counted for (`countOnce`): a shell's entities
+        // are counted through its faces, at the cost of that shell alone. Marks cleared and
+        // counted over the whole body for each shell took a body of 1,600 cubes 1,600 passes
+        const vertex_of = try self.allocator.alloc(ShellIndex, b.vertices.items.len);
+        defer self.allocator.free(vertex_of);
+        @memset(vertex_of, .none);
+        const edge_of = try self.allocator.alloc(ShellIndex, b.edges.items.len);
+        defer self.allocator.free(edge_of);
+        @memset(edge_of, .none);
         var shells = traverse.Shells.init(b);
         while (shells.next() catch return) |s| {
             if (b.shell(s).kind == .sheet) continue;
-            @memset(vertex_seen, false);
-            @memset(edge_seen, false);
+            var v: i64 = 0;
+            var e: i64 = 0;
             var faces_n: i64 = 0;
             var loops_n: i64 = 0;
             var faces = traverse.Faces.init(b, s);
@@ -802,23 +805,29 @@ const Checker = struct {
                 var loops = traverse.Loops.init(b, f);
                 while (loops.next() catch return) |l| {
                     loops_n += 1;
-                    if (b.loop(l).vertex != .none) vertex_seen[@backingInt(b.loop(l).vertex)] = true;
+                    if (b.loop(l).vertex != .none) v += countOnce(vertex_of, @backingInt(b.loop(l).vertex), s);
                     var it = traverse.Coedges.init(b, l);
                     while (it.next() catch return) |c| {
                         // A degenerate edge is a point of the surface, not an edge of the
                         // graph the formula counts
-                        if (!b.edge(b.coedge(c).edge).flags.degenerate) edge_seen[@backingInt(b.coedge(c).edge)] = true;
-                        vertex_seen[@backingInt(b.coedgeStart(c))] = true;
+                        if (!b.edge(b.coedge(c).edge).flags.degenerate) e += countOnce(edge_of, @backingInt(b.coedge(c).edge), s);
+                        v += countOnce(vertex_of, @backingInt(b.coedgeStart(c)), s);
                     }
                 }
             }
-            const v: i64 = @intCast(std.mem.count(bool, vertex_seen, &.{true}));
-            const e: i64 = @intCast(std.mem.count(bool, edge_seen, &.{true}));
             const chi = v - e + faces_n - (loops_n - faces_n);
             // chi = 2(1 − G) for one shell
             const twice_one_minus_g = chi;
             if (@mod(twice_one_minus_g, 2) != 0 or twice_one_minus_g > 2) try self.add(.euler_poincare, .of(.shell, @backingInt(s)), @floatFromInt(chi), 2);
         }
+    }
+
+    /// 1 the first time entity `i` is met in shell `s`, 0 after (`eulerPoincare`).
+    fn countOnce(counted_for: []ShellIndex, i: usize, s: ShellIndex) i64 {
+        work.add(.shell_marks, 1);
+        if (counted_for[i] == s) return 0;
+        counted_for[i] = s;
+        return 1;
     }
 
     fn liveVertex(self: *const Checker, i: VertexIndex) bool {

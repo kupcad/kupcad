@@ -110,6 +110,8 @@ fn expectGrowth(comptime run: fn (usize) anyerror!void, n: usize, large_n: usize
     var bounds: [COUNTERS]?f64 = @splat(null);
     for (linear) |c| bounds[@backingInt(c)] = NEAR_LINEAR;
     for (quadratic) |c| bounds[@backingInt(c)] = QUADRATIC;
+    // The paves' canary runs with runtime safety alone, which the wasm tests are built without
+    if (!std.debug.runtime_safety) bounds[@backingInt(Counter.canary_pairs)] = null;
     var failed = false;
     for (bounds, small, large) |bound, x, y| {
         const most = bound orelse continue;
@@ -395,6 +397,22 @@ fn holedPlateChecked(side: usize) !void {
     report.deinit(allocator);
 }
 
+/// Boxes apart on a grid, a shell each.
+fn boxesChecked(side: usize) !void {
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    const rings = try squares(side);
+    defer freeRings(rings);
+    var sheet = try primitives.polygonsEvenOdd(allocator, tol, @ptrCast(rings), &diag);
+    defer sheet.deinit();
+    var body = try sweep.extrude(allocator, &sheet, .{ 0, 0, 1 }, .{}, &diag);
+    defer body.deinit();
+    work.reset();
+    var report = try check.run(allocator, &body, .global);
+    report.deinit(allocator);
+}
+
 fn holedPlateMeshed(side: usize) !void {
     const allocator = talloc.allocator();
     var body = try plate(side, true);
@@ -631,7 +649,7 @@ test "Complexity: a comb's slice at its notches' tips asks each tip of the trace
 test "Complexity: a plate joined to a sheet of pegs" {
     talloc.begin();
     defer talloc.end();
-    try expectGrowth(platePegs, GRID_SIDE, 2 * GRID_SIDE, &.{ .pave_pairs, .pave_merges, .overlay_passes, .overlay_pairs, .overlay_faces, .overlay_nest, .weld_near, .bvh_visits, .walk_steps, .check_pairs }, &.{});
+    try expectGrowth(platePegs, GRID_SIDE, 2 * GRID_SIDE, &.{ .canary_pairs, .pave_pairs, .pave_merges, .overlay_passes, .overlay_pairs, .overlay_faces, .overlay_nest, .weld_near, .bvh_visits, .walk_steps, .check_pairs }, &.{});
 }
 
 test "Complexity: a sketch of many islands" {
@@ -692,6 +710,12 @@ test "Complexity: the checker on a plate of many holes" {
     talloc.begin();
     defer talloc.end();
     try expectGrowth(holedPlateChecked, GRID_SIDE, 2 * GRID_SIDE, &.{ .walk_steps, .check_pairs }, &.{});
+}
+
+test "Complexity: the checker on many boxes counts each shell's own vertices and edges" {
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(boxesChecked, GRID_SIDE, 2 * GRID_SIDE, &.{ .walk_steps, .shell_marks }, &.{});
 }
 
 test "Complexity: the mesh of a plate of many holes grows near linearly in them" {

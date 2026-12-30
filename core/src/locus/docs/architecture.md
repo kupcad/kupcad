@@ -4529,8 +4529,10 @@ would now show as a sliver refusal alone. It is caught where it is made: at the 
 the fuzz sessions run; nothing in ReleaseFast), `Paves.misread` asks every merged vertex
 against every straight edge of an operand none of whose vertices it holds (vertex–edge's
 pairs) by the one predicate the paves decide by (`incidence.Decider.onEdgeOrLine` over the
-segment between the edge's merged ends and its line between their feet), by brute force,
-not through the paves' trees, and a pair it reads on (`same`) whose edge has no pave at
+segment between the edge's merged ends and its line between their feet), not through the
+paves' trees: it passes over the vertices outside a box of its own about the two, grown by
+twice the farthest a reading reaches (against every edge, a plate less 1,600 boxes spent half
+its time here, 2026-12-30), and a pair it reads on (`same`) whose edge has no pave at
 the vertex stops the process (`std.debug.panic`, naming the vertex, the edge and both
 readings). The fuzz harness keeps a crash as a find with its run's replay line
 (core/scripts/fuzz_run.zig). It judges the decision, not the result: a pair read apart is
@@ -4667,8 +4669,8 @@ the table (`-Dupdate-snapshots`) and are the body reader's fuzz seeds too.
   closing check, 2026-12-07; brepkit's `cargo mutants` run per diff): every D27 band use
   and tie (a `Comparison` made, a verdict read, a paves' `Decider` call, `either`/`both`,
   `sameToRounding`, `tieToRounding`, `roundingAt`, `largestBand`, a band read whole, and
-  the listed branches: `TieFace`'s steps, the weld set's zone tests, `Leaving.upperHalf`,
-  `leavingSide`), each mutated a few ways (the band dropped, doubled, halved; at the
+  the listed branches: `TieFace`'s steps, the weld set's zone tests, the overlay's order
+  about a vertex), each mutated a few ways (the band dropped, doubled, halved; at the
   tolerance read as the same, as apart, by the exact side; the other connective or one
   operand; a tie or a branch negated), judged by the integration families alone (the edge
   matrix in full, the fuzz finds' replays, the ties, band (D27's refusals at their limit
@@ -4920,7 +4922,11 @@ measures named workloads in ReleaseSafe, box ×1000, the 2,000-face polyhedron, 
 a plate and the edge matrix's full tier, each in processes of its own, and fails on one
 whose median wall clock or peak memory (bytes held at once through a counting allocator;
 the matrix's resident set) is past its budget in `test/bench/budgets.txt`, set from the
-measurements at M5's entry with the margins that file explains. Algorithmic choices in this plan (BVH culling,
+measurements at M5's entry with the margins that file explains. And each night Locus is held
+beside OpenCascade (`pnpm check:locus-speed`, `core/scripts/locus-vs-occt.py`; Leo,
+2026-12-30): the same shapes at two sizes on one runner, judged by the ratio of the times,
+of the peaks and by the growth between the sizes, with a limit over OpenCascade's only
+where a case is known to lose and the script says why. Algorithmic choices in this plan (BVH culling,
 grid welding, edges-first meshing) are the ones that remove quadratic behaviour; constant
 factors wait for the profiler.
 
