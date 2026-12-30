@@ -357,6 +357,23 @@ pub fn segmentSegment(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) Near {
     return .{ .p = near.p, .q = near.q, .distance = near.distance };
 }
 
+/// Whether the segment from `p2` to `q2` lies farther than `far` from the whole line the one from
+/// `p1` to `q1` is on: then the two segments are farther apart than that too. Cheaper than
+/// measuring them (`segmentSegment`), for passing over a pair; `false` says nothing. Seen along the
+/// line the other segment is a segment of the plane across it, and the line a point.
+pub fn beyondLine(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3, far: f64) bool {
+    const u = vec.sub(q1, p1);
+    // Each end's offset across the line, turned a quarter about it, times the line's length
+    const a = vec.cross(vec.sub(p2, p1), u);
+    const b = vec.cross(vec.sub(q2, p1), u);
+    const along = vec.sub(b, a);
+    const limit = far * far * vec.dot(u, u);
+    if (vec.dot(a, along) >= 0) return vec.dot(a, a) > limit;
+    if (vec.dot(b, along) <= 0) return vec.dot(b, b) > limit;
+    const across = vec.cross(a, b);
+    return vec.dot(across, across) > limit * vec.dot(along, along);
+}
+
 /// The common perpendicular of segments `p1 q1` and `p2 q2` where it meets both strictly
 /// inside them, its foot on the first first, and its length; null when it meets either
 /// outside, or the two are parallel to rounding or a point: the least distance of the two

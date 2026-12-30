@@ -787,7 +787,10 @@ fn nearestOf(allocator: std.mem.Allocator, body: *const Body, index: *const inde
     // Two edges sharing no vertex
     const Pairs = struct {
         allocator: std.mem.Allocator,
+        body: *const Body,
         ends: []const [2]types.VertexIndex,
+        arcs: []const ?distance.Arc,
+        far: f64,
         out: std.ArrayList([2]u32) = .empty,
         failed: bool = false,
         fn visit(c: *@This(), i: u32, j: u32) bool {
@@ -795,6 +798,11 @@ fn nearestOf(allocator: std.mem.Allocator, body: *const Body, index: *const inde
             const x = c.ends[i];
             const y = c.ends[j];
             if (x[0] == y[0] or x[0] == y[1] or x[1] == y[0] or x[1] == y[1]) return true;
+            // So are two straight ones past every limit: a long slanted edge's box holds much
+            // it is nowhere near, a star's tooth's hundreds of the other teeth, and all of
+            // them were kept, sorted and measured (find qz)
+            if (c.arcs[i] == null and c.arcs[j] == null and distance.beyondLine(c.body.point(x[0]), c.body.point(x[1]), c.body.point(y[0]), c.body.point(y[1]), c.far)) return true;
+            work.add(.near_pairs, 1);
             c.out.append(c.allocator, .{ i, j }) catch {
                 c.failed = true;
                 return false;
@@ -802,7 +810,8 @@ fn nearestOf(allocator: std.mem.Allocator, body: *const Body, index: *const inde
             return true;
         }
     };
-    var pairs: Pairs = .{ .allocator = allocator, .ends = ends.items };
+    // `far`: no two edges' limit is larger, twice over, so that no rounding passes over a pair
+    var pairs: Pairs = .{ .allocator = allocator, .body = body, .ends = ends.items, .arcs = arcs.items, .far = PASSED_OVER * (reach + 2 * incidence.edgeGap(largest_gap, largest_gap) + band) };
     defer pairs.out.deinit(allocator);
     tree.selfPairs(&pairs, Pairs.visit);
     if (pairs.failed) return error.OutOfMemory;
@@ -1277,6 +1286,9 @@ const Leaning = struct {
 fn middleOf(a: f64, b: f64) f64 {
     return a + (b - a) / 2;
 }
+
+/// How many times the largest limit a pair of edges is passed over at, unmeasured (`nearestOf`).
+const PASSED_OVER = 2;
 
 /// What a search for near features found so far (`nearestOf`): the pair farthest inside its
 /// limit (`closer`), and the pairs refused by their distance, when they are asked for.

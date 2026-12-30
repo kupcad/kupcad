@@ -628,16 +628,36 @@ fn setsOf(bands: usize) !void {
     stairs.deinit();
 }
 
-/// A star polygon of `n` points, alternating radii 10 and 6, triangulated.
-fn starTriangulated(n: usize) !void {
-    const allocator = talloc.allocator();
+/// A star polygon's `n` points, alternating radii 10 and 6.
+fn starPoints(allocator: std.mem.Allocator, n: usize) ![]Vec2 {
     const points = try allocator.alloc(Vec2, n);
-    defer allocator.free(points);
     for (points, 0..) |*p, k| {
         const t = 2 * std.math.pi * @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(n));
         const r: f64 = if (k % 2 == 0) 10 else 6;
         p.* = .{ r * @cos(t), r * @sin(t) };
     }
+    return points;
+}
+
+/// A star of `n` points extruded: each tooth's slanted sides have boxes that hold many others'.
+fn starExtruded(n: usize) !void {
+    const allocator = talloc.allocator();
+    const points = try starPoints(allocator, n);
+    defer allocator.free(points);
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var sheet = try primitives.polygon(allocator, tol, points, &diag);
+    defer sheet.deinit();
+    work.reset();
+    var star = try sweep.extrude(allocator, &sheet, .{ 0, 0, 5 }, .{}, &diag);
+    star.deinit();
+}
+
+/// A star polygon of `n` points triangulated.
+fn starTriangulated(n: usize) !void {
+    const allocator = talloc.allocator();
+    const points = try starPoints(allocator, n);
+    defer allocator.free(points);
     const starts = [_]u32{ 0, @intCast(n) };
     var diag = Diagnostics.init(allocator);
     defer diag.deinit();
@@ -824,6 +844,12 @@ test "Complexity: the interner's sets of a sphere's facets and a staircase's sid
     talloc.begin();
     defer talloc.end();
     try expectGrowth(setsOf, SET_BANDS, 2 * SET_BANDS, &.{ .set_steps, .bvh_visits }, &.{});
+}
+
+test "Complexity: a star's near features measure no pair of its slanted edges, whose boxes alone meet" {
+    talloc.begin();
+    defer talloc.end();
+    try expectNone(starExtruded, POLYGON_POINTS, .bvh_visits, &.{.near_pairs});
 }
 
 test "Complexity: a star polygon's triangulation grows near linearly in its points" {

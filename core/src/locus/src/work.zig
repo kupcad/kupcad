@@ -70,6 +70,8 @@ pub const Counter = enum {
     /// The overlap rules (query/overlap.zig's `PairRule`): pairs of planar faces asked whether
     /// they meet away from their boundaries.
     pair_rules,
+    /// The near features' search (query/overlap.zig, `nearestOf`): the pairs of edges it measures.
+    near_pairs,
     /// The paves' canary (boolean/pave.zig, `Paves.misread`): the straight edges it asks of and
     /// the vertices it reads against each.
     canary_pairs,

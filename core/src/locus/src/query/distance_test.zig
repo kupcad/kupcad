@@ -212,6 +212,33 @@ test "distance: a point over a long thin triangle is as far from it as it lies o
     };
 }
 
+test "distance: a segment beyond another's line is farther from it than that, near the origin and far out, nearly parallel, short or a point" {
+    var prng = std.Random.DefaultPrng.init(0x9a17);
+    const random = prng.random();
+    const far = 8e-5;
+    var beyond: usize = 0;
+    var measured_far: usize = 0;
+    for (0..200_000) |i| {
+        const at: Vec3 = if (i % 2 == 0) @splat(0) else .{ 1e5, -7e4, 3e4 };
+        const length = std.math.pow(f64, 10, 4 * random.float(f64) - 4);
+        var p: [4]Vec3 = undefined;
+        for (&p) |*q| q.* = .{ at[0] + length * random.floatNorm(f64), at[1] + length * random.floatNorm(f64), at[2] + length * random.floatNorm(f64) };
+        // The second along the first, about the limit off it
+        if (i % 3 == 0) for (p[2..], p[0..2]) |*q, on| {
+            q.* = .{ on[0] + 2 * far * random.floatNorm(f64), on[1] + 2 * far * random.floatNorm(f64), on[2] + 2 * far * random.floatNorm(f64) };
+        };
+        if (i % 7 == 0) p[3] = p[2];
+        if (i % 11 == 0) p[1] = p[0];
+        const near = distance.segmentSegment(p[0], p[1], p[2], p[3]).distance;
+        if (near > far) measured_far += 1;
+        if (!distance.beyondLine(p[0], p[1], p[2], p[3], far)) continue;
+        beyond += 1;
+        try testing.expect(near > far * (1 - 1e-5));
+    }
+    // It passes over most of what is far, or it would be no use
+    try testing.expect(beyond * 10 > measured_far * 7);
+}
+
 test "distance: two segments parallel to rounding are measured at their nearest ends, whichever end each starts at, whichever is given first, mirrored alike" {
     // Find im: RTCD's solve, its denominator rounded to 0, took the first segment's start
     // and measured from there, 4.0002e-5 from the second's outer end instead of 4.0001e-5
