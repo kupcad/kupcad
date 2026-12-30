@@ -25,6 +25,7 @@ const grid = @import("../spatial/grid.zig");
 const bvh = @import("../spatial/bvh.zig");
 const condition = @import("condition.zig");
 const smooth_mod = @import("smooth.zig");
+const winding = @import("winding.zig");
 const Smooth = smooth_mod.Smooth;
 const integrals = @import("integrals.zig");
 const signed_area = @import("../math/area.zig");
@@ -57,11 +58,6 @@ const LOOP_SAMPLES: usize = 4;
 /// among them (OpenGeometry's nine, research/opengeometry.md §6): a fixed count keeps the
 /// check linear.
 const PCURVE_SAMPLES: usize = 9;
-/// The rounding of `insidePolygon`'s crossing abscissae, in units of the last place of the
-/// polygon's largest abscissa: an edge's difference of abscissae, its product with a
-/// fraction of at most 1, and the sum with the first are each rounded once, within a few
-/// such units of the edge's span; twice that, so the box is never short.
-const POLYGON_ROUNDING: f64 = 16;
 /// What of an entity is at its limit to rounding (`Checker.tied`).
 const EDGE_LENGTH = "the length of an edge, the minimum feature size,";
 const FACE_WIDTH = "the width of a face, the zone,";
@@ -382,6 +378,32 @@ const LoopWalk = struct {
         self.last_arc = starts_arc;
     }
 
+    /// Adds what lies between `curve`, run from `from` to `to`, and its chord, on the side it turns
+    /// about `outward`, and its length: an arc's circular segment `r²/2·(φ − sin φ)` and `r·φ`; an
+    /// ellipse's or a spline's as the volume's integrals measure them; nothing for a line, whose
+    /// length the steps count. False where a side could not be measured.
+    fn side(self: *LoopWalk, curve: curves.Curve, from: f64, to: f64, zone: f64) bool {
+        switch (curve) {
+            .line => {},
+            .circle => |circle| {
+                const sweep = @abs(to - from);
+                const turn: f64 = if (circle.ccwAbout(self.outward, to > from)) 1 else -1;
+                self.area += turn * circle.r * circle.r / 2 * curves.segmentTerm(sweep);
+                self.size += circle.r * circle.r / 2 * (sweep + @abs(@sin(sweep)));
+                self.perimeter += circle.r * sweep;
+            },
+            .ellipse, .nurbs => {
+                const bulge = integrals.bulgeOf(curve, from, to, self.outward, zone) orelse return false;
+                const length = integrals.arcLength(curve, from, to) orelse return false;
+                self.area += bulge.area;
+                // What the quadrature may be off by counts as its rounding
+                self.size += length * length / 2 + bulge.area_off / (signed_area.ROUNDING_ULPS * std.math.floatEps(f64));
+                self.perimeter += length;
+            },
+        }
+        return true;
+    }
+
     fn close(self: *LoopWalk) LoopMeasure {
         if (self.first) |origin| self.step(origin, false);
         return .{ .area = self.area, .perimeter = self.perimeter, .size = self.size };
@@ -399,11 +421,9 @@ pub fn loopArea(b: *const Body, l: LoopIndex, outward: Vec3) ?f64 {
 /// Loop `l`'s area about `outward` and its length, the polygon `integrals.planarFace`
 /// measures a face's area on: each curve from its own start to its own end, then a
 /// straight step across to the next curve's start where the two miss their vertex by a
-/// gap (D28: the boolean's edges keep their source's lines). An arc is its chord adding
-/// its circular segment, `r²/2·(φ − sin φ)`, on the side it turns about `outward`, and
-/// its length `r·φ`, exact and the same however the arc is cut; an ellipse's or a spline's
-/// edge its chord, what lies between the two and its length as the volume's integrals measure
-/// them (`integrals.bulgeOf`, `arcLength`); a line its samples and its own end. By four samples
+/// gap (D28: the boolean's edges keep their source's lines). A curved edge is its chord
+/// adding what lies between the two and its own length (`LoopWalk.side`), the same however
+/// the edge is cut; a line its samples and its own end. By four samples
 /// of a spline a long side's share was whatever they fell on: a sound face in the shape of a C,
 /// one spline all round it but for a short line, read as wound backwards. The same polygon
 /// whichever way the loop runs, so for a face and its mirror image, and wherever the body is
@@ -420,29 +440,10 @@ fn measureLoop(b: *const Body, l: LoopIndex, outward: Vec3) LoopMeasure {
         const curve = b.geometry.curve(e.curve);
         const from: f64 = if (coedge.same_sense) e.t0 else e.t1;
         const to: f64 = if (coedge.same_sense) e.t1 else e.t0;
-        switch (curve) {
-            .circle => |circle| {
-                const sweep = @abs(to - from);
-                const turn: f64 = if (circle.ccwAbout(outward, to > from)) 1 else -1;
-                walk.area += turn * circle.r * circle.r / 2 * curves.segmentTerm(sweep);
-                walk.size += circle.r * circle.r / 2 * (sweep + @abs(@sin(sweep)));
-                walk.perimeter += circle.r * sweep;
-                walk.step(curve.eval(from), true);
-            },
-            .ellipse, .nurbs => {
-                const bulge = integrals.bulgeOf(curve, from, to, outward, b.tol.zone) orelse return .{ .area = 0, .perimeter = 0, .unmeasured = true };
-                const length = integrals.arcLength(curve, from, to) orelse return .{ .area = 0, .perimeter = 0, .unmeasured = true };
-                walk.area += bulge.area;
-                // What the quadrature may be off by counts as its rounding
-                walk.size += length * length / 2 + bulge.area_off / (signed_area.ROUNDING_ULPS * std.math.floatEps(f64));
-                walk.perimeter += length;
-                walk.step(curve.eval(from), true);
-            },
-            .line => {
-                var k: usize = 0;
-                while (k < LOOP_SAMPLES) : (k += 1) walk.step(curve.eval(sampleAt(e, coedge.same_sense, k)), false);
-            },
-        }
+        if (!walk.side(curve, from, to, b.tol.zone)) return .{ .area = 0, .perimeter = 0, .unmeasured = true };
+        if (curve == .line) {
+            for (0..LOOP_SAMPLES) |k| walk.step(curve.eval(sampleAt(e, coedge.same_sense, k)), false);
+        } else walk.step(curve.eval(from), true);
         // The curve's own end, from which the step to the next curve's start is taken
         walk.step(curve.eval(to), false);
     }
@@ -450,12 +451,13 @@ fn measureLoop(b: *const Body, l: LoopIndex, outward: Vec3) LoopMeasure {
 }
 
 /// Loop `l`'s area about `outward` by its corners: the polygon of its coedges' start
-/// vertices, an arc's circular segment added on the side it turns as `measureLoop` adds
-/// it. The second reading of a planar hole's winding (`Checker.windings`): where a side's
+/// vertices, what a curved side bulges past its chord added as `measureLoop` adds
+/// it (`LoopWalk.side`). The second reading of a planar hole's winding (`Checker.windings`): where a side's
 /// line passes its corners within their tolerance (D28) the two readings can part, and
 /// where they part in sign the hole's way round is the rounding's, not the topology's.
-/// Null for a loop with a side neither a line nor a circle: an ellipse's or a spline's
-/// bulge is no chord's, and the readings part by its curvature, not by rounding.
+/// An ellipse's and a spline's sides were not read by it, so a hole with one was judged by its
+/// curves alone and, where they crossed, named wound backwards (find qi, 2026-12-30). Null where
+/// a side could not be measured.
 fn cornerMeasure(b: *const Body, l: LoopIndex, outward: Vec3) ?LoopMeasure {
     var walk: LoopWalk = .{ .outward = outward };
     var it = traverse.Coedges.init(b, l);
@@ -463,20 +465,10 @@ fn cornerMeasure(b: *const Body, l: LoopIndex, outward: Vec3) ?LoopMeasure {
         const coedge = b.coedge(c);
         const e = b.edge(coedge.edge);
         const curve = b.geometry.curve(e.curve);
-        switch (curve) {
-            .line, .circle => {},
-            .ellipse, .nurbs => return null,
-        }
-        const arc = curve == .circle;
-        if (arc) {
-            const circle = curve.circle;
-            const sweep = @abs(e.t1 - e.t0);
-            const turn: f64 = if (circle.ccwAbout(outward, coedge.same_sense)) 1 else -1;
-            walk.area += turn * circle.r * circle.r / 2 * curves.segmentTerm(sweep);
-            walk.size += circle.r * circle.r / 2 * (sweep + @abs(@sin(sweep)));
-            walk.perimeter += circle.r * sweep;
-        }
-        walk.step(b.point(b.coedgeStart(c)), arc);
+        const from: f64 = if (coedge.same_sense) e.t0 else e.t1;
+        const to: f64 = if (coedge.same_sense) e.t1 else e.t0;
+        if (!walk.side(curve, from, to, b.tol.zone)) return null;
+        walk.step(b.point(b.coedgeStart(c)), curve != .line);
     }
     return walk.close();
 }
@@ -975,19 +967,19 @@ const Checker = struct {
                 if (!(d <= tol.xsect)) try self.add(.degenerate_edge_not_point, .of(.edge, i), d, tol.xsect);
             } else if (!e.flags.seam) {
                 const len = if (smooth.run(b, @intCast(i))) |piece_of| switch (piece_of) {
-                    .open => |span| chordLength(curve, span.from, span.to),
+                    .open => |span| integrals.arcLength(curve, span.from, span.to),
                     // A whole circle or ellipse has no ends to be too near each other: it is as
                     // long as each half of it, the farthest along it two of its points lie,
                     // whatever pieces it is in, so by the half from its parameter's 0 and not
                     // from where its pieces start (D7). By its whole turn, a hole 1.2 zones
                     // across was long enough, which no other rule names
-                    .whole => chordLength(curve, 0, std.math.pi),
-                } else chordLength(curve, e.t0, e.t1);
-                switch (lengthVerdict(len, extent, tol)) {
-                    .same => try self.add(.edge_too_short, .of(.edge, i), len, shortest(tol)),
+                    .whole => integrals.arcLength(curve, 0, std.math.pi),
+                } else edgeLength(b, e);
+                if (len) |long| switch (lengthVerdict(long, extent, tol)) {
+                    .same => try self.add(.edge_too_short, .of(.edge, i), long, shortest(tol)),
                     .at_tolerance => |c| try self.tied(.of(.edge, i), EDGE_LENGTH, c),
                     .apart => {},
-                }
+                } else try self.add(.limit_exceeded, .of(.edge, i), 0, 0);
             }
             // The seam flag says what the edge's faces do (`smooth_mod.isSeam`), smooth
             // across: every rule that leaves a seam out stands on it (finds mz and mg)
@@ -1163,8 +1155,6 @@ const Checker = struct {
         const b = self.body;
         var uv = std.ArrayList(Vec2).empty;
         defer uv.deinit(self.allocator);
-        var xyz = std.ArrayList(Vec3).empty;
-        defer xyz.deinit(self.allocator);
         var scratch = diagnostics.Diagnostics.init(self.allocator);
         defer scratch.deinit();
         var shells = traverse.Shells.init(b);
@@ -1194,8 +1184,7 @@ const Checker = struct {
                     // readings part in sign, or its corners measure nothing to rounding,
                     // and its corners' area is within their own limit, its way round is
                     // the lines' rounding and it is passed (corners may lie their gaps off
-                    // their curves, which the zone does not bound, and an ellipse's or a
-                    // spline's side parts the readings by its bulge; the solids session
+                    // their curves, which the zone does not bound; the solids session
                     // on 5b18f1fc, kv: a
                     // section's hole 1.2e-5 to 4.8e-5 on its sides, +4.4e-11 by its
                     // curves and -2.7e-10 by its corners, against a limit of 5.3e-10).
@@ -1234,7 +1223,7 @@ const Checker = struct {
                         if (!m.none() and (m.area > 0) != outer) try self.add(.loop_winding, .of(.loop, @backingInt(l)), m.area, 0);
                         continue;
                     }
-                    if (!try self.sampleLoop(l, &uv, &xyz)) continue;
+                    if (!try self.sampleLoop(l, &uv)) continue;
                     const m = shoelace(uv.items);
                     const want_ccw = outer == face.same_sense;
                     // A loop of no area (a spur, a lamina mid-construction) runs neither way
@@ -1260,11 +1249,33 @@ const Checker = struct {
         }
     }
 
+    /// Whether loop `l` holds the point `p` of its face's UV: by its crossings where it is lines
+    /// and arcs on a plane (`planarLoopHolds`), else by how far it turns about it
+    /// (`winding.about`). Null where `p` is on it to rounding. By the polygon of four samples a
+    /// coedge, a hole beside an ellipse's rim was outside its outer loop, a sound face
+    /// (`hole_outside_outer`; find qi, 2026-12-30).
+    fn loopHolds(self: *Checker, l: LoopIndex, p: Vec2) ?bool {
+        if (self.planarLoopHolds(l, p)) |holds| return holds;
+        const turn = winding.about(self.body, l, p) catch return null;
+        return @abs(turn orelse return null) > std.math.pi;
+    }
+
+    /// Whether loop `l`'s place in its face's UV is known: a coedge on a periodic surface without
+    /// a pcurve may be a turn along.
+    fn inPlace(self: *Checker, l: LoopIndex) bool {
+        const b = self.body;
+        const surface = b.geometry.surface(b.face(b.loop(l).face).surface);
+        if (!surface.domainU().periodic and !surface.domainV().periodic) return true;
+        var it = traverse.Coedges.init(b, l);
+        while (it.next() catch return false) |c| if (b.coedge(c).pcurve.isNone()) return false;
+        return true;
+    }
+
     /// Whether loop `l`, of a planar face, holds the point `p` of the face's UV: the parity
     /// of the crossings of the ray from `p` to +x with its edges, exact
     /// (`math/ray_crossing.zig`), each edge from its coedge's start vertex to its end, an
     /// arc about its circle's centre. Null for a loop on any other surface or with an edge
-    /// that is neither a line nor a circle's arc (the caller's sampled polygon answers).
+    /// that is neither a line nor a circle's arc (`loopHolds` answers those).
     /// The polygon of four samples a coedge answered for every loop once: a half circle is
     /// half an octagon, 0.924 of the radius between its samples, and a round hole 0.3
     /// inside a disc's rim there was outside its outer loop (`hole_outside_outer`; the
@@ -1293,49 +1304,57 @@ const Checker = struct {
         return inside;
     }
 
-    /// A box in the plane's coordinates holding every point `planarLoopHolds` may find
-    /// inside loop `l`, null where it answers nothing: every vertex, and each arc's whole
-    /// circle (its centre and radius as the count reads them, the box rounded outward).
-    /// Outside the box the count's ray crosses the loop an even number of times (above or
-    /// below it none, east of it none, west of it each crossing of the closed loop at that
-    /// height, by the same half-open rule).
+    /// A box in UV holding every point `loopHolds` may find inside loop `l`, null where its walk
+    /// fails: every vertex, and each arc's whole circle (its centre and radius as the count of
+    /// crossings reads them, the box rounded outward), an ellipse's likewise, a spline's control
+    /// points, a pcurve's own bounds. Outside the box the count's ray crosses the loop an even
+    /// number of times (above or below it none, east of it none, west of it each crossing of the
+    /// closed loop at that height, by the same half-open rule), and the loop turns about nothing.
+    /// The face's own box where a side on a curved face has no pcurve.
     fn loopBox(self: *Checker, l: LoopIndex) ?geometry.Box2 {
         const b = self.body;
         const face = b.face(b.loop(l).face);
-        if (face.surface.kind != .plane) return null;
-        const plane = b.geometry.planes.items[face.surface.index];
         var box = geometry.Box2.empty;
         var it = traverse.Coedges.init(b, l);
         while (it.next() catch return null) |c| {
+            const coedge = b.coedge(c);
+            const e = b.edge(coedge.edge);
+            if (!coedge.pcurve.isNone()) {
+                const bounds = b.geometry.pcurve(coedge.pcurve).bounds(e.t0, e.t1);
+                growRounded(&box, bounds.min, 0);
+                growRounded(&box, bounds.max, 0);
+                continue;
+            }
+            if (face.surface.kind != .plane) {
+                box.grow(face.uv_box.min);
+                box.grow(face.uv_box.max);
+                continue;
+            }
+            const plane = b.geometry.planes.items[face.surface.index];
             box.grow(plane.project(b.point(b.coedgeStart(c))));
             box.grow(plane.project(b.point(b.coedgeEnd(c))));
-            switch (b.geometry.curve(b.edge(b.coedge(c).edge).curve)) {
+            switch (b.geometry.curve(e.curve)) {
                 .line => {},
-                .circle => |circle| {
-                    const centre = plane.project(circle.c);
-                    for (0..2) |k| {
-                        box.min[k] = @min(box.min[k], std.math.nextAfter(f64, centre[k] - circle.r, -std.math.inf(f64)));
-                        box.max[k] = @max(box.max[k], std.math.nextAfter(f64, centre[k] + circle.r, std.math.inf(f64)));
-                    }
-                },
-                .ellipse, .nurbs => return null,
+                .circle => |circle| growRounded(&box, plane.project(circle.c), circle.r),
+                .ellipse => |ellipse| growRounded(&box, plane.project(ellipse.c), @max(ellipse.a, ellipse.b)),
+                .nurbs => |free| for (free.points) |q| growRounded(&box, plane.project(vec.project4(q)), 0),
             }
         }
         return box;
     }
 
-    /// The loop as a polygon of `LOOP_SAMPLES` points per coedge, in space and in the
-    /// face's UV (by the pcurve, else by projection). False when a coedge on a periodic
-    /// surface has no pcurve: its UV would jump at the seam, so the UV polygon is not
-    /// trusted (the points in space are).
-    fn sampleLoop(self: *Checker, l: LoopIndex, uv: *std.ArrayList(Vec2), xyz: *std.ArrayList(Vec3)) Error!bool {
+    /// A curved face's loop as a polygon in its UV, `LOOP_SAMPLES` points per coedge (by the
+    /// pcurve, else by projection): the loop itself where its pcurves are lines, which is all
+    /// any operation makes until M5; a free-form one's area is the samples' only. False when a
+    /// coedge on a periodic surface has no pcurve: its UV would jump at the seam, so the polygon
+    /// is not trusted.
+    fn sampleLoop(self: *Checker, l: LoopIndex, uv: *std.ArrayList(Vec2)) Error!bool {
         const b = self.body;
         const tol = b.tol;
         const face = b.face(b.loop(l).face);
         const surface = b.geometry.surface(face.surface);
         const periodic = surface.domainU().periodic or surface.domainV().periodic;
         uv.clearRetainingCapacity();
-        xyz.clearRetainingCapacity();
         var trusted = true;
         var it = traverse.Coedges.init(b, l);
         while (it.next() catch return false) |c| {
@@ -1345,14 +1364,12 @@ const Checker = struct {
             var k: usize = 0;
             while (k < LOOP_SAMPLES) : (k += 1) {
                 const t = sampleAt(e, coedge.same_sense, k);
-                const p = curve.eval(t);
-                try xyz.append(self.allocator, p);
                 if (!coedge.pcurve.isNone()) {
                     try uv.append(self.allocator, b.geometry.pcurve(coedge.pcurve).eval(t));
                 } else if (periodic) {
                     trusted = false;
                 } else {
-                    try uv.append(self.allocator, surface.project(p, tol.approx, geometry.PROJECT_STEPS));
+                    try uv.append(self.allocator, surface.project(curve.eval(t), tol.approx, geometry.PROJECT_STEPS));
                 }
             }
         }
@@ -1595,7 +1612,7 @@ const Checker = struct {
     // --- global (level 2) ---
 
     /// What needs the whole face or shell: a hole loop lies inside its face's outer loop
-    /// and in no other hole (by a point of it against the sampled UV polygons, even-odd);
+    /// and in no other hole (by a point of it against the loops' own curves, `loopHolds`);
     /// every pcurve lies on its edge (`pcurvesOnEdges`); and, as warnings, topology that a
     /// simplification could remove: an edge whose two faces are one face, or lie on one surface the same
     /// way (never across a seam, which D7 keeps). The rules that need an intersector
@@ -1610,50 +1627,37 @@ const Checker = struct {
             if (b.shell(sg.shell).kind == .sheet) continue;
             if (sg.grade.first_singular) |v| try self.warn(.singular_vertex, .of(.vertex, v));
         }
-        var uv = std.ArrayList(Vec2).empty;
-        defer uv.deinit(self.allocator);
-        var xyz = std.ArrayList(Vec3).empty;
-        defer xyz.deinit(self.allocator);
-        var outer_uv = std.ArrayList(Vec2).empty;
-        defer outer_uv.deinit(self.allocator);
         var holes: Holes = .{};
         defer holes.deinit(self.allocator);
         for (b.faces.items, 0..) |face, fi| {
             if (face.flags.tombstone) continue;
             if (face.first_loop == .none or b.loop(face.first_loop).next_in_face == .none) continue;
-            if (!try self.sampleLoop(face.first_loop, &uv, &xyz)) continue;
-            outer_uv.clearRetainingCapacity();
-            try outer_uv.appendSlice(self.allocator, uv.items);
+            if (!self.inPlace(face.first_loop)) continue;
             holes.clear(self.allocator);
             var loops = traverse.Loops.init(b, types.FaceIndex.of(fi));
             _ = loops.next() catch return;
-            // The face's holes, in order: their polygons, first points and boxes (a walk
+            // The face's holes, in order: their first points and boxes (a walk
             // that fails ends them, and the rule once they are asked)
             var walked = true;
             while (loops.next() catch failed: {
                 walked = false;
                 break :failed null;
             }) |l| {
-                if (!try self.sampleLoop(l, &uv, &xyz)) continue;
-                if (uv.items.len == 0) continue;
-                try holes.add(self.allocator, l, uv.items, self.loopBox(l) orelse polygonBox(uv.items));
+                const first = b.loop(l).first;
+                if (first == .none or !self.inPlace(l)) continue;
+                try holes.add(self.allocator, l, winding.startOf(b, first), self.loopBox(l) orelse continue);
             }
             try holes.index(self.allocator);
-            for (holes.loops.items, holes.points.items, holes.polygons.items, holes.boxes.items, 0..) |l, first, polygon, box, i| {
-                // A planar loop of lines and arcs holds a point or not exactly
-                // (`planarLoopHolds`); any other by the polygon of its samples
-                const in_outer = self.planarLoopHolds(face.first_loop, first) orelse insidePolygon(outer_uv.items, first);
-                if (!in_outer) try self.add(.hole_outside_outer, .of(.loop, @backingInt(l)), 0, 0);
+            for (holes.loops.items, holes.points.items, holes.boxes.items, 0..) |l, first, box, i| {
+                if (self.loopHolds(face.first_loop, first) == false) try self.add(.hole_outside_outer, .of(.loop, @backingInt(l)), 0, 0);
                 // Against each hole before it that may hold its first point or whose first
                 // point it may hold, in order (any other holds neither: its box does not)
                 work.add(.check_pairs, 1);
                 try holes.before(self.allocator, i, first, box);
                 for (holes.near.items) |j| {
                     work.add(.check_pairs, 1);
-                    const other = holes.loops.items[j];
-                    const point = holes.points.items[j];
-                    const in_other = self.planarLoopHolds(other, first) orelse insidePolygon(holes.polygons.items[j], first);
-                    const holds_other = self.planarLoopHolds(l, point) orelse insidePolygon(polygon, point);
+                    const in_other = self.loopHolds(holes.loops.items[j], first) orelse false;
+                    const holds_other = self.loopHolds(l, holes.points.items[j]) orelse false;
                     if (in_other or holds_other) try self.add(.hole_outside_outer, .of(.loop, @backingInt(l)), 0, 0);
                 }
             }
@@ -1798,44 +1802,23 @@ fn shoelace(points: []const Vec2) LoopMeasure {
     return .{ .area = area.value, .perimeter = 0, .size = area.size };
 }
 
-/// Whether `p` is inside the polygon by the even-odd rule.
-fn insidePolygon(polygon: []const Vec2, p: Vec2) bool {
-    var inside = false;
-    for (polygon, 0..) |a, i| {
-        const b = polygon[(i + 1) % polygon.len];
-        if ((a[1] > p[1]) != (b[1] > p[1])) {
-            const x = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
-            if (p[0] < x) inside = !inside;
-        }
+/// Grows `box` by the square of half-width `r` about `p`, each side rounded outward by an ulp of
+/// the numbers it is made from.
+fn growRounded(box: *geometry.Box2, p: Vec2, r: f64) void {
+    for (0..2) |k| {
+        const ulp = std.math.floatEps(f64) * (@abs(p[k]) + r);
+        box.min[k] = @min(box.min[k], p[k] - r - ulp);
+        box.max[k] = @max(box.max[k], p[k] + r + ulp);
     }
-    return inside;
 }
 
-/// A box holding every point `insidePolygon` may find inside `polygon`: its points' box,
-/// widened along x by the rounding of the crossings' abscissae (`POLYGON_ROUNDING`), so a
-/// point past it is crossed by no edge east of it, or by every edge at its height west of
-/// it, an even number.
-fn polygonBox(polygon: []const Vec2) geometry.Box2 {
-    var box = geometry.Box2.empty;
-    var largest: f64 = 0;
-    for (polygon) |p| {
-        box.grow(p);
-        largest = @max(largest, @abs(p[0]));
-    }
-    const slack = POLYGON_ROUNDING * std.math.floatEps(f64) * largest;
-    box.min[0] -= slack;
-    box.max[0] += slack;
-    return box;
-}
-
-/// A face's holes for the hole rule (`Checker.global`): each's loop, sampled polygon, first
+/// A face's holes for the hole rule (`Checker.global`): each's loop, first
 /// point and box, and two trees, over the boxes and over the first points, to find the
 /// holes a hole is asked against. Every hole against every other was quadratic in a face's
 /// holes (the complexity guards, 2026-12-07: a plate of 64 holes asked 9.3 times its 16's).
 const Holes = struct {
     loops: std.ArrayList(LoopIndex) = .empty,
     points: std.ArrayList(Vec2) = .empty,
-    polygons: std.ArrayList([]Vec2) = .empty,
     boxes: std.ArrayList(geometry.Box2) = .empty,
     box_tree: bvh.Bvh = .{},
     point_tree: bvh.Bvh = .{},
@@ -1846,16 +1829,13 @@ const Holes = struct {
         self.clear(allocator);
         self.loops.deinit(allocator);
         self.points.deinit(allocator);
-        self.polygons.deinit(allocator);
         self.boxes.deinit(allocator);
         self.near.deinit(allocator);
     }
 
     fn clear(self: *Holes, allocator: std.mem.Allocator) void {
-        for (self.polygons.items) |poly| allocator.free(poly);
         self.loops.clearRetainingCapacity();
         self.points.clearRetainingCapacity();
-        self.polygons.clearRetainingCapacity();
         self.boxes.clearRetainingCapacity();
         self.box_tree.deinit(allocator);
         self.point_tree.deinit(allocator);
@@ -1863,14 +1843,12 @@ const Holes = struct {
         self.point_tree = .{};
     }
 
-    fn add(self: *Holes, allocator: std.mem.Allocator, l: LoopIndex, polygon: []const Vec2, box: geometry.Box2) Error!void {
+    fn add(self: *Holes, allocator: std.mem.Allocator, l: LoopIndex, first: Vec2, box: geometry.Box2) Error!void {
         try self.loops.ensureUnusedCapacity(allocator, 1);
         try self.points.ensureUnusedCapacity(allocator, 1);
         try self.boxes.ensureUnusedCapacity(allocator, 1);
-        try self.polygons.ensureUnusedCapacity(allocator, 1);
-        self.polygons.appendAssumeCapacity(try allocator.dupe(Vec2, polygon));
         self.loops.appendAssumeCapacity(l);
-        self.points.appendAssumeCapacity(polygon[0]);
+        self.points.appendAssumeCapacity(first);
         self.boxes.appendAssumeCapacity(box);
     }
 
@@ -1973,24 +1951,13 @@ pub fn curveReach(curve: curves.Curve, by: Vec3) f64 {
     };
 }
 
-/// An edge's length as the rule measures it: its curve's chord over its range (not the
-/// distance between its vertices, which lie off the curve by up to their gaps).
-pub fn edgeLength(body: *const Body, e: types.Edge) f64 {
-    return chordLength(body.geometry.curve(e.curve), e.t0, e.t1);
-}
-
-/// The length of the polyline through `EDGE_SAMPLES + 1` points of the curve over the
-/// range: a lower bound on the edge's length, enough to tell a short edge.
-pub fn chordLength(curve: anytype, t0: f64, t1: f64) f64 {
-    var len: f64 = 0;
-    var prev = curve.eval(t0);
-    var k: usize = 1;
-    while (k <= EDGE_SAMPLES) : (k += 1) {
-        const p = curve.eval(t0 + (t1 - t0) * @as(f64, @floatFromInt(k)) / EDGE_SAMPLES);
-        len += vec.distance(prev, p);
-        prev = p;
-    }
-    return len;
+/// An edge's length as the rule measures it: its curve's own over its range (not the
+/// distance between its vertices, which lie off the curve by up to their gaps), exact as the
+/// measures take it (`integrals.arcLength`). Null where that is refused. By seven chords, an arc
+/// up to 0.8 % past the minimum feature size was too short, and a spline of 250 waves two and a
+/// half times it (find qi, 2026-12-30).
+pub fn edgeLength(body: *const Body, e: types.Edge) ?f64 {
+    return integrals.arcLength(body.geometry.curve(e.curve), e.t0, e.t1);
 }
 
 /// Whether every number in `value` (a number, or an array, slice, struct, tuple or union

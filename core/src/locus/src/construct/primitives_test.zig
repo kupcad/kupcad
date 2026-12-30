@@ -980,7 +980,7 @@ test "primitives: a cylinder or a cone one end of which is too small a circle is
     defer diag.deinit();
     // As long as the shortest edge to rounding, the checker's own verdicts: the end's cap is
     // clearly a sliver, which it reports before the edge's band
-    const least = check.shortest(tol) / check.chordLength(@import("../geometry/curves.zig").Circle{ .c = vec.ZERO3, .x = vec.X3, .y = vec.Y3, .r = 1 }, 0, std.math.pi);
+    const least = check.shortest(tol) / std.math.pi;
     for ([_][2]f64{ .{ least, 0 }, .{ 0, least }, .{ least, 1 }, .{ 1, least }, .{ least, least } }) |r| {
         diag.clear();
         try testing.expectError(error.Degenerate, primitives.cone(testing.allocator, tol, r[0], r[1], 1, false, &diag));

@@ -634,7 +634,7 @@ fn refuseShortCircle(ends: [2]curves.Circle, tol: Tolerance, diag: *Diagnostics)
     const smaller = if (ends[1].r == 0 or (ends[0].r > 0 and ends[0].r <= ends[1].r)) ends[0] else ends[1];
     // The size the checker reads the body's edges at (`check.extentOf`)
     const extent = @max(ends[0].lengthReach(), ends[1].lengthReach());
-    const half = check.chordLength(smaller, 0, PI);
+    const half = PI * smaller.r;
     if (check.lengthVerdict(half, extent, tol) != .same) return;
     // The scale guard's refusal, which the first point past it takes, holds before a size's
     try diagnostics.input.scale(diag, canonical.largestCoordinate(&.{ .{ ends[0].r, ends[1].r, 0 }, ends[0].c, ends[1].c }), tol);

@@ -867,8 +867,9 @@ test "checker: an edge that stops along its curve short of its vertex, or runs p
 test "checker: a whole ellipse is as long as a whole circle of its size, wherever the two halves it is in meet" {
     const primitives = @import("../construct/primitives.zig");
     const sew = @import("../construct/sew.zig");
-    // Of radius 1, its half so many times the shortest edge at the zone
-    for ([_]f64{ 0.5, 0.95, 1.05, 1.5 }) |share| for ([_]bool{ false, true }) |oval| for ([_]f64{ 1, 0.5 }) |b_over_a| for ([_]f64{ 0, 0.7, 2 }) |from| {
+    // Of radius 1, its half so many times the shortest edge at the zone (by seven chords, 0.8 %
+    // short, the one 1.004 times it was too short; find qi)
+    for ([_]f64{ 0.5, 0.95, 0.996, 1.004, 1.05, 1.5 }) |share| for ([_]bool{ false, true }) |oval| for ([_]f64{ 1, 0.5 }) |b_over_a| for ([_]f64{ 0, 0.7, 2 }) |from| {
         if (!oval and b_over_a != 1) continue;
         var diag = Diagnostics.init(testing.allocator);
         defer diag.deinit();
@@ -885,7 +886,7 @@ test "checker: a whole ellipse is as long as a whole circle of its size, whereve
         const plane = try b.plane(geometry.Frame.world, &.{});
         var sheet = try b.finish(&.{.{ .surface = plane, .loops = &.{.{ .edges = &edges }}, .uv_box = .{ .min = .{ -1, -1 }, .max = .{ 1, 1 } } }}, .sheet);
         defer sheet.deinit();
-        const long = check.chordLength(g.curve(curve), 0, std.math.pi);
+        const long = @import("integrals.zig").arcLength(g.curve(curve), 0, std.math.pi).?;
         sheet.tol = Tolerance.fromZone(long / (2 * share));
         var report = try check.run(testing.allocator, &sheet, .geometric);
         defer report.deinit(testing.allocator);
@@ -894,7 +895,7 @@ test "checker: a whole ellipse is as long as a whole circle of its size, whereve
             if (found.code == .edge_too_short) break true;
         } else false;
         try testing.expectEqual(share < 1, short);
-        if (b_over_a == 1) try testing.expectEqual(check.chordLength(g.curve(curve), 0, std.math.pi), long);
+        if (b_over_a == 1) try testing.expectApproxEqAbs(std.math.pi, long, 1e-15);
     };
 }
 
@@ -1756,6 +1757,80 @@ test "check: a lens hole within its limit is read by its arc's segment, wound ba
         var b = try lensSheet(LENS_SAGITTA, as_ellipse, flipped, &hole);
         defer b.deinit();
         try testing.expectEqual(@as(usize, @intFromBool(flipped)), try windingsOf(&b, hole));
+    };
+}
+
+test "check: find kv's hole with a side given as a spline or an ellipse is read by its corners as with a line, wound backwards by its curves alone and not named (find qi)" {
+    for ([_]bool{ false, true }) |backwards| {
+        errdefer std.debug.print("backwards by its corners too {}\n", .{backwards});
+        var b = try holedSheet(&HOLED_OUTER, if (backwards) &WIDE_HOLE else &KV_HOLE, backwards, if (backwards) 0 else KV_SIDE_SHIFT);
+        defer b.deinit();
+        const hole = b.loop(b.face(types.FaceIndex.of(0)).first_loop).next_in_face;
+        var it = traverse_mod.Coedges.init(&b, hole);
+        while (try it.next()) |c| {
+            const e = b.edge(b.coedge(c).edge);
+            const curve = b.geometry.curve(e.curve);
+            var points: [2]vec.Vec4 = undefined;
+            for (&points, [_]f64{ e.t0, e.t1 }) |*q, t| q.* = vec.weighted(curve.eval(t), 1);
+            e.curve = try b.geometry.addNurbsCurve(b.allocator, .{ .degree = 1, .knots = &.{ e.t0, e.t0, e.t1, e.t1 }, .points = &points });
+        }
+        try testing.expectEqual(@intFromBool(backwards), try countRule(&b, .loop_winding));
+    }
+}
+
+test "check: a hole by the rim of an ellipse is in its outer loop, and one in a round hole is in another, where four chords a side say neither (find qi)" {
+    const primitives = @import("../construct/primitives.zig");
+    // An eighth of a half turn along, where the chords of four samples a half lie 0.924 out
+    const u = std.math.pi / 8.0;
+    for ([_]bool{ false, true }) |in_hole| for ([_]bool{ false, true }) |oval| for ([_]f64{ 0.95, 1.05 }) |out| {
+        errdefer std.debug.print("in a hole {}, an ellipse {}, {d} out\n", .{ in_hole, oval, out });
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        const disc: primitives.OutlineArc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true };
+        const round = [_]primitives.OutlineEdge{ .{ .a = .{ 1, 0 }, .b = .{ -1, 0 }, .arc = disc }, .{ .a = .{ -1, 0 }, .b = .{ 1, 0 }, .arc = disc } };
+        // Built where the even-odd rule makes it a hole of the face, then moved
+        const built: vec.Vec2 = if (in_hole) .{ 2, 2 } else .{ 0, 0 };
+        const corners = [3]vec.Vec2{ built, .{ built[0] + 0.01, built[1] }, .{ built[0], built[1] + 0.01 } };
+        const small = [_]primitives.OutlineEdge{ .{ .a = corners[0], .b = corners[1] }, .{ .a = corners[1], .b = corners[2] }, .{ .a = corners[2], .b = corners[0] } };
+        const square = [_]primitives.OutlineEdge{
+            .{ .a = HOLED_OUTER[0], .b = HOLED_OUTER[1] },
+            .{ .a = HOLED_OUTER[1], .b = HOLED_OUTER[2] },
+            .{ .a = HOLED_OUTER[2], .b = HOLED_OUTER[3] },
+            .{ .a = HOLED_OUTER[3], .b = HOLED_OUTER[0] },
+        };
+        var b = try primitives.outlines(testing.allocator, tol, if (in_hole) &.{ &square, &round, &small } else &.{ &round, &small }, &diag);
+        defer b.deinit();
+        try testing.expectEqual(1, b.faces.items.len);
+        const away: Vec3 = .{ out * @cos(u) - built[0], out * @sin(u) - built[1], 0 };
+        var loops = traverse_mod.Loops.init(&b, types.FaceIndex.of(0));
+        while (try loops.next()) |l| {
+            var it = traverse_mod.Coedges.init(&b, l);
+            const moved = while (try it.next()) |c| {
+                if (b.geometry.curve(b.edge(b.coedge(c).edge).curve) != .line or @abs(b.point(b.coedgeStart(c))[0]) > 3) break false;
+            } else true;
+            it = traverse_mod.Coedges.init(&b, l);
+            while (try it.next()) |c| {
+                const e = b.edge(b.coedge(c).edge);
+                if (moved) {
+                    const at = b.vertex(b.coedgeStart(c)).point;
+                    b.geometry.points.items[@backingInt(at)] = vec.add(b.geometry.point(at), away);
+                    const line = &b.geometry.lines.items[e.curve.index];
+                    line.o = vec.add(line.o, away);
+                } else if (oval and e.curve.kind == .circle) {
+                    const circle = b.geometry.curve(e.curve).circle;
+                    e.curve = try b.geometry.addEllipse(b.allocator, .{ .c = circle.c, .x = circle.x, .y = circle.y, .a = circle.r, .b = circle.r });
+                }
+            }
+        }
+        var report = try check.run(testing.allocator, &b, .global);
+        defer report.deinit(testing.allocator);
+        var named: usize = 0;
+        for (report.findings.items) |f| if (f.severity == .failure) {
+            try testing.expectEqual(check.Rule.hole_outside_outer, f.code);
+            named += 1;
+        };
+        const sound = if (in_hole) out > 1 else out < 1;
+        try testing.expectEqual(@intFromBool(!sound), named);
     };
 }
 

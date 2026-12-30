@@ -220,7 +220,7 @@ locus/
     math/             vec.zig mat.zig predicates.zig (exact orient/incircle) ray_crossing.zig (point in a loop of lines and arcs) area.zig (a ring's signed area, about its first point, with its rounding) solve.zig (Newton, LM, Jacobi)
     tolerance.zig     Tolerance, Resolution
     geometry/         types.zig curves.zig pcurves.zig surfaces.zig nurbs.zig arena.zig runs.zig (the fewest runs of a chain) meeting.zig (where a line and a circle, and two circles, cross)
-    topology/         types.zig body.zig euler.zig traverse.zig check.zig tags.zig bbox.zig integrals.zig smooth.zig (the vertices that decide nothing)
+    topology/         types.zig body.zig euler.zig traverse.zig check.zig tags.zig bbox.zig integrals.zig smooth.zig (the vertices that decide nothing) winding.zig (how far a loop turns about a point)
     spatial/          aabb.zig grid.zig (hashed welding grid) bvh.zig (preorder flat) treap.zig (ordered sequence, interval tree) scan.zig (the tests' reference scan)
     sketch/           region.zig overlay.zig offset.zig hull.zig contours.zig
     construct/        primitives.zig sweep.zig (extrude, revolve) loft.zig sew.zig
@@ -5093,7 +5093,8 @@ sorted: the same decisions, refusals and their order as the walks. And the check
 each against the others (9.3 times) and its vertices apart swept along x alone (`n^1.5`):
 each hole asks two trees for the holes before it whose box holds its first point or whose
 first point its box holds (a planar loop's box its vertices and its arcs' whole circles,
-a sampled polygon's widened by the rounding of its crossings), each vertex a grid for
+an ellipse's and a spline's likewise, their loops asked by how far they turn about the vertex,
+`topology/winding.zig`), each vertex a grid for
 those within the zone, in the order along x: the same findings in the same order.
 `topology/` may import `spatial/`, the other half of its layer. And quickhull's
 bookkeeping (17.2 times on a sphere's points): the next face from a priority queue in the

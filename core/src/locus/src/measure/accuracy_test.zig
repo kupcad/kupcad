@@ -111,7 +111,7 @@ fn expectInPlace(body: *const Body, form: Form) !void {
     // A body's size too, where its corners are fewer than its faces' reach
     far += @sqrt(form.area);
     var edges: f64 = 0;
-    for (body.edges.items) |e| edges += 2 * check.edgeLength(body, e);
+    for (body.edges.items) |e| edges += 2 * check.edgeLength(body, e).?;
     try testing.expect(got.volume_error <= (ZONE_SHARE * tol.zone + ULPS * EPS * far) * form.area + ULPS * EPS * far * form.folds * form.thick);
     try testing.expect(got.area_error <= AREA_SHARE * form.area + ULPS * EPS * far * (edges + form.folds));
     const want = form.centre orelse return;

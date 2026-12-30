@@ -52,6 +52,7 @@ const canonical = @import("../geometry/canonical.zig");
 const incidence = @import("../geometry/incidence.zig");
 const predicates = @import("../math/predicates.zig");
 const check = @import("../topology/check.zig");
+const integrals = @import("../topology/integrals.zig");
 const cover = @import("../topology/cover.zig");
 const chain_runs = @import("../geometry/runs.zig");
 const Stray = chain_runs.Stray;
@@ -1220,7 +1221,7 @@ const Collapse = enum { goes, sliver, kept };
 fn shortEdges(body: *const Body, short: []bool, lengths: []f64, scale: f64, diag: *Diagnostics) Error!void {
     const too_short = check.shortest(body.tol) + canonical.largestBand(body.tol);
     for (body.edges.items, short, lengths, 0..) |e, *s, *length, i| {
-        length.* = if (e.flags.tombstone or e.coedge == .none) std.math.inf(f64) else check.edgeLength(body, e);
+        length.* = if (e.flags.tombstone or e.coedge == .none) std.math.inf(f64) else check.edgeLength(body, e) orelse return integrals.unmeasured(diag);
         s.* = false;
         if (e.flags.tombstone or e.flags.seam or e.flags.degenerate or e.coedge == .none) continue;
         s.* = switch (canonical.verdict(&.{canonical.Comparison.distance(length.*, too_short, scale)})) {

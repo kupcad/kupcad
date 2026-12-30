@@ -1218,7 +1218,12 @@ pub const Bulge = struct {
 /// The bulge of `curve` run from `from` to `to` about the unit normal `n`, off by no more than
 /// `slack` over its area for its moment. `error.LimitExceeded` as `shell`.
 pub fn bulge(curve: curves.Curve, from: f64, to: f64, n: Vec3, slack: f64, diag: *Diagnostics) Error!Bulge {
-    return bulgeOf(curve, from, to, n, slack) orelse diagnostics.limitExceeded(diag, "the halvings of an edge's measure", MAX_HALVINGS, MAX_HALVINGS);
+    return bulgeOf(curve, from, to, n, slack) orelse unmeasured(diag);
+}
+
+/// The refusal of an edge `bulgeOf` or `arcLength` does not measure.
+pub fn unmeasured(diag: *Diagnostics) Error {
+    return diagnostics.limitExceeded(diag, "the halvings of an edge's measure", MAX_HALVINGS, MAX_HALVINGS);
 }
 
 /// `bulge`, null where it is refused.
