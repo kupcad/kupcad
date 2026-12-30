@@ -498,12 +498,14 @@ fn buildLeaf(vm: *VM, v_stack: *IntermediateStack, node: dag.DAGNode, config: En
             const p = b.getCylinderPayload(node);
             try requireInRange(vm, node.tag, &.{ p.r1, p.r2, p.height });
             if (p.r1 != p.r2) try vm.requireFeature(config.engine, .cone);
+            try checkVertexLimit(vm, dag.nameOf(node), kernel.cylinderVertices(&config, p.r1, p.r2, p.segments), config, true);
             try pushSolid(vm, v_stack, node.tag, kernel.cylinder(&config, p.r1, p.r2, p.height, p.center, p.segments));
         },
         .sphere => {
             try vm.requireFeature(config.engine, .sphere);
             const p = b.getSpherePayload(node);
             try requireInRange(vm, node.tag, &.{p.radius});
+            try checkVertexLimit(vm, dag.nameOf(node), kernel.sphereVertices(&config, p.segments), config, true);
             try pushSolid(vm, v_stack, node.tag, kernel.sphere(&config, p.radius, p.segments));
         },
         .polyhedron_op => {
@@ -529,6 +531,7 @@ fn buildLeaf(vm: *VM, v_stack: *IntermediateStack, node: dag.DAGNode, config: En
         .circle => {
             const p = b.getCirclePayload(node);
             try requireInRange(vm, node.tag, &.{p.radius});
+            try checkVertexLimit(vm, dag.nameOf(node), kernel.circleVertices(&config, p.segments), config, true);
             try pushSketch(vm, v_stack, node.tag, kernel.circle(&config, p.radius, p.segments));
         },
         .rounded_square => {

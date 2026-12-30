@@ -303,6 +303,18 @@ pub fn sphereVertices(segments: i32) usize {
     return 4 *| n *| n +| 2;
 }
 
+/// How many vertices `manifold.cylinder` gives one of `segments`: a ring at each end, or
+/// one point where an end's radius is 0.
+fn cylinderVerticesImpl(r1: f64, r2: f64, segments: i32) usize {
+    const ring: usize = @intCast(segments);
+    return if (r1 == 0 or r2 == 0) ring + 1 else 2 * ring;
+}
+
+/// How many vertices `manifold.circle` gives one of `segments`.
+fn circleVerticesImpl(segments: i32) usize {
+    return @intCast(segments);
+}
+
 /// What is left of the solid once the space around it, grown by a sphere of `radius` (a
 /// Minkowski sum), is cut away: the solid shrunk by `radius` on every side. The space is a
 /// box past the solid by twice the radius on each side, less the solid, so it reaches
@@ -920,6 +932,9 @@ pub const driver = struct {
     pub const minkowskiFn = minkowskiImpl;
     pub const erodeFn = erodeImpl;
     pub const erodeVerticesFn = erodeVerticesImpl;
+    pub const sphereVerticesFn = sphereVertices;
+    pub const cylinderVerticesFn = cylinderVerticesImpl;
+    pub const circleVerticesFn = circleVerticesImpl;
     pub const offsetFn = offsetImpl;
     pub const transformMatrixFn = transformMatrixImpl;
     pub const crossSectionTransformFn = crossSectionTransformImpl;

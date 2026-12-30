@@ -369,7 +369,9 @@ test "Stdlib: an operation that multiplies its inputs is refused before the kern
         .{ .src = comptime rescued("cube(4).offset(1, segments: 8).volume"), .limit = 50, .expected = refused("offset", ESTIMATED, 144, 50) },
         // A sketch is within the limit as a solid is, and so are the sketches one boolean
         // is given together: it had none, and 10,000 copies of a fine circle took gigabytes
-        .{ .src = comptime rescued("circle(1, segments: 64).area"), .limit = 50, .expected = refused("circle", "produced", 64, 50) },
+        .{ .src = comptime rescued("circle(1, segments: 64).area"), .limit = 50, .expected = refused("circle", "would produce about", 64, 50) },
+        // A sketch with no count beforehand is counted once made
+        .{ .src = comptime rescued("polygon((0...64).map { |i| [Math.cos(i * 0.09), Math.sin(i * 0.09)] }).area"), .limit = 50, .expected = refused("polygon", "produced", 64, 50) },
         .{ .src = comptime rescued("circle(1, segments: 20).repeat_linear(4, 3, 0).area"), .limit = 50, .expected = refused("union", ESTIMATED, 80, 50) },
         // Under the limit, the same operations run.
         .{ .src = comptime rescued("cube(1).minkowski(cube(1)).volume"), .limit = 100, .expected = "no error" },
@@ -458,7 +460,7 @@ test "Stdlib: geometry keeps the settings it was made under, wherever it is eval
     // so CAD.with_config was lost on anything measured or exported after the block.
     try expectScripts(&.{
         .{ .src = "a = nil\nCAD.with_config(engine: :brep) do\n  a = cube(10)\nend\n" ++ comptime rescued("a.project.area"), .expected = .{ .str = brepLacks(.project) } },
-        .{ .src = "s = nil\nCAD.with_config(max_vertices: 10) do\n  s = sphere(r: 10)\nend\n" ++ comptime rescued("s.volume"), .expected = .{ .str = "GeometryError: sphere produced 258 vertices, above the 10-vertex limit; lower the resolution (segments:) or simplify the model" } },
+        .{ .src = "s = nil\nCAD.with_config(max_vertices: 10) do\n  s = sphere(r: 10)\nend\n" ++ comptime rescued("s.volume"), .expected = .{ .str = "GeometryError: sphere would produce about 258 vertices, above the 10-vertex limit; lower the resolution (segments:) or simplify the model" } },
         // After the block, the outer settings again.
         .{ .src = "CAD.with_config(engine: :brep) do\n  cube(1)\nend\nr = cube(10).volume", .expected = .{ .num = 1000 } },
         // CAD.config changes the settings for what comes after it, not for what came before.

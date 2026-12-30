@@ -159,9 +159,24 @@ fn peakBytesPerVertex() !void {
     try testing.expectEqual(InterpretResult.ok, try support.runOn(&vm, comptime support.rescued("cube(3).offset(-0.5, segments: 64).volume")));
     try testing.expectEqualStrings(std.fmt.comptimePrint("GeometryError: offset would produce about 49248 vertices, above the 4000 the memory limit of {d} bytes has room for; lower the resolution (segments:) or simplify the model", .{budget}), vm.globals.get("r").?.asString().chars);
 
+    // A round primitive is refused before it is built, from its segments: a sphere of
+    // 2,048 took 0.9 GB to be counted afterwards. The exact engine's has no vertices.
+    inline for (.{
+        .{ "sphere(1, segments: 128).volume", "sphere", 4098 },
+        .{ "cylinder(r: 1, h: 2, segments: 2048).volume", "cylinder", 4096 },
+        .{ "cylinder(r1: 1, r2: 0.5, h: 2, segments: 2001).volume", "cylinder", 4002 },
+    }) |case| {
+        try testing.expectEqual(InterpretResult.ok, try support.runOn(&vm, comptime support.rescued(case[0])));
+        try testing.expectEqualStrings(std.fmt.comptimePrint("GeometryError: {s} would produce about {d} vertices, above the 4000 the memory limit of {d} bytes has room for; lower the resolution (segments:) or simplify the model", .{ case[1], case[2], budget }), vm.globals.get("r").?.asString().chars);
+    }
+    inline for (.{ "sphere(1, segments: 124).volume", "cylinder(r: 1, h: 2, segments: 2000).volume", "circle(1, segments: 2048).area", "CAD.with_config(engine: :brep) { sphere(1, segments: 128).volume }" }) |made| {
+        try testing.expectEqual(InterpretResult.ok, try support.runOn(&vm, comptime support.rescued(made)));
+        try testing.expectEqualStrings("no error", vm.globals.get("r").?.asString().chars);
+    }
+
     // The script's own max_vertices where it is the fewer, and alone without a memory limit
     try testing.expectEqual(InterpretResult.ok, try support.runOn(&vm, comptime support.rescued("CAD.config(max_vertices: 100)\ncircle(1, segments: 200).area")));
-    try testing.expectEqualStrings("GeometryError: circle produced 200 vertices, above the 100-vertex limit; lower the resolution (segments:) or simplify the model", vm.globals.get("r").?.asString().chars);
+    try testing.expectEqualStrings("GeometryError: circle would produce about 200 vertices, above the 100-vertex limit; lower the resolution (segments:) or simplify the model", vm.globals.get("r").?.asString().chars);
     var free = try support.initVm();
     defer free.deinit();
     try testing.expectEqual(InterpretResult.ok, try support.runOn(&free, comptime support.rescued("circle(1, segments: 2048).repeat_linear(4, 3, 0).area")));

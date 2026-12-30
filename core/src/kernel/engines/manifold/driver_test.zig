@@ -598,6 +598,18 @@ test "Manifold Driver: a sphere's vertices are counted before it is built, for a
         defer driver.driver.destructFn(ball);
         try std.testing.expectEqual(driver.driver.numVertsFn(ball), driver.sphereVertices(segments));
     }
+    // The same for a cylinder, a cone either way up and a circle, which the evaluator checks
+    // before it builds one
+    for ([_]i32{ 3, 4, 5, 8, 33, 100 }) |segments| {
+        for ([_][2]f64{ .{ 2, 2 }, .{ 2, 1 }, .{ 2, 0 }, .{ 0, 2 } }) |r| {
+            const round = driver.driver.cylinderFn(&.{}, r[0], r[1], 3.0, false, segments) orelse return error.CylinderFailed;
+            defer driver.driver.destructFn(round);
+            try std.testing.expectEqual(driver.driver.numVertsFn(round), driver.driver.cylinderVerticesFn(r[0], r[1], segments));
+        }
+        const disc = driver.driver.circleFn(&.{}, 2.0, segments) orelse return error.CircleFailed;
+        defer driver.driver.destructCrossSectionFn(disc);
+        try std.testing.expectEqual(driver.driver.crossSectionNumVertsFn(disc), driver.driver.circleVerticesFn(segments));
+    }
     const cube = driver.driver.cubeFn(&.{}, 1, 1, 1, false) orelse return error.CubeFailed;
     defer driver.driver.destructFn(cube);
     // The cube's triangles and the box's around it, times the sphere's 18, twice over

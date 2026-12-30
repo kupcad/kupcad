@@ -243,6 +243,21 @@ pub inline fn circle(config: *const EngineConfig, radius: f64, segments: i32) ?g
     return dispatchOn("circleFn", config.engine, .{ config, radius, segments });
 }
 
+// How many vertices a round primitive will have, to be checked against the vertex limit
+// before it is built: a mesh's follow from `segments`, an exact shape has none to count.
+
+pub inline fn sphereVertices(config: *const EngineConfig, segments: i32) usize {
+    return dispatchOn("sphereVerticesFn", config.engine, .{segments});
+}
+
+pub inline fn cylinderVertices(config: *const EngineConfig, r1: f64, r2: f64, segments: i32) usize {
+    return dispatchOn("cylinderVerticesFn", config.engine, .{ r1, r2, segments });
+}
+
+pub inline fn circleVertices(config: *const EngineConfig, segments: i32) usize {
+    return dispatchOn("circleVerticesFn", config.engine, .{segments});
+}
+
 pub inline fn polygon(config: *const EngineConfig, allocator: std.mem.Allocator, pts: [][2]f64) ?geom.CrossSectionHandle {
     return dispatchOn("polygonFn", config.engine, .{ config, allocator, pts });
 }

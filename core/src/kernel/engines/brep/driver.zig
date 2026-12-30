@@ -239,6 +239,9 @@ pub const driver = struct {
     pub const crossSectionBatchBooleanFn = crossSectionBatchBooleanImpl;
     pub const erodeFn = erodeImpl;
     pub const erodeVerticesFn = erodeVerticesImpl;
+    pub const sphereVerticesFn = sphereVerticesImpl;
+    pub const cylinderVerticesFn = cylinderVerticesImpl;
+    pub const circleVerticesFn = circleVerticesImpl;
     pub const genusFn = genusImpl;
     pub const transformMatrixFn = transformMatrixImpl;
     pub const minkowskiFn = minkowskiImpl;
@@ -573,6 +576,25 @@ fn clipAtAxis(src: *const BrepSolid, diag: *locus.Diagnostics) !?Body {
     var half = try locus.construct.primitives.polygon(backend_allocator, tol, &.{ .{ 0, box.min[1] - margin }, .{ far, box.min[1] - margin }, .{ far, box.max[1] + margin }, .{ 0, box.max[1] + margin } }, diag);
     defer half.deinit();
     return try locus.sketch.boolean.boolean(backend_allocator, &.{ &src.body, &half }, .intersection, src.options(), diag);
+}
+
+/// None: the exact sphere, cylinder and circle are a few faces and edges whatever
+/// `segments` says (sphereImpl, cylinderImpl, circleImpl).
+fn sphereVerticesImpl(segments: i32) usize {
+    _ = segments;
+    return 0;
+}
+
+fn cylinderVerticesImpl(r1: f64, r2: f64, segments: i32) usize {
+    _ = r1;
+    _ = r2;
+    _ = segments;
+    return 0;
+}
+
+fn circleVerticesImpl(segments: i32) usize {
+    _ = segments;
+    return 0;
 }
 
 /// None: this engine doesn't erode (erodeImpl).
