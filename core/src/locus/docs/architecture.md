@@ -4667,8 +4667,8 @@ the table (`-Dupdate-snapshots`) and are the body reader's fuzz seeds too.
   closing check, 2026-12-07; brepkit's `cargo mutants` run per diff): every D27 band use
   and tie (a `Comparison` made, a verdict read, a paves' `Decider` call, `either`/`both`,
   `sameToRounding`, `tieToRounding`, `roundingAt`, `largestBand`, a band read whole, and
-  the listed branches: `TieFace`'s steps, the weld set's zone tests, `Leaving.upperHalf`,
-  `leavingSide`), each mutated a few ways (the band dropped, doubled, halved; at the
+  the listed branches: `TieFace`'s steps, the weld set's zone tests, the overlay's order
+  about a vertex), each mutated a few ways (the band dropped, doubled, halved; at the
   tolerance read as the same, as apart, by the exact side; the other connective or one
   operand; a tie or a branch negated), judged by the integration families alone (the edge
   matrix in full, the fuzz finds' replays, the ties, band (D27's refusals at their limit
