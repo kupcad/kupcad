@@ -492,6 +492,8 @@ KupCAD evaluates untrusted scripts in three places — the CLI, the LSP (just by
 | `EngineConfig.max_vertices` | 5 M | Vertex budget (`RamBudgetExceeded`): estimated before Minkowski sums, a Solid's inward offset (`kernel.erodeVertices`), extrusions, revolutions and a chain of sketch booleans (its operands' vertices together), and checked on every finished mesh and sketch |
 | `MAX_ARCHIVE_DOWNLOAD_BYTES`, `MAX_EXTRACTED_TOTAL_BYTES`, `MAX_EXTRACTED_FILE_COUNT` | 256 MiB / 1 GiB / 50 000 | Package downloads and extraction |
 
+**Hash seed.** The hashes of keys a script chooses start from a random number the process draws once, as its first VM starts (`core/hash_seed.zig`): a Map's keys (`value.zig`'s `mixed`) and the VM's interned Strings and Symbols (`hash_seed.TextMap`). The mixing function runs backwards as easily as forwards, so without a seed a script, or a JSON file it reads, could hold thousands of numbers made to share one slot of a Map, each insert passing all the others. No order a script sees depends on a hash (a Map keeps insertion order), so the seed changes no output. Tables filled at compile time or by an imported file (the parser's, the importers') are not seeded.
+
 `core/limits_test.zig` meets every public limit in `core/limits.zig` with the script that crosses it and checks the error its author sees (or, for a limit with a fallback such as a large `case`, the right answer); a limit added without a case there fails to compile.
 
 Every integer keyword argument goes through `arguments.checkedInt` (`stdlib/arguments.zig`) (rejects NaN, ±inf and out-of-range), dimensions through `requirePositive` (rejects non-finite), and polyhedron/polygon indices are bounds-checked before any kernel call.

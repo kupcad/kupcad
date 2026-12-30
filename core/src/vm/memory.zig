@@ -7,6 +7,7 @@ const std = @import("std");
 const path_mod = @import("../core/path.zig");
 const builtin = @import("builtin");
 const value = @import("../core/value.zig");
+const hash_seed = @import("../core/hash_seed.zig");
 const chunk = @import("chunk.zig");
 const VM = @import("vm.zig").VM;
 const kernel = @import("../kernel/kernel.zig");
@@ -568,7 +569,7 @@ pub const GC = struct {
         value: u64,
 
         fn of(chars: []const u8) KnownHash {
-            return .{ .value = std.hash_map.hashString(chars) };
+            return .{ .value = hash_seed.hashText(chars) };
         }
 
         pub fn hash(self: KnownHash, _: []const u8) u64 {
@@ -910,8 +911,8 @@ pub const GC = struct {
         // A removal leaves a tombstone, which a lookup that misses probes past: kept, they
         // filled the tables, and 200k new Strings took a second where 100k took 35 ms. Rehashing
         // in place drops them, a pass over the table as the loops above are.
-        if (strings_removed) vm.strings.rehash(std.hash_map.StringContext{});
-        if (symbols_removed) vm.symbols.rehash(std.hash_map.StringContext{});
+        if (strings_removed) vm.strings.rehash(hash_seed.TextContext{});
+        if (symbols_removed) vm.symbols.rehash(hash_seed.TextContext{});
 
         // Sweep dependent objects before their referenced functions/primitives
         self.sweepList(vm, value.ObjBoundMethod, &self.bound_methods);

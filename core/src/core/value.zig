@@ -3,6 +3,7 @@
 //! `ObjClass`, `ObjGeometry`, ...), with number formatting and `Value.stringify` printing.
 
 const std = @import("std");
+const hash_seed = @import("hash_seed.zig");
 const geom = @import("geometry_handle.zig");
 const owned_keys = @import("owned_keys.zig");
 const path_mod = @import("path.zig");
@@ -372,9 +373,10 @@ fn numbersHash(seed: u64, numbers: []const f64) u64 {
 }
 
 /// `x`'s bits spread over the hash (SplitMix64's finalizer): keys close together, 1.0, 2.0
-/// and 3.0, hash far apart.
+/// and 3.0, hash far apart. From the process's seed (hash_seed.zig): the finalizer runs
+/// backwards as easily as forwards, so numbers made to share a slot were a script's to write.
 fn mixed(bits: u64) u64 {
-    var x = bits;
+    var x = bits ^ hash_seed.get();
     x ^= x >> 30;
     x *%= 0xbf58476d1ce4e5b9;
     x ^= x >> 27;

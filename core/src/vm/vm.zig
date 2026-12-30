@@ -15,6 +15,7 @@ const verifier = @import("verifier.zig");
 const limits = @import("../core/limits.zig");
 const InstructionHooks = @import("instruction_hooks.zig").InstructionHooks;
 const value = @import("../core/value.zig");
+const hash_seed = @import("../core/hash_seed.zig");
 const ast = @import("../core/ast.zig");
 const identifier = @import("../core/identifier.zig");
 const parameters = @import("../core/parameters.zig");
@@ -299,8 +300,9 @@ pub const VM = struct {
     // One top-level namespace per imported module (see value.Namespace).
     module_namespaces: std.ArrayList(*value.Namespace) = .empty,
     modules: std.StringHashMapUnmanaged(parameters.CachedModule),
-    strings: std.StringHashMapUnmanaged(*value.ObjString),
-    symbols: std.StringHashMapUnmanaged(*value.ObjSymbol),
+    // By text, hashed from the process's seed: a script makes what Strings and Symbols it likes
+    strings: hash_seed.TextMap(*value.ObjString),
+    symbols: hash_seed.TextMap(*value.ObjSymbol),
 
     open_upvalues: ?*value.ObjUpvalue = null,
     rescue_frames: std.ArrayList(RescueFrame) = .empty,
@@ -439,6 +441,8 @@ pub const VM = struct {
     pub const MAX_STACK_STRING_LEN: usize = 1024;
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io) !VM {
+        // Before the first table of keys a script chooses is filled
+        hash_seed.ensure(io);
         // Each allocation is released if a later one fails, until the VM owns them all (a VM
         // that ran out of memory while starting leaked everything it had allocated so far).
         var vm = vm: {
