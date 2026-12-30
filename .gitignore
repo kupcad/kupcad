@@ -6,3 +6,6 @@ node_modules/
 
 # release archives (core/scripts/package-release.sh)
 /dist/
+
+# Python bytecode
+__pycache__/
