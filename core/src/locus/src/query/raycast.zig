@@ -15,16 +15,14 @@
 //! surface (every root found is verified, a grazing pair between two seeds may be
 //! missed: the free-form kinds are sampled, the analytic ones are not); each meeting kept
 //! when it lies in the face or on its boundary (`in_face.meeting`: within the zone of an
-//! edge, between its line and its vertices' chord, or in an edge's sliver, where the face's surface runs between the edge and its
-//! line with the surface of the face across it, in the face's loops or not).
+//! edge, or of the side the face is drawn with there).
 //!
 //! A segment passing an edge within the zone meets the boundary there too, whether or not
 //! it meets a surface (`edgePasses`): a boolean's edge kept off its faces' surfaces leaves
-//! a crack between them as wide as its gap.
+//! a strip between them as wide as its lift, whose two sides a segment passes alike.
 //!
-//! The crossings: candidates within the zone of one another are one place, and so are two in
-//! the sliver of one lifted edge (`onePlace`). The segment meets nothing between two places
-//! next to each other, so all of it there is in the solid, or all out of it, or on the
+//! The crossings: candidates within the zone of one another are one place (`onePlace`). The
+//! segment meets nothing between two places next to each other, so all of it there is in the solid, or all out of it, or on the
 //! boundary; where it stays on the boundary all the way (within the zone of it, as a point's
 //! classification takes it, `Sides.along`) the two are one place: at a shallow angle to a face,
 //! the segment passing within the zone of an edge meets that face more than the zone along from
@@ -146,24 +144,11 @@ const Meeting = struct {
     tangent: bool = false,
 };
 
-/// Whether two meetings of the line `origin + t·dir` with `body`, `first` the nearer, are at
-/// one place, whatever lies between them: within the zone of each other along the line (an
-/// edge or a vertex), or in the sliver of one lifted edge their faces share
-/// (`in_face.oneSliver`). A boolean keeps an edge on its source's line (D28), off the surface
-/// of one of its faces, and from the edge to the surfaces' own line, the lift over the sine of
-/// their angle on, the two run past each other or stop short: which of them is met first there
-/// is not the body's to say.
-///
-/// The lift is the edge's own, measured, and the faces those it joins. By the most a boolean may
-/// lift an edge (the intersection tolerance and the faces' largest gap), asked of the two ends
-/// against the first face's surface, a ray level with a block's top was at one place from one
-/// side of a slot in it to the other, and the slot was solid (find pd); so was a wall under two
-/// zones thick crossed square. Two meetings farther apart are one place where the line stays on
-/// the boundary between them, which `Sides.between` says.
-pub fn onePlace(body: *const Body, origin: Vec3, dir: Vec3, first: Candidate, other: Candidate, diag: *Diagnostics) Error!bool {
-    if (other.t - first.t <= body.tol.zone) return true;
-    if (first.place != .boundary or other.place != .boundary) return false;
-    return in_face.oneSliver(body, first.face, vec.addScaled(origin, dir, first.t), other.face, vec.addScaled(origin, dir, other.t), diag);
+/// Whether two meetings of a line with `body`, `first` the nearer, are at one place, whatever lies
+/// between them: within the zone of each other along the line. Two farther apart are one where the
+/// line stays on the boundary between them (`Sides.between`, `doubtful`).
+pub fn onePlace(body: *const Body, first: Candidate, other: Candidate) bool {
+    return other.t - first.t <= body.tol.zone;
 }
 
 /// How far `p` is from `surface`.
@@ -188,16 +173,16 @@ pub fn cast(allocator: std.mem.Allocator, body: *const Body, index: *const FaceI
     try candidates(allocator, body, index, origin, dir, -zone, length + zone, &found, diag);
     // Where it passes an edge within the zone it meets the boundary, met surface or not:
     // a place its sides decide
-    try edgePasses(allocator, body, index, origin, dir, -zone, length + zone, &found, diag);
+    try edgePasses(allocator, body, index, origin, dir, -zone, length + zone, .every, &found, diag);
     std.mem.sort(Candidate, found.items, {}, Candidate.lessThan);
 
-    // The runs: candidates each one place with one before (`onePlace`), as `[first, end)`
+    // The runs: candidates each one place with the one before (`onePlace`), as `[first, end)`
     // into `found`
     var runs: std.ArrayList([2]usize) = .empty;
     defer runs.deinit(allocator);
     var start: usize = 0;
     for (found.items, 0..) |c, i| {
-        if (i > start and !try joins(body, origin, dir, found.items[start..i], c, diag)) {
+        if (i > start and !onePlace(body, found.items[i - 1], c)) {
             try runs.append(allocator, .{ start, i });
             start = i;
         }
@@ -283,7 +268,7 @@ fn runPast(body: *const Body, origin: Vec3, dir: Vec3, a: Candidate, b: Candidat
 /// one place (`onePlace`), or their faces may run past each other and the line stays on the boundary
 /// from the one to the other.
 pub fn doubtful(allocator: std.mem.Allocator, body: *const Body, index: *const FaceIndex, origin: Vec3, dir: Vec3, first: Candidate, other: Candidate, diag: *Diagnostics) Error!bool {
-    if (try onePlace(body, origin, dir, first, other, diag)) return true;
+    if (onePlace(body, first, other)) return true;
     if (!runPast(body, origin, dir, first, other)) return false;
     return try clearBetween(allocator, body, index, origin, dir, first.t, other.t, diag) == null;
 }
@@ -299,7 +284,7 @@ pub fn doubtful(allocator: std.mem.Allocator, body: *const Body, index: *const F
 /// the one halfway is in too: that may be a cut itself.
 fn clearBetween(allocator: std.mem.Allocator, body: *const Body, index: *const FaceIndex, origin: Vec3, dir: Vec3, from: f64, to: f64, diag: *Diagnostics) Error!?f64 {
     const halfway = (from + to) / 2;
-    if (!try point_in_body.rayOnBoundary(allocator, body, index, vec.addScaled(origin, dir, halfway), diag)) return halfway;
+    if (!try point_in_body.onBoundary(allocator, body, index, vec.addScaled(origin, dir, halfway), body.tol.zone, diag)) return halfway;
     var cuts: std.ArrayList(f64) = .empty;
     defer cuts.deinit(allocator);
     try boundaryEnds(allocator, body, index, origin, dir, from, to, &cuts, diag);
@@ -308,22 +293,11 @@ fn clearBetween(allocator: std.mem.Allocator, body: *const Body, index: *const F
     for (cuts.items[1..], cuts.items[0 .. cuts.items.len - 1]) |b, a| {
         if (!(b - a > longest)) continue;
         const middle = a + (b - a) / 2;
-        if (try point_in_body.rayOnBoundary(allocator, body, index, vec.addScaled(origin, dir, middle), diag)) continue;
+        if (try point_in_body.onBoundary(allocator, body, index, vec.addScaled(origin, dir, middle), body.tol.zone, diag)) continue;
         longest = b - a;
         clearest = middle;
     }
     return clearest;
-}
-
-/// Whether `next` is at one place with a candidate of `run`, those before it: any of them, for
-/// the order of several at one point is the faces' listing.
-pub fn joins(body: *const Body, origin: Vec3, dir: Vec3, run: []const Candidate, next: Candidate, diag: *Diagnostics) Error!bool {
-    var k = run.len;
-    while (k > 0) {
-        k -= 1;
-        if (try onePlace(body, origin, dir, run[k], next, diag)) return true;
-    }
-    return false;
 }
 
 /// The hit of a clean crossing `c`, by its normal alone, on the segment of `length`.
@@ -389,9 +363,9 @@ const Sides = struct {
     }
 
     /// Where run `k` begins and ends along the segment: its first candidate's distance and
-    /// its last's, an interval, not a point: in an edge's sliver its candidates may lie past
-    /// the zone from each other (`onePlace`). The one measure of a run's place for its sides:
-    /// up to the next run (`between`) and past the last.
+    /// its last's, an interval, not a point: each of its candidates is within the zone of the one
+    /// before (`onePlace`), its ends may be farther apart. The one measure of a run's place for its
+    /// sides: up to the next run (`between`) and past the last.
     fn span(self: *const Sides, k: usize) [2]f64 {
         const run = self.runs[k];
         return .{ self.found[run[0]].t, self.found[run[1] - 1].t };
@@ -531,12 +505,31 @@ pub fn candidates(allocator: std.mem.Allocator, body: *const Body, index: *const
         for (meetings.items) |m| {
             const p = vec.addScaled(origin, dir, m.t);
             const uv = in_face.uvOf(body, f, p);
-            const place = try in_face.meetingIn(allocator, body, f, p, uv, try index.edgesOf(item, body, diag), diag);
+            const place = try in_face.meeting(body, f, p, uv, try index.edgesOf(item, body, diag), diag);
             if (place == .outside) continue;
             const normal = in_face.outwardNormal(body, f, uv);
             try out.append(allocator, .{ .t = m.t, .face = f, .place = place, .normal = normal, .cosine = vec.dot(normal, dir), .tangent = m.tangent });
         }
     }
+}
+
+/// Which edges a ray's passes are asked of (`edgePasses`): every one, or those kept off a face's
+/// plane alone (`in_face.drawnSide`).
+pub const Passed = enum { every, lifted };
+
+/// Whether the clean meeting `first` of a line with a planar face says nothing because the line goes
+/// on to a lifted edge along the boundary: where a boolean keeps an edge off a face's plane, the
+/// face across it runs on past that plane as far as the edge (D28), and the line meets it there from
+/// behind out of no solid, the strip beside the edge next. Only as far as the line is within the
+/// intersection tolerance of the face's plane, the most an edge is lifted; up to `reach`.
+pub fn runsToEdge(allocator: std.mem.Allocator, body: *const Body, index: *const FaceIndex, origin: Vec3, dir: Vec3, first: Candidate, reach: f64, diag: *Diagnostics) Error!bool {
+    if (body.face(first.face).surface.kind != .plane) return false;
+    var passes: std.ArrayList(Candidate) = .empty;
+    defer passes.deinit(allocator);
+    const to = @min(reach, first.t + body.tol.xsect / @abs(first.cosine));
+    try edgePasses(allocator, body, index, origin, dir, first.t, to, .lifted, &passes, diag);
+    for (passes.items) |pass| if (try doubtful(allocator, body, index, origin, dir, first, pass, diag)) return true;
+    return false;
 }
 
 /// Appends to `out` a candidate for each face's edge (or loop's vertex) that the line
@@ -546,12 +539,12 @@ pub fn candidates(allocator: std.mem.Allocator, body: *const Body, index: *const
 /// meets a surface there (`edgePass`). A boolean's edge kept off its faces' surfaces (D28)
 /// leaves a crack between them as wide as its gap, which a line meeting neither surface
 /// passes through; it has met the boundary there all the same, as a point within the zone
-/// of an edge is on it (`in_face.nearEdge`). The one decision of a ray passing an edge for
+/// of an edge is on it (`in_face.atEdge`). The one decision of a ray passing an edge for
 /// the point's classification (`point_in_body.passesEdge`: such a ray says nothing) and
 /// the crossings (`cast`: such a place is decided by its sides), at the body's zone and
 /// never a query's band: the crack lies within its edge's gap, at most the zone, of it,
 /// and the faces' meetings are read at the zone too (`in_face.meeting`).
-pub fn edgePasses(allocator: std.mem.Allocator, body: *const Body, index: *const FaceIndex, origin: Vec3, dir: Vec3, lo: f64, hi: f64, out: *std.ArrayList(Candidate), diag: *Diagnostics) Error!void {
+pub fn edgePasses(allocator: std.mem.Allocator, body: *const Body, index: *const FaceIndex, origin: Vec3, dir: Vec3, lo: f64, hi: f64, which: Passed, out: *std.ArrayList(Candidate), diag: *Diagnostics) Error!void {
     const zone = body.tol.zone;
     var items: std.ArrayList(u32) = .empty;
     defer items.deinit(allocator);
@@ -569,7 +562,8 @@ pub fn edgePasses(allocator: std.mem.Allocator, body: *const Body, index: *const
             var last_lone: ?u32 = null;
             for (places.items) |key| {
                 if (key % 2 == 1) {
-                    const at = edgePass(body, edges.edges[key / 2], a, b, zone) orelse continue;
+                    if (which == .lifted and in_face.drawnSide(body, f, edges.edges[key / 2]) == null) continue;
+                    const at = edgePass(body, f, edges.edges[key / 2], a, b, zone) orelse continue;
                     try appendPass(allocator, body, f, a, b, lo, hi, dir, at, out);
                     continue;
                 }
@@ -592,7 +586,8 @@ pub fn edgePasses(allocator: std.mem.Allocator, body: *const Body, index: *const
             }
             var it = traverse.Coedges.init(body, l);
             while (it.next() catch return corrupt(diag)) |c| {
-                const at = edgePass(body, body.coedge(c).edge, a, b, zone) orelse continue;
+                if (which == .lifted and in_face.drawnSide(body, f, body.coedge(c).edge) == null) continue;
+                const at = edgePass(body, f, body.coedge(c).edge, a, b, zone) orelse continue;
                 try appendPass(allocator, body, f, a, b, lo, hi, dir, at, out);
             }
         }
@@ -608,8 +603,9 @@ fn appendPass(allocator: std.mem.Allocator, body: *const Body, f: types.FaceInde
     try out.append(allocator, .{ .t = t, .face = f, .place = .boundary, .normal = normal, .cosine = vec.dot(normal, dir) });
 }
 
-/// The point of the segment from `a` to `b` nearest edge `e` when it comes within `zone`
-/// of the edge, else null. Exact for a line (`distance.segmentSegment`). For a circle or an
+/// The point of the segment from `a` to `b` nearest edge `e` when it comes within `zone` of the edge,
+/// or nearest the side face `f` is drawn with along it when it comes within that of the side alone
+/// (`in_face.drawnSide`, as `in_face.atEdge` has a point there), else null. Exact for a line (`distance.segmentSegment`). For a circle or an
 /// ellipse, bounded: a piece of the edge over a parameter range `Δt` lies within `bow =
 /// Δt²/8 · M` of its chord, `M` the largest |C''| (the radius; the larger semi-axis), so
 /// the segment's distance from the piece is its distance from the chord to within `bow`
@@ -621,7 +617,16 @@ fn appendPass(allocator: std.mem.Allocator, body: *const Body, f: types.FaceInde
 /// A free-form edge (M5) is still by alternating projection from the segment's point
 /// nearest the edge's chord, a distance of two points of both and so never below the
 /// true one: it can miss a pass, never invent one.
-pub fn edgePass(body: *const Body, e: types.EdgeIndex, a: Vec3, b: Vec3, zone: f64) ?Vec3 {
+pub fn edgePass(body: *const Body, f: types.FaceIndex, e: types.EdgeIndex, a: Vec3, b: Vec3, zone: f64) ?Vec3 {
+    const side = in_face.drawnSide(body, f, e) orelse return curvePass(body, e, a, b, zone);
+    const reach = side.reach(zone);
+    if (curvePass(body, e, a, b, reach)) |at| return at;
+    const near = distance.segmentSegment(a, b, side.a, side.b);
+    return if (near.distance <= reach) near.p else null;
+}
+
+/// `edgePass` by the edge's own curve.
+fn curvePass(body: *const Body, e: types.EdgeIndex, a: Vec3, b: Vec3, zone: f64) ?Vec3 {
     const edge = body.edge(e);
     const curve = body.geometry.curve(edge.curve);
     const start = curve.eval(edge.t0);
@@ -686,8 +691,8 @@ fn corrupt(diag: *Diagnostics) Error {
 /// How far beyond a face's indexed box (its edges' lines and curves, grown by the zone) a
 /// ray query reads the face: its loops run through its vertices' points, each up to the
 /// intersection tolerance and two gaps off its edges' curves (the checker's
-/// `vertex_off_curve`), and a meeting between the two is on its boundary
-/// (`in_face.betweenLineAndChord`): the reach of a gap, the zone, beyond the box's own.
+/// `vertex_off_curve`), and what is near the side they end on is on its boundary
+/// (`in_face.drawnSide`): the reach of a gap, the zone, beyond the box's own.
 fn readBeyond(body: *const Body) f64 {
     return incidence.reach(body.tol, body.tol.zone);
 }
@@ -718,7 +723,7 @@ fn surfaceRoots(allocator: std.mem.Allocator, body: *const Body, surface: surfac
 
 /// Appends to `out`, in order, `from`, `to` and every place between them where the line
 /// `origin + t·dir` (`dir` unit) may come onto `body`'s boundary or off it, as a ray
-/// takes the boundary (`point_in_body.rayOnBoundary`): between two of them all of
+/// takes the boundary (`point_in_body.onBoundary`): between two of them all of
 /// the line is on it or none is. The line is within the zone of a face where it is between the
 /// face's surface moved the zone out and the zone in, its foot in the face, and it is within the
 /// zone of an edge where it is in the tube of that radius about it, closed by a ball at each
@@ -746,7 +751,7 @@ fn boundaryEnds(allocator: std.mem.Allocator, body: *const Body, index: *const F
         if (try index.edgesOf(item, body, diag)) |edges| if (zone <= edges.reach) {
             try edges.alongSegment(allocator, origin, dir, from, to, &places);
             for (places.items) |key| {
-                if (key % 2 == 1) sampled = try tubeEnds(allocator, body, edges.edges[key / 2], origin, dir, from, to, out) or sampled;
+                if (key % 2 == 1) sampled = try tubeEnds(allocator, body, f, edges.edges[key / 2], origin, dir, from, to, out) or sampled;
             }
             for (edges.lone) |lone| try ballEnds(allocator, body, body.point(lone), origin, dir, from, to, out);
             continue;
@@ -756,7 +761,7 @@ fn boundaryEnds(allocator: std.mem.Allocator, body: *const Body, index: *const F
             const lone = body.loop(l).vertex;
             if (lone != .none) try ballEnds(allocator, body, body.point(lone), origin, dir, from, to, out);
             var it = traverse.Coedges.init(body, l);
-            while (it.next() catch return corrupt(diag)) |c| sampled = try tubeEnds(allocator, body, body.coedge(c).edge, origin, dir, from, to, out) or sampled;
+            while (it.next() catch return corrupt(diag)) |c| sampled = try tubeEnds(allocator, body, f, body.coedge(c).edge, origin, dir, from, to, out) or sampled;
         }
     }
     if (sampled) {
@@ -794,13 +799,17 @@ fn movedOut(surface: surfaces.Surface, by: f64) ?surfaces.Surface {
 
 /// Appends to `out` where between `from` and `to` the line comes within the zone of edge `e` or
 /// leaves it (`boundaryEnds`); true, and only its ends', for an edge that is sampled.
-fn tubeEnds(allocator: std.mem.Allocator, body: *const Body, e: types.EdgeIndex, origin: Vec3, dir: Vec3, from: f64, to: f64, out: *std.ArrayList(f64)) Error!bool {
+fn tubeEnds(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, e: types.EdgeIndex, origin: Vec3, dir: Vec3, from: f64, to: f64, out: *std.ArrayList(f64)) Error!bool {
     const zone = body.tol.zone;
     const edge = body.edge(e);
     const curve = body.geometry.curve(edge.curve);
     // The curve's own ends and the vertices', which may lie off them by their gaps
     for ([_]Vec3{ curve.eval(edge.t0), curve.eval(edge.t1), body.point(edge.start), body.point(edge.end) }) |p| try ballEnds(allocator, body, p, origin, dir, from, to, out);
     if (edge.flags.degenerate) return false;
+    if (in_face.drawnSide(body, f, e)) |side| {
+        for ([_]Vec3{ side.a, side.b }) |p| try ballEnds(allocator, body, p, origin, dir, from, to, out);
+        if (vec.normalized(vec.sub(side.b, side.a))) |axis| try crossings(allocator, .{ .cylinder = .{ .frame = .fromAxis(side.a, axis), .r = side.reach(zone) } }, origin, dir, from, to, out);
+    }
     switch (curve) {
         .line => |line| if (vec.normalized(line.d)) |axis| {
             try crossings(allocator, .{ .cylinder = .{ .frame = .fromAxis(line.o, axis), .r = zone } }, origin, dir, from, to, out);

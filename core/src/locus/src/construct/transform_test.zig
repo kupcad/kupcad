@@ -19,6 +19,8 @@ const geometry = @import("../geometry/types.zig");
 const nurbs = @import("../geometry/nurbs.zig");
 const sew = @import("sew.zig");
 const sweep = @import("sweep.zig");
+const hull_mod = @import("hull.zig");
+const test_moves = @import("../test_moves.zig");
 const expectValid = test_helpers.expectValid;
 const expectVec = test_helpers.expectVec;
 const Affine = mat.Affine;
@@ -116,6 +118,15 @@ const GENERAL_THICKNESS: f64 = 1;
 const GENERAL_VERTEX_ULPS: f64 = 64;
 const GENERAL_MASS_SHARE: f64 = 1e-12;
 const GENERAL_NORMAL_OFF: f64 = 1e-12;
+
+/// Hulls taken from a unit box, their edges lifted off the box's faces by a zone or two, on lines
+/// that lean on them: the hull's corners over a unit square, where it stands, a turn about z.
+const LEANT_ZONE: f64 = 1e-4;
+const LEANT_CUTS = [_]struct { top: []const Vec3, at: Vec3, turn: f64 = 0 }{
+    .{ .top = &.{.{ 0.5, 0.5, 1.3035646267111183 }}, .at = .{ -0.999601, -0.99985, -3e-4 } },
+    .{ .top = &.{ .{ 0, 0, 0.21724880192982096 }, .{ 0, 1, 0.21724880192982096 } }, .at = .{ 0.999, -1e-4, 0.300399 }, .turn = 0.3 },
+};
+const LEANT_STRETCHES = [_]f64{ 1.2, 1.5, 2, 3 };
 
 /// The low tetrahedron's points, its triangles wound outward.
 const LOW_TRIANGLES = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 1, 2, 3 }, .{ 2, 0, 3 } };
@@ -505,7 +516,7 @@ test "transform: a general map as one matrix, mirrored or not, gives what its st
     defer diag.deinit();
     var box = try primitives.box(testing.allocator, tol, 2, 3, 4, false, &diag);
     defer box.deinit();
-    var hull = try @import("hull.zig").hull(testing.allocator, tol, &GENERAL_HULL, &diag);
+    var hull = try hull_mod.hull(testing.allocator, tol, &GENERAL_HULL, &diag);
     defer hull.deinit();
     var sheet = try primitives.polygonsEvenOdd(testing.allocator, tol, &GENERAL_PLATE, &diag);
     defer sheet.deinit();
@@ -703,7 +714,7 @@ test "transform: a hull moved far out, turned there and brought back is stretche
         defer diag.deinit();
         errdefer std.debug.print("{e} out, {d} times along {d}: {f}\n", .{ far, factor, axis, diag });
         const away: Vec3 = .{ far, -0.7 * far, 0.3 * far };
-        var solid = try @import("hull.zig").hull(testing.allocator, tol, &corners, &diag);
+        var solid = try hull_mod.hull(testing.allocator, tol, &corners, &diag);
         defer solid.deinit();
         const volume = (try mass.mass(&solid, .{}, &diag)).volume;
         for ([_]Affine{ .translate(away), .rotateAbout(away, vec.normalized(.{ 0.6, 0, 0.8 }).?, 1.1), .translate(vec.neg(away)) }) |move| {
@@ -780,5 +791,36 @@ test "transform: a prism on an S-shaped cubic, straight up or aslant, stretched 
         var out = try transform.transform(testing.allocator, &solid, &Affine.scaleBy(.{ factor, 1, 1 }), .{}, &diag);
         defer out.deinit();
         try testing.expectApproxEqRel(area * direction[2] * factor, (try mass.mass(&out, .{}, &diag)).volume, 1e-9);
+    };
+}
+
+test "transform: a box less a hull, an edge lifted off a face and leaning on it, is as sound stretched as it was, the edge's record of its lift measured where its ends are now" {
+    // A stretch leaves a corner off its edge's line another foot on it, along the line and off the
+    // face where the line leans on it: by the old range the record fell 2 % short of what the
+    // checker measured, `edge_off_surface` (find qm)
+    for (LEANT_CUTS, 0..) |cut, n| for (test_moves.MIRRORS, 0..) |mirror, m| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("cut {d}, mirror {d}: {f}\n", .{ n, m, diag });
+        const held = Tolerance.fromZone(LEANT_ZONE);
+        var corners: [6]Vec3 = undefined;
+        for ([_]Vec3{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 1, 1, 0 }, .{ 0, 1, 0 } }, corners[0..4]) |p, *q| q.* = p;
+        for (cut.top, corners[4..][0..cut.top.len]) |p, *q| q.* = p;
+        var drawn = try hull_mod.hull(testing.allocator, held, corners[0 .. 4 + cut.top.len], &diag);
+        defer drawn.deinit();
+        var tool = try transform.transform(testing.allocator, &drawn, &Affine.translate(cut.at).compose(&Affine.rotate(vec.Z3, cut.turn)), .{}, &diag);
+        defer tool.deinit();
+        var box = try primitives.box(testing.allocator, held, 1, 1, 1, false, &diag);
+        defer box.deinit();
+        var less = try pipeline.boolean(testing.allocator, &box, &tool, .difference, .{}, &diag, null);
+        defer less.deinit();
+        var solid = try transform.transform(testing.allocator, &less, &mirror, .{}, &diag);
+        defer solid.deinit();
+        for (LEANT_STRETCHES) |by| {
+            errdefer std.debug.print("stretched {d}\n", .{by});
+            var stretched = try transform.transform(testing.allocator, &solid, &Affine.scaleBy(.{ by, 1, 1 }), .{}, &diag);
+            defer stretched.deinit();
+            try expectValid(&stretched);
+        }
     };
 }

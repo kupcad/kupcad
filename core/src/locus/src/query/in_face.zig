@@ -8,9 +8,9 @@
 //! taken for it: a point away from the boundary is classified on the exact curves, and the
 //! one test covers lines, circles, ellipses and NURBS alike. Used by every solid query.
 //!
-//! A ray's meeting with a face's surface is also at the face's boundary in the sliver of
-//! an edge (`meeting`, `inSliver`): between the edge, which a boolean keeps on its source's
-//! line (D28), and the line the surfaces of its two faces meet along.
+//! A ray and a point are at a face's boundary within the zone of an edge, and of the side the
+//! face is drawn with there (`atEdge`, `drawnSide`): a boolean keeps an edge on its source's line
+//! (D28), off the plane of the face, whose loops end beside it.
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
@@ -60,43 +60,13 @@ pub fn classify(body: *const Body, f: types.FaceIndex, p: Vec3, uv: Vec2, within
     return if (inside) .inside else .outside;
 }
 
-/// Where a ray's meeting `p` with face `f`'s surface (at `uv`) lies against the face, as
-/// the ray queries take it: on its boundary within the zone of an edge (`classify`), in an
-/// edge's sliver (`inSliver`) or between an edge's line and the chord of its vertices
-/// (`betweenLineAndChord`), in the face's loops or not; else inside or outside by the
-/// loops.
-pub fn meeting(body: *const Body, f: types.FaceIndex, p: Vec3, uv: Vec2, diag: *Diagnostics) Error!Place {
-    const place = try classify(body, f, p, uv, body.tol.zone, diag);
-    if (place == .boundary) return .boundary;
-    return if (try betweenLineAndChord(body, f, p, diag) or try inSliver(body, f, p, place, diag)) .boundary else place;
-}
-
-/// `meeting`, each rule asked of the face's edges in trees (`index`, built for the rays:
-/// `face_edges.FaceEdges.buildForRays`, reaching the zone) when the caller keeps them.
-pub fn meetingIn(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, p: Vec3, uv: Vec2, index: ?*const face_edges.FaceEdges, diag: *Diagnostics) Error!Place {
-    const i = index orelse return meeting(body, f, p, uv, diag);
-    const place = try classifyIn(body, f, p, uv, body.tol.zone, i, diag);
-    if (place == .boundary) return .boundary;
-    return if (try runsPastLoops(allocator, body, f, p, place, index, diag)) .boundary else place;
-}
-
-/// Whether `p`, a point of face `f`'s surface that its loops take for `place`, is on its boundary
-/// all the same: in an edge's sliver (`inSliver`) or between an edge's line and the chord of its
-/// vertices (`betweenLineAndChord`). Asked of a ray's meeting (`meetingIn`) and of the ray between
-/// its meetings (`point_in_body.rayOnBoundary`) alike.
-pub fn runsPastLoops(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, p: Vec3, place: Place, index: ?*const face_edges.FaceEdges, diag: *Diagnostics) Error!bool {
-    const of_trees = if (index) |i| i.regions != null else false;
-    if (!of_trees) return try betweenLineAndChord(body, f, p, diag) or try inSliver(body, f, p, place, diag);
-    var scratch: std.ArrayList(u32) = .empty;
-    defer scratch.deinit(allocator);
-    return try index.?.betweenLineAndChord(allocator, body, p, &scratch) or try index.?.inSliver(allocator, body, p, place, &scratch);
-}
-
-/// `nearEdge`, by the face's edges in trees (`index`) when the caller keeps them and they
-/// reach `within`.
-pub fn nearEdgeIn(body: *const Body, f: types.FaceIndex, p: Vec3, within: f64, index: ?*const face_edges.FaceEdges, diag: *Diagnostics) Error!bool {
-    if (index) |i| if (within <= i.reach) return i.boundaryDistance(body, p, within) <= within;
-    return nearEdge(body, f, p, within, diag);
+/// Where a ray's meeting `p` with face `f`'s surface (at `uv`) lies against the face, as the ray
+/// queries take it: on its boundary within the zone of an edge or of the side the face is drawn
+/// with there (`atEdge`), else inside or outside by its loops. `index`: the face's edges in trees,
+/// built for the rays (`face_edges.FaceEdges.buildForRays`), when the caller keeps them.
+pub fn meeting(body: *const Body, f: types.FaceIndex, p: Vec3, uv: Vec2, index: ?*const face_edges.FaceEdges, diag: *Diagnostics) Error!Place {
+    if (try atEdgeIn(body, f, p, body.tol.zone, index, diag)) return .boundary;
+    return classifyIn(body, f, p, uv, 0, index, diag);
 }
 
 /// `classify`, by the face's edges in trees (`index`) when the caller keeps them and they
@@ -108,206 +78,6 @@ pub fn classifyIn(body: *const Body, f: types.FaceIndex, p: Vec3, uv: Vec2, with
     // A face the trees do not count (an edge neither a line nor an arc) by the scans
     const inside = i.winds(uv) orelse (try windsPlanar(body, f, uv, diag) orelse (try winds(body, f, uv, diag) orelse return .boundary));
     return if (inside) .inside else .outside;
-}
-
-/// Whether `p`, a point of planar face `f`'s plane, lies between the line of one of its
-/// straight edges and the chord between that edge's vertices, abreast of the edge. The
-/// face's loops wind about its vertices' points (`windsPlanar`) while its edges are their
-/// lines, and a vertex may lie the intersection tolerance and its gaps off its edge's line
-/// (D28: a merged vertex is its own point, the edge its source's line; the checker's
-/// `vertex_off_curve`): between the two the face is read both ways, and a meeting there is
-/// at the edge. Taken by the loops alone, a box's corner 1.9e-4 off a plate's front edge
-/// ended the union's bottom short of the plate's front line, which its top ends on, and a
-/// ray up between the two, 1.2e-4 from the line and past the zone, met the top alone (the
-/// solids session's find eq on 621b9ee0: a point under the plate inside the union).
-pub fn betweenLineAndChord(body: *const Body, f: types.FaceIndex, p: Vec3, diag: *Diagnostics) Error!bool {
-    const face = body.face(f);
-    if (face.surface.kind != .plane) return false;
-    const normal = body.geometry.planes.items[face.surface.index].frame.z;
-    var loops = traverse.Loops.init(body, f);
-    while (loops.next() catch return corrupt(diag)) |l| {
-        var it = traverse.Coedges.init(body, l);
-        while (it.next() catch return corrupt(diag)) |c| {
-            if (chordHolds(body, normal, body.coedge(c).edge, p)) return true;
-        }
-    }
-    return false;
-}
-
-/// Whether `p` lies between straight edge `e`'s line and chord, abreast of it, on a face
-/// of normal `normal` (`betweenLineAndChord`'s question of one edge).
-pub fn chordHolds(body: *const Body, normal: Vec3, e: types.EdgeIndex, p: Vec3) bool {
-    const edge = body.edge(e);
-    if (edge.flags.degenerate) return false;
-    const curve = body.geometry.curve(edge.curve);
-    if (curve != .line) return false;
-    const line_a = curve.eval(edge.t0);
-    const line_b = curve.eval(edge.t1);
-    const chord_a = body.point(edge.start);
-    const chord_b = body.point(edge.end);
-    const along = vec.sub(line_b, line_a);
-    const length2 = vec.dot(along, along);
-    if (length2 == 0) return false;
-    const s = vec.dot(vec.sub(p, line_a), along) / length2;
-    if (s < 0 or s > 1) return false;
-    const across = vec.cross(normal, along);
-    const on_line = vec.dot(vec.sub(p, vec.addScaled(line_a, along, s)), across);
-    const on_chord = vec.dot(vec.sub(p, vec.add(chord_a, vec.scale(vec.sub(chord_b, chord_a), s))), across);
-    return (on_line <= 0 and on_chord >= 0) or (on_line >= 0 and on_chord <= 0);
-}
-
-/// Whether `p`, a point of face `f`'s surface (in the face's loops or not), lies in the
-/// sliver of one of the face's edges: between the edge, where the face's boundary is, and
-/// the line the face's surface meets the surface of the face across the edge along, where
-/// the two faces would end. A boolean keeps an edge on its source's line (D28), off the
-/// surface of one of its faces by up to the reach, and the two surfaces' own line then
-/// runs that far over the sine of the angle between them from the edge. Between the two
-/// the faces do not close: the one whose surface holds the edge runs past the other's
-/// surface (in its loops, and no boundary of the solid), or stops short of it (boundary,
-/// and outside its loops), and a ray through there meets one face with no other to answer
-/// it. A meeting there is at the edge, whichever (`meeting`).
-///
-/// Measured by the height over the other face's surface: the edge's foot on this face's
-/// surface stands the edge's lift over it, the surfaces' line stands at none, and the
-/// sliver is what stands between, abreast of the edge; past an end of the edge, what the
-/// next edge's sliver holds too (the corner the two lines cut off). An edge on both
-/// surfaces to rounding has none. The sliver lies on the side of the edge the surfaces'
-/// line does, and holds there what the face's loops put on that side alone (`place`, the
-/// loops' answer for `p`): inside them where the face runs past the other's surface,
-/// outside where it stops short. A point of the face's surface the loops put otherwise is
-/// past another of its edges, where neither face is, however near the two surfaces stay
-/// (`sliverOf`).
-pub fn inSliver(body: *const Body, f: types.FaceIndex, p: Vec3, place: Place, diag: *Diagnostics) Error!bool {
-    var loops = traverse.Loops.init(body, f);
-    while (loops.next() catch return corrupt(diag)) |l| {
-        // Whether the coedge before holds `p` past its end, and the loop's first past its
-        // start: a corner is held by both its edges
-        var past_end_before = false;
-        var past_start_first = false;
-        var first = true;
-        var it = traverse.Coedges.init(body, l);
-        while (it.next() catch return corrupt(diag)) |c| {
-            const held = sliverOf(body, f, c, p, place);
-            if (held == .abreast) return true;
-            const past_start = held == .past_start;
-            if (past_start and past_end_before) return true;
-            if (first) past_start_first = past_start;
-            first = false;
-            past_end_before = held == .past_end;
-        }
-        if (past_end_before and past_start_first) return true;
-    }
-    return false;
-}
-
-/// How an edge's sliver holds a point: not, abreast of the edge, or past the coedge's
-/// start or end (nearest that vertex).
-pub const Held = enum { no, abreast, past_start, past_end };
-
-/// How the sliver of coedge `c`'s edge on face `f` holds `p`, a point the face's loops
-/// put `place` (inside or outside, `inSliver`).
-///
-/// Its side of the edge is read against the loops: `p` inward of the edge (to the left of
-/// the coedge seen from outside, where the face lies) is in the sliver only inside the
-/// loops, outward of it only outside them. Two faces 1e-6 rad apart, the edge 2e-5 over
-/// this face's plane, have a sliver 20 units wide, past the face's far edges: a point of
-/// its plane in a notch past them, 0.58 from the nearest and 1.33 from the edge, was in
-/// it, and every ray from that point met the face at its start, on the boundary, and was
-/// retried past the table (find ji, 2026-12-11).
-pub fn sliverOf(body: *const Body, f: types.FaceIndex, c: types.CoedgeIndex, p: Vec3, place: Place) Held {
-    const coedge = body.coedge(c);
-    if (coedge.partner == .none) return .no;
-    const g = body.loop(body.coedge(coedge.partner).loop).face;
-    if (g == f) return .no;
-    const near = nearestAlongEdge(body, coedge.edge, p);
-    const on_face = footOn(body, f, near.point);
-    const lift = heightOver(body, g, on_face);
-    // No lift to rounding, a choice that refuses nothing: at the rounding at the largest
-    // coordinate the tolerance takes (`canonical.tieToRounding`), never this placement's
-    // (the audit of 2026-12-14, O3-c)
-    if (canonical.tieToRounding(body.tol, lift, 0)) return .no;
-    const h = heightOver(body, g, p);
-    if (if (lift > 0) h < 0 or h > lift else h > 0 or h < lift) return .no;
-    const along = body.geometry.curve(body.edge(coedge.edge).curve).d1(near.t);
-    const inward = vec.cross(outwardNormal(body, f, uvOf(body, f, on_face)), if (coedge.same_sense) along else vec.neg(along));
-    if ((vec.dot(vec.sub(p, on_face), inward) > 0) != (place == .inside)) return .no;
-    return switch (near.end) {
-        .none => .abreast,
-        .start => if (coedge.same_sense) .past_start else .past_end,
-        .end => if (coedge.same_sense) .past_end else .past_start,
-    };
-}
-
-/// Whether `p` on face `f` and `q` on face `g` are both at one lifted edge the two faces share:
-/// each in its sliver (`sliverOf`) or within the zone of the edge. A
-/// line meets the two in either order there (`raycast.onePlace`), and all of it between them is
-/// between the edge and the line the two surfaces meet along, for a straight edge of two planes;
-/// no other is lifted until booleans take curved faces (M5).
-pub fn oneSliver(body: *const Body, f: types.FaceIndex, p: Vec3, g: types.FaceIndex, q: Vec3, diag: *Diagnostics) Error!bool {
-    if (f == g or body.face(f).surface.kind != .plane or body.face(g).surface.kind != .plane) return false;
-    // The two faces' coedges in step, so the search ends with the shorter list
-    var of_f: FaceCoedges = .init(body, f);
-    var of_g: FaceCoedges = .init(body, g);
-    while (true) {
-        const c = (of_f.next() catch return corrupt(diag)) orelse return false;
-        const d = (of_g.next() catch return corrupt(diag)) orelse return false;
-        for ([_]types.CoedgeIndex{ c, body.coedge(d).partner }) |mine| {
-            if (mine == .none or body.loop(body.coedge(mine).loop).face != f) continue;
-            const other = body.coedge(mine).partner;
-            if (other == .none or body.loop(body.coedge(other).loop).face != g) continue;
-            const e = body.coedge(mine).edge;
-            if (body.edge(e).curve.kind != .line) continue;
-            // Nearly every edge is on both surfaces, and has no sliver
-            const lifted = !canonical.tieToRounding(body.tol, liftOver(body, f, g, nearestOnEdge(body, e, p)), 0) or
-                !canonical.tieToRounding(body.tol, liftOver(body, g, f, nearestOnEdge(body, e, q)), 0);
-            if (!lifted) continue;
-            const p_held = sliverOf(body, f, mine, p, try byLoops(body, f, p, null, diag)) != .no;
-            const q_held = sliverOf(body, g, other, q, try byLoops(body, g, q, null, diag)) != .no;
-            if ((p_held or edgeDistance(body, e, p) <= body.tol.zone) and (q_held or edgeDistance(body, e, q) <= body.tol.zone)) return true;
-        }
-    }
-}
-
-/// The coedges of a face, loop after loop.
-const FaceCoedges = struct {
-    body: *const Body,
-    loops: traverse.Loops,
-    coedges: ?traverse.Coedges = null,
-
-    fn init(body: *const Body, f: types.FaceIndex) FaceCoedges {
-        return .{ .body = body, .loops = .init(body, f) };
-    }
-
-    fn next(self: *FaceCoedges) traverse.Error!?types.CoedgeIndex {
-        while (true) {
-            if (self.coedges) |*it| if (try it.next()) |c| return c;
-            self.coedges = .init(self.body, (try self.loops.next()) orelse return null);
-        }
-    }
-};
-
-/// The lift of point `q` of an edge of face `f` over the surface of face `g`, as
-/// `sliverOf` measures it: the height of its foot on `f`'s surface over `g`'s.
-pub fn liftOver(body: *const Body, f: types.FaceIndex, g: types.FaceIndex, q: Vec3) f64 {
-    return heightOver(body, g, footOn(body, f, q));
-}
-
-/// The foot of `p` on face `f`'s surface.
-fn footOn(body: *const Body, f: types.FaceIndex, p: Vec3) Vec3 {
-    const uv = uvOf(body, f, p);
-    return body.geometry.surface(body.face(f).surface).eval(uv[0], uv[1]);
-}
-
-/// How far `p` stands over face `g`'s surface, along the surface's normal at its foot.
-fn heightOver(body: *const Body, g: types.FaceIndex, p: Vec3) f64 {
-    const surface = body.geometry.surface(body.face(g).surface);
-    switch (surface) {
-        .plane => |plane| return plane.height(p),
-        .cylinder, .cone, .sphere, .torus, .extrusion, .revolution, .nurbs => {
-            const uv = uvOf(body, g, p);
-            return vec.dot(vec.sub(p, surface.eval(uv[0], uv[1])), surface.normal(uv[0], uv[1]));
-        },
-    }
 }
 
 /// Where a point lies against a face as the tolerance decides it (`placeWithin`): `Place`,
@@ -424,6 +194,84 @@ pub fn outwardNormal(body: *const Body, f: types.FaceIndex, uv: Vec2) Vec3 {
     const face = body.face(f);
     const n = body.geometry.surface(face.surface).normal(uv[0], uv[1]);
     return if (face.same_sense) n else vec.neg(n);
+}
+
+/// The straight side a planar face is drawn with along edge `e` (`drawnSide`), and how near it is at
+/// it.
+pub const Side = struct {
+    a: Vec3,
+    b: Vec3,
+    /// The farthest the side lies off the edge's vertices or its line.
+    off: f64,
+
+    /// How near the side or its edge a point at the face's boundary is, `within` the zone: no less
+    /// than half the way between the two, so that no place between them is far from both.
+    pub fn reach(self: Side, within: f64) f64 {
+        return @max(within, self.off / 2);
+    }
+
+    /// The place of the side nearest `p`.
+    pub fn nearest(self: Side, p: Vec3) Vec3 {
+        const along = vec.sub(self.b, self.a);
+        const t = std.math.clamp(vec.dot(vec.sub(p, self.a), along) / vec.dot(along, along), 0, 1);
+        return vec.addScaled(self.a, along, t);
+    }
+
+    /// The distance from `p` to the side.
+    pub fn distance(self: Side, p: Vec3) f64 {
+        return incidence.segmentDistance(self.a, self.b, p);
+    }
+};
+
+/// The side face `f` ends in along its edge `e`, where that is not the edge itself: between the feet
+/// of the edge's vertices on the face's plane, which the face's loops wind about. Null for the
+/// edge's own line, to rounding, and for a curved edge or face (M5).
+///
+/// A boolean keeps an edge on its source's line and a vertex at its own point (D28), off a face's
+/// plane by up to the intersection tolerance, and the body is closed by the strip between the edge
+/// and that side. A ray through it, more than the zone from the edge, met neither face: it came into
+/// the solid and never left (find qk). The strip is no wider than two zones, but for the gaps
+/// (`Side.reach`), so what lies in it is within the zone of its one edge or its other: a ray and a
+/// point read both.
+pub fn drawnSide(body: *const Body, f: types.FaceIndex, e: types.EdgeIndex) ?Side {
+    const face = body.face(f);
+    const edge = body.edge(e);
+    if (face.surface.kind != .plane or edge.curve.kind != .line or edge.flags.degenerate) return null;
+    const plane = body.geometry.planes.items[face.surface.index];
+    const line = body.geometry.curve(edge.curve);
+    const start = body.point(edge.start);
+    const end = body.point(edge.end);
+    const a = vec.addScaled(start, plane.frame.z, -plane.height(start));
+    const b = vec.addScaled(end, plane.frame.z, -plane.height(end));
+    const off = @max(@max(vec.distance(a, start), vec.distance(b, end)), @max(vec.distance(a, line.eval(edge.t0)), vec.distance(b, line.eval(edge.t1))));
+    if (canonical.tieToRounding(body.tol, off, 0)) return null;
+    return .{ .a = a, .b = b, .off = off };
+}
+
+/// Whether `p` is on face `f`'s boundary as a ray and a point take it: within `within` of an edge, or
+/// of the side the face is drawn with there (`drawnSide`).
+pub fn atEdge(body: *const Body, f: types.FaceIndex, p: Vec3, within: f64, diag: *Diagnostics) Error!bool {
+    if (try nearEdge(body, f, p, within, diag)) return true;
+    var loops = traverse.Loops.init(body, f);
+    while (loops.next() catch return corrupt(diag)) |l| {
+        var it = traverse.Coedges.init(body, l);
+        while (it.next() catch return corrupt(diag)) |c| if (atSide(body, f, body.coedge(c).edge, p, within)) return true;
+    }
+    return false;
+}
+
+/// `atEdge` of one edge, by its drawn side.
+pub fn atSide(body: *const Body, f: types.FaceIndex, e: types.EdgeIndex, p: Vec3, within: f64) bool {
+    const side = drawnSide(body, f, e) orelse return false;
+    const reach = side.reach(within);
+    return side.distance(p) <= reach or (reach > within and edgeDistance(body, e, p) <= reach);
+}
+
+/// `atEdge`, by the face's edges in trees (`index`) when the caller keeps them and they reach
+/// `within`.
+pub fn atEdgeIn(body: *const Body, f: types.FaceIndex, p: Vec3, within: f64, index: ?*const face_edges.FaceEdges, diag: *Diagnostics) Error!bool {
+    if (index) |i| if (within <= i.reach) return i.atEdge(body, p, within);
+    return atEdge(body, f, p, within, diag);
 }
 
 /// Whether `p` lies within `within` of an edge of face `f`.

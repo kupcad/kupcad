@@ -4077,8 +4077,8 @@ test "Fuzz solids: a point under a plate, beside a box whose corner its bottom's
     // the line the plate's top ends on. A ray up from under the plate, between the two, met
     // the top alone, 1.2e-4 from the bottom's line, past the zone, and the point, 0.83 from
     // the box and 1.08 under the plate, was inside the union (membership: a inside). A
-    // meeting between an edge's line and the chord of its vertices is on the face's
-    // boundary (`in_face.betweenLineAndChord`). The plate's front nudged by each of
+    // meeting between an edge's line and the side the face's loops end on is on the face's
+    // boundary (`in_face.drawnSide`). The plate's front nudged by each of
     // `EQ_PLATE_Y_NUDGES`, moved by each of the moves, the union either way round: the
     // probes outside, and the step with the hull through the solids oracles
     const moves = MOVES;
@@ -10582,9 +10582,9 @@ test "Fuzz solids: a void's point on a face's plane past its far edges, in the s
     // units wide across the top and past it, and the void's point, 1.33 from that edge and
     // 0.58 from the top's nearest edge, lay in it: every ray from it met the top at its
     // start, on the boundary, and was retried, past the table (`limit_exceeded`). The
-    // sliver holds what the face's loops put on its side of the edge alone
-    // (`in_face.sliverOf`): the point, outside the top's loops on its inward side, is not
-    // in it, and the void is the union's
+    // strip beside that edge that is boundary and no face's is the lift wide
+    // (`in_face.drawnSide`), not as far as the planes run by each other: the point is not in it,
+    // and the void is the union's
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
@@ -10629,7 +10629,7 @@ test "Fuzz solids: points on a top's plane in a tower standing on it and in the 
     // the find's); elsewhere the union takes one plane for both. Each of `JI_STEP_POINTS`,
     // `JI_STEP_ZONES` over the low top's plane, is classified alike under every move, the
     // tower's point inside, never retried past the table (its rays met the top at their
-    // start in the sliver: `in_face.sliverOf`)
+    // start in the sliver; the strip boundary there is, `in_face.drawnSide`)
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());

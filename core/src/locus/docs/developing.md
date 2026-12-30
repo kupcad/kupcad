@@ -98,7 +98,8 @@ exactly what it takes.
 | Where do two planar faces meet? | `intersect/planar_faces.zig` |
 | Is a point in a face? In a solid? | `query/in_face.zig`; `query/point_in_body.zig` |
 | Is a point on a body's boundary? | `point_in_body.zig`: `onBoundary` |
-| Are a ray's meetings with a body one place? Which side is it on between two? | `query/raycast.zig`: `joins`; `Sides.along` |
+| Is a ray or a point at an edge of a face, and where does a face end beside an edge kept off its plane? | `query/in_face.zig`: `atEdge`, `drawnSide` (a ray's pass: `raycast.edgePass`, on the same side) |
+| Are a ray's meetings with a body one place? Which side is it on between two? | `query/raycast.zig`: `onePlace`, `doubtful`; `Sides.between` |
 | Which two features of a body are nearest? Does the body overlap or fold over itself? | `query/overlap.zig`: `nearest`, `refuseNear`, `refuseFolded`, `refuseCrossing` |
 | Which points are one point? | `spatial/weld_set.zig` in 2D; `spatial/intern_set.zig` for what a construction builds |
 | How do sketch edges cross, and what is inside? | `sketch/overlay.zig` |

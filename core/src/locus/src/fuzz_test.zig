@@ -2901,7 +2901,7 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // a box whose top lay the tolerance over the plate's edge; in the band from that
         // edge to the two tops' true line the plate's top is under the box's, and a ray
         // from the pocket read the nearer, a point outside the difference inside
-        // (raycast.onePlace: two meetings in a lifted edge's sliver are one place)
+        // (raycast.doubtful: two meetings the line stays on the boundary between are one place)
         "solids 2 2 4 2 4 0 4 0 0 5 1 11 12 11 10 2 1 0 0 3 1 4 1 3 0 0 0 1 11 -1 9 4 1",
         // The nightly of 2026-11-19 (run 44568960243, on 7ab7aaf2, bi): a triangle grown by
         // 2e-5 with bevels, a line of the last sheet through the corner one bevelled; the
@@ -3360,7 +3360,7 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // The locus_solids session on 621b9ee0 (eq): (box ∪ plate) - hull at mixed zones,
         // the union's bottom ending 1.9e-4 short of the plate's front line at the box's
         // corner, a ray up between them meeting the top alone: a point under the plate
-        // inside the union, MembershipDisagrees (in_face.betweenLineAndChord)
+        // inside the union, MembershipDisagrees (in_face.drawnSide)
         "solids 0 2 3 2 3 1 4 3 3 1 6 12 3 3 1 2 2 3 2 4 3 4 1 3 13 12 2 4 0 3 1 4 4 0 3 3 0 1 3 1 3 4 2 1 1 3 2 13 3 14 1",
         // The locus session on 621b9ee0 (er): (plate ∪ hull) ∩ box nudged the tolerance and
         // a band, refused at_tolerance in place and made mirrored: the mirror's lines were
@@ -4071,7 +4071,8 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // union's void's point in the box's top's plane, past that face's far edges, lay in
         // the sliver of its edge on the wall's line (the planes 1e-6 rad apart, a sliver 20
         // units wide), and every ray met the top at its start and was retried (a sliver
-        // holds what the face's loops put on its side of the edge alone, `in_face.sliverOf`)
+        // held what the face's loops put on its side of the edge alone; none since find qk,
+        // `in_face.drawnSide`)
         "solids 3 1 4 2 3 4 1 1 3 2 1 2 0 1 7 -1 0 2 1 2 6 3 1 1 8 1 4 3 4 3 4 0 0 1 0 3 2 0 0 1 1 4 4 4 2 1 1 3 3 0 0 5 2 -1 10 2 4 0 1 3 1 4 4 3 4 4 2 4 2 1 4 2 12 10 14 13 0 3 0 1 3 2 4 1 2 2 2 7 -1 10 9 2",
 
         // The locus session (jk): a ring with an arc grown 2e-5 with bevels, then hulled: a

@@ -144,7 +144,15 @@ pub fn farthestHeight(curve: Curve, t0: f64, t1: f64, plane: Plane, diag: *Diagn
 }
 
 /// The least and greatest height of a curve's range over a plane.
-pub const Heights = struct { least: f64, greatest: f64 };
+pub const Heights = struct {
+    least: f64,
+    greatest: f64,
+
+    /// The farthest from the plane, on either side.
+    fn farthest(self: Heights) f64 {
+        return @max(@abs(self.least), @abs(self.greatest));
+    }
+};
 
 /// The least and greatest heights of `curve` over `[t0, t1]` above `plane`: a line's at its
 /// ends (its height is linear), a circle's or an ellipse's at its ends and its turns inside
@@ -377,9 +385,18 @@ fn conicPlane(curve: Curve, c: Vec3, x: Vec3, y: Vec3, radius: f64, t0: f64, t1:
     }
     // cos(t − φ) = k: a touch at the turn itself when k reaches 1, half a turn from it
     // when k reaches −1
+    const rounding = canonical.roundingAt(curveScale(curve, plane));
     const spread = if (k >= 1) 0 else if (k <= -1) std.math.pi else std.math.acos(k);
     for ([_]f64{ phi - spread, phi + spread }) |root| {
         const t = geometry.atOrAfter(root, t0 - same);
+        // A root the curve comes to from an end on the plane without leaving it by more than its
+        // heights' rounding is that end's: where the plane leans 2e-7 to the arc's, the rounding far
+        // out put it 5e-5 along the arc, past the step of the end, and a thin turned sector's two caps
+        // met each other beside the axis they share (`faces_intersect`; find qc's wedges)
+        if (!whole and t > t0 and t < t1) {
+            if (ends[0] and height.range(t0, t).farthest() <= rounding) continue;
+            if (ends[1] and height.range(t, t1).farthest() <= rounding) continue;
+        }
         if (inRange(t, t0, last, same, .{ ends[0], end_on })) out.add(std.math.clamp(t, t0, last), same);
     }
     return out;

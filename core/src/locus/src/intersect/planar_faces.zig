@@ -904,8 +904,13 @@ fn passings(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex,
                 if (bound.curve.kind == .line) {
                     const s0 = wall.height(q0);
                     const s1 = wall.height(q1);
-                    if ((s0 <= 0) == (s1 <= 0)) continue;
-                    crossed[0] = incidence.planeCrossing(q0, s0, q1, s1);
+                    // Straight over a corner to rounding it passes there, whichever side of the wall
+                    // each of the two edges about the corner puts it: read by the signs, over neither
+                    const at0 = canonical.tieToRounding(tol, s0, 0);
+                    const at1 = canonical.tieToRounding(tol, s1, 0);
+                    if (at0 and at1) continue;
+                    if (!at0 and !at1 and (s0 <= 0) == (s1 <= 0)) continue;
+                    crossed[0] = if (at0) q0 else if (at1) q1 else incidence.planeCrossing(q0, s0, q1, s1);
                     count = 1;
                 } else {
                     const curve = other.geometry.curve(bound.curve);
@@ -1002,12 +1007,18 @@ fn inBoth(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceInd
     return taken_a != .outside and taken_b != .outside;
 }
 
-/// `placed`, a vertex `at` of `body` outside face `f` by its loops with its foot on their
+/// `placed`, a point `at` outside face `f` of `body` by its loops with its foot on their
 /// image to rounding (`in_face.onLoopsToRounding`) read inside, as the paves read an
-/// operand's (`boolean/pave.zig`'s `clearOnFace`; Leo, 2026-12-19): the loops' parity there
-/// is a tie a rigid move reads either way (find ku).
+/// operand's vertex (`boolean/pave.zig`'s `clearOnFace`; Leo, 2026-12-19): the loops' parity
+/// there is a tie a rigid move reads either way (find ku). Any point, not only a vertex of the
+/// body: where an edge of the other face passes straight over this one's edge (`passings`), the
+/// mark's foot is on the loops by construction, and beyond reach of the edge itself where a
+/// boolean keeps that edge the other side of this face's plane (D28). Read by the parity, a
+/// wedge's bottom under its top, split by a box's edge 1.8 zones off it, met the top in place at
+/// two points alone, in the mirror nowhere and far out along the whole edge: `faces_intersect`
+/// there of a union made here (find qm).
 fn tiedInside(body: *const Body, f: types.FaceIndex, at: At, placed_at: in_face.Placed, tol: Tolerance, diag: *Diagnostics) Error!in_face.Placed {
-    if (placed_at != .outside or !at.vertex.isOf(body)) return placed_at;
+    if (placed_at != .outside) return placed_at;
     return if (try in_face.onLoopsToRounding(tol, body, f, at.p, diag)) .inside else .outside;
 }
 
@@ -1066,8 +1077,8 @@ pub fn footDistance(body: *const Body, f: types.FaceIndex, p: Vec3, index: ?*con
 /// (as `inBoth`), and taken in each (`gapIn`).
 fn gapInBoth(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceIndex, m: Mark, n: Mark, tol: Tolerance, band: *Band, diag: *Diagnostics) Error!bool {
     const mid: At = .{ .p = vec.lerp(m.p, n.p, 0.5), .gap = 0, .ends = .{ m.vertex, n.vertex } };
-    const in_a = try placedAt(a, fa, mid, tol, diag);
-    const in_b = try placedAt(b, fb, mid, tol, diag);
+    const in_a = try tiedInside(a, fa, mid, try placedAt(a, fa, mid, tol, diag), tol, diag);
+    const in_b = try tiedInside(b, fb, mid, try placedAt(b, fb, mid, tol, diag), tol, diag);
     if (in_a == .outside or in_b == .outside) return false;
     const taken_a = try gapIn(a, fa, m, n, mid, in_a, tol, band, diag);
     const taken_b = try gapIn(b, fb, m, n, mid, in_b, tol, band, diag);

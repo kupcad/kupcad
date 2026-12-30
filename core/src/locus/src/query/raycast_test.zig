@@ -16,6 +16,7 @@ const Body = @import("../topology/body.zig").Body;
 const types = @import("../topology/types.zig");
 const primitives = @import("../construct/primitives.zig");
 const sweep = @import("../construct/sweep.zig");
+const hull_mod = @import("../construct/hull.zig");
 const transform = @import("../construct/transform.zig");
 const test_bodies = @import("../construct/test_bodies.zig");
 const FaceIndex = @import("index.zig").FaceIndex;
@@ -205,7 +206,7 @@ const LIFTED_FOOT_BESIDE = [_]f64{ -3, -2.5, -2, -1.75, -1.5, -1.25, -1.1, 1.1, 
 const LIFTED_FOOT_OFF = [_]f64{ -1000, -40, -5, 5, 40, 1000 };
 
 /// Single rays about other such edges, as the probe drew them: each read wrong by a variant of the
-/// rules about a lifted edge's sliver (`in_face.oneSliver`).
+/// rules about a lifted edge until its two sides were read as one boundary (`in_face.drawnSide`).
 const LIFTED_RAYS = [_]struct { of: Lifted, from: Vec3, to: Vec3 }{
     .{
         .of = .{ .size = .{ .{ 4, 1, 2 }, .{ 2, 1, 1 } }, .at = .{ .{ 1.99998, 1.00004, 0.99999 }, .{ 2.000019, 0.999975, 0.99998 } }, .axis = vec.Y3, .angle = 1e-5, .op = .@"union" },
@@ -239,6 +240,27 @@ const LIFTED_CLEAR: f64 = 3.2;
 /// How far before the edge a ray starts, and how near the edge it is not judged.
 const LIFTED_BEFORE: f64 = 0.03;
 const LIFTED_SLIVER: f64 = 2e-3;
+
+/// Rays through the strip between a lifted edge and the side a face is drawn with there: how far off
+/// the face's plane the edge is at least, in zones; where along the edge and what share across the
+/// strip; the ways, as shares across the edge, square to the face and along the edge; how far
+/// either side of the strip they run, and how near it they meet the boundary, but for one level
+/// with the face.
+const STRIP_LIFT: f64 = 1.2;
+const STRIP_ALONG = [_]f64{0.62};
+const STRIP_ACROSS = [_]f64{ 0.4, 0.55, 1 };
+const STRIP_WAYS = [_]Vec3{ .{ 1, 0, 0 }, .{ 1, -0.01, 0.3 }, .{ 1, 0.4, 0 }, .{ 0.3, 1, -0.5 } };
+const STRIP_RUN: f64 = 0.03;
+const STRIP_NEAR: f64 = 2e-3;
+const STRIP_LEVEL: f64 = 0.1;
+
+/// A slot this many zones wide, and points in its middle this many zones under its mouth.
+const MOUTH_ZONES = [_]f64{ 2.005, 2.04, 2.2 };
+const MOUTH_UNDER = [_]f64{ -0.2, 0, 0.1, 0.5, 0.9, 1.2 };
+
+/// Cones about as flat as they are tall, by height and radius, and how far off their tips points lie.
+const TIP_CONES = [_][2]f64{ .{ 1, 1.0001 }, .{ 1, 3 }, .{ 0.5, 1 } };
+const TIP_ZONES = [_]f64{ 1.002, 1.02, 1.04, 1.2 };
 
 /// How far before the flat end it goes in: so near that a round wall's own bow is nothing. Several,
 /// for a depth halfway of just the zone is on either side of it by rounding.
@@ -555,7 +577,7 @@ test "edge pass: a segment within the zone of a cylinder's rim, parallel to the 
             for (body.edges.items, 0..) |edge, e| {
                 if (edge.flags.tombstone or body.geometry.curve(edge.curve) != .circle) continue;
                 if (body.point(edge.start)[2] < 5 - CLOSE) continue;
-                found = found orelse raycast.edgePass(body, types.EdgeIndex.of(@intCast(e)), a, b, tol.zone);
+                found = found orelse raycast.edgePass(body, body.loop(body.coedge(edge.coedge).loop).face, types.EdgeIndex.of(@intCast(e)), a, b, tol.zone);
             }
             try testing.expectEqual(case.passes, found != null);
             if (found) |p| try testing.expectApproxEqAbs(@as(f64, 0), vec.distance(p, .{ r * c, r * s, 5 + case.off }), 1e-6);
@@ -1845,6 +1867,85 @@ test "ray cast: rays by lifted edges found one by one say of every point clear o
     }
 }
 
+test "ray cast: a ray through the strip between a lifted edge and the side a face is drawn with there meets the boundary there, and nowhere off the solid, both ways and in every frame" {
+    // Between the edge and the side the face's loops end on neither face is, up to two zones wide.
+    // More than the zone from the edge a ray went through it and met one wall alone, and along two
+    // faces a little off level it touched the plane of one far outside both (find qk)
+    var strips: usize = 0;
+    for (LIFTED, 0..) |case, n| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var drawn = try case.made(&diag);
+        defer drawn.deinit();
+        for (test_moves.AFFINES, 0..) |map, m| {
+            var solid = try Indexed.of(try transform.transform(testing.allocator, &drawn, &map, .{}, &diag));
+            defer solid.deinit();
+            for (drawn.coedges.items) |c| {
+                const f = drawn.loop(c.loop).face;
+                const plane = drawn.geometry.surface(drawn.face(f).surface).plane;
+                const edge = drawn.edge(c.edge);
+                const a = drawn.point(edge.start);
+                const b = drawn.point(edge.end);
+                const along = vec.sub(b, a);
+                if (@max(@abs(plane.height(a)), @abs(plane.height(b))) < STRIP_LIFT * tol.zone) continue;
+                strips += 1;
+                for (STRIP_ALONG) |share| for (STRIP_ACROSS) |across| for (STRIP_WAYS) |way| {
+                    const on = vec.addScaled(a, along, share);
+                    const at = vec.addScaled(on, plane.frame.z, -across * plane.height(on));
+                    const beside = vec.normalized(vec.cross(plane.frame.z, along)).?;
+                    const dir = vec.normalized(vec.add(vec.add(vec.scale(beside, way[0]), vec.scale(plane.frame.z, way[1])), vec.scale(vec.normalized(along).?, way[2]))).?;
+                    for ([_]f64{ -1, 1 }) |sense| {
+                        const from = vec.addScaled(at, dir, -sense * STRIP_RUN);
+                        const to = vec.addScaled(at, dir, sense * STRIP_RUN);
+                        errdefer std.debug.print("case {d}, move {d}, edge {d}, {d} along, {d} across, way {any} {d}\n", .{ n, m, @backingInt(c.edge), share, across, way, sense });
+                        const hits = try solid.cast(map.point(from), map.point(to));
+                        defer testing.allocator.free(hits);
+                        errdefer std.debug.print("{any}\n", .{hits});
+                        // It meets the boundary, at the strip itself where it does not run along the face
+                        var nearest = std.math.inf(f64);
+                        var sum: i32 = 0;
+                        for (hits) |hit| {
+                            nearest = @min(nearest, @abs(hit.t - STRIP_RUN));
+                            sum += hit.crossing;
+                            // And where the solid is, within its strips' width
+                            try testing.expectEqual(point_in_body.Place.boundary, try point_in_body.classifyWithin(testing.allocator, &solid.body, &solid.index, hit.point, 3 * tol.zone, .{}, &solid.diag));
+                        }
+                        try testing.expect(nearest < if (@abs(way[1]) < STRIP_LEVEL) std.math.inf(f64) else STRIP_NEAR);
+                        const start = case.holds(from) orelse continue;
+                        const end = case.holds(to) orelse continue;
+                        try testing.expectEqual(@as(i32, @intFromBool(end)) - @intFromBool(start), sum);
+                    }
+                };
+            }
+        }
+    }
+    try testing.expect(strips > 0);
+}
+
+test "containment: a point in a slot's mouth a hair past the zone from both its edges is outside, however it is turned" {
+    // Every way of the table came within the zone of one edge or the other: refused, though the way
+    // out between them is clear, and with it rays through the mouths of a comb's slots and a turned
+    // part's grooves
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for (MOUTH_ZONES) |zones| {
+        const w = zones * tol.zone;
+        const slotted = [_]vec.Vec2{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0.5 + w, 1 }, .{ 0.5 + w, 0.5 }, .{ 0.5, 0.5 }, .{ 0.5, 1 }, .{ 0, 1 } };
+        var profile = try primitives.polygon(testing.allocator, tol, &slotted, &diag);
+        defer profile.deinit();
+        var drawn = try sweep.extrude(testing.allocator, &profile, .{ 0, 0, 1 }, .{}, &diag);
+        defer drawn.deinit();
+        for (test_moves.AFFINES, 0..) |map, m| {
+            var solid = try Indexed.of(try transform.transform(testing.allocator, &drawn, &map, .{}, &diag));
+            defer solid.deinit();
+            for (MOUTH_UNDER) |under| {
+                errdefer std.debug.print("{d} zones, move {d}, {d} under\n", .{ zones, m, under });
+                try testing.expectEqual(point_in_body.Place.outside, try solid.place(map.point(.{ 0.5 + w / 2, 1 - under * tol.zone, 0.37 })));
+            }
+        }
+    }
+}
+
 test "ray cast: a ray square through a wedge under two zones thick there goes in and out where its sides are, not at one point" {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
@@ -2002,4 +2103,82 @@ test "containment and ray cast: a ray square through a free-form wall near its e
             };
         }
     };
+}
+
+test "containment: a point a hair past the zone from three edges about a corner, each shutting out half of all the ways, is placed in every frame" {
+    // A wedge under a block, its top 1.99 zones under the block's bottom and joined to it: at its
+    // corner the point is 1.002, 1.008 and 1.027 zones from the three edges there, and every way of
+    // the table and of those square to one edge came within the zone of another (`limit_exceeded`)
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const r = 1e5;
+    var block = try hull_mod.hull(testing.allocator, tol, &.{ .{ -r, -r, 0 }, .{ 2 * r, -r, 0 }, .{ -r, 2 * r, 0 }, .{ 2 * r, -r, 1000 } }, &diag);
+    defer block.deinit();
+    const top = -1.99 * tol.zone;
+    var wedge = try hull_mod.hull(testing.allocator, tol, &.{ .{ 0, 0, top }, .{ 3 * r, 0, top }, .{ 0, 1000, top }, .{ 0, 0, top - r }, .{ 3 * r, 0, top - r }, .{ 0, 1000, top - r } }, &diag);
+    defer wedge.deinit();
+    var drawn = try pipeline.boolean(testing.allocator, &block, &wedge, .@"union", .{}, &diag, null);
+    defer drawn.deinit();
+    const p: Vec3 = .{ 2.2443940893554897e-6, 999.9999928207069, -1.002397462622167e-5 };
+    for (test_moves.AFFINES, 0..) |map, m| {
+        errdefer std.debug.print("move {d}\n", .{m});
+        var solid = try Indexed.of(try transform.transform(testing.allocator, &drawn, &map, .{}, &diag));
+        defer solid.deinit();
+        try testing.expectEqual(point_in_body.Place.inside, try solid.place(map.point(p)));
+    }
+}
+
+test "containment: a point past the tip of a cone about as flat as it is tall is off it past the zone, its foot on the other nappe no place of the face" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for (TIP_CONES) |cone| {
+        var solid = try Indexed.of(try primitives.cone(testing.allocator, tol, cone[1], 0, cone[0], false, &diag));
+        defer solid.deinit();
+        for (0..64) |i| for (TIP_ZONES) |zones| for (0..40) |k| {
+            const a = 0.1 * @as(f64, @floatFromInt(i));
+            const lean = 0.017 * @as(f64, @floatFromInt(k));
+            const off = zones * tol.zone;
+            const p: Vec3 = .{ off * @sin(lean) * @cos(a), off * @sin(lean) * @sin(a), cone[0] + off * @cos(lean) };
+            // Above the tip's own cone of normals the tip is the nearest place
+            if (@tan(lean) > cone[0] / cone[1]) continue;
+            errdefer std.debug.print("cone {any}, {d} zones, lean {d}, about {d}\n", .{ cone, zones, lean, a });
+            try testing.expectEqual(point_in_body.Place.outside, try solid.place(p));
+        };
+    }
+}
+
+test "containment: a point outside beside a thin tip whose edge lies off its face's plane is outside in every frame, the face across running on past that plane" {
+    // What a block and a wedge share, in a block: the wedge's tip has its edge on the source's line
+    // and off the plane of one face (D28), and the face across it runs on past that plane as far as
+    // the edge. The point is 2.3 zones out of the tip; a ray met the run-on piece from behind before
+    // it came to the strip beside the edge (`inside`, turned about z)
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var post = try primitives.box(testing.allocator, tol, 0.003, 0.003, 0.003, false, &diag);
+    defer post.deinit();
+    var turned = try transform.transform(testing.allocator, &post, &mat.Affine.translate(.{ -0.000981, -0.00098, 0 }).compose(&.rotate(vec.Z3, 0.006817465370540133)), .{}, &diag);
+    defer turned.deinit();
+    const low: Vec3 = .{ 0, -0.0009810801100268492, -0.001 };
+    var corners: [6]Vec3 = undefined;
+    for ([_]Vec3{ .{ 0, 0, 0 }, .{ 0.001, 0, 0 }, .{ 0, 0.0003, 0 } }, 0..) |c, i| {
+        corners[i] = vec.add(low, c);
+        corners[i + 3] = vec.add(corners[i], .{ 0, 0, 0.002 });
+    }
+    var wedge = try hull_mod.hull(testing.allocator, tol, &corners, &diag);
+    defer wedge.deinit();
+    var tip = try pipeline.boolean(testing.allocator, &turned, &wedge, .intersection, .{}, &diag, null);
+    defer tip.deinit();
+    var block = try primitives.box(testing.allocator, tol, 0.004, 0.004, 0.004, false, &diag);
+    defer block.deinit();
+    var placed = try transform.transform(testing.allocator, &block, &.translate(.{ -0.00002, -0.00002660895630792753, 0 }), .{}, &diag);
+    defer placed.deinit();
+    var drawn = try pipeline.boolean(testing.allocator, &tip, &placed, .@"union", .{}, &diag, null);
+    defer drawn.deinit();
+    const p: Vec3 = .{ 0.0009112630672150196, -0.0009900607317645538, 0.00040469337175905726 };
+    for (0..64) |i| {
+        errdefer std.debug.print("turned {d} tenths\n", .{i});
+        var solid = try Indexed.of(try transform.transform(testing.allocator, &drawn, &.rotate(vec.Z3, 0.1 * @as(f64, @floatFromInt(i))), .{}, &diag));
+        defer solid.deinit();
+        try testing.expectEqual(point_in_body.Place.outside, try solid.place(mat.Affine.rotate(vec.Z3, 0.1 * @as(f64, @floatFromInt(i))).point(p)));
+    }
 }

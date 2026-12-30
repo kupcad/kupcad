@@ -47,6 +47,7 @@ const vec = @import("../math/vec.zig");
 const canonical = @import("../geometry/canonical.zig");
 const mat = @import("../math/mat.zig");
 const geometry = @import("../geometry/types.zig");
+const surfaces = @import("../geometry/surfaces.zig");
 const geo_transform = @import("../geometry/transform.zig");
 const geometry_arena = @import("../geometry/arena.zig");
 const diagnostics = @import("../diagnostics.zig");
@@ -58,6 +59,7 @@ const overlap = @import("../query/overlap.zig");
 const sketch_overlap = @import("../sketch/overlap.zig");
 const trace = @import("../io/trace.zig");
 const cover = @import("../topology/cover.zig");
+const Tolerance = @import("../tolerance.zig").Tolerance;
 const FaceIndex = @import("../query/index.zig").FaceIndex;
 const Body = body_mod.Body;
 const Affine = mat.Affine;
@@ -100,7 +102,6 @@ pub fn transform(allocator: std.mem.Allocator, body: *const Body, input: *const 
         e.gap *= factor;
         e.off_face *= factor;
     }
-    if (shape == .general) try stretchRecords(body, &out, affine);
 
     // Curves: each record once, the lines' parameter factors kept for their edges
     const line_scale = try allocator.alloc(f64, g.lines.items.len);
@@ -162,6 +163,8 @@ pub fn transform(allocator: std.mem.Allocator, body: *const Body, input: *const 
         if (e.flags.tombstone or e.flags.degenerate) continue;
         e.t0, e.t1 = cover.endsAtVertices(g.curve(e.curve), .{ e.t0, e.t1 }, .{ out.point(e.start), out.point(e.end) });
     };
+    // Off its faces over the range the edge has now
+    if (shape == .general) try stretchRecords(body, &out, affine, line_scale);
     // Pcurves: by their surface's factors (`Scale`) and their edge's line's; a pcurve record
     // serves one scaling
     const pcurve_scaled = try allocator.alloc(bool, g.lines2.items.len);
@@ -225,7 +228,14 @@ pub fn transform(allocator: std.mem.Allocator, body: *const Body, input: *const 
 /// surface by no more than the most the map stretches anything. Measured, not the record alone
 /// multiplied: a distance within the rounding has no record, and the stretch, which leaves the
 /// tolerance as it is, takes it past.
-fn stretchRecords(body: *const Body, out: *Body, affine: *const Affine) Error!void {
+///
+/// Over the range the edge has under the map: its ends are put at its vertices' feet anew
+/// (`cover.endsAtVertices`), which a stretch moves along the line where a vertex is off it, and
+/// where the line leans on the face it is farther off there. By the old range alone a box less a
+/// wall, sound, was refused stretched by half as much again, 1.656e-4 off by the checker and
+/// 1.618e-4 by the record (`edge_off_surface`; find qm). `line_scale`: each line's parameter's
+/// factor under the map.
+fn stretchRecords(body: *const Body, out: *Body, affine: *const Affine, line_scale: []const f64) Error!void {
     const normals = affine.normalMatrix() orelse return;
     const lengths = affine.columnLengths();
     const most = vec.length(lengths);
@@ -237,9 +247,23 @@ fn stretchRecords(body: *const Body, out: *Body, affine: *const Affine) Error!vo
             if (c == .none) continue;
             const surface = body.geometry.surface(body.face(body.loop(body.coedge(c).loop).face).surface);
             const stretch = if (surface == .plane) 1 / vec.length(mat.apply3(&normals, surface.plane.frame.z)) else most;
-            e.off_face = @max(e.off_face, stretch * @min(check.offFace(body, c), was.off_face + rounding));
+            const off = check.offFace(body, c);
+            // How much farther off it is where its ends went, on its own curve: no more of it is
+            // recorded than that past what the record allowed
+            const curve = body.geometry.curve(was.curve);
+            const scale: f64 = if (was.curve.kind == .line) line_scale[was.curve.index] else 1;
+            var past: f64 = 0;
+            for ([_]f64{ e.t0 / scale, e.t1 / scale }) |t| past = @max(past, distanceOff(surface, curve.eval(t), body.tol) - off);
+            e.off_face = @max(e.off_face, stretch * (@min(off, was.off_face + rounding) + past));
         }
     }
+}
+
+/// How far `p` lies off `surface`.
+fn distanceOff(surface: surfaces.Surface, p: vec.Vec3, tol: Tolerance) f64 {
+    if (surface == .plane) return @abs(surface.plane.height(p));
+    const uv = surface.project(p, canonical.largestBand(tol), geometry.PROJECT_STEPS);
+    return vec.distance(surface.eval(uv[0], uv[1]), p);
 }
 
 /// How far from the origin the body's points reach: what a change of the matrix moves them

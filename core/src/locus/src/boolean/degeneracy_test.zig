@@ -3800,37 +3800,17 @@ test "degeneracy: a plate's top 0.8° off a box's top, its edge the tolerance un
         errdefer std.debug.print("at ({d}, {d}, {d})\n", .{ p[0], p[1], p[2] });
         try testing.expectEqual(point_in_body.Place.inside, try point_in_body.classify(talloc.allocator(), &pocketed, &index, p, .{}, &diag));
     }
-    // The rule itself (`raycast.onePlace`): the ray's meetings with the plate's top and the
-    // roof, 1.55 zones apart, are one place before the planes' line, in the sliver of their
-    // edge, where they come the wrong way round, and two past it, however near: there the
-    // plate is really between them (1.46 zones of it; one place too until find pd, by the
-    // faces' reach). The points above no longer
-    // show it: since 2026-11-21 a meeting between an edge and the planes' line is at the edge
-    // (`in_face.inSliver`), which passes over the ray up from the pocket first, and with this
-    // rule cut back to the zone every point is read alike (120,000 about the band, over 400
-    // plates and cutters). It decides a segment's crossings past a lifted edge ("points clear
-    // of a slab by its lifted edge", below)
-    for ([_]struct { y: f64, one: bool }{ .{ .y = 1.9746873372535072, .one = true }, .{ .y = 1.996, .one = false }, .{ .y = 2.05, .one = false } }) |case| {
+    // A ray up out of the pocket: before the planes' line it goes out by nothing, a touch, whichever
+    // of the two tops, 1.55 zones apart, it met first; past the line, however near it, the plate is
+    // really between them (1.46 zones of it) and the ray goes in and out through it
+    for ([_]struct { y: f64, touch: bool }{ .{ .y = 1.9746873372535072, .touch = true }, .{ .y = 1.996, .touch = false }, .{ .y = 2.05, .touch = false } }) |case| {
         errdefer std.debug.print("up at y = {d}\n", .{case.y});
-        const from: Vec3 = .{ 2.5, case.y, 3.9 };
-        var found: std.ArrayList(raycast.Candidate) = .empty;
-        defer found.deinit(talloc.allocator());
-        try raycast.candidates(talloc.allocator(), &pocketed, &index, from, vec.Z3, 0, 0.2, &found, &diag);
-        try testing.expectEqual(2, found.items.len);
-        const near: usize = if (found.items[0].t <= found.items[1].t) 0 else 1;
-        const first = found.items[near];
-        const other = found.items[1 - near];
-        try testing.expect(other.t - first.t > pocketed.tol.zone);
-        try testing.expectEqual(case.one, try raycast.onePlace(&pocketed, from, vec.Z3, first, other, &diag));
-        // Whichever of two faces met at the first point is listed last
-        var beside = first;
-        beside.face = types.FaceIndex.of(0);
-        while (beside.face == first.face or beside.face == other.face) beside.face = types.FaceIndex.of(@backingInt(beside.face) + 1);
-        for ([_][2]raycast.Candidate{ .{ beside, first }, .{ first, beside } }) |run| {
-            try testing.expectEqual(case.one, try raycast.joins(&pocketed, from, vec.Z3, &run, other, &diag));
-        }
-        // In through the roof and out through the plate's top, but before the line
-        try testing.expectEqual(!case.one, first.cosine < 0 and other.cosine > 0);
+        const hits = try raycast.cast(talloc.allocator(), &pocketed, &index, .{ 2.5, case.y, 3.9 }, .{ 2.5, case.y, 4.1 }, .{}, &diag);
+        defer talloc.allocator().free(hits);
+        try testing.expectEqual(2, hits.len);
+        try testing.expectEqual(1, hits[0].crossing);
+        try testing.expectEqual(-1, hits[1].crossing);
+        try testing.expectEqual(case.touch, hits[0].t == hits[1].t);
     }
 }
 
@@ -4554,7 +4534,8 @@ test "degeneracy: a box over a slab's top by its lifted edge, clear of the slab,
     // ray to it met that face first from behind, and went on between the edge and the
     // top's boundary in its plane, meeting nothing: inside, the union the slab alone and
     // the intersection the whole box. In place another face's foot came first; turned,
-    // the side's did. A meeting in an edge's sliver is at the edge (`in_face.inSliver`)
+    // the side's did. The ray passes the side the
+    // top is drawn with there within the zone, which is the boundary too (`in_face.drawnSide`)
     for (SLIVER_BOXES) |at| for ([_]bool{ false, true }) |mirrored| {
         const x = LIP_TOLERANCE.xsect;
         var slab = try lippedSlabAt(LIP_OVER, mirrored);

@@ -27,6 +27,7 @@ const incidence = @import("../geometry/incidence.zig");
 const canonical = @import("../geometry/canonical.zig");
 const in_face = @import("in_face.zig");
 const euler = @import("../topology/euler.zig");
+const pipeline = @import("../boolean/pipeline.zig");
 const simplify = @import("../boolean/simplify.zig");
 const hull = @import("../construct/hull.zig");
 const test_moves = @import("../test_moves.zig");
@@ -1988,6 +1989,19 @@ test "overlap: a round solid and a round hole are kept the tolerance across by t
 /// A box 2 by 2 by 1 whose top is a fan about its last point.
 const FAN_TRIANGLES = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 3, 2 }, .{ 0, 1, 5 }, .{ 0, 5, 4 }, .{ 1, 2, 6 }, .{ 1, 6, 5 }, .{ 2, 3, 7 }, .{ 2, 7, 6 }, .{ 3, 0, 4 }, .{ 3, 4, 7 }, .{ 4, 5, 8 }, .{ 5, 6, 8 }, .{ 6, 7, 8 }, .{ 7, 4, 8 } };
 const FAN_POINTS = [_]Vec3{ .{ 0, 0, 0 }, .{ 2, 0, 0 }, .{ 2, 2, 0 }, .{ 0, 2, 0 }, .{ 0, 0, 1 }, .{ 2, 0, 1 }, .{ 2, 2, 1 }, .{ 0, 2, 1 } };
+/// A wedge's thin edge under a unit box's bottom edge, its top passing under that edge within the
+/// intersection tolerance: how far in and under it lies, in zones, and its rises.
+const TIP_IN = [_]f64{ 2.2, 3, 4.01, 5 };
+const TIP_UNDER = [_]f64{ 2.01, 2.5, 3 };
+const TIP_RISES = [_]f64{ 0.21615726115501857, 0.5662757579786402 };
+
+/// A sector turned by a hair about its straight side, its caps two planes that angle apart: its
+/// radius, its height, half the angle its top bows through and its turns.
+const HAIR_R: f64 = 271.8517447753693;
+const HAIR_HEIGHT: f64 = 81.55552343261661;
+const HAIR_BOW: f64 = 0.25;
+const HAIR_TURNS = [_]f64{ 2.293207355068582e-7, 2.48169562431551e-7, 4e-7 };
+
 /// Where that point is put, and whether the mesh is made or what it is refused as: over the
 /// bottom, just over it and past two zones off, through it, through a side (whose fan shares
 /// corners with it), out over the top's edge leaning past a side and clear of it.
@@ -2404,5 +2418,72 @@ test "overlap: a sharp corner of a profile whose one side is a few zones long, i
         defer sheet.deinit();
         var solid = try sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, angle, .{ .tolerance = tol }, &diag);
         defer solid.deinit();
+    };
+}
+
+test "overlap: a wedge under a box's edge, its top split there by the edge kept off it, is refused or sound alike in every frame" {
+    // Where the wedge's bottom's edge passes straight over the split its foot is on the loops of the
+    // top's piece by construction, and past the reach of the edge itself, which lies the other side
+    // of the top's plane (D28). Read by the loops' parity the bottom met the top at two points in
+    // place, nowhere mirrored and along the whole split far out: a union made here and called
+    // `faces_intersect` there (find qm)
+    var refused: usize = 0;
+    for (TIP_RISES) |rise| for (TIP_IN) |in| for (TIP_UNDER) |under| {
+        var first: ?bool = null;
+        for (test_moves.MOVES) |move| {
+            errdefer std.debug.print("rise {d}, {d} zones in, {d} under, {s}\n", .{ rise, in, under, move.name });
+            var diag = Diagnostics.init(testing.allocator);
+            defer diag.deinit();
+            var drawn = try primitives.box(testing.allocator, tol, 1, 1, 1, false, &diag);
+            defer drawn.deinit();
+            var tip = try hull.hull(testing.allocator, tol, &.{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 1, 1, 0 }, .{ 0, 1, 0 }, .{ 1, 0, rise }, .{ 1, 1, rise } }, &diag);
+            defer tip.deinit();
+            var box = try transform.transform(testing.allocator, &drawn, &move.affine, .{}, &diag);
+            defer box.deinit();
+            var wedge = try transform.transform(testing.allocator, &tip, &move.affine.compose(&mat.Affine.translate(.{ 1 - in * tol.zone, 0, -under * tol.zone })), .{}, &diag);
+            defer wedge.deinit();
+            const made = if (pipeline.boolean(testing.allocator, &box, &wedge, .@"union", .{}, &diag, null)) |both| made: {
+                var joined = both;
+                defer joined.deinit();
+                try overlap.check(testing.allocator, &joined, .{}, &diag);
+                // Sound here, sound wherever it is moved to
+                for (test_moves.AFFINES) |affine| {
+                    var there = try transform.transform(testing.allocator, &joined, &affine, .{}, &diag);
+                    defer there.deinit();
+                    try overlap.check(testing.allocator, &there, .{}, &diag);
+                }
+                break :made true;
+            } else |err| refusal: {
+                try testing.expectEqual(error.Degenerate, err);
+                break :refusal false;
+            };
+            if (!made) refused += 1;
+            try testing.expectEqual(first orelse made, made);
+            first = made;
+        }
+    };
+    try testing.expect(refused > 0);
+}
+
+test "overlap: a sector turned a hair about its straight side is sound in every frame, its two caps meeting along that side alone" {
+    // The caps' arcs leave the shared side's corners on the other's plane at 2e-7 rad: far out the
+    // rounding put the corner's crossing 5e-5 along the arc, a second place both caps held, and they
+    // met beside the side (`faces_intersect`; find qc)
+    for (HAIR_TURNS) |turn| for (test_moves.MOVES) |move| {
+        errdefer std.debug.print("turned {d}, {s}\n", .{ turn, move.name });
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        const r = HAIR_R / 2 / @sin(HAIR_BOW);
+        const pi = std.math.pi;
+        const bow = arcOf(.{ HAIR_R / 2, HAIR_HEIGHT - r * @cos(HAIR_BOW) }, r, pi / 2.0 - HAIR_BOW, pi / 2.0 + HAIR_BOW);
+        const outline = [_]primitives.OutlineEdge{ .{ .a = .{ 0, 0 }, .b = .{ HAIR_R, 0 } }, .{ .a = .{ HAIR_R, 0 }, .b = .{ HAIR_R, HAIR_HEIGHT } }, bow, .{ .a = .{ 0, HAIR_HEIGHT }, .b = .{ 0, 0 } } };
+        var drawn = try primitives.outlines(testing.allocator, tol, &.{&outline}, &diag);
+        defer drawn.deinit();
+        var sheet = try transform.transform(testing.allocator, &drawn, &move.affine, .{}, &diag);
+        defer sheet.deinit();
+        var sector = try sweep.revolve(testing.allocator, &sheet, move.affine.point(vec.ZERO3), move.affine.vector(if (move.mirrored) vec.neg(vec.Y3) else vec.Y3), turn, .{}, &diag);
+        defer sector.deinit();
+        errdefer std.debug.print("{f}\n", .{diag});
+        try overlap.check(testing.allocator, &sector, .{}, &diag);
     };
 }
