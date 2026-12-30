@@ -41,6 +41,7 @@ const traverse = @import("../topology/traverse.zig");
 const geometry = @import("../geometry/types.zig");
 const surfaces = @import("../geometry/surfaces.zig");
 const edges_mod = @import("edges.zig");
+const apart = @import("apart.zig");
 const triangulate = @import("triangulate.zig");
 const chords = @import("chords.zig");
 const overlap = @import("../query/overlap.zig");
@@ -185,44 +186,40 @@ pub fn tessellateWithin(allocator: std.mem.Allocator, body: *const Body, resolut
     const face_doublings = try allocator.alloc([2]u8, body.faces.items.len);
     defer allocator.free(face_doublings);
     @memset(face_doublings, .{ 0, 0 });
-    var twins: std.ArrayList(edges_mod.Twins) = .empty;
-    defer twins.deinit(allocator);
-    var twins_known = false;
+    // The edges whose arcs are cut to clear one another (`apart`), and those cut since the last mesh
+    var clear: Clear = .{ .asked = try allocator.alloc(bool, body.edges.items.len), .cut = &.{} };
+    defer allocator.free(clear.asked);
+    @memset(clear.asked, false);
+    clear.cut = try allocator.alloc(bool, body.edges.items.len);
+    defer allocator.free(clear.cut);
     var near: Near = .{ .most = budget.triangles_for_walls };
     defer near.deinit(allocator);
     var round: u8 = 0;
     while (true) : (round += 1) {
         var attempt = Diagnostics.init(allocator);
         defer attempt.deinit();
-        var mesh = build(allocator, body, resolution, .{ .edges = doublings, .faces = face_doublings, .twins = twins.items }, &near, budget, options, &attempt) catch |err| {
+        var mesh = build(allocator, body, resolution, .{ .edges = doublings, .faces = face_doublings, .clear = clear.asked }, &near, budget, options, &attempt) catch |err| {
             // What it was refused for is the caller's to read
             for (attempt.findings.items) |finding| try diag.add(finding);
             return err;
         };
         errdefer mesh.deinit(allocator);
         var refined = false;
-        for (twins.items) |*pair| pair.fresh = false;
+        try clear.ask(allocator, body, &mesh, &near, diag);
         if (round < edges_mod.MAX_DOUBLINGS) {
-            const broken = for (mesh.faces) |range| {
-                if (range.status == .failed or range.spikes_pruned) break true;
-            } else near.faults.items.len > 0;
-            if (broken and !twins_known) {
-                try edges_mod.twinsOf(allocator, body, &twins);
-                twins_known = true;
-            }
             for (mesh.faces) |range| {
                 // A failed face, or one with a lens thinner than its chords (on a solid its
-                // two sides would collapse onto one quad): the arcs of a thin wall's end cut
-                // alike, and its curved edges refined when they were or it has none
+                // two sides would collapse onto one quad): cut where its chords come inside one
+                // another, and its curved edges refined where none does
                 if (range.status == .ok and !range.spikes_pruned) continue;
-                if (try matchTwins(body, range.face, twins.items, diag) or try refineCurved(body, range.face, doublings, diag)) refined = true;
+                if (try clear.isCut(body, range.face, diag) or try refineCurved(body, range.face, doublings, diag)) refined = true;
             }
             if (try refineDoubled(allocator, body, &mesh, doublings)) refined = true;
         }
         if (round < NEAR_ROUNDS) {
             // Two faces whose meshes cross, or are nearer or farther apart than the faces.
             // A budget's mesh takes no finer one: it says what it does not keep
-            if (!refined and !mesh.provisional and try near.refine(allocator, body, twins.items, doublings, face_doublings, diag)) refined = true;
+            if (!refined and !mesh.provisional and try near.refine(allocator, body, &clear, doublings, face_doublings, diag)) refined = true;
         }
         if (!refined) {
             for (attempt.findings.items) |finding| try diag.add(finding);
@@ -248,32 +245,68 @@ pub fn tessellateWithin(allocator: std.mem.Allocator, body: *const Body, resolut
     }
 }
 
-/// Has the twins among the edges of face `f` cut at one another's places; whether any was not in
-/// the last mesh.
-fn matchTwins(body: *const Body, f: types.FaceIndex, twins: []edges_mod.Twins, diag: *Diagnostics) Error!bool {
-    if (twins.len == 0) return false;
-    var any = false;
-    var loops = traverse.Loops.init(body, f);
-    while (loops.next() catch return corrupt(diag)) |l| {
-        var coedges = traverse.Coedges.init(body, l);
-        while (coedges.next() catch return corrupt(diag)) |c| {
-            const e = @backingInt(body.coedge(c).edge);
-            for (twins) |*pair| if (pair.tight.edge == e or pair.flat.edge == e) {
-                pair.fresh = pair.fresh or !pair.matched;
-                pair.matched = true;
-                any = any or pair.fresh;
-            };
+/// The arcs cut where their chords come inside other edges (`apart`).
+const Clear = struct {
+    /// The edges of every face yet that was broken or in another's way.
+    asked: []bool,
+    /// Those of them a chord of the last mesh is to be cut on.
+    cut: []bool,
+
+    /// Reads the last mesh: adds the edges of its broken faces and of those in each other's way.
+    fn ask(self: *Clear, allocator: std.mem.Allocator, body: *const Body, mesh: *const Mesh, near: *const Near, diag: *Diagnostics) Error!void {
+        @memset(self.cut, false);
+        var any = false;
+        for (mesh.faces) |range| if (range.status == .failed or range.spikes_pruned) {
+            try self.add(body, range.face, diag);
+            any = true;
+        };
+        for (near.faults.items) |fault| for (fault.sheets) |i| {
+            try self.add(body, near.sheets.items[i].face, diag);
+            any = true;
+        };
+        if (!any) return;
+        var points: std.ArrayList(Vec3) = .empty;
+        defer points.deinit(allocator);
+        const starts = try allocator.alloc(u32, body.edges.items.len + 1);
+        defer allocator.free(starts);
+        @memset(starts, 0);
+        for (mesh.edges) |range| starts[@backingInt(range.edge) + 1] = range.count;
+        for (starts[1..], starts[0 .. starts.len - 1]) |*to, from| to.* += from;
+        try points.resize(allocator, starts[starts.len - 1]);
+        for (mesh.edges) |range| for (mesh.verticesOf(range), points.items[starts[@backingInt(range.edge)]..][0..range.count]) |v, *p| {
+            p.* = mesh.positions[v];
+        };
+        var places: std.ArrayList(apart.Place) = .empty;
+        defer places.deinit(allocator);
+        try apart.find(allocator, body, .{ .points = points.items, .starts = starts }, self.asked, &places);
+        for (places.items) |place| self.cut[place.edge] = true;
+    }
+
+    fn add(self: *Clear, body: *const Body, f: types.FaceIndex, diag: *Diagnostics) Error!void {
+        var loops = traverse.Loops.init(body, f);
+        while (loops.next() catch return corrupt(diag)) |l| {
+            var coedges = traverse.Coedges.init(body, l);
+            while (coedges.next() catch return corrupt(diag)) |c| self.asked[@backingInt(body.coedge(c).edge)] = true;
         }
     }
-    return any;
-}
+
+    /// Whether an edge of face `f` is cut in the next mesh.
+    fn isCut(self: *const Clear, body: *const Body, f: types.FaceIndex, diag: *Diagnostics) Error!bool {
+        var loops = traverse.Loops.init(body, f);
+        while (loops.next() catch return corrupt(diag)) |l| {
+            var coedges = traverse.Coedges.init(body, l);
+            while (coedges.next() catch return corrupt(diag)) |c| if (self.cut[@backingInt(body.coedge(c).edge)]) return true;
+        }
+        return false;
+    }
+};
 
 /// How often each edge's points and each face's own lines, `u` and `v`, are doubled.
 const Refinement = struct {
     edges: []const u8,
     faces: []const [2]u8,
-    /// The arcs cut at one another's places where their chords crossed (`edges.Twins`).
-    twins: []const edges_mod.Twins,
+    /// The edges whose arcs are cut to clear one another (`Clear`).
+    clear: []const bool,
 };
 
 /// The faces near each other whose meshes are not (`walls.find`), of the last mesh built.
@@ -349,20 +382,20 @@ const Near = struct {
     /// two planar faces by their curved edges. The edges along a direction are cut as fine as the
     /// face. Whether any was refined: not past `edges.MAX_DOUBLINGS`, nor
     /// where the mesh would have far more triangles than `most`.
-    fn refine(self: *Near, allocator: std.mem.Allocator, body: *const Body, twins: []edges_mod.Twins, doublings: []u8, face_doublings: [][2]u8, diag: *Diagnostics) Error!bool {
+    fn refine(self: *Near, allocator: std.mem.Allocator, body: *const Body, clear: *const Clear, doublings: []u8, face_doublings: [][2]u8, diag: *Diagnostics) Error!bool {
         if (self.faults.items.len == 0) return false;
         const wanted = try allocator.alloc(Wanted, self.sheets.items.len);
         defer allocator.free(wanted);
         @memset(wanted, .{});
         var any = false;
         for (self.faults.items) |fault| {
-            // Arcs cut alike cross no more, however coarse
-            var matched = false;
-            for (fault.sheets) |i| if (try matchTwins(body, self.sheets.items[i].face, twins, diag)) {
-                matched = true;
+            // Chords cut to clear one another cross no more, however coarse
+            var cut = false;
+            for (fault.sheets) |i| if (try clear.isCut(body, self.sheets.items[i].face, diag)) {
+                cut = true;
             };
-            any = any or matched;
-            if (matched) continue;
+            any = any or cut;
+            if (cut) continue;
             var turned = false;
             for (fault.sheets, fault.refine) |i, way| for (way, &wanted[i].lines) |yes, *w| if (yes) {
                 w.* = true;
@@ -998,7 +1031,7 @@ const Builder = struct {
 
 fn build(allocator: std.mem.Allocator, body: *const Body, resolution: tolerance.Resolution, refinement: Refinement, near: *Near, budget: Budget, options: diagnostics.Options, diag: *Diagnostics) Error!Mesh {
     var edges_capped = false;
-    var edge_points = try edges_mod.discretizeRefined(allocator, body, resolution, refinement.edges, refinement.twins, .{ .per_edge = budget.points_per_edge, .total = budget.points_per_body }, &edges_capped, diag);
+    var edge_points = try edges_mod.discretizeRefined(allocator, body, resolution, refinement.edges, refinement.clear, .{ .per_edge = budget.points_per_edge, .total = budget.points_per_body }, &edges_capped, diag);
     defer edge_points.deinit(allocator);
 
     const vertex_id = try allocator.alloc(u32, body.vertices.items.len);

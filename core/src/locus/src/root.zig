@@ -207,7 +207,7 @@ test {
     _ = @import("mesh/validate_test.zig");
     _ = @import("mesh/walls_test.zig");
     _ = @import("mesh/within_test.zig");
-    _ = @import("mesh/twins_test.zig");
+    _ = @import("mesh/apart_test.zig");
     _ = @import("mesh/walls_rules_test.zig");
     _ = @import("mesh/neighbours_test.zig");
     _ = @import("mesh/chords_test.zig");

@@ -4063,17 +4063,23 @@ one off its circle stands for it (`standsFor`): the chord between them has the d
 miss, and crossed a line leaving the vertex back along the arc. A sketch arc across its circle's
 seam is two edges from the start (§7.5, D7).
 
-Two arcs that leave a vertex at a slight angle and curve to one side are no cusp, and their
-chords cross near the vertex until they turn less than the arcs part by: eight doublings of both
-for two arcs 1e-3 rad apart (find qs: a lens turned part of the way was 472,146 triangles in 31 s,
-and 7,952 in 24 ms since). Where a mesh found them crossing, or their caps folded, such **twins**
-(`edges.Twins`) are cut at one another's places as seen from the tighter arc's centre: between two
-rays the nearer of two chords stays the nearer, since a line's distance along the ray is one over a
-linear form of the ray's direction. Elsewhere each keeps its circle's points. The first refinement
-of an arc shorter than a segment of its circle doubles the grid until it cuts the arc
-(`segmentsOf`): an arc 14 long of radius 4,900 was one chord at every doubling. Two edges between
-the same vertices that are one chord each would be one side of four triangles; the curved ones are
-refined (`refineDoubled`).
+Any other arc's chord may come inside an edge the arc clears: a hole's corner beside a rim, two
+circles one within the other, two arcs that leave a vertex at a slight angle, whose chords cross
+near it until they turn less than the arcs part by (eight doublings of both for two arcs 1e-3 rad
+apart; find qs: a lens turned part of the way was 472,146 triangles in 31 s, and 7,952 in 24 ms
+since). A polyline can cross the arc's only where one of its points lies between the arc and its
+chord, since a stretch that enters there leaves again across the chord. So where a mesh found
+chords crossing, or its caps folded, the arcs of those faces are cut right above every such point,
+seen from their own centre, and nowhere else (`mesh/apart.zig`). The edge inside stays as it is. A
+place put in may lie so under a third arc, which is cut in its turn: places go outwards from arc to
+arc and end. Matching the two arcs of a vertex alike instead, both at every place of either,
+brought places back beside themselves from pair to pair: twelve overlapping circles had 12,600
+points on one arc (find sr), and circles through one point up to 158 times their own, some 2e-9
+apart, with a mesh that was not closed (find sv). Elsewhere each arc keeps its circle's points. The
+first refinement of an arc shorter than a segment of its circle doubles the grid until it cuts the
+arc (`segmentsOf`): an arc 14 long of radius 4,900 was one chord at every doubling. Two edges
+between the same vertices that are one chord each would be one side of four triangles; the curved
+ones are refined (`refineDoubled`).
 
 **The grid's points** (`mesh/within.zig`, find sh, 2026-12-30). A curved face's grid gives points
 its polygon holds, and a free-form face's refinement more. They are asked row by row, the edges that

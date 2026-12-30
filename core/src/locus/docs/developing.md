@@ -113,7 +113,7 @@ exactly what it takes.
 | What does a shell enclose, how large is a face, and how far may the answer be off? | `topology/integrals.zig`: `shell`, `shellSense`; `moments` where it balances (a body's: `measure/mass.zig`'s `centre`); `bulge` and `arcLength` for one edge |
 | What is an integral with no closed form, and how far off? | `math/quadrature.zig`: `integrate`, never a fixed number of points |
 | Is a body valid? | `topology/check.zig`, by `check.run` |
-| Where is an edge cut into chords, and how fine is a refined grid? | `mesh/edges.zig`: `discretizeRefined`, and `segmentsOf`, which a face's own lines ask too; `matchCusps` for arcs tangent at a vertex, `Twins` for arcs nearly so |
+| Where is an edge cut into chords, and how fine is a refined grid? | `mesh/edges.zig`: `discretizeRefined`, and `segmentsOf`, which a face's own lines ask too; `matchCusps` for arcs tangent at a vertex; `mesh/apart.zig` for an arc whose chord comes inside another edge |
 | Which points of a face's grid does its polygon hold in a mesh? | `mesh/within.zig`: `Rows` for a grid, `holdsEach` for points in any order |
 | Do the meshes of two faces near each other stay apart, and does the wall between them keep its thickness? | `mesh/walls.zig`: `find`; `mesh/tessellate.zig`: `Near` refines what does not, `Mesh.walls_off` says what stayed so |
 | Which faces of a mesh may be in each other's way, and which are cut alike about one axis? | `mesh/neighbours.zig`: `pairs`, `reach`, `turnAlike` |
