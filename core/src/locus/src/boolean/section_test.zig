@@ -4320,3 +4320,217 @@ test "slice: the end cut from a long bar, a corner the zone from the plane to wh
         }
     }
 }
+
+/// How far from a refusal's limit a plane is, in D27's bands at the solid's farthest point: just
+/// inside it and just past it, by more than the rounding of the heights.
+const REACH_SHARES = [_]f64{ -1.03, -0.97, 0.97, 1.03 };
+
+/// A body whose corners are at height `top` and whose farthest point from the origin is `reach` away.
+const Reaching = struct { body: Body, top: f64, reach: f64 };
+
+/// The solids a farthest point of every kind is on: a corner, an arc between its ends, an arc whose
+/// far side the solid has not, a ball's and a ring's face, and a ball's far side the solid has not.
+const REACH_KINDS = 8;
+
+fn reaching(kind: usize, diag: *Diagnostics) !Reaching {
+    const allocator = talloc.allocator();
+    const arc: primitives.OutlineArc = .{ .c = .{ 20, 0 }, .r = 3, .ccw = true };
+    const reach: f64, var sheet: Body = switch (kind) {
+        // A disc, its two arcs meeting nowhere near its farthest point
+        0 => .{ 23, try primitives.outlines(allocator, tol, &.{&.{ .{ .a = .{ 20, 3 }, .b = .{ 20, -3 }, .arc = arc }, .{ .a = .{ 20, -3 }, .b = .{ 20, 3 }, .arc = arc } }}, diag) },
+        // A dome away from the origin, and one towards it, whose circle reaches farther
+        1 => .{ 23, try primitives.outlines(allocator, tol, &.{&.{ .{ .a = .{ 20, -3 }, .b = .{ 20, 3 }, .arc = arc }, .{ .a = .{ 20, 3 }, .b = .{ 18, 3 } }, .{ .a = .{ 18, 3 }, .b = .{ 18, -3 } }, .{ .a = .{ 18, -3 }, .b = .{ 20, -3 } } }}, diag) },
+        2 => .{ std.math.hypot(@as(f64, 20.5), 3), try primitives.outlines(allocator, tol, &.{&.{ .{ .a = .{ 20, 3 }, .b = .{ 20, -3 }, .arc = arc }, .{ .a = .{ 20, -3 }, .b = .{ 20.5, -3 } }, .{ .a = .{ 20.5, -3 }, .b = .{ 20.5, 3 } }, .{ .a = .{ 20.5, 3 }, .b = .{ 20, 3 } } }}, diag) },
+        // A bay cut from its far side, its circle reaching past it
+        3 => .{ std.math.hypot(@as(f64, 22), 4), try primitives.outlines(allocator, tol, &.{&.{ .{ .a = .{ 18, -4 }, .b = .{ 22, -4 } }, .{ .a = .{ 22, -4 }, .b = .{ 22, -3 } }, .{ .a = .{ 22, -3 }, .b = .{ 22, 3 }, .arc = .{ .c = .{ 22, 0 }, .r = 3, .ccw = false } }, .{ .a = .{ 22, 3 }, .b = .{ 22, 4 } }, .{ .a = .{ 22, 4 }, .b = .{ 18, 4 } }, .{ .a = .{ 18, 4 }, .b = .{ 18, -4 } } }}, diag) },
+        // A corner far out
+        4 => .{ 20, try primitives.polygon(allocator, tol, &.{ .{ 0, 0 }, .{ 20, 0 }, .{ 1, 1 } }, diag) },
+        else => .{ 0, try primitives.outlines(allocator, tol, &.{&.{ .{ .a = .{ 0, 0 }, .b = .{ 3, 0 } }, .{ .a = .{ 3, 0 }, .b = .{ 0, 3 }, .arc = .{ .c = .{ 0, 0 }, .r = 3, .ccw = true } }, .{ .a = .{ 0, 3 }, .b = .{ 0, 0 } } }}, diag) },
+    };
+    defer sheet.deinit();
+    if (kind < 5) return .{ .body = try sweep.extrude(allocator, &sheet, vec.Z3, .{}, diag), .top = 1, .reach = std.math.hypot(reach, 1) };
+    if (kind == 7) {
+        // Part of a ring, its farthest point on its outside
+        var tube = try primitives.outlines(allocator, tol, &.{&.{ .{ .a = .{ 5, -1 }, .b = .{ 5, 1 }, .arc = .{ .c = .{ 5, 0 }, .r = 1, .ccw = true } }, .{ .a = .{ 5, 1 }, .b = .{ 5, -1 } } }}, diag);
+        defer tube.deinit();
+        var part = try sweep.revolve(allocator, &tube, vec.ZERO3, vec.Y3, 2, .{}, diag);
+        defer part.deinit();
+        const stand = Affine.translate(.{ 4 * @cos(1.0), 4 * @sin(1.0), 0 }).compose(&Affine.rotate(vec.X3, PI / 2.0));
+        return .{ .body = try turned(&part, stand), .top = 1, .reach = 10 };
+    }
+    // An eighth of a ball, bulging away from the origin or towards it
+    var eighth = try sweep.revolve(allocator, &sheet, vec.ZERO3, vec.Y3, PI / 2.0, .{}, diag);
+    defer eighth.deinit();
+    const out = Affine.mirror(vec.Z3);
+    if (kind == 5) return .{ .body = try turned(&eighth, Affine.translate(.{ 2, 2, 2 }).compose(&out)), .top = 5, .reach = 2 * @sqrt(3.0) + 3 };
+    return .{ .body = try turned(&eighth, Affine.translate(.{ 5, 5, 5 }).compose(&Affine.mirror(vec.X3)).compose(&Affine.mirror(vec.Y3))), .top = 5, .reach = 5 * @sqrt(3.0) };
+}
+
+test "slice: the size a corner's height is rounded at is how far the solid reaches: its farthest corner, or point of an arc, a ball or a ring, never one its circle or sphere alone has, in every frame" {
+    // At its corners alone a dome is a size too small, and at its whole circle a bay too large:
+    // a plane as near the band's edge is refused by the one and made by the other
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (0..REACH_KINDS) |kind| {
+        var it = try reaching(kind, &diag);
+        defer it.body.deinit();
+        for (REACH_SHARES) |share| for (0..8) |k| {
+            errdefer std.debug.print("kind {d}, {d} bands off, frame {d}\n", .{ kind, share, k });
+            const under = k % 3 == 1;
+            var place = placement(k % 4, k >= 4, vec.ZERO3);
+            if (under) place = Affine.mirror(vec.Z3).compose(&place);
+            var moved = try turned(&it.body, place);
+            defer moved.deinit();
+            const h = it.top - tol.zone - share * canonical.roundingAt(it.reach);
+            const got = try tiltOutcome(&moved, if (under) -h else h);
+            try testing.expectEqual(@abs(share) < 1, got.code == .at_tolerance);
+        };
+    }
+}
+
+/// The same as `maFrames` about the origin alone, for what is told apart by less than the rounding
+/// of coordinates far out; to rounding of the solid's size.
+fn nearFrames(solid: *const Body, stand: Affine, height: f64, want: f64, slack: f64) !void {
+    for (0..8) |k| {
+        errdefer std.debug.print("frame {d}\n", .{k});
+        const under = k % 3 == 1;
+        var place = placement(k % 4, k >= 4, vec.ZERO3).compose(&stand);
+        if (under) place = Affine.mirror(vec.Z3).compose(&place);
+        var moved = try turned(solid, place);
+        defer moved.deinit();
+        const got = try tiltOutcome(&moved, if (under) -height else height);
+        errdefer std.debug.print("ended {any}, wanted {e}\n", .{ got, want });
+        try testing.expectEqual(null, got.code);
+        try testing.expectApproxEqAbs(want, got.area, slack);
+    }
+}
+
+/// How far the pole of a wedge of a ball is from the ball's highest point, in zones, and where in
+/// the wedge's turn that point is: within the zone of the pole, or of a wall past it.
+const BESIDE_POLES = [_][2]f64{ .{ 0.3, 0 }, .{ 0.9, 0 }, .{ 0.3, 1 }, .{ 0.9, 1 }, .{ 0.9, BESIDE_TURN }, .{ 0.9, -2 }, .{ 3, 0.2 }, .{ 3, BESIDE_TURN - 0.2 } };
+const BESIDE_TURN: f64 = 2;
+
+test "slice: a wedge of a ball whose edge passes by the ball's highest point, the zone over the plane to rounding, has no section there, its pole on the plane, in every frame" {
+    // The highest point is the edges' there, and they turn or end on the plane: asked of the face
+    // too, it was refused
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for ([_]f64{ 0.1, 1 }) |r| {
+        var half = try primitives.outlines(talloc.allocator(), tol, &.{&.{ .{ .a = .{ 0, -r }, .b = .{ 0, r }, .arc = .{ .c = .{ 0, 0 }, .r = r, .ccw = true } }, .{ .a = .{ 0, r }, .b = .{ 0, -r } } }}, &diag);
+        defer half.deinit();
+        var wedge = try sweep.revolve(talloc.allocator(), &half, vec.ZERO3, vec.Y3, BESIDE_TURN, .{}, &diag);
+        defer wedge.deinit();
+        for (BESIDE_POLES) |beside| for ([_]f64{ -0.5, 0, 0.5 }) |share| {
+            const zones, const at = beside;
+            errdefer std.debug.print("radius {d}, the pole {d} zones off towards {d}, {d} bands\n", .{ r, zones, at, share });
+            // The highest point at `at` of the wedge's turn, which goes from 0 to `BESIDE_TURN`
+            const stand = Affine.rotate(vec.Y3, -zones * tol.zone / r).compose(&Affine.rotate(vec.Z3, -at)).compose(&Affine.rotate(vec.X3, PI / 2.0));
+            try nearFrames(&wedge, stand, r - tol.zone + share * canonical.roundingAt(r), 0, 0);
+        };
+    }
+}
+
+test "slice: a ball, whole or cut flat, whose pole is the zone from the plane to rounding is cut in its disc: a pole is a point of it as any other, in every frame" {
+    talloc.begin();
+    defer talloc.end();
+    for (POLE_RADII) |r| for ([_]f64{ -0.6, 0.4 }) |cap| for ([_]f64{ 0.4, 1.1, 2 }) |lean| for ([_]f64{ -0.6, 0, 0.6 }) |share| for ([_]f64{ -1, 1 }) |way| {
+        errdefer std.debug.print("radius {d}, cut at {d}, leaning {d}, {d} bands\n", .{ r, cap, lean, share });
+        var ball = try loBall(r, cap * r);
+        defer ball.deinit();
+        const stand = Affine.rotate(vec.X3, lean);
+        const h = -stand.vector(vec.Y3)[2] * r + way * (tol.zone + share * canonical.roundingAt(r));
+        try maFrames(&ball, stand, h, loArea(r, cap * r, stand.vector(vec.Y3), h), 1e-9 * r * r);
+    };
+}
+
+test "slice: a ball cut flat, its highest and its lowest point both on the edge of one of its two faces, is cut once: the segment, not the disc, in every frame" {
+    // Gathered with the first face, the second is not sliced again: alone it has no edge
+    talloc.begin();
+    defer talloc.end();
+    for (POLE_RADII) |r| for (LO_CAPS) |cap| for ([_]f64{ 0, 1e-7, PI }) |spin| for ([_]f64{ -0.5, 0.1, 0.8 }) |h| {
+        errdefer std.debug.print("radius {d}, cut at {d}, spun {e}, at {d}\n", .{ r, cap, spin, h });
+        var ball = try loBall(r, cap * r);
+        defer ball.deinit();
+        const stand = Affine.rotate(vec.Y3, PI / 2.0 + spin);
+        try maFrames(&ball, stand, h * r, loArea(r, cap * r, stand.vector(vec.Y3), h * r), 1e-9 * r * r);
+    };
+}
+
+test "slice: part of a ring leaning steeply, the plane under its highest point and over its edges, is refused, not empty, whichever way it leans, in every frame" {
+    // The highest point is where the ring leans to, which only the lean tells: read anywhere else, it
+    // was none of the face's, and the slice empty
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for ([_]f64{ 0, 0.8, 2.9 }) |from| for ([_]f64{ 0.2, 0.7, 1.2 }) |lean| for (0..4) |k| {
+        errdefer std.debug.print("from {d}, leaning {d}, frame {d}\n", .{ from, lean, k });
+        var ring = try topRing(5, 1, 2, &diag);
+        defer ring.deinit();
+        const under = k % 2 == 1;
+        // The middle of the part to +x, then +x up
+        var stand = placement(k, k >= 2, vec.ZERO3).compose(&Affine.rotate(vec.Z3, from)).compose(&Affine.rotate(vec.Y3, -lean)).compose(&Affine.rotate(vec.Z3, -1)).compose(&Affine.rotate(vec.X3, PI / 2.0));
+        if (under) stand = Affine.mirror(vec.Z3).compose(&stand);
+        var moved = try turned(&ring, stand);
+        defer moved.deinit();
+        const h = 5 * @sin(lean) + 1 - 3 * tol.zone;
+        const f = try expectRefused(&moved, if (under) -h else h, error.NotImplemented);
+        try testing.expectEqual(.not_implemented, f.code);
+    };
+}
+
+test "slice: a rim's highest point the zone under the plane, or its lowest the zone over it, to rounding, decides nothing and is cut; the other way about it is a touch or a crossing, refused, in every frame" {
+    // A highest point no higher than its neighbours crosses only past the zone over the plane, a
+    // lowest one only under it; whichever side it is read on else, the cut is the same
+    talloc.begin();
+    defer talloc.end();
+    for (POLE_RADII) |r| for (LO_CAPS) |cap| for ([_]f64{ 0.5, 1.3, 2.4 }) |lean| for ([_]f64{ 1, -1 }) |end| for ([_]f64{ 1, -1 }) |way| for ([_]f64{ -0.6, 0, 0.6 }) |share| {
+        errdefer std.debug.print("radius {d}, cut at {d}, leaning {d}, its end {d}, the plane {d} of it, {d} bands\n", .{ r, cap, lean, end, way, share });
+        var ball = try loBall(r, cap * r);
+        defer ball.deinit();
+        const stand = Affine.rotate(vec.X3, lean);
+        const n = stand.vector(vec.Y3);
+        const rim = cap * r * n[2] + end * r * @sqrt(1 - cap * cap) * @sqrt(1 - n[2] * n[2]);
+        const h = rim + way * (tol.zone + share * canonical.roundingAt(r));
+        // The plane over the rim's highest point, or under its lowest
+        if (way == end) {
+            try maFrames(&ball, stand, h, loArea(r, cap * r, n, h), 1e-9 * r * r);
+            continue;
+        }
+        for (0..8) |k| {
+            const under = k % 3 == 1;
+            var place = placement(k % 4, k >= 4, vec.ZERO3).compose(&stand);
+            if (under) place = Affine.mirror(vec.Z3).compose(&place);
+            var moved = try turned(&ball, place);
+            defer moved.deinit();
+            try testing.expectEqual(.at_tolerance, (try tiltOutcome(&moved, if (under) -h else h)).code);
+        }
+    };
+}
+
+/// How far a rim's highest or lowest point is from the plane, in zones.
+const BITE_ZONES = [_]f64{ -3, -1.4, -0.9, -0.3, 0.3, 0.9, 1.4, 3 };
+
+test "slice: a ball cut flat, the rim's highest or lowest point beside the plane, is the disc less the bite the flat side takes, wherever the bite is, in every frame" {
+    // Cut along its exact circle between two crossings a hair apart, the way round is told at one
+    // of them: told elsewhere on the circle, the bite was the section, or nothing
+    talloc.begin();
+    defer talloc.end();
+    for (POLE_RADII) |r| for (LO_CAPS) |cap| for ([_]f64{ 0, 0.8 }) |spin| for ([_]f64{ 0.5, 1.3, 2.4 }) |lean| for ([_]f64{ 1, -1 }) |end| for (BITE_ZONES) |zones| {
+        errdefer std.debug.print("radius {d}, cut at {d}, spun {d}, leaning {d}, its end {d}, the plane {d} zones over it\n", .{ r, cap, spin, lean, end, zones });
+        var ball = try loBall(r, cap * r);
+        defer ball.deinit();
+        const stand = Affine.rotate(vec.X3, lean).compose(&Affine.rotate(vec.Y3, spin));
+        const n = stand.vector(vec.Y3);
+        const h = cap * r * n[2] + end * r * @sqrt(1 - cap * cap) * @sqrt(1 - n[2] * n[2]) + zones * tol.zone;
+        // A bite of a zone's height left out or kept: its width by the zone over the flat side's slope
+        const bite = 2 * @sqrt(2 * r * 4 * tol.zone) * tol.zone * 4;
+        const want = loArea(r, cap * r, n, h);
+        // The bite alone, where the ball is on its other side, is a strip too narrow or none
+        if (want > bite) try maFrames(&ball, stand, h, want, bite);
+    };
+}
