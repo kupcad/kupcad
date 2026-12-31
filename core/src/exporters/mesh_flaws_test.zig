@@ -1,7 +1,7 @@
 //! What a user is told of a mesh that is not the part's (`kernel.meshFlaw`): a file is refused
 //! with the part named and the engine's reason, or written with a warning; a preview is shown
-//! with one. The flaws are set on the meshes of sound parts, but for one script whose wall no
-//! mesh keeps (`TOO_THIN`).
+//! with one. The flaws are set on the meshes of sound parts: no script is known whose part an export
+//! can't mesh, only one whose preview of bounded size is flawed (`TOO_THIN_FINE`).
 
 const std = @import("std");
 const testing = std.testing;
@@ -17,19 +17,9 @@ const TWO_PARTS =
     \\CAD.config(engine: "brep")
     \\[cube(2).named("lid"), cube(3).named("box").translate(x: 9), cube(3).named("box").translate(x: 19)]
 ;
-/// A disc of radius 1000 with a square hole whose corners come within 0.004 of its rim, turned
-/// about an axis beside it, at a resolution of three segments: the rim's chords, eight times
-/// doubled, still cut the corners off.
-const THIN_WALL =
-    \\CAD.config(engine: "brep", resolution: { segments: 3 })
-    \\hole = polygon([[940.154344, 340.737156], [-340.737156, 940.154344], [-940.154344, -340.737156], [340.737156, -940.154344]])
-    \\bad = (circle(r: 1000) - hole).translate(x: 3000).revolve
-    \\
-;
-pub const TOO_THIN = THIN_WALL ++ "bad.named(\"shell\")";
-/// The same without a name, third of four such parts.
-const TOO_THIN_THIRD = THIN_WALL ++ "[cube(2), cube(3).translate(x: 9), bad, cube(5).translate(x: 30)]";
-/// The same at 512 segments, whose preview is a picture of bounded size.
+/// A disc of radius 1000 with a square hole whose corners come within 0.004 of its rim, turned about
+/// an axis beside it, at 512 segments: its preview is a picture of bounded size, whose chords cut the
+/// corners off. An export meshes it soundly.
 const TOO_THIN_FINE =
     \\CAD.config(engine: "brep", resolution: { segments: 512 })
     \\hole = polygon([[940.154344, 340.737156], [-340.737156, 940.154344], [-940.154344, -340.737156], [340.737156, -940.154344]])
@@ -138,22 +128,12 @@ test "mesh flaws: a sound part, and a mesh engine's, have none" {
     }
 }
 
-test "mesh flaws: a script whose wall no mesh keeps is previewed with a warning, and refused as a file with the part named" {
-    const expected = support.expectWarnings();
-    defer expected.restore();
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    const bytes = try api.previewScript(testing.allocator, testing.io, TOO_THIN, .{});
-    defer testing.allocator.free(bytes);
-    const header = (try support.readFrame(arena.allocator(), bytes)).header;
-    try testing.expect(header.@"error" == null);
-    try testing.expectEqual(@as(usize, 1), header.parts.len);
-    try testing.expectEqual(@as(usize, 1), header.warnings.len);
-    try testing.expect(std.mem.startsWith(u8, header.warnings[0].message, "part shell: a wall or a gap is too thin for its mesh"));
-
+test "mesh flaws: a part whose wall no mesh keeps is shown in a preview, and refused as a file with the part named" {
     var vm = try support.initVm();
     defer vm.deinit();
-    try testing.expectEqual(.ok, try support.runOn(&vm, TOO_THIN));
+    try testing.expectEqual(.ok, try support.runOn(&vm, "CAD.config(engine: \"brep\")\ncube(2).named(\"shell\")"));
+    try mark(&vm, 0, .walls_off);
+    testing.allocator.free(try api.exportModelFromVm(testing.allocator, &vm, .glb, .{ .preview = true }));
     try testing.expectError(error.RuntimeError, api.exportModelFromVm(testing.allocator, &vm, .stl, .{}));
     const why = vm.last_error orelse return error.NoReason;
     try testing.expect(std.mem.startsWith(u8, why, "GeometryError: the mesh of shell failed: "));
@@ -165,7 +145,8 @@ test "mesh flaws: a part without a name is refused by the one name in every form
         errdefer std.debug.print("{?t}\n", .{format});
         var vm = try support.initVm();
         defer vm.deinit();
-        try testing.expectEqual(.ok, try support.runOn(&vm, TOO_THIN_THIRD));
+        try testing.expectEqual(.ok, try support.runOn(&vm, "CAD.config(engine: \"brep\")\n[cube(2), cube(3), cube(4), cube(5)]"));
+        try mark(&vm, 2, .walls_off);
         // null: each part to its own file
         if (format) |f| {
             try testing.expectError(error.RuntimeError, api.exportModelFromVm(testing.allocator, &vm, f, .{}));

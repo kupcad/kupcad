@@ -616,10 +616,8 @@ test "build_cmd: syntax errors are reported with file, line, column and a caret"
     try testing.expect(std.mem.endsWith(u8, text, summary));
 }
 
-test "build_cmd: a part whose mesh is refused fails at the export, with its reason, and writes no file" {
-    // The build's own copy of the model was fingerprinted by its mesh first, and the command
-    // printed only "Build failed: error.MeshExtractionFailed".
-    var fx = try Fixture.init(@import("../exporters/mesh_flaws_test.zig").TOO_THIN);
+test "build_cmd: a part whose mesh no file holds fails at the export, and writes no file" {
+    var fx = try Fixture.init("cube(1e39)");
     defer fx.deinit();
     var res = try fx.build();
     defer res.deinit();
