@@ -3275,7 +3275,7 @@ fn findRoot(parent: []u32, i: u32) u32 {
 }
 
 /// The largest absolute coordinate of `body`'s points: what the scale guard measures (a
-/// band's size is `check.extentOf`).
+/// band's size is `check.computedAt`).
 fn magnitudeOf(body: *const Body, diag: *Diagnostics) Error!f64 {
     const box = bbox.bodyBounds(body) catch return corrupt(diag);
     if (box.isEmpty()) return 0;

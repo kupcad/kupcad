@@ -477,7 +477,8 @@ const Section = struct {
     /// of 40 and refused `at_tolerance` in 22. At every circle's reach (`check.extentOf`), an
     /// arc of radius 1e4 a unit long read its corners' heights at 1e4 (find le); nor does only
     /// a circle with a seam vertex count whole, for an arc between two corners has one in
-    /// the frames that put its seam between them and none in the others.
+    /// the frames that put its seam between them and none in the others. No less than where its
+    /// lines and planes are computed: the end cut from a long bar keeps the bar's (find pb).
     fn farthest(self: *Section) Error!f64 {
         const body = self.body;
         const g = &body.geometry;
@@ -495,13 +496,18 @@ const Section = struct {
                 },
                 // No solid has one yet (M5): its curve's reach, which holds every point of it
                 .ellipse => |ellipse| size = @max(size, check.curveReach(.{ .ellipse = ellipse }, vec.ZERO3)),
-                .line, .nurbs => {},
+                // Where a line a cut kept is computed, as the booleans read it (`check.computedAt`)
+                .line => if (!e.flags.seam) {
+                    size = @max(size, g.curve(e.curve).computedAt());
+                },
+                .nurbs => {},
             }
         }
         var shells = traverse.Shells.init(body);
         while (shells.next() catch return corrupt(self.diag)) |s| {
             var faces = traverse.Faces.init(body, s);
             while (faces.next() catch return corrupt(self.diag)) |f| {
+                if (g.surface(body.face(f).surface) == .plane) size = @max(size, g.surface(body.face(f).surface).computedAt());
                 const p = farthestOf(g.surface(body.face(f).surface)) orelse continue;
                 const far = vec.length(p);
                 if (far > size and try in_face.byLoops(body, f, p, null, self.diag) != .outside) size = far;

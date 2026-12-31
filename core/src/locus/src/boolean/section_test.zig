@@ -53,6 +53,13 @@ const EXACT = 1e-9;
 const NECK_PLATE = 10;
 const NECK_RADIUS = 1e5;
 const NECK_SHARE = 0.3;
+/// A bar so long, its end about the origin cut off, leaning so and turned so many ways about z, sliced
+/// the zone under its highest corner, more or less by such shares of what the bar's size rounds by.
+const FAR_BAR: f64 = 1e4;
+const FAR_BAR_LEAN: f64 = 0.7;
+const FAR_BAR_TURNS = 12;
+const FAR_BAR_SHARES_WITHIN = [_]f64{ -0.001, 0, 0.001 };
+const FAR_BAR_SHARES_PAST = [_]f64{ -3, 3 };
 /// The lines a tab runs between, out of a unit square below the upper one to x = 3 (find
 /// cc's, 2026-11-22: a sheet with a strip 2e-5 wide, extruded): 2e-5 apart, two zones,
 /// to rounding, so the trace across the tab's end face has its middle the zone from both
@@ -4242,4 +4249,41 @@ test "slice: a neck the zone wide to the rounding of a far side's circle is refu
             try testing.expectEqual(diagnostics.EntityKind.none, f.entity.kind);
         }
     };
+}
+
+test "slice: the end cut from a long bar, a corner the zone from the plane to what the bar's lines round by, is refused at the tolerance however it is turned, and past that decided alike (find pb's kin)" {
+    // Read at the end's own size, the corner, computed on lines through the bar's far end, was on the
+    // plane in some turns and off it in others: made in one, refused in the next
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    const axis = vec.normalized(.{ 1, 2, 1 }).?;
+    for (FAR_BAR_SHARES_WITHIN ++ FAR_BAR_SHARES_PAST) |share| {
+        var first: ?diagnostics.Code = null;
+        for (0..FAR_BAR_TURNS) |k| {
+            errdefer std.debug.print("{d} bands off, turn {d}\n", .{ share, k });
+            const move = Affine.rotate(vec.Z3, 0.5 * @as(f64, @floatFromInt(k))).compose(&Affine.rotate(axis, FAR_BAR_LEAN));
+            var diag = Diagnostics.init(allocator);
+            defer diag.deinit();
+            var long = try primitives.box(allocator, tol, FAR_BAR, 1, 1, false, &diag);
+            defer long.deinit();
+            var bar = try turned(&long, move.compose(&Affine.translate(.{ 3 - FAR_BAR, 0, 0 })));
+            defer bar.deinit();
+            var knife = try primitives.box(allocator, tol, 5, 6, 6, true, &diag);
+            defer knife.deinit();
+            var across = try turned(&knife, move);
+            defer across.deinit();
+            var end = try pipeline.boolean(allocator, &bar, &across, .intersection, .{}, &diag, null);
+            defer end.deinit();
+            var top: f64 = -std.math.inf(f64);
+            for ([_]f64{ -2.5, 2.5 }) |x| for ([_]f64{ 0, 1 }) |y| for ([_]f64{ 0, 1 }) |z| {
+                top = @max(top, move.point(.{ x, y, z })[2]);
+            };
+            const got = (try tiltOutcome(&end, top - tol.zone - share * canonical.roundingAt(FAR_BAR))).code;
+            if (k == 0) first = got;
+            try testing.expectEqual(first, got);
+            if (@abs(share) < 1) try testing.expectEqual(.at_tolerance, got);
+            if (@abs(share) > 1) try testing.expect(got != .at_tolerance);
+        }
+    }
 }

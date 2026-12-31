@@ -2619,7 +2619,7 @@ arc are computed from), a length, which a turn about the origin keeps. Like the 
 booleans it reads the whole model's size, not the pair's (`overlap.refuseNear` takes
 `check.extentOf`, the same lengths, the paves and the operands' feature size that and where
 the operands' lines and planes are computed, `check.computedAt`; a slice its
-solid's farthest point, `Section.farthest`, each arc it cuts read at its own size). The
+solid's farthest point and where its lines and planes are computed, `Section.farthest`, each arc it cuts read at its own size). The
 overlay's other bands (an end on a line or a circle, two curves touching, a lens's
 thickness, an arc's turn at its end) and the offset's corners stay at the size of what each
 measures, its points' lengths and its circles' reaches (`overlay.magnitude2`,
@@ -4787,7 +4787,7 @@ the table (`-Dupdate-snapshots`) and are the body reader's fuzz seeds too.
   at (`check.curveReach`), and for a decision about a model its farthest vertex's or curve's
   (`check.extentOf`: the checker's edge lengths, the
   overlap rules' gate; for the paves and the operands' feature size also where a line or a
-  plane it kept is computed, `check.computedAt`; a profile's distances from its axis, `ProfileFrame.scale`), a slice its solid's farthest point's (`Section.farthest`), the
+  plane it kept is computed, `check.computedAt`; a profile's distances from its axis, `ProfileFrame.scale`), a slice its solid's farthest point's or its lines' and planes' own (`Section.farthest`), the
   hull's farthest point's, or a revolve's farthest swept circle's
   (`ProfileFrame.sweptReach`, no less than its solid's, so what the turn's rule makes the
   checker does not refuse). Never a box's corners, which a turn moves; a box

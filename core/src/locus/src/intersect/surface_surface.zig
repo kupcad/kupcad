@@ -94,8 +94,8 @@ pub fn planeSurface(plane: Plane, surface: Surface, region: Region, tol: Toleran
     };
 }
 
-/// The size of a patch of `surface` whose UV box is `uv`: how far apart two points of it can be,
-/// the region the judgements of what is parallel take (`alongNormal`, `inPlane`), the same
+/// The size of a patch of `surface` whose UV box is `uv`: no less than how far apart two points of it
+/// are (up to 1.42 times that on a sphere or a torus, 1.32 on a cone), the region the judgements of what is parallel take (`alongNormal`, `inPlane`), the same
 /// however the body is turned and at whatever angle the patch starts. The diagonal of its box
 /// is neither: in the world's axes it grows as the body is turned about them (a lying cylinder
 /// tilted 8e-7 over its length of 10 lay in the plane in place and, turned 0.3 about z, was
