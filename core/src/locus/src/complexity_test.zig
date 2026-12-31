@@ -95,6 +95,7 @@ const TREE_BOXES = 1000;
 /// How far the star is grown and shrunk: over eight of its teeth at `POLYGON_POINTS / 2`, over
 /// thirty at four times that.
 const STAR_OFFSET: f64 = 1;
+const COMB_TEETH = 100;
 /// The star shrunk by most of its size (`starShrunk`): its tips' distance from its middle, its
 /// roots', what leaves some of it, and what leaves nothing.
 const DEEP_TIPS: f64 = 100;
@@ -851,6 +852,25 @@ fn starExtruded(n: usize) !void {
     star.deinit();
 }
 
+/// A comb of `n` teeth drawn and extruded: its tips lie on one line and its floors on another, in turn.
+fn combExtruded(n: usize) !void {
+    const allocator = talloc.allocator();
+    const points = try allocator.alloc(Vec2, 4 * n + 2);
+    defer allocator.free(points);
+    for (0..n) |i| {
+        const x: f64 = @floatFromInt(i);
+        points[4 * i ..][0..4].* = .{ .{ x, 1 }, .{ x + 0.5, 1 }, .{ x + 0.5, 2 }, .{ x + 1, 2 } };
+    }
+    points[4 * n ..][0..2].* = .{ .{ @floatFromInt(n), 0 }, .{ 0, 0 } };
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    work.reset();
+    var sheet = try primitives.polygon(allocator, tol, points, &diag);
+    defer sheet.deinit();
+    var body = try sweep.extrude(allocator, &sheet, .{ 0, 0, 1 }, .{}, &diag);
+    body.deinit();
+}
+
 /// A polygon with a side of `n` points, each off its line by a little under a third of the zone.
 fn roughSide(n: usize) !void {
     const allocator = talloc.allocator();
@@ -1254,6 +1274,14 @@ test "Complexity: the planes of a flat side's many triangles are decided near li
     // and each was measured over every corner (7,440 faces 0.65 s, find sg)
     try expectGrowth(flatSideOneCornerOff, SIDE_CELLS, 2 * SIDE_CELLS, &.{ .set_steps, .bvh_visits }, &.{});
     try expectGrowth(flatSideRough, SIDE_CELLS, 2 * SIDE_CELLS, &.{ .set_steps, .bvh_visits }, &.{});
+}
+
+test "Complexity: a comb's tips and floors, in turn on two lines, are decided near linearly in them" {
+    // Each piece's line was measured over every piece of its line, and searched for among the other
+    // line's too: 6,400 teeth took 1.6 s to draw and 5.6 s to extrude, for 0.05 and 0.17 (find uv)
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(combExtruded, COMB_TEETH, 4 * COMB_TEETH, &.{ .set_steps, .bvh_visits }, &.{});
 }
 
 test "Complexity: a star's near features measure no pair of its slanted edges, whose boxes alone meet" {

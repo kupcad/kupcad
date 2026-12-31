@@ -460,6 +460,56 @@ test "intern_set: a flat side of many triangles takes the record measuring every
     try testing.expect(alike > 0 and apart > 0);
 }
 
+test "intern_set: a comb's tips and floors, in turn on two lines, take the records measuring every one over all finds, each end, or one alone, lifted by nothing up to the zone, along x, turned and far out" {
+    // `LineKind.flat` tells the group's tie from its ends' distances to one line; the reference scan
+    // measures every line over every piece
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    const TEETH = 24;
+    const CASES = 8;
+    var prng = std.Random.DefaultPrng.init(0xc0);
+    const random = prng.random();
+    var shared: usize = 0;
+    var apart: usize = 0;
+    // Up to the lifts at which a tie ends (about 1e-7) and past them, to the zone
+    for ([_]f64{ 0, 1e-15, 1e-12, 1e-9, 1e-8, 3e-8, 5e-8, 1e-7, 2e-7, 1e-6, 0.4 * tol.zone, 1.2 * tol.zone }) |lift| for ([_]bool{ false, true }) |one| for ([_]Vec3{ vec.ZERO3, FAR }) |at| for (0..CASES) |k| {
+        errdefer std.debug.print("lift {e}, of one {}, at {any} case {d}\n", .{ lift, one, at, k });
+        const turn: f64 = if (k < 2) 0 else random.float(f64) * 6;
+        const frame = Frame.fromAxis(at, .{ @sin(turn) * 0.8, @sin(turn) * 0.6, @cos(turn) });
+        const y = vec.cross(frame.z, frame.x);
+        // Few of them too, where no other lies as near as the nearest and it is taken alone
+        var drawn: [2 * TEETH]intern_set.Piece = undefined;
+        const pieces = drawn[0..if (k % 2 == 0) 6 else drawn.len];
+        for (pieces, 0..) |*piece, i| {
+            const from: f64 = @floatFromInt(i);
+            for (piece, [_]f64{ from, from + 0.1 + 0.9 * random.float(f64) }, 0..) |*p, x, end| {
+                const off = if (!one) lift * (2 * random.float(f64) - 1) else if (i == 5 and end == 1) lift else 0;
+                p.* = vec.addScaled(vec.addScaled(at, frame.x, x), y, off + @as(f64, @floatFromInt(i % 2)));
+            }
+            if (random.boolean()) std.mem.swap(Vec3, &piece[0], &piece[1]);
+        }
+        var got: [2]intern_set.Decided(curves.Line) = .{ .{}, .{} };
+        defer for (&got) |*g| g.deinit(allocator);
+        var refused: [2]bool = .{ false, false };
+        for (&got, &refused, [_]bool{ false, true }) |*g, *no, scanning| {
+            scan.reference = scanning;
+            defer scan.reference = false;
+            intern_set.lines(allocator, tol, pieces, g) catch |err| switch (err) {
+                error.AtTolerance => no.* = true,
+                else => return err,
+            };
+        }
+        try testing.expectEqual(refused[1], refused[0]);
+        if (refused[0]) continue;
+        try testing.expectEqualSlices(u32, got[1].of.items, got[0].of.items);
+        for (got[1].records.items, got[0].records.items) |x, z| try testing.expect(std.meta.eql(x, z));
+        if (got[0].records.items.len == 2) shared += 1 else apart += 1;
+    };
+    // The lines within the tolerance are two, those past it several
+    try testing.expect(shared > 0 and apart > 0);
+}
+
 test "intern_set: a flat side with corners lifted within the zone to both sides keeps the plane its flat faces share, in any order, mirrored, turned and far out" {
     // Through its corners' centroid the plane lay 0.4 zones off that of the flat faces, and past
     // the zone from the corner on the other side: a solid was refused for it

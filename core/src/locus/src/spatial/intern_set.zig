@@ -188,6 +188,12 @@ const LineKind = struct {
         return b;
     }
 
+    /// Where the record passes `base`, from it: alike for the pieces of one line, wherever on it.
+    fn across(record: Record, base: Vec3) Vec3 {
+        const from = vec.sub(record.o, base);
+        return vec.addScaled(from, record.d, -vec.dot(from, record.d));
+    }
+
     /// The search for the items a line may hold: its stretch over the whole set's box,
     /// past it by the reach.
     const Query = bvh.Segment;
@@ -244,6 +250,42 @@ const LineKind = struct {
         var line = Line.centred(ends[0], ends[1]) orelse return null;
         line.d = canonical.unoriented(line.d);
         return line;
+    }
+
+    /// Whether each of `members` is a record holding the whole group within rounding, told without
+    /// measuring each against every piece: how far the ends lie off the longest member's line, and
+    /// each record off that line at both ends of its stretch, past which it is nowhere farther
+    /// between them, bound every measure. True only where measuring finds every member `same` and
+    /// all tied (`canonical.tieToRounding`); false says nothing.
+    fn flat(tol: Tolerance, items: []const Item, own_of: []const Record, members: []const u32) bool {
+        var longest = members[0];
+        var length: f64 = 0;
+        for (members) |m| {
+            const l = vec.distance(items[m][0], items[m][1]);
+            if (l > length) {
+                length = l;
+                longest = m;
+            }
+        }
+        const about = own_of[longest];
+        var lo = std.math.inf(f64);
+        var hi = -std.math.inf(f64);
+        var off: f64 = 0;
+        for (members) |m| for (items[m]) |p| {
+            const at = about.project(p);
+            lo = @min(lo, at);
+            hi = @max(hi, at);
+            off = @max(off, canonical.lineOffset(about, p));
+        };
+        // As `PlaneKind.flat`: the angle's four times, and half the band for the bound
+        const angle = canonical.Comparison.angle(0, tol.angle);
+        for (members) |m| {
+            const line = own_of[m];
+            if (!(4 * canonical.parallel(about.d, line.d, tol).measured <= (angle.limit - angle.band) / 2)) return false;
+            const most = off + @max(canonical.lineOffset(line, about.eval(lo)), canonical.lineOffset(line, about.eval(hi)));
+            if (!(most <= canonical.largestBand(tol) / 2)) return false;
+        }
+        return true;
     }
 
     /// The group's two ends farthest apart, from among those within `EXTREME_REACHES` of
@@ -325,6 +367,11 @@ const PlaneKind = struct {
         var b = Box3.empty;
         for (item.holds) |p| b.grow(p);
         return b;
+    }
+
+    /// Where the record passes `base`, from it: alike for the faces of one plane, wherever on it.
+    fn across(record: Record, base: Vec3) Vec3 {
+        return vec.scale(record.frame.z, vec.dot(vec.sub(record.frame.origin, base), record.frame.z));
     }
 
     /// The search for the items a plane may hold: the plane itself.
@@ -631,7 +678,14 @@ fn Index(comptime Kind: type) type {
                 try self.trees.ensureUnusedCapacity(allocator, 1);
                 try self.groups.ensureUnusedCapacity(allocator, 1);
                 try self.tree_of.put(allocator, @intCast(k), @intCast(self.trees.items.len));
-                self.trees.appendAssumeCapacity(try bvh.Bvh.build(allocator, cell_boxes));
+                // Split by where the records pass, not by where along them the items lie: pieces of
+                // two lines in turn (a comb's tips and floors) were in every node together, none
+                // passed over, and each piece visited every other
+                const passes = try allocator.alloc(Vec3, items.len);
+                defer allocator.free(passes);
+                const base = cell_boxes[0].center();
+                for (passes, items) |*p, item| p.* = Kind.across(own[item], base);
+                self.trees.appendAssumeCapacity(try bvh.Bvh.buildSplit(allocator, cell_boxes, .{ .points = passes, .least = tol.zone }));
                 const groups = try allocator.alloc(u32, self.trees.getLast().nodes.len);
                 @memset(groups, MIXED);
                 self.groups.appendAssumeCapacity(groups);
@@ -968,6 +1022,16 @@ fn Set(comptime Kind: type) type {
             if (Kind == PlaneKind and !scan.scanning() and PlaneKind.flat(tol, items, members)) {
                 const named = try middleOf(allocator, scratch, items, own, members, members);
                 if (measure(tol, items, own, members, members[0], named).verdict == .same) return .{ .one = named };
+            }
+            // As many pieces of one straight side, and the record what `canonical.nearestLine` would
+            // name: the members' one record, else the line through the group's ends
+            if (Kind == LineKind and !scan.scanning() and LineKind.flat(tol, items, own, members)) {
+                const first = own[members[0]];
+                const alike = for (members) |m| {
+                    if (!std.meta.eql(own[m], first)) break false;
+                } else true;
+                const named: ?Record = if (alike) first else try Kind.tie(allocator, scratch, tol, items, members, members, first, try Kind.span(allocator, scratch, tol, items, members, first));
+                if (named) |line| if (measure(tol, items, own, members, members[0], line).verdict == .same) return .{ .one = line };
             }
             candidates.clearRetainingCapacity();
             var corners: ?Corners = if (Kind == PlaneKind) try Corners.init(allocator, scratch, tol, items, members) else null;

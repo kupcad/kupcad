@@ -50,6 +50,17 @@ pub const Bvh = struct {
 
     /// The tree over `boxes` (item `i` is `boxes[i]`); an empty set gives an empty tree.
     pub fn build(allocator: std.mem.Allocator, boxes: []const Box3) Error!Bvh {
+        return buildSplit(allocator, boxes, null);
+    }
+
+    /// Where the items lie for the splits of the build, in place of their boxes' centres: one point
+    /// for each item. Items whose points spread no more than `least` are split by their boxes again.
+    pub const Split = struct { points: []const Vec3, least: f64 };
+
+    /// `build`, its items split by `split` when given: the same answers from another tree. For
+    /// queries that pass over whole nodes of one group (`querySegmentPast`), a group's items are to
+    /// lie under nodes of their own, wherever their boxes are.
+    pub fn buildSplit(allocator: std.mem.Allocator, boxes: []const Box3, split: ?Split) Error!Bvh {
         var tree = Bvh{};
         errdefer tree.deinit(allocator);
         tree.boxes = try allocator.dupe(Box3, boxes);
@@ -63,22 +74,20 @@ pub const Bvh = struct {
         defer nodes.deinit(allocator);
         // A node for every leaf and inner node: at most 2n − 1
         try nodes.ensureTotalCapacity(allocator, 2 * boxes.len);
-        try tree.buildRange(allocator, &nodes, 0, @intCast(boxes.len), 0);
+        try tree.buildRange(allocator, &nodes, 0, @intCast(boxes.len), 0, split);
         tree.nodes = try nodes.toOwnedSlice(allocator);
         return tree;
     }
 
-    fn buildRange(self: *Bvh, allocator: std.mem.Allocator, nodes: *std.ArrayList(Node), start: u32, end: u32, depth: usize) Error!void {
+    fn buildRange(self: *Bvh, allocator: std.mem.Allocator, nodes: *std.ArrayList(Node), start: u32, end: u32, depth: usize, given: ?Split) Error!void {
         var box = Box3.empty;
-        var centres = Box3.empty;
-        var mean = vec.ZERO3;
-        var i = start;
-        while (i < end) : (i += 1) {
-            const b = self.boxes[self.items[i]];
-            box = Box3.merge(box, b);
-            centres.grow(b.center());
-            mean = vec.add(mean, b.center());
-        }
+        for (self.items[start..end]) |item| box = Box3.merge(box, self.boxes[item]);
+        var by: Places = .{ .boxes = self.boxes, .given = given };
+        var spread = by.spread(self.items[start..end]);
+        if (given) |split| if (!(vec.length(spread.box.size()) > split.least)) {
+            by.given = null;
+            spread = by.spread(self.items[start..end]);
+        };
         const index = nodes.items.len;
         try nodes.append(allocator, .{ .box = box, .right = 0, .count = 0 });
         const n = end - start;
@@ -89,16 +98,16 @@ pub const Bvh = struct {
         // Split at the mean of the centres, along the direction they spread the most: along the box's
         // longest side the sides of a tall part had all one centre to rounding, which then drew the
         // line (find sw). When every centre is on one side (equal centres), at the median
-        const axis = vec.maxAxis(centres.size());
-        const split = mean[axis] / @as(f64, @floatFromInt(n));
-        var mid = partition(self.items[start..end], self.boxes, axis, split) + start;
+        const axis = vec.maxAxis(spread.box.size());
+        const at = spread.sum[axis] / @as(f64, @floatFromInt(n));
+        var mid = partition(self.items[start..end], by, axis, at) + start;
         if (mid == start or mid == end) {
-            std.mem.sort(u32, self.items[start..end], SortContext{ .boxes = self.boxes, .axis = axis }, SortContext.lessThan);
+            std.mem.sort(u32, self.items[start..end], SortContext{ .by = by, .axis = axis }, SortContext.lessThan);
             mid = start + n / 2;
         }
-        try self.buildRange(allocator, nodes, start, mid, depth + 1);
+        try self.buildRange(allocator, nodes, start, mid, depth + 1, by.given);
         nodes.items[index].right = @intCast(nodes.items.len);
-        try self.buildRange(allocator, nodes, mid, end, depth + 1);
+        try self.buildRange(allocator, nodes, mid, end, depth + 1, by.given);
     }
 
     /// Calls `visit(ctx, item)` for every item whose box overlaps `box`; `visit` returns
@@ -537,13 +546,33 @@ fn farOfBox(box: Box3, origin: Vec3, normal: Vec3) f64 {
     return most;
 }
 
-/// Moves the items whose box centre is below `split` on `axis` to the front; returns how
-/// many.
-fn partition(items: []u32, boxes: []const Box3, axis: usize, split: f64) u32 {
+/// Where the build takes each item to be: its box's centre, or the point given for it.
+const Places = struct {
+    boxes: []const Box3,
+    given: ?Bvh.Split,
+
+    fn of(self: Places, item: u32) Vec3 {
+        return if (self.given) |split| split.points[item] else self.boxes[item].center();
+    }
+
+    fn spread(self: Places, items: []const u32) struct { box: Box3, sum: Vec3 } {
+        var box = Box3.empty;
+        var sum = vec.ZERO3;
+        for (items) |item| {
+            const p = self.of(item);
+            box.grow(p);
+            sum = vec.add(sum, p);
+        }
+        return .{ .box = box, .sum = sum };
+    }
+};
+
+/// Moves the items whose place is below `split` on `axis` to the front; returns how many.
+fn partition(items: []u32, by: Places, axis: usize, split: f64) u32 {
     var left: usize = 0;
     var right: usize = items.len;
     while (left < right) {
-        if (boxes[items[left]].center()[axis] < split) {
+        if (by.of(items[left])[axis] < split) {
             left += 1;
         } else {
             right -= 1;
@@ -554,9 +583,9 @@ fn partition(items: []u32, boxes: []const Box3, axis: usize, split: f64) u32 {
 }
 
 const SortContext = struct {
-    boxes: []const Box3,
+    by: Places,
     axis: usize,
     fn lessThan(self: SortContext, a: u32, b: u32) bool {
-        return self.boxes[a].center()[self.axis] < self.boxes[b].center()[self.axis];
+        return self.by.of(a)[self.axis] < self.by.of(b)[self.axis];
     }
 };
