@@ -41,6 +41,13 @@ const SHALLOW = [_]Shallow{ .{ .sides = 200, .r = 10, .height = 0.005 }, .{ .sid
 const Shallow = struct { sides: usize, r: f64, height: f64 };
 /// How many of the moves a shallow solid of more sides than 200 is made in.
 const SHALLOW_MOVES = 3;
+/// Hulls refused `below_feature_size` where a pair of facets was let join over a third in pieces: a
+/// wedge a million long whose floor has four corners on one line to rounding, and a thin one of 1e-1,
+/// both as a turn and a move far out left them (the f128 judge's hulls of 2026-12-31).
+const OVER_PIECES = [_][]const Vec3{
+    &.{ .{ 0, 0, 0 }, .{ -22505.603788219938, -282617.2495914226, -175305.7304899594 }, .{ -45011.20763252631, -565234.4991855259, -350611.46096839686 }, .{ -67516.8115, -847851.7488000001, -525917.1914390438 }, .{ -978472.6, -46765.6, 201008.2 }, .{ -705204.9, -287039.9, -17150.1 } },
+    &.{ .{ 147684.0514, -191538.51152000003, 100000.013945 }, .{ 147683.9915, -191538.484962, 100000.019146 }, .{ 147683.988, -191538.486865, 100000.018393 }, .{ 147683.987845, -191538.572984, 99999.99530926402 }, .{ 147683.94977, -191538.549944, 100000.000278 }, .{ 147684.0209, -191538.592783, 99999.99106 }, .{ 147684.06488, -191538.5293, 100000.00959 }, .{ 147684.0312, -191538.58126, 99999.99447 } },
+};
 /// A roof's front of two faces meeting the floor along two lines, `BENT_LOW` high at its back: how
 /// far the front's middle corner is off the line of the other two, in intersection tolerances, and
 /// what the hull makes: both one face, a face each, or neither to rounding.
@@ -1148,5 +1155,28 @@ test "hull: a face between two corners alone, the others each on their line, is 
         defer diag.deinit();
         try testing.expectError(error.Degenerate, hull.hull(talloc.allocator(), tol, thin, &diag));
         try testing.expectEqual(diagnostics.Code.sliver_face, diag.first().?.code);
+    }
+}
+
+test "hull: facets are kept apart over a floor that is still in triangles, whose inner edges are no boundary of it (the review of finds oa and ui)" {
+    talloc.begin();
+    defer talloc.end();
+    for (OVER_PIECES) |given| {
+        errdefer std.debug.print("{d} points\n", .{given.len});
+        const pts = try talloc.allocator().dupe(Vec3, given);
+        defer talloc.allocator().free(pts);
+        for (0..pts.len) |_| {
+            std.mem.rotate(Vec3, pts, 1);
+            for ([_]f64{ 1, -1 }) |side| {
+                for (pts) |*p| p.*[0] *= side;
+                defer for (pts) |*p| {
+                    p.*[0] *= side;
+                };
+                var diag = Diagnostics.init(talloc.allocator());
+                defer diag.deinit();
+                var made = try soundHull(pts, &diag);
+                made.deinit();
+            }
+        }
     }
 }

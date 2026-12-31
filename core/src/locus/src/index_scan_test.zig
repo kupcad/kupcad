@@ -757,7 +757,7 @@ test "index vs scan: what a comb's top shares with another comb's faces across i
     defer talloc.end();
     const allocator = talloc.allocator();
     var found: usize = 0;
-    for (0..12) |k| for ([_]f64{ std.math.pi / 2.0, 0.3, 3e-3, 3e-4 }) |lean| for ([_]f64{ 0, 1.5, 3 }) |off| {
+    for (0..12) |k| for ([_]f64{ std.math.pi / 2.0, 0.3, 0.0145, 3e-3, 3e-4 }) |lean| for ([_]f64{ 0, 1.5, 3 }) |off| {
         var diag = Diagnostics.init(allocator);
         defer diag.deinit();
         var prng = std.Random.DefaultPrng.init(SEED + k);

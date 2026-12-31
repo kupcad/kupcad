@@ -99,6 +99,7 @@ exactly what it takes.
 | Is a parameter at a closed curve's seam? | `Tolerance.atSeam` in `tolerance.zig` |
 | Which side of a line, a circle or a plane is a point on, exactly? | `math/predicates.zig` |
 | Where do two planar faces meet? | `intersect/planar_faces.zig` |
+| Which two of the points two planar faces share, not next to each other along their line, are asked together? | `intersect/planar_faces.zig`: `acrossPlaces`, for the overlap rules and the paves |
 | Is a point in a face? In a solid? | `query/in_face.zig`; `query/point_in_body.zig` |
 | Is a point on a body's boundary? | `point_in_body.zig`: `onBoundary` |
 | Is a ray or a point at an edge of a face, and where does a face end beside an edge kept off its plane? | `query/in_face.zig`: `atEdge`, `drawnSide` (a ray's pass: `raycast.edgePass`, on the same side) |

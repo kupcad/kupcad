@@ -486,7 +486,7 @@ pub const Fold = struct { faces: [2]u32, off: f64 };
 /// 1988, R1): each corner lies on both faces, so between corners off one line each lies
 /// within the tolerance of the other over the region the corners span, where the two are
 /// one face to the rules (`planar_faces.meet` asks every pair of the points such faces
-/// share), and `nearest` measures no pair of features there, each corner being both faces'
+/// share, whatever their angle: `planar_faces.acrossPlaces`), and `nearest` measures no pair of features there, each corner being both faces'
 /// own. A plate's top and the 8e-5 chamfer along its end, both in a box's bottom's plane by
 /// the tolerance, became one face its bottom, 0.0085 rad off it, met along two lines 4.7e-3
 /// out of one (the solids fuzzer on 4f718eec, nt); a wedge's top, two triangles on one

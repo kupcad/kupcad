@@ -3275,19 +3275,22 @@ const NT_CASES = [_]NtCase{
     // The top at the tolerance, and past it: the paves' question
     .{ .top = 1, .refused = NT_AT },
     .{ .top = 1.1, .refused = NT_MADE },
-    // The bottom's angle within the angular tolerance, at it and past it
+    // The bottom's angle within the angular tolerance, at it and past it: folded alike, its
+    // corners on the top's edge and the chamfer's off one line by the tolerance over the slope, 18
+    // tolerances at 0.1 (made past it, and refused for the angle at it, until find vc)
     .{ .slope = 0.001, .top = 0.9, .refused = NT_FOLDED },
     .{ .slope = 0.0141, .top = 0.9, .refused = NT_FOLDED },
-    .{ .slope = NT_SLOPE_AT, .top = 0.9, .refused = .{ .at_tolerance, null, .at_tolerance } },
-    .{ .slope = 0.0142, .top = 0.9, .refused = NT_MADE },
-    .{ .slope = 0.1, .top = 0.9, .refused = NT_MADE },
+    .{ .slope = NT_SLOPE_AT, .top = 0.9, .refused = NT_FOLDED },
+    .{ .slope = 0.0142, .top = 0.9, .refused = NT_FOLDED },
+    .{ .slope = 0.1, .top = 0.9, .refused = NT_FOLDED },
     // The box under the plate's top, its own top there, past the corner, which the
     // intersection leaves out; and over the corner, where the paves refuse the box's top
-    // itself (`heldToPlane`), or make it where no rule holds
+    // itself (`heldToPlane`), or make it where no rule holds, but the intersection folded as over
+    // it (find vc)
     .{ .top = 0.9, .shift = NT_UNDER, .refused = NT_FOLDED },
     .{ .top = 0.9, .shift = NT_UNDER_CORNER, .refused = NT_NEAR },
     .{ .top = 0.25, .drop = 2.5, .shift = NT_UNDER_CORNER, .refused = NT_NEAR },
-    .{ .slope = 0.1, .top = 0.9, .shift = NT_UNDER_CORNER, .refused = NT_MADE },
+    .{ .slope = 0.1, .top = 0.9, .shift = NT_UNDER_CORNER, .refused = .{ null, .below_feature_size, null } },
 };
 /// The solids beside the find's that must not be refused, each with the find's box:
 /// a face going on from the top and its chamfer on their other side, falling 0.0085 rad from

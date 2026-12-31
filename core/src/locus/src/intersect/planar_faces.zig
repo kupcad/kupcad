@@ -9,7 +9,9 @@
 //! point where "in both faces" can change along `L`. Sorted along `L`, each crossing and
 //! the middle of each gap between two is classified against both faces
 //! (`query/in_face.zig`); a run of crossings in both, each gap between them in both by its
-//! middle, is a segment, and a crossing in both next to no such gap is a point. Tolerant
+//! middle, is a segment, and a crossing in both next to no such gap is a point. Where the
+//! crossings in both lie off one line, two not next to each other are asked too
+//! (`acrossPlaces`). Tolerant
 //! classification of 3D points (§6's second tier), never an angle: two faces are coplanar
 //! when every edge of one lies in the other's plane, each of its ends within the
 //! intersection tolerance and its vertex's gap of it (`crossings`).
@@ -49,12 +51,16 @@ const SEEN_OFF: f64 = 0.01;
 const MAX_SEEN = 256;
 /// Of no more marks than this each is asked whether it is in a face without its box (`meet`).
 const FEW_MARKS = 8;
+/// How far, in tolerances, the points two faces share lie off one line before segments between any
+/// two of them are asked (`acrossPlaces`): half, as a chain may pass either side of it
+/// (`query/overlap.zig`'s `FOLD_REACH`).
+const BEND = 0.5;
 
 /// A point where a face's boundary meets the other's plane, and its reach beyond the
 /// tolerance: the gap of the vertex it is, 0 for an edge's crossing; the vertices it is,
 /// one of each face's boundary (`Vertices`); whether it lies in both faces (`inBoth`, once
 /// the marks are kept).
-const Mark = struct { p: Vec3, gap: f64, vertex: Vertices = .{}, in_both: bool = false };
+pub const Mark = struct { p: Vec3, gap: f64, vertex: Vertices = .{}, in_both: bool = false };
 
 /// The vertices a point is, at most one of each of the two faces' boundaries (`of[0]`
 /// for the first face's, `of[1]` for the second's, by which face's boundary the mark came
@@ -253,6 +259,13 @@ pub const Band = struct {
                 };
             },
         };
+    }
+
+    /// Whether what shows only with a point past the limit `met` compares it to is so in this world:
+    /// in the loops' alone.
+    fn onlyByLoops(self: *Band, met: Met) bool {
+        if (self.met_point == null) self.met_point = met;
+        return self.points == .loops;
     }
 };
 
@@ -732,10 +745,191 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
             }
         }
     }
+    // And across places, where the boundary the faces share bends between them (`acrossPlaces`)
+    if (places > 2) {
+        var across: std.ArrayList(Across) = .empty;
+        defer across.deinit(allocator);
+        try acrossPlaces(allocator, .{ .{ .body = a, .f = fa }, .{ .body = b, .f = fb } }, along, points, starts.items[0 .. places + 1], tol, &across, diag);
+        for (across.items) |found| {
+            if (found.at) |met| if (!band.onlyByLoops(met)) continue;
+            const m = points[found.ends[0]];
+            const n = points[found.ends[1]];
+            try pieces.append(allocator, .{ .a = m.p, .b = n.p, .gap_a = m.gap, .gap_b = n.gap, .vertex_a = m.vertex, .vertex_b = n.vertex });
+            for (found.ends) |i| joined[i] = true;
+        }
+    }
     for (points, joined) |m, piece| {
         if (m.in_both and !piece) try pieces.append(allocator, .{ .a = m.p, .b = m.p, .gap_a = m.gap, .gap_b = m.gap, .vertex_a = m.vertex, .vertex_b = m.vertex });
     }
     return if (pieces.items.len > first) .crossing else .apart;
+}
+
+/// A planar face two hold points in common with (`acrossPlaces`): how its boundary is read, and its
+/// edges in trees where the caller keeps them.
+pub const Side = struct {
+    body: *const Body,
+    f: types.FaceIndex,
+    read: in_face.Boundary = .own,
+    index: ?*const face_edges.FaceEdges = null,
+
+    /// Where `p`, no vertex, lies in the face by the loops alone.
+    fn byLoops(self: Side, p: Vec3, diag: *Diagnostics) Error!in_face.Place {
+        return in_face.byLoops(self.body, self.f, p, self.index, diag);
+    }
+
+    /// Whether the face's boundary comes within `within` of `p`.
+    fn comesWithin(self: Side, p: Vec3, within: f64, diag: *Diagnostics) Error!bool {
+        return if (self.index) |i| i.comesWithin(self.body, p, within) else in_face.nearEdge(self.body, self.f, p, within, diag);
+    }
+};
+
+/// A segment two faces lie on each other along, between two of the points they share: which two,
+/// and what it hangs on where that is at its limit to rounding.
+pub const Across = struct { ends: [2]usize, at: ?Band.Met };
+
+/// The segments two faces lie on each other along that no neighbouring points of theirs give,
+/// appended to `found`: between two of `points` (those in both faces), in the places along the
+/// faces' line that `starts` begins, with a place between them that has one, all along in both faces
+/// and clear of their boundaries at the middle (`liesInBoth`), and none of the others near it
+/// (`passesNear`). The longest alone: one between two
+/// others' ends, or theirs, is left out. The one owner of which points two faces share are asked
+/// beyond their neighbours (`Along.places`), for the overlap rules (`meet`) and the paves
+/// (`boolean/pave.zig`'s face–face).
+///
+/// Points two faces share lie within the tolerance of both planes, and so does all between them,
+/// over a strip the tolerance over the sine of the faces' angle wide: a hundred zones and more a
+/// little past the angular tolerance. Where the boundary they share bends in it, the gaps between
+/// neighbours are that boundary, and the segment past the bend alone runs over both faces: a roof
+/// whose front met its floor along two edges, 5 zones off one line, lay on the floor between them,
+/// and passed the rules (find vc).
+///
+/// All along, not by the middle alone: a comb's tips a few zones off one line, sharpened to an edge,
+/// are points two faces share, and the segment from tip to tip over the gaps is in neither. None
+/// passes a place where all between the points is outside a face (`closedBetween`), and points on
+/// one line to `BEND` tolerances have their gaps alone. So a comb costs its points, and a run with
+/// no such place between its points, off one line, every two of its own.
+pub fn acrossPlaces(allocator: std.mem.Allocator, sides: [2]Side, line: Vec3, points: []const Mark, starts: []const usize, tol: Tolerance, found: *std.ArrayList(Across), diag: *Diagnostics) Error!void {
+    // Those in both faces, each with its place, counted among the places that have one
+    var held: std.ArrayList(Held) = .empty;
+    defer held.deinit(allocator);
+    var count: usize = 0;
+    for (starts[0 .. starts.len - 1], starts[1..]) |from, to| {
+        if (!anyInBoth(points[from..to])) continue;
+        for (points[from..to], from..) |m, i| if (m.in_both) try held.append(allocator, .{ .point = i, .place = count, .at = vec.dot(m.p, line) });
+        count += 1;
+    }
+    if (count < 3 or !bends(points, held.items, tol)) return;
+    const planes = [2]Plane{
+        planeOf(frameOf(sides[0].body, sides[0].f) orelse return notPlanar(diag, sides[0].f)),
+        planeOf(frameOf(sides[1].body, sides[1].f) orelse return notPlanar(diag, sides[1].f)),
+    };
+    // Many gaps are asked of the faces' edges in trees
+    var gaps = sides;
+    var trees: [2]?face_edges.FaceEdges = .{ null, null };
+    defer for (&trees) |*tree| if (tree.*) |*t| t.deinit(allocator);
+    if (held.items.len >= face_edges.INDEXED_AT_LEAST and !scan.scanning()) for (&gaps, &trees) |*side, *tree| {
+        if (side.index != null) continue;
+        tree.* = try face_edges.FaceEdges.build(allocator, side.body, side.f, tol.xsect, diag);
+        side.index = &tree.*.?;
+    };
+    // What they lie in square to the line
+    var box: geometry.Box3 = .empty;
+    var gap: f64 = 0;
+    for (held.items) |h| {
+        box.grow(vec.addScaled(points[h.point].p, line, -h.at));
+        gap = @max(gap, points[h.point].gap);
+    }
+    var from: usize = 0;
+    for (1..held.items.len + 1) |k| {
+        if (k < held.items.len) {
+            const x = held.items[k - 1];
+            const y = held.items[k];
+            if (x.place == y.place or scan.scanning() or !try closedBetween(gaps, line, .{ x.at, y.at }, box, incidence.reach(tol, gap) + tol.zone, diag)) continue;
+        }
+        const run = held.items[from..k];
+        from = k;
+        if (run[run.len - 1].place - run[0].place < 2 or !bends(points, run, tol)) continue;
+        // Each point's longest: to a place past every one found before it
+        var past: usize = 0;
+        var farthest: usize = 0;
+        for (run, 0..) |x, i| {
+            var j = run.len;
+            var reached: ?usize = null;
+            while (j > i + 1) {
+                j -= 1;
+                const y = run[j];
+                if (y.place < x.place + 2 or y.place <= past or (reached != null and y.place < reached.?)) break;
+                work.add(.shared_pairs, 1);
+                const lies = try liesInBoth(allocator, sides, points[x.point], points[y.point], tol, diag) orelse continue;
+                const at = lies.at orelse switch (passesNear(planes, points, run, x.point, y.point, tol)) {
+                    .same => continue,
+                    .apart => null,
+                    .at_tolerance => |c| Band.Met{ .face = sides[0].f, .comparison = c },
+                };
+                try found.append(allocator, .{ .ends = .{ x.point, y.point }, .at = at });
+                // One at its limit hides none shorter
+                if (at == null) reached = y.place;
+            }
+            farthest = @max(farthest, reached orelse 0);
+            // Another of its own place may reach as far
+            if (i + 1 == run.len or run[i + 1].place != x.place) past = farthest;
+        }
+    }
+}
+
+/// A point two faces share: its number, its place along their line, and where on it.
+const Held = struct { point: usize, place: usize, at: f64 };
+
+/// Whether the points `held`, in the order of their places, lie off the line of the first and the
+/// last by `BEND` tolerances or more, or that to rounding.
+fn bends(points: []const Mark, held: []const Held, tol: Tolerance) bool {
+    const p = points[held[0].point].p;
+    const way = vec.normalized(vec.sub(points[held[held.len - 1].point].p, p)) orelse return true;
+    for (held) |h| {
+        const q = points[h.point].p;
+        const decide: incidence.Decider = .{ .tol = tol, .scale = canonical.magnitude(&.{ p, q }) };
+        if (decide.within(vec.length(vec.cross(vec.sub(q, p), way)), BEND * tol.xsect) != .same) return true;
+    }
+    return false;
+}
+
+/// Whether the segment between `points` `m` and `n` comes within the tolerance of another of `run`'s
+/// in either face's plane, where what the two leave between them is no wider than the tolerance and
+/// nothing of the faces lies on each other: the segments from that point to the two are asked
+/// themselves. In the planes, as the paves' pieces are held apart in them (`sectionsApart`): a
+/// corner on two faces at 76° was the tolerance and a rounding off the segment past it, and a
+/// quarter of that in the plane of one.
+fn passesNear(planes: [2]Plane, points: []const Mark, run: []const Held, m: usize, n: usize, tol: Tolerance) canonical.Verdict {
+    var near: canonical.Verdict = .apart;
+    for (run) |h| {
+        if (h.point == m or h.point == n) continue;
+        const v = points[h.point].p;
+        const decide: incidence.Decider = .{ .tol = tol, .scale = canonical.magnitude(&.{ v, points[m].p, points[n].p }) };
+        for (planes) |plane| {
+            const a = vec.sub(points[m].p, v);
+            const b = vec.sub(points[n].p, v);
+            const from = vec.addScaled(a, plane.n, -vec.dot(a, plane.n));
+            const to = vec.addScaled(b, plane.n, -vec.dot(b, plane.n));
+            near = canonical.either(near, decide.within(incidence.segmentDistance(from, to, vec.ZERO3), tol.xsect));
+            if (near == .same) return near;
+        }
+    }
+    return near;
+}
+
+/// Whether no segment between two shared points passes from one side of a gap between two places
+/// to the other in both faces: half way along it (`ends` its places on `line`), all they may pass
+/// through, `box` the points' own square to the line, is outside one face, past `reach` of its
+/// boundary and of the points.
+fn closedBetween(sides: [2]Side, line: Vec3, ends: [2]f64, box: geometry.Box3, reach: f64, diag: *Diagnostics) Error!bool {
+    if ((ends[1] - ends[0]) / 2 <= reach) return false;
+    const middle = vec.addScaled(vec.lerp(box.min, box.max, 0.5), line, (ends[0] + ends[1]) / 2);
+    const around = vec.distance(box.min, box.max) / 2 + reach;
+    for (sides) |side| {
+        if (try side.byLoops(middle, diag) != .outside) continue;
+        if (!try side.comesWithin(middle, around, diag)) return true;
+    }
+    return false;
 }
 
 /// The box of planar face `f` with whatever is read as on it or on its boundary: its reach, and as
@@ -1110,6 +1304,89 @@ fn gapInBoth(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.Face
     const taken_a = try gapIn(a, fa, m, n, mid, in_a, tol, band, diag);
     const taken_b = try gapIn(b, fb, m, n, mid, in_b, tol, band, diag);
     return taken_a and taken_b;
+}
+
+/// Whether two faces lie on each other along the segment between points `m` and `n` they share, with
+/// others between them along their line: its middle, reaching the larger of its ends' gaps as a
+/// piece's does, inside both and beyond reach of their boundaries, and all of it in both
+/// (`keepsIn`). Null when they do not; at a limit to rounding, `at` says which.
+fn liesInBoth(allocator: std.mem.Allocator, sides: [2]Side, m: Mark, n: Mark, tol: Tolerance, diag: *Diagnostics) Error!?struct { at: ?Band.Met } {
+    const middle = vec.lerp(m.p, n.p, 0.5);
+    const decide: incidence.Decider = .{ .tol = tol, .scale = canonical.magnitude(&.{middle}) };
+    var at: ?Band.Met = null;
+    for (sides) |side| switch (try in_face.placeWithin(decide, side.read, side.body, side.f, middle, @max(m.gap, n.gap), side.index, diag)) {
+        .outside, .boundary => return null,
+        .inside => {},
+        .at_tolerance => |c| {
+            if (try side.byLoops(middle, diag) == .outside) return null;
+            at = at orelse .{ .face = side.f, .comparison = c };
+        },
+    };
+    for (sides) |side| switch (try keepsIn(allocator, side, m, n, tol, diag)) {
+        .apart => return null,
+        .same => {},
+        .at_tolerance => |c| at = at orelse .{ .face = side.f, .comparison = c },
+    };
+    return .{ .at = at };
+}
+
+/// Whether the segment between marks `m` and `n` lies in the face of `side` all along, its boundary
+/// included: each part of it between two places where it passes over the boundary inside by the
+/// face's loops, or within reach of the boundary all along (`keepsWithin`).
+fn keepsIn(allocator: std.mem.Allocator, side: Side, m: Mark, n: Mark, tol: Tolerance, diag: *Diagnostics) Error!canonical.Verdict {
+    const body = side.body;
+    const f = side.f;
+    const plane = planeOf(frameOf(body, f) orelse return notPlanar(diag, f));
+    const dir = vec.sub(n.p, m.p);
+    // The wall the segment stands in, square to the face, and the places its edges pass through it
+    const normal = vec.normalized(vec.cross(dir, plane.n)) orelse return .apart;
+    const wall: Plane = .{ .n = normal, .d = vec.dot(normal, m.p) };
+    const level = vec.addScaled(dir, plane.n, -vec.dot(dir, plane.n));
+    var at: std.ArrayList(f64) = .empty;
+    defer at.deinit(allocator);
+    try at.append(allocator, 0);
+    var loops = traverse.Loops.init(body, f);
+    while (loops.next() catch return corrupt(diag)) |l| {
+        var it = traverse.Coedges.init(body, l);
+        while (it.next() catch return corrupt(diag)) |c| {
+            const edge = body.edge(body.coedge(c).edge);
+            if (edge.flags.degenerate) continue;
+            var crossed: [2]Vec3 = undefined;
+            var count: usize = 0;
+            if (edge.curve.kind == .line) {
+                const q0 = body.point(edge.start);
+                const q1 = body.point(edge.end);
+                const s0 = wall.height(q0);
+                const s1 = wall.height(q1);
+                if ((s0 <= 0) == (s1 <= 0)) continue;
+                crossed[0] = incidence.planeCrossing(q0, s0, q1, s1);
+                count = 1;
+            } else {
+                const curve = body.geometry.curve(edge.curve);
+                const roots = try curve_surface.curvePlane(curve, edge.t0, edge.t1, wall, 0, .{ false, false }, diag);
+                for (roots.params()) |t| {
+                    crossed[count] = curve.eval(t);
+                    count += 1;
+                }
+            }
+            for (crossed[0..count]) |q| {
+                const t = vec.dot(vec.sub(q, m.p), level) / vec.dot(level, level);
+                if (t > 0 and t < 1) try at.append(allocator, t);
+            }
+        }
+    }
+    try at.append(allocator, 1);
+    std.mem.sort(f64, at.items, {}, std.sort.asc(f64));
+    var kept: canonical.Verdict = .same;
+    for (at.items[0 .. at.items.len - 1], at.items[1..]) |t0, t1| {
+        if (t0 == t1) continue;
+        if (try side.byLoops(vec.lerp(m.p, n.p, (t0 + t1) / 2), diag) != .outside) continue;
+        const from: Mark = if (t0 == 0) m else .{ .p = vec.lerp(m.p, n.p, t0), .gap = 0 };
+        const to: Mark = if (t1 == 1) n else .{ .p = vec.lerp(m.p, n.p, t1), .gap = 0 };
+        kept = canonical.both(kept, try keepsWithin(body, f, from, to, tol, diag));
+        if (kept == .apart) return .apart;
+    }
+    return kept;
 }
 
 /// Whether the gap between marks `m` and `n`, its middle `mid` at `placed_at` against face

@@ -1983,9 +1983,9 @@ plane goes first, wherever it is, a face too narrow to stand alone (the checker'
 measure) before any other. Two pairs stay apart though one plane holds them: faces facing
 opposite ways, which merged gave a loop winding the wrong way (`loop_winding`), and faces that
 as one would lie on a third folded back beneath them, the middle of two corners they share with
-it inside both past `xsect` from their boundaries. `planar_faces.meet` asks a made body so for
-the overlap rules, but past the angular tolerance only of corners next to each other along the
-faces' line, so a fold steeper than that is found by the merge alone (find vc, open). A face kept
+it inside the one past `xsect` from its boundary (not asked of the third, which may be in triangles
+yet, their edges no boundary of the face they become). `planar_faces.meet` asks a made body so for
+the overlap rules, at any angle (`acrossPlaces`, §9.1). A face kept
 apart takes a plane record of its own
 (`Builder.ownPlane`). Merged in the order they were made, two facets beside the rim of a cone of
 500 sides, 0.05 high, were one face over the base: hulls of shallow cones and lenses were
@@ -2953,7 +2953,10 @@ importing only those before it, which the layering test holds):**
   outward normals summed, which a mirror turns over while the line need not, a box's
   corner was joined to the farther of two vertices at its place in place, a sliver
   refused, and to the nearer mirrored, made, find dv, 2026-11-27; Leo: order-free, the
-  slivers such places span refused whichever way the solids lie), each such piece whose middle is in both (the two faces asked before either
+  slivers such places span refused whichever way the solids lie), and, of faces whose twins the
+  operation drops, each segment between two places with another between them that the two lie on
+  each other along (`planar_faces.acrossPlaces`, the overlap rules' own question, §9.1's checker;
+  asked last, `pave.askAcross`, and none that another piece on either face leaves no room for), each such piece whose middle is in both (the two faces asked before either
   refuses, outside one settling it whatever the other, `pave.placeInBoth`: a middle outside
   a hull's face and the tolerance to rounding from a wall's edge was no segment the hull
   first and `at_tolerance` the wall first, find dl, 2026-11-22) a section segment of each face it is inside of
@@ -4675,7 +4678,19 @@ triangle's edge's reach to rounding all along, 1e3 out, was 1e10 parts, a hang, 
 2026-12-04), the crossings at one place along the faces' line not ordered
 across it, every pair of a place and each of its crossings with each of the next place's
 asked, a place with none in both faces passed over where the gap lies in both all along it
-(`planar_faces.holdsPast`), as the paves ask their merged vertices, and an edge lying over the
+(`planar_faces.gapInBoth`), as the paves ask their merged vertices, and past the next place each
+two of the points shared, where those lie off one line by half of `xsect` or more
+(`planar_faces.acrossPlaces`, the one owner for the rules and the paves: two planes a little past
+the angular tolerance are within `xsect` of each other over a strip a hundred zones wide, and
+where the boundary two faces share bends in it, each gap between neighbours is that boundary while
+the segment past the bend runs over both: a roof with its front's corners 5 zones off one line lay
+on its floor and passed, and a block taken from a solid with a slant along its bent front left the
+slant over the block's top, find vc, 2026-12-31. A piece where its middle is inside both past
+reach of their boundaries, no other shared point is within `xsect` of it in either plane
+(`planar_faces.passesNear`), and all of it is in both: by the middle alone a comb sharpened along uneven tips,
+sound, was refused from tip to tip over its gaps. In the paves only of faces whose twins the
+operation drops: of two facing the other way one bounds the result cut or not, and the choice of
+its plane can tie but by the operands' order, find jl), and an edge lying over the
 other face within `xsect` crosses its boundary where it passes over it (`planar_faces.passings`:
 a ridge 1.99 zones over a flat of two triangles was made, over one refused) (`planar_faces.Along.places`: ordered across
 by the outward normals summed, which a mirror turns over while the line need not, a hull's
@@ -5291,7 +5306,9 @@ compare-and-swap, so threads sharing one index each see the trees whole, a threa
 built a copy too late frees it, and no answer hangs on which thread built first. And the
 teeth of combs, gears and turned rows, each asked of every other (2026-12-31, finds uv to uy):
 two planar faces' marks off either face's box are in no piece, and two too far apart along the
-faces' line for the angular tolerance are not compared (`planar_faces.meet`, `Along.places`); two
+faces' line for the angular tolerance are not compared (`planar_faces.meet`, `Along.places`), and
+no two on either side of a gap that all of them pass outside a face are asked together
+(`planar_faces.closedBetween`); two
 rings, or a ring and a side, past every limit by their heights and radii are not measured
 (`distance.beyondCircles`, `beyondCircle`). Each passes over only what the full scan reads
 clearly apart.

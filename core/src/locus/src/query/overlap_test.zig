@@ -73,6 +73,31 @@ const WEDGE_CASES = [_]struct { offs: [2]f64, slope: f64 = WEDGE_SLOPE, folds: b
     .{ .offs = .{ 3, 0 }, .slope = 0.0142, .folds = true },
 };
 const WEDGE_SEEDS = [_]u64{ 1, 2, 3 };
+/// Slopes past the angular tolerance, a little and far, and for a hinge whose one corner lies `off`
+/// tolerances off the line of its ends, on the bottom's plane by the tolerance at each, what the
+/// rules make of the wedge's one top over its bottom: the hinge is within the tolerance of the
+/// line, or at it to rounding in the bottom's plane (null), or the top lies on the bottom between it and the line.
+const STEEP_SLOPES = [_]f64{ 0.0143, 0.02, 0.1 };
+const STEEP_HINGES = [_]struct { off: ?f64, code: ?diagnostics.Code }{
+    .{ .off = -8, .code = null },
+    .{ .off = 0.9, .code = null },
+    .{ .off = 0.99, .code = null },
+    .{ .off = null, .code = .at_tolerance },
+    .{ .off = 1.01, .code = .below_feature_size },
+    .{ .off = 1.5, .code = .below_feature_size },
+    .{ .off = 8, .code = .below_feature_size },
+};
+/// The hinge's middle, and corners along it more places apart than two.
+const STEEP_AT = [_]f64{0.5};
+const STEEP_CHAIN = [_]f64{ 0.2, 0.4, 0.6, 0.8 };
+const STEEP_CHAINS = [_]struct { offs: [4]f64, code: ?diagnostics.Code }{
+    // Bent out all along; out at one corner; in all along, where no line between two corners is
+    // in the faces; and in at two with one on the line between them, out from the line they make
+    .{ .offs = .{ 6, 9, 9, 6 }, .code = .below_feature_size },
+    .{ .offs = .{ 6, 0, 0, 0 }, .code = .below_feature_size },
+    .{ .offs = .{ -6, -9, -9, -6 }, .code = null },
+    .{ .offs = .{ -6, 0, -6, 0 }, .code = .below_feature_size },
+};
 /// A wedge's hinge corners off its line, one out and one in, that put the middle of the chord
 /// from its first end to the second of them the intersection tolerance inside the hinge's edges,
 /// and every other chord's nearer: 7/6 of the corners' offsets along y, and that chord's distance
@@ -102,18 +127,18 @@ const THROUGH_CASES = [_]struct { offs: [2]f64, folds: bool }{
     .{ .offs = .{ 0.3, -0.3 }, .folds = false },
 };
 /// The angle and that chord each at its limit to rounding and a hair either side of it, and
-/// what the wedge is refused as when it is.
+/// what the wedge is refused as when it is: the chord decides alone, whatever the angle (find vc;
+/// past the angular tolerance it was never asked, and the last two were taken for sound).
 const CHORD_CASES = [_]struct { chord: f64 = 1, slope: f64 = WEDGE_SLOPE_AT, refused: ?diagnostics.Code }{
     .{ .refused = .at_tolerance },
-    // The chord alone decides, or the angle
     .{ .slope = 0.999 * WEDGE_SLOPE_AT, .refused = .at_tolerance },
-    .{ .chord = 1.01, .refused = .at_tolerance },
-    // Neither: the chord on the edges, past them, and the faces not parallel
+    .{ .chord = 1.01, .refused = .below_feature_size },
+    // The chord on the edges, and past them
     .{ .chord = 0.99, .refused = null },
     .{ .chord = 0.99, .slope = 0.999 * WEDGE_SLOPE_AT, .refused = null },
     .{ .chord = 1.01, .slope = 0.999 * WEDGE_SLOPE_AT, .refused = .below_feature_size },
-    .{ .slope = 1.001 * WEDGE_SLOPE_AT, .refused = null },
-    .{ .chord = 1.01, .slope = 1.001 * WEDGE_SLOPE_AT, .refused = null },
+    .{ .slope = 1.001 * WEDGE_SLOPE_AT, .refused = .at_tolerance },
+    .{ .chord = 1.01, .slope = 1.001 * WEDGE_SLOPE_AT, .refused = .below_feature_size },
 };
 /// Two sheets whose faces cross along the x axis (the audit of order and frame,
 /// 2026-11-27): one in z = 0, a square with a V notch from its top whose apex lies
@@ -1751,6 +1776,43 @@ test "overlap: a top and the face going on from it, falling 0.0085 rad from a ch
     try testing.expect(!try foldsBack(&solid, &diag));
 }
 
+/// `overlap.check`'s refusal of the wedge's one top over its bottom, in every frame and numbering,
+/// where `code` is one, and `refuseMade`'s alike; sound where it is null.
+fn expectSteepWedge(at: []const f64, offs: []const f64, slope: f64, code: ?diagnostics.Code) !void {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var wedge = try stripWedge(testing.allocator, tol, at, offs, slope, &diag);
+    defer wedge.deinit();
+    var log: simplify.Log = .{};
+    defer log.deinit(testing.allocator);
+    try simplify.run(&wedge, &diag, &log);
+    try testing.expectEqual(5, wedge.counts().faces);
+    for (test_moves.MOVES) |move| {
+        errdefer std.debug.print("{any} off by {any}, slope {d}, {s}\n", .{ at, offs, slope, move.name });
+        var moved = try transform.transform(testing.allocator, &wedge, &move.affine, .{}, &diag);
+        defer moved.deinit();
+        for (WEDGE_SEEDS) |seed| {
+            var renumbered = try test_renumber.renumbered(testing.allocator, &moved, seed);
+            defer renumbered.deinit();
+            const made = try refusalOf(&renumbered);
+            try testing.expectEqual(code, if (made) |f| f.code else null);
+            var scratch = Diagnostics.init(testing.allocator);
+            defer scratch.deinit();
+            if (overlap.check(testing.allocator, &renumbered, .{}, &scratch)) |_| try testing.expectEqual(null, code) else |_| try testing.expect(code != null);
+        }
+    }
+}
+
+test "overlap: a wedge's top on its bottom between corners of their hinge two places apart and more is refused past the angular tolerance as within it, one corner or several, and sound where the hinge bends in (find vc)" {
+    for (STEEP_SLOPES) |slope| for (STEEP_HINGES) |case| {
+        // Off the bottom's plane by more than the zone the bottom is no one face
+        const off = case.off orelse @sqrt(1 + slope * slope);
+        if (@abs(off) * slope > 0.45) continue;
+        try expectSteepWedge(&STEEP_AT, &.{off}, slope, case.code);
+    };
+    for (STEEP_SLOPES[0..2]) |slope| for (STEEP_CHAINS) |case| try expectSteepWedge(&STEEP_CHAIN, &case.offs, slope, case.code);
+}
+
 test "overlap: faces folded back over each other are refused by how far off one line their corners lie, against half the tolerance (the review of finds nt and nx)" {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
@@ -1769,9 +1831,7 @@ test "overlap: faces folded back over each other are refused by how far off one 
 }
 
 test "overlap: two faces whose angle and a chord of whose shared corners are both at their limits are refused, each question read both ways with the other either way (the review of finds nt and nx)" {
-    // Read both one way, then both the other, the two agreed: parallel, every chord asked, that
-    // one on the boundary; not parallel, the chord never asked. Parallel with the chord inside
-    // by the loops, the faces lie on each other
+    // The chord inside by the loops, the faces lie on each other, parallel or not
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
     for (CHORD_CASES) |case| {

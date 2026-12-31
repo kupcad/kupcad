@@ -117,6 +117,9 @@ pub const Counter = enum {
     /// Two planar faces' marks (intersect/planar_faces.zig, `meet`): those asked whether they lie in
     /// both, and pairs asked whether they are at one place along the faces' line.
     face_marks,
+    /// Points two planar faces share past their neighbours, off one line, taken in twos
+    /// (intersect/planar_faces.zig, `acrossPlaces`).
+    shared_pairs,
     /// The merged vertices of one face looked for among another's (boolean/pave.zig, `facePair`).
     pave_shared,
     /// Corners touching a face of the result (boolean/pipeline.zig, `pinchedAtPoint`): pieces of the

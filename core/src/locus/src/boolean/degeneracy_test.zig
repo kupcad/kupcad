@@ -52,6 +52,21 @@ const Diagnostics = diagnostics.Diagnostics;
 const tol = Tolerance.fromZone(1e-5);
 const CLOSE = 1e-9;
 /// The middle of the solids fuzzer's grid, which it turns a placement about.
+/// A block's front whose corners bend off one line, `SHARED_FRONT` long: how far each is out, in
+/// tolerances, at even places along it (one bend, and more; one of them within the tolerance of
+/// the line past the other), and a slope just past the angular tolerance and well past
+/// it that a solid's top falls to that line at (find vc).
+const SHARED_FRONT: f64 = 2;
+const SHARED_BENDS = [_][]const f64{ &.{0.9}, &.{1.2}, &.{4}, &.{-4}, &.{ 4, 5 }, &.{ 4, 0.5 }, &.{ 4, -3 }, &.{ 4, 0, 4 }, &.{ 3, 5, 5, 3 } };
+const SHARED_SLOPES = [_]f64{ 0.0145, 0.05 };
+
+/// Three teeth a unit wide and long, `TEETH_GAP` tolerances apart, the middle one's tip out past the
+/// others' by each of `TEETH_OUT` tolerances: more than half the gap, so that no box about the tips
+/// is out of the comb between two teeth.
+const TEETH_GAP: f64 = 20;
+const TEETH_OUT = [_]f64{ 15, 30 };
+const TEETH_SLOPE: f64 = 0.0145;
+
 const FUZZ_GRID_MIDDLE: Vec3 = .{ 2, 2, 2 };
 /// The solids fuzzer's turn at the angular tolerance (`1 − cos` of it is the tolerance less
 /// 1.4e-14) and one clear of it, and how far the hull of the tests of a top that shallow to
@@ -2429,21 +2444,33 @@ test "degeneracy: faces at right angles sharing merged vertices, one off the oth
     try expectAllSound(&solid, &plate);
 }
 
-test "degeneracy: a notch's apex on a face turned 0.3 rad from it, 3 tolerances off where they cross, touches it there" {
+test "degeneracy: a notch's apex on a face turned 0.3 rad from it, 3 tolerances off where they cross, touches it there, a union refused for it" {
     // The edge-case matrix (2026-11-16): a plate against a notched front, turned 0.3 rad
     // about its top edge, the notch's apex 3 tolerances under that edge and within the
     // tolerance of the plate's front, as are the notch's sides down to it: the two fronts
     // touch along the edge and down and up the notch's sides. The overlap rules joined
     // those pieces into one run, judged as one straight segment whose middle, over the
     // notch, is in neither face (`faces_intersect`); each piece is judged by itself, as
-    // the paves cut them
+    // the paves cut them. The fronts lie on each other between the edge and the segments from
+    // its ends to the apex too, up to 3 tolerances wide and 0.9 of one apart at the apex:
+    // the union's two walls there, made until find vc, cancel, and what is left meets at the
+    // apex alone
     var solid = try helpers.notchedPrism(tol, 1 - 3 * tol.xsect);
     defer solid.deinit();
     var upright = try box(.{ 0, 0, 0.5 }, .{ 10, 5, 1 });
     defer upright.deinit();
     var plate = try turned(&upright, .{ 0, 0, 1 }, vec.X3, 0.3);
     defer plate.deinit();
-    try expectAllSound(&solid, &plate);
+    for ([2][2]*const Body{ .{ &solid, &plate }, .{ &plate, &solid } }) |operands| {
+        for ([_]pipeline.Op{ .intersection, .difference }) |op| {
+            var made = try sound(operands[0], operands[1], op);
+            made.deinit();
+        }
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), operands[0], operands[1], .@"union", .{}, &diag, null));
+        try testing.expectEqual(diagnostics.Code.pinched, diag.first().?.code);
+    }
 }
 
 test "degeneracy: a plate's front inside a notch 1.25 tolerances deep under its edge is outside the notched solid, the union's sliver refused" {
@@ -7362,5 +7389,133 @@ test "degeneracy: gaps carried through a chain of booleans on gapped results sta
         for (gaps, in_place) |after, before| for (after, before) |gap, was| {
             try testing.expectApproxEqAbs(was, gap, CARRIED_ROUNDING);
         };
+    }
+}
+
+/// The prism over the front `bends` puts out and `back` behind it, from z = `from` to `to`.
+fn bentBlock(bends: []const f64, back: f64, from: f64, to: f64, diag: *Diagnostics) !Body {
+    const transform = @import("../construct/transform.zig").transform;
+    const allocator = talloc.allocator();
+    var points: [8]vec.Vec2 = undefined;
+    points[0] = .{ 0, 0 };
+    for (bends, points[1..][0..bends.len], 1..) |out, *p, i| p.* = .{ SHARED_FRONT * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(bends.len + 1)), -out * tol.xsect };
+    points[bends.len + 1 ..][0..3].* = .{ .{ SHARED_FRONT, 0 }, .{ SHARED_FRONT, back }, .{ 0, back } };
+    var sheet = try primitives.polygon(allocator, tol, points[0 .. bends.len + 4], diag);
+    defer sheet.deinit();
+    var swept = try @import("../construct/sweep.zig").extrude(allocator, &sheet, .{ 0, 0, to - from }, .{}, diag);
+    defer swept.deinit();
+    return transform(allocator, &swept, &mat.Affine.translate(.{ 0, 0, from }), .{}, diag);
+}
+
+/// Whether an edge of `body` runs between two points, each to the tolerance.
+fn joins(body: *const Body, ends: [2]Vec3) bool {
+    for (body.edges.items) |e| {
+        if (e.flags.tombstone) continue;
+        const from = body.point(e.start);
+        const to = body.point(e.end);
+        for ([_][2]Vec3{ ends, .{ ends[1], ends[0] } }) |pair| {
+            if (vec.distance(from, pair[0]) <= tol.xsect and vec.distance(to, pair[1]) <= tol.xsect) return true;
+        }
+    }
+    return false;
+}
+
+test "degeneracy: a solid sloping up from a block's bent front is cut along the front's line where the two would lie on each other, in a difference, an intersection and a union that leaves a crack, turned, mirrored and far (find vc)" {
+    const transform = @import("../construct/transform.zig").transform;
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    for (SHARED_BENDS) |bends| for (SHARED_SLOPES) |slope| {
+        // The block under z = 0, the solid under the slope from its front, and what is over each
+        var block = try bentBlock(bends, 1, -1, 0, &diag);
+        defer block.deinit();
+        var over = try bentBlock(bends, 1, 0, 1, &diag);
+        defer over.deinit();
+        var tall = try bentBlock(bends, 2, -2, 2, &diag);
+        defer tall.deinit();
+        var straight = try primitives.box(allocator, tol, 20, 20, 20, true, &diag);
+        defer straight.deinit();
+        const up = mat.Affine.rotate(vec.X3, std.math.atan(slope)).compose(&mat.Affine.translate(.{ 0, 0, 10 }));
+        var above = try transform(allocator, &straight, &up, .{}, &diag);
+        defer above.deinit();
+        var sloped = try pipeline.boolean(allocator, &tall, &above, .difference, .{}, &diag, null);
+        defer sloped.deinit();
+        var upper = try pipeline.boolean(allocator, &tall, &above, .intersection, .{}, &diag, null);
+        defer upper.deinit();
+        const volumes = [_]f64{ try volume(&block), try volume(&sloped), try volume(&upper) };
+        // The wedge between the block's top and the slope, over 1 behind the front
+        const wedge = SHARED_FRONT * slope / 2;
+        const within = 100 * tol.xsect;
+        for (test_moves.MOVES) |move| {
+            errdefer std.debug.print("out {any}, slope {d}, {s}\n", .{ bends, slope, move.name });
+            var moved: [4]Body = undefined;
+            for ([_]*const Body{ &block, &over, &sloped, &upper }, &moved) |given, *to| to.* = try transform(allocator, given, &move.affine, .{}, &diag);
+            defer for (&moved) |*m| m.deinit();
+            for ([_]struct { a: usize, b: usize, op: pipeline.Op, volume: ?f64 }{
+                .{ .a = 2, .b = 0, .op = .difference, .volume = volumes[1] - volumes[0] },
+                .{ .a = 2, .b = 1, .op = .intersection, .volume = wedge },
+                .{ .a = 1, .b = 2, .op = .intersection, .volume = wedge },
+                .{ .a = 0, .b = 2, .op = .@"union", .volume = volumes[1] },
+                .{ .a = 0, .b = 2, .op = .intersection, .volume = volumes[0] },
+                // Its bends apart, the two solids are joined along strips that meet at a corner
+                .{ .a = 0, .b = 3, .op = .@"union", .volume = if (bends.len == 1) volumes[0] + volumes[2] else null },
+            }) |case| {
+                errdefer std.debug.print("{t} of {d} and {d}\n", .{ case.op, case.a, case.b });
+                var made = pipeline.boolean(allocator, &moved[case.a], &moved[case.b], case.op, .{}, &diag, null) catch |err| {
+                    if (case.volume != null) return err;
+                    try testing.expectEqual(.pinched, diag.first().?.code);
+                    diag.clear();
+                    continue;
+                };
+                defer made.deinit();
+                try overlap.check(allocator, &made, .{}, &diag);
+                if (case.volume) |v| try testing.expectApproxEqAbs(v, try volume(&made), within);
+                // What the difference and the wedge are cut along, as the rules' answer aside: with
+                // one bend, the segment between the front's ends where the bend is out past it
+                if (bends.len == 1 and case.a != 0) {
+                    const ends = [2]Vec3{ move.affine.point(vec.ZERO3), move.affine.point(.{ SHARED_FRONT, 0, 0 }) };
+                    try testing.expectEqual(bends[0] > 1, joins(&made, ends));
+                }
+            }
+        }
+    };
+}
+
+test "degeneracy: a comb sharpened along its tips is made, its faces no more on each other from one tooth's tip to another's over the gaps between, though the middle of the two is in a tooth, turned, mirrored and far (find vc)" {
+    const transform = @import("../construct/transform.zig").transform;
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    const gap = TEETH_GAP * tol.xsect;
+    for (TEETH_OUT) |out| {
+        const tip = 2 + out * tol.xsect;
+        var sheet = try primitives.polygon(allocator, tol, &.{ .{ 0, 0 }, .{ 3 + 2 * gap, 0 }, .{ 3 + 2 * gap, 2 }, .{ 2 + 2 * gap, 2 }, .{ 2 + 2 * gap, 1 }, .{ 2 + gap, 1 }, .{ 2 + gap, tip }, .{ 1 + gap, tip }, .{ 1 + gap, 1 }, .{ 1, 1 }, .{ 1, 2 }, .{ 0, 2 } }, &diag);
+        defer sheet.deinit();
+        var comb = try @import("../construct/sweep.zig").extrude(allocator, &sheet, .{ 0, 0, 1 }, .{}, &diag);
+        defer comb.deinit();
+        var block = try primitives.box(allocator, tol, 20, 20, 20, true, &diag);
+        defer block.deinit();
+        // Over a plane that falls from the top at the line of the outer teeth's tips
+        const place = mat.Affine.translate(.{ 0, 2, 1 }).compose(&mat.Affine.rotate(vec.X3, std.math.atan(TEETH_SLOPE))).compose(&mat.Affine.translate(.{ 0, 0, 10 }));
+        var over = try transform(allocator, &block, &place, .{}, &diag);
+        defer over.deinit();
+        for (test_moves.MOVES) |move| {
+            errdefer std.debug.print("out {d}, {s}\n", .{ out, move.name });
+            var a = try transform(allocator, &comb, &move.affine, .{}, &diag);
+            defer a.deinit();
+            var b = try transform(allocator, &over, &move.affine, .{}, &diag);
+            defer b.deinit();
+            for ([2][2]*const Body{ .{ &a, &b }, .{ &b, &a } }) |operands| {
+                var made = try sound(operands[0], operands[1], .intersection);
+                defer made.deinit();
+                // Under the top by the slope times the distance from the tips: the bar's, and the teeth's
+                const wedge = TEETH_SLOPE * ((3 + 2 * gap) * 1.5 + 3 * 0.5);
+                try testing.expectApproxEqAbs(wedge, try volume(&made), 100 * tol.xsect);
+            }
+        }
     }
 }

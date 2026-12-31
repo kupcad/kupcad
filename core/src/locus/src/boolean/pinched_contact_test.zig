@@ -43,7 +43,8 @@
 //!   difference's 685 refusals, run alone), or on the hull's top ridge where it meets the
 //!   wall's outer face, the ridge along the wall's top (the other 117);
 //! - a ridge by a chain's edge or by a gapped edge (te, 2026-12-29): two opposite edges of
-//!   the tip the wedge cuts off the block, one on its top and one on its front.
+//!   the tip the wedge cuts off the block, one on its top and one on its front;
+//! - a notch's apex at an edge (vc, 2026-12-31): a vertex of two fans at the apex.
 //!
 //! The cases are the outcome file's, found by their names' keys; each family checks that
 //! it found every case of its section refused `pinched`, so a case renamed cannot drop
@@ -69,7 +70,7 @@ const Diagnostics = diagnostics.Diagnostics;
 const TWIN_ZONES = 3;
 /// The outcome file's sections whose cases refused `pinched` this file checks; a case of
 /// any other section refused so fails `edge matrix pinched: every section`.
-const COVERED = [_][]const u8{ "face along a thin plate", "face along knife edges", "face at a hollow box's wall", "box at an edge off its top's plane", "ridge in a face, shallow to it", "solids touching along a line", "plate joined to a thin wall", "edge joined on a line off its end", "a corner, a ridge or a side by a gapped edge, across it" };
+const COVERED = [_][]const u8{ "face along a thin plate", "face along knife edges", "face at a hollow box's wall", "box at an edge off its top's plane", "ridge in a face, shallow to it", "solids touching along a line", "plate joined to a thin wall", "edge joined on a line off its end", "a corner, a ridge or a side by a gapped edge, across it", "notch apex at an edge" };
 /// The box of "face along a thin plate" in x and y (from 1 to 3, turned about x through
 /// y = 2) and the plate's side (0 to 4 in x and y).
 const PLATE_BOX = struct {
@@ -332,6 +333,31 @@ test "edge matrix pinched: two solids touching along a line, joined into one by 
         const apart = vec.scale(.{ @cos(phi), @sin(phi), 0 }, x + TWIN_ZONES * zone);
         try family.twin(label, pairMoved(apart), matrix.turnedCutter(matrix.ZONE * ratio, phi, d * x));
         try family.refusedAlike(label, pairMoved(.{ 0, 0, PAIR_ALONG }), matrix.turnedCutter(matrix.ZONE * ratio, phi, d * x));
+    };
+    try family.finish();
+}
+
+test "edge matrix pinched: a notch's apex on a plate's front, between two strips the two solids lie on each other over" {
+    // A solid's front, y = 0, notched down to an apex d tolerances under the top edge of a plate
+    // whose front turns away from it about that edge: the apex d times the angle's sine off the
+    // plate's front, and the fronts on each other either side of the notch, from the edge's ends
+    // down to it. The union is one solid over those strips, which meet at the apex alone. The
+    // twin: the plate moved off along y until its front is the tolerance and `TWIN_ZONES` zones
+    // from the solid's
+    if (!matrix.FULL or matrix.BLESS) return error.SkipZigTest;
+    talloc.begin();
+    defer talloc.end();
+    var family: Family = try .init("notch apex at an edge", matrix.REACH);
+    var buffer: [2 * matrix.DISTANCES.len]f64 = undefined;
+    for (matrix.ZONES) |ratio| for (signedLadder(&buffer)) |d| for (matrix.ANGLES) |angle| {
+        const x = matrix.xsectOf(ratio);
+        var name: [160]u8 = undefined;
+        const label = try std.fmt.bufPrint(&name, "zone ×{d}, apex {d} tolerances under the edge, {e} rad", .{ ratio, d, angle });
+        if (!try family.pinched(label)) continue;
+        try family.expect(label, d > 0, "an apex under the edge, beside the plate's front");
+        try family.contact(label, d * x * @sin(angle), x);
+        const off = x + TWIN_ZONES * @max(matrix.ZONE, matrix.ZONE * ratio);
+        try family.twin(label, helpers.notchedPrism(Tolerance.fromZone(matrix.ZONE), 1 - d * x), matrix.tiltedBox(matrix.ZONE * ratio, .{ 0, off, 0.5 }, .{ 10, 5 + off, 1 }, .{ 0, off, 1 }, vec.X3, angle));
     };
     try family.finish();
 }

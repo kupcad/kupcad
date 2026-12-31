@@ -187,6 +187,15 @@ pub const FaceEdges = struct {
         return if (nearest <= within) nearest else std.math.inf(f64);
     }
 
+    /// Whether the face's boundary comes within `within` of `p`, however far past the trees' reach
+    /// that is: `in_face.nearEdge`'s answer.
+    pub fn comesWithin(self: *const FaceEdges, body: *const Body, p: Vec3, within: f64) bool {
+        for (self.lone) |v| if (vec.distance(body.point(v), p) <= within) return true;
+        var search: Search = .{ .self = self, .body = body, .p = p };
+        self.near.query(Box3.ofPoint(p).inflated(within), &search, Search.visit);
+        return search.nearest <= within;
+    }
+
     /// `in_face.atEdge`'s answer, of trees built for the rays: `within` at most their reach.
     pub fn atEdge(self: *const FaceEdges, body: *const Body, p: Vec3, within: f64) bool {
         if (self.boundaryDistance(body, p, within) <= within) return true;

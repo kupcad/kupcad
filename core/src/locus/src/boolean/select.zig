@@ -21,6 +21,7 @@
 const std = @import("std");
 const classify = @import("classify.zig");
 const imprint = @import("imprint.zig");
+const pave = @import("pave.zig");
 const diagnostics = @import("../diagnostics.zig");
 const canonical = @import("../geometry/canonical.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
@@ -48,6 +49,12 @@ pub fn keep(op: Op, operand: u1, class: Class) Keep {
         .difference => if (class == .inside) .flip else .drop,
         .intersection => if (class == .inside) .keep else .drop,
     };
+}
+
+/// How a region both operands' faces hold faces for `op` to drop both copies: opposite ways for a
+/// union and an intersection, alike for a difference, whose second operand is turned over.
+pub fn cancels(op: Op) pave.Facing {
+    return if (keep(op, 0, .on_same) == .drop) .alike else .opposite;
 }
 
 /// Each fragment's fate, by index; owned by `allocator`. A coincident region kept whose
