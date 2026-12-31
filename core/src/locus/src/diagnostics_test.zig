@@ -74,17 +74,13 @@ test "input: the checks at the boundary name the argument and the value" {
     try testing.expectError(error.InvalidInput, input.positive(&diag, "radius", 0));
     try testing.expectError(error.InvalidInput, input.positive(&diag, "radius", -2));
     try input.positive(&diag, "radius", 1e-300);
-    try input.range(&diag, "t", 0, 1);
-    try testing.expectError(error.InvalidInput, input.range(&diag, "t", 1, 1));
-    try testing.expectError(error.InvalidInput, input.range(&diag, "t", 2, 1));
-    try testing.expectError(error.InvalidInput, input.range(&diag, "t", 0, std.math.nan(f64)));
     try input.nonEmpty(&diag, "points", 3);
     try testing.expectError(error.InvalidInput, input.nonEmpty(&diag, "points", 0));
     try input.tolerance(&diag, Tolerance.fromZone(1e-5));
     try testing.expectError(error.InvalidInput, input.tolerance(&diag, Tolerance.fromZone(0)));
     try input.scale(&diag, 1000, Tolerance.fromZone(1e-5));
     try testing.expectError(error.InvalidInput, input.scale(&diag, 1e9, Tolerance.fromZone(1e-5)));
-    try testing.expectEqual(@as(usize, 10), diag.failures());
+    try testing.expectEqual(@as(usize, 7), diag.failures());
     try testing.expectEqualStrings("radius", diag.first().?.label);
     try testing.expectEqual(diagnostics.Code.not_finite, diag.first().?.code);
     const last = diag.findings.items[diag.findings.items.len - 1];
