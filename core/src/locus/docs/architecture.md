@@ -4704,7 +4704,8 @@ reach of their boundaries, no other shared point is within `xsect` of it in eith
 (`planar_faces.passesNear`; the rules pass over one only where its middle is within reach of a boundary in the
 face's plane too, `planar_faces.narrow`: corners crowded towards one end, each near the segment from the one before
 it, hid a front 3.9 tolerances over the floor), and all of it is in both: by the middle alone a comb sharpened along uneven tips,
-sound, was refused from tip to tip over its gaps. In the paves only of faces whose twins the
+sound, was refused from tip to tip over its gaps. Clear at the middle, so one bend near an end of a
+segment passes to about twice the reach (open; the review of vc). In the paves only of faces whose twins the
 operation drops: of two facing the other way one bounds the result cut or not, and the choice of
 its plane can tie but by the operands' order, find jl), and an edge lying over the
 other face within `xsect` crosses its boundary where it passes over it (`planar_faces.passings`:

@@ -19,6 +19,8 @@ const tol = Tolerance.fromZone(1e-5);
 /// Corners of the outer ring and the hole, and points along each grid line.
 const SIDES = 64;
 const GRID = 41;
+/// Triangles about one corner, past those whose edges a face keeps in trees.
+const FAN = 40;
 /// How far from the boundary distances are asked: some points well within, some beyond.
 const REACH = 0.05;
 /// How far the test of an edge's box moves its end vertex off its line, and how far short
@@ -182,4 +184,43 @@ test "face edges: a many-sided face whose corners lie off its plane answers a ra
         };
     }
     try testing.expect(by_side > 0 and off > 0);
+}
+
+test "face edges: triangles read as the one face they would be joined answer without the edges between them (find vc2)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    // A fan about its first corner, and a triangle under it that is none of the face
+    var points: [FAN + 3]Vec3 = undefined;
+    var triangles: [2 * (FAN + 2)][3]u32 = undefined;
+    points[0] = .{ 0, -1, 0 };
+    for (points[1 .. FAN + 2], 0..) |*p, k| {
+        const t = std.math.pi * @as(f64, @floatFromInt(k)) / FAN;
+        p.* = .{ @cos(t), @sin(t), 0 };
+    }
+    points[FAN + 2] = .{ 0, 0, 1 };
+    for (0..FAN) |k| triangles[k] = .{ 0, @intCast(k + 2), @intCast(k + 1) };
+    for (0..FAN + 2) |k| triangles[FAN + k] = .{ @intCast(k), @intCast((k + 1) % (FAN + 2)), FAN + 2 };
+    var solid = try primitives.polyhedron(testing.allocator, tol, &points, triangles[0 .. 2 * FAN + 2], &diag);
+    defer solid.deinit();
+    var faces: std.ArrayList(types.FaceIndex) = .empty;
+    defer faces.deinit(testing.allocator);
+    var set = try std.DynamicBitSetUnmanaged.initEmpty(testing.allocator, solid.faces.items.len);
+    defer set.deinit(testing.allocator);
+    for (solid.faces.items, 0..) |f, i| if (@abs(solid.geometry.planes.items[f.surface.index].frame.z[2]) > 1 - tol.angle) {
+        try faces.append(testing.allocator, .of(i));
+        set.set(i);
+    };
+    try testing.expectEqual(FAN, faces.items.len);
+    var index = try face_edges.FaceEdges.buildJoined(testing.allocator, &solid, faces.items, &set, REACH, &diag);
+    defer index.deinit(testing.allocator);
+    // The outline alone: the arc's chords and the two sides
+    try testing.expectEqual(FAN + 2, index.edges.len);
+    const frame = solid.geometry.planes.items[solid.faces.items[@backingInt(faces.items[0])].surface.index].frame;
+    for (points[2 .. FAN + 1]) |p| for ([_]f64{ 0.1, 0.5, 0.9, 1.1 }) |along| {
+        // Along the edges between them
+        const at = vec.lerp(points[0], p, along);
+        const uv = frame.toLocal(at);
+        try testing.expectEqual(along < 1, index.winds(.{ uv[0], uv[1] }).?);
+        try testing.expect(index.boundaryDistance(&solid, at, tol.zone) > tol.zone);
+    };
 }

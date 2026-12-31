@@ -7527,6 +7527,42 @@ test "degeneracy: a solid sloping up from a block's bent front is cut along the 
     };
 }
 
+test "degeneracy: a solid sloping up from a block's front, one of its corners the tolerance from its line to rounding and the other past it, is refused at_tolerance where the two would be cut along the line, turned, mirrored and far (the review of find vc)" {
+    // Whether the corner leaves room for the cut hangs on a hair either way: left uncut, the difference and
+    // the wedge were made, and the union refused for what the crack left touching
+    const transform = @import("../construct/transform.zig").transform;
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    for ([_][2]f64{ .{ 1, 5 }, .{ 6, 1 } }) |bends| for (SHARED_SLOPES) |slope| {
+        var block = try bentBlock(&bends, 1, -1, 0, &diag);
+        defer block.deinit();
+        var over = try bentBlock(&bends, 1, 0, 1, &diag);
+        defer over.deinit();
+        var tall = try bentBlock(&bends, 2, -2, 2, &diag);
+        defer tall.deinit();
+        var above = try overSlope(slope / @sqrt(1 + slope * slope), 20, &diag);
+        defer above.deinit();
+        var sloped = try pipeline.boolean(allocator, &tall, &above, .difference, .{}, &diag, null);
+        defer sloped.deinit();
+        var upper = try pipeline.boolean(allocator, &tall, &above, .intersection, .{}, &diag, null);
+        defer upper.deinit();
+        for (test_moves.MOVES) |move| {
+            var moved: [4]Body = undefined;
+            for ([_]*const Body{ &block, &over, &sloped, &upper }, &moved) |given, *to| to.* = try transform(allocator, given, &move.affine, .{}, &diag);
+            defer for (&moved) |*b| b.deinit();
+            for ([_]struct { [2]usize, pipeline.Op }{ .{ .{ 2, 0 }, .difference }, .{ .{ 2, 1 }, .intersection }, .{ .{ 1, 2 }, .intersection }, .{ .{ 0, 3 }, .@"union" }, .{ .{ 3, 0 }, .@"union" } }) |case| {
+                errdefer std.debug.print("out {any}, slope {d}, {t} of {any}, {s}\n", .{ bends, slope, case[1], case[0], move.name });
+                diag.clear();
+                try testing.expectError(error.Degenerate, pipeline.boolean(allocator, &moved[case[0][0]], &moved[case[0][1]], case[1], .{}, &diag, null));
+                try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
+            }
+        }
+    };
+}
+
 test "degeneracy: a comb sharpened along its tips is made, its faces no more on each other from one tooth's tip to another's over the gaps between, though the middle of the two is in a tooth, turned, mirrored and far (find vc)" {
     const transform = @import("../construct/transform.zig").transform;
     talloc.begin();

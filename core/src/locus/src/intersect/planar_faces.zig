@@ -983,13 +983,12 @@ pub fn acrossPlaces(allocator: std.mem.Allocator, sides: [2]Side, line: Vec3, po
                 const y = run[j];
                 if (y.place < x.place + 2 or y.place <= past or (reached != null and y.place < reached.?)) break;
                 work.add(.shared_pairs, 1);
+                // To cut along, one near another is none, and most of a saw's: asked first
+                const near = passesNear(planes, points, run, i, j, tol);
+                if (near == .same and room == .cut) continue;
                 const lies = try liesInBoth(allocator, asked, points[x.point], points[y.point], tol, diag) orelse continue;
-                const at = lies.at orelse switch (passesNear(planes, points, run, x.point, y.point, tol)) {
-                    .same => switch (if (room == .cut) canonical.Verdict.same else try narrow(asked, points[x.point], points[y.point], tol, diag)) {
-                        .same => continue,
-                        .apart => null,
-                        .at_tolerance => |c| Band.Met{ .face = sides[0].f, .comparison = c },
-                    },
+                const at = lies.at orelse switch (if (near == .same) try narrow(asked, points[x.point], points[y.point], tol, diag) else near) {
+                    .same => continue,
                     .apart => null,
                     .at_tolerance => |c| Band.Met{ .face = sides[0].f, .comparison = c },
                 };
@@ -1065,27 +1064,37 @@ fn bends(points: []const Mark, held: []const Held, tol: Tolerance) bool {
     return false;
 }
 
-/// Whether the segment between `points` `m` and `n` comes within the tolerance of another of `run`'s
-/// in either face's plane, where what the two leave between them is no wider than the tolerance and
-/// nothing of the faces lies on each other: the segments from that point to the two are asked
-/// themselves. Not so where those have others near them in turn, which the rules ask (`narrow`). In the planes, as the paves' pieces are held apart in them (`sectionsApart`): a
+/// Whether the segment between the points of `run`'s `i`-th and `j`-th comes within the tolerance of
+/// another of `run`'s in either face's plane, where what the two leave between them is no wider than
+/// the tolerance and nothing of the faces lies on each other: the segments from that point to the two
+/// are asked themselves. Not so where those have others near them in turn, which the rules ask
+/// (`narrow`). In the planes, as the paves' pieces are held apart in them (`sectionsApart`): a
 /// corner on two faces at 76° was the tolerance and a rounding off the segment past it, and a
 /// quarter of that in the plane of one.
-fn passesNear(planes: [2]Plane, points: []const Mark, run: []const Held, m: usize, n: usize, tol: Tolerance) canonical.Verdict {
+fn passesNear(planes: [2]Plane, points: []const Mark, run: []const Held, i: usize, j: usize, tol: Tolerance) canonical.Verdict {
+    const m = points[run[i].point].p;
+    const n = points[run[j].point].p;
+    // The line runs in both planes, so one near the segment is no farther along it from its ends
+    const past = if (scan.scanning()) std.math.inf(f64) else tol.xsect + tol.zone;
     var near: canonical.Verdict = .apart;
-    for (run) |h| {
-        if (h.point == m or h.point == n) continue;
+    var back = i;
+    while (back > 0 and run[back - 1].at >= run[i].at - past) back -= 1;
+    // From the first end on: a corner next to it is the one near most of a saw's segments
+    for ([2][]const Held{ run[i..], run[back..i] }) |part| for (part) |h| {
+        if (h.at > run[j].at + past) break;
+        if (h.point == run[i].point or h.point == run[j].point) continue;
+        work.add(.shared_near, 1);
         const v = points[h.point].p;
-        const decide: incidence.Decider = .{ .tol = tol, .scale = canonical.magnitude(&.{ v, points[m].p, points[n].p }) };
+        const decide: incidence.Decider = .{ .tol = tol, .scale = canonical.magnitude(&.{ v, m, n }) };
         for (planes) |plane| {
-            const a = vec.sub(points[m].p, v);
-            const b = vec.sub(points[n].p, v);
+            const a = vec.sub(m, v);
+            const b = vec.sub(n, v);
             const from = vec.addScaled(a, plane.n, -vec.dot(a, plane.n));
             const to = vec.addScaled(b, plane.n, -vec.dot(b, plane.n));
             near = canonical.either(near, decide.within(incidence.segmentDistance(from, to, vec.ZERO3), tol.xsect));
             if (near == .same) return near;
         }
-    }
+    };
     return near;
 }
 
