@@ -106,6 +106,7 @@ exactly what it takes.
 | Are a ray's meetings with a body one place? Which side is it on between two? | `query/raycast.zig`: `onePlace`, `doubtful`; `Sides.between` |
 | Which two features of a body are nearest? Does the body overlap or fold over itself? | `query/overlap.zig`: `nearest`, `refuseNear`, `refuseFolded`, `refuseCrossing` |
 | Is a face beside another one the side of a corner that opens, or a thin wall? | `query/overlap.zig`: `Parted.joined` by the features' distance, `Parted.endsSide` for the faces' rules |
+| Which faces of a boolean's result on one plane become one? Would faces lie on another once joined? | `boolean/simplify.zig`: `oneFaces`; `intersect/planar_faces.zig`: `liesOver` (a hull's, convex and of no body yet: `construct/hull_faces.zig`: `lapped`) |
 | Which triangles of a hull are one face, and in which of their planes? | `construct/hull_faces.zig`: `merge` |
 | Which points are one point? | `spatial/weld_set.zig` in 2D; `spatial/intern_set.zig` for what a construction builds |
 | Which things are one group, joined two by two? | `math/union_find.zig`, a group named by its least member |

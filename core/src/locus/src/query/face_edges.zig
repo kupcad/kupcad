@@ -65,15 +65,21 @@ pub const FaceEdges = struct {
 
     /// Face `f` of `body`'s edges in trees, distances asked within `reach` at most.
     pub fn build(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, reach: f64, diag: *Diagnostics) Error!FaceEdges {
-        return buildOf(allocator, body, f, reach, false, diag);
+        return buildOf(allocator, body, &.{f}, null, reach, false, diag);
+    }
+
+    /// `build` of `faces`, on one plane's record, as the one face they would be joined: without the
+    /// edges between two of them, `set` the set of them.
+    pub fn buildJoined(allocator: std.mem.Allocator, body: *const Body, faces: []const types.FaceIndex, set: *const std.DynamicBitSetUnmanaged, reach: f64, diag: *Diagnostics) Error!FaceEdges {
+        return buildOf(allocator, body, faces, set, reach, false, diag);
     }
 
     /// `build`, each edge's box holding the side the face is drawn with there too (`atEdge`).
     pub fn buildForRays(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, reach: f64, diag: *Diagnostics) Error!FaceEdges {
-        return buildOf(allocator, body, f, reach, true, diag);
+        return buildOf(allocator, body, &.{f}, null, reach, true, diag);
     }
 
-    fn buildOf(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, reach: f64, rays: bool, diag: *Diagnostics) Error!FaceEdges {
+    fn buildOf(allocator: std.mem.Allocator, body: *const Body, faces: []const types.FaceIndex, joined: ?*const std.DynamicBitSetUnmanaged, reach: f64, rays: bool, diag: *Diagnostics) Error!FaceEdges {
         var coedges: std.ArrayList(types.CoedgeIndex) = .empty;
         defer coedges.deinit(allocator);
         var edges: std.ArrayList(types.EdgeIndex) = .empty;
@@ -88,56 +94,59 @@ pub const FaceEdges = struct {
         defer segments.deinit(allocator);
         var flat_boxes: std.ArrayList(Box3) = .empty;
         defer flat_boxes.deinit(allocator);
-        const face = body.face(f);
+        const face = body.face(faces[0]);
         var planar = face.surface.kind == .plane;
         const frame = if (planar) body.geometry.planes.items[face.surface.index].frame else undefined;
         const up = if (planar) frame.turn() else undefined;
-        var loops = traverse.Loops.init(body, f);
-        while (loops.next() catch return corrupt(diag)) |l| {
-            const first: u32 = @intCast(coedges.items.len);
-            if (body.loop(l).vertex != .none) {
-                try lone.append(allocator, body.loop(l).vertex);
-                try lone_at.append(allocator, first);
-            }
-            var it = traverse.Coedges.init(body, l);
-            while (it.next() catch return corrupt(diag)) |c| {
-                const e = body.coedge(c).edge;
-                try coedges.append(allocator, c);
-                try edges.append(allocator, e);
-                var bounds = bbox.edgeBounds(body, e);
-                var beyond = reach;
-                if (rays) if (in_face.drawnSide(body, f, e)) |side| {
-                    bounds.grow(side.a);
-                    bounds.grow(side.b);
-                    beyond = side.reach(reach);
-                };
-                try boxes.append(allocator, bounds.inflated(beyond));
-                if (!planar) continue;
-                const a3 = frame.toLocal(body.point(body.coedgeStart(c)));
-                const b3 = frame.toLocal(body.point(body.coedgeEnd(c)));
-                var segment: in_face.Piece = .{ .a = .{ a3[0], a3[1] }, .b = .{ b3[0], b3[1] } };
-                var box = Box3.ofPoint(.{ segment.a[0], segment.a[1], 0 });
-                box.grow(.{ segment.b[0], segment.b[1], 0 });
-                switch (body.geometry.curve(body.edge(e).curve)) {
-                    .line => {},
-                    // The arc's whole circle, rounded outward: off its box the ray's
-                    // crossing of the arc and its radii (`ray_crossing.arc`) is even
-                    .circle => |circle| {
-                        const c3 = frame.toLocal(circle.c);
-                        const centre: Vec2 = .{ c3[0], c3[1] };
-                        segment.arc = .{ .centre = centre, .r = circle.r, .ccw = circle.ccwAbout(up, body.coedge(c).same_sense) };
-                        for (0..2) |k| {
-                            box.min[k] = @min(box.min[k], std.math.nextAfter(f64, centre[k] - circle.r, -std.math.inf(f64)));
-                            box.max[k] = @max(box.max[k], std.math.nextAfter(f64, centre[k] + circle.r, std.math.inf(f64)));
-                        }
-                    },
-                    .ellipse, .nurbs => {
-                        planar = false;
-                        continue;
-                    },
+        for (faces) |f| {
+            var loops = traverse.Loops.init(body, f);
+            while (loops.next() catch return corrupt(diag)) |l| {
+                const first: u32 = @intCast(coedges.items.len);
+                if (body.loop(l).vertex != .none) {
+                    try lone.append(allocator, body.loop(l).vertex);
+                    try lone_at.append(allocator, first);
                 }
-                try segments.append(allocator, segment);
-                try flat_boxes.append(allocator, box);
+                var it = traverse.Coedges.init(body, l);
+                while (it.next() catch return corrupt(diag)) |c| {
+                    if (joined) |set| if (isBetween(body, c, set)) continue;
+                    const e = body.coedge(c).edge;
+                    try coedges.append(allocator, c);
+                    try edges.append(allocator, e);
+                    var bounds = bbox.edgeBounds(body, e);
+                    var beyond = reach;
+                    if (rays) if (in_face.drawnSide(body, f, e)) |side| {
+                        bounds.grow(side.a);
+                        bounds.grow(side.b);
+                        beyond = side.reach(reach);
+                    };
+                    try boxes.append(allocator, bounds.inflated(beyond));
+                    if (!planar) continue;
+                    const a3 = frame.toLocal(body.point(body.coedgeStart(c)));
+                    const b3 = frame.toLocal(body.point(body.coedgeEnd(c)));
+                    var segment: in_face.Piece = .{ .a = .{ a3[0], a3[1] }, .b = .{ b3[0], b3[1] } };
+                    var box = Box3.ofPoint(.{ segment.a[0], segment.a[1], 0 });
+                    box.grow(.{ segment.b[0], segment.b[1], 0 });
+                    switch (body.geometry.curve(body.edge(e).curve)) {
+                        .line => {},
+                        // The arc's whole circle, rounded outward: off its box the ray's
+                        // crossing of the arc and its radii (`ray_crossing.arc`) is even
+                        .circle => |circle| {
+                            const c3 = frame.toLocal(circle.c);
+                            const centre: Vec2 = .{ c3[0], c3[1] };
+                            segment.arc = .{ .centre = centre, .r = circle.r, .ccw = circle.ccwAbout(up, body.coedge(c).same_sense) };
+                            for (0..2) |k| {
+                                box.min[k] = @min(box.min[k], std.math.nextAfter(f64, centre[k] - circle.r, -std.math.inf(f64)));
+                                box.max[k] = @max(box.max[k], std.math.nextAfter(f64, centre[k] + circle.r, std.math.inf(f64)));
+                            }
+                        },
+                        .ellipse, .nurbs => {
+                            planar = false;
+                            continue;
+                        },
+                    }
+                    try segments.append(allocator, segment);
+                    try flat_boxes.append(allocator, box);
+                }
             }
         }
         var near = try Bvh.build(allocator, boxes.items);
@@ -158,7 +167,13 @@ pub const FaceEdges = struct {
         errdefer allocator.free(owned_edges);
         const owned_lone = try lone.toOwnedSlice(allocator);
         errdefer allocator.free(owned_lone);
-        return .{ .face = f, .coedges = owned_coedges, .edges = owned_edges, .lone = owned_lone, .lone_at = try lone_at.toOwnedSlice(allocator), .near = near, .reach = reach, .flat = flat };
+        return .{ .face = faces[0], .coedges = owned_coedges, .edges = owned_edges, .lone = owned_lone, .lone_at = try lone_at.toOwnedSlice(allocator), .near = near, .reach = reach, .flat = flat };
+    }
+
+    /// Whether coedge `c`'s edge is between two faces of `set`, one of them its own.
+    pub fn isBetween(body: *const Body, c: types.CoedgeIndex, set: *const std.DynamicBitSetUnmanaged) bool {
+        const partner = body.coedge(c).partner;
+        return partner != .none and set.isSet(@backingInt(body.loop(body.coedge(partner).loop).face));
     }
 
     pub fn deinit(self: *FaceEdges, allocator: std.mem.Allocator) void {

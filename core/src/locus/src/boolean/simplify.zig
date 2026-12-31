@@ -5,7 +5,8 @@
 //!
 //! - Two faces across an edge on the same surface record, facing the same way, of the same
 //!   attribute (two materials on one plane stay two faces), become one (`kef`, the dying
-//!   face's holes moved over first); never across a seam (D7), and never across an edge
+//!   face's holes moved over first), but for those that as one would lie on a third face
+//!   (`oneFaces`); never across a seam (D7), and never across an edge
 //!   with a copy, where another solid touches the face along the line (merged, the line
 //!   would lie inside the face: the overlap rules' find, 2026-11-12).
 //! - An edge whose two coedges a merge left in one loop goes: a spur (`kevSpur`, its far
@@ -56,6 +57,8 @@ const integrals = @import("../topology/integrals.zig");
 const cover = @import("../topology/cover.zig");
 const chain_runs = @import("../geometry/runs.zig");
 const union_find = @import("../math/union_find.zig");
+const planar_faces = @import("../intersect/planar_faces.zig");
+const overlap = @import("../query/overlap.zig");
 const Stray = chain_runs.Stray;
 const Body = body_mod.Body;
 const Diagnostics = diagnostics.Diagnostics;
@@ -187,20 +190,20 @@ fn sameDomain(body: *const Body, f: types.FaceIndex, g: types.FaceIndex) bool {
 /// Merges across edges between faces that may be one, but not across an edge with a copy
 /// (another edge between its vertices: two solids touching along it, assembled as one edge
 /// per solid), whose line the touching solid needs as a boundary of this face.
+///
+/// Which are one is decided first, of all the faces at once (`oneFaces`): two that as one would
+/// lie on a third stay two.
 fn mergeFaces(body: *Body, diag: *Diagnostics, log: ?*Log) Error!bool {
     var copies = try Copies.of(body);
     defer copies.deinit(body.allocator);
+    const one = try oneFaces(body, &copies, diag) orelse return false;
+    defer body.allocator.free(one);
     var changed = false;
     for (0..body.edges.items.len) |i| {
-        const e = body.edges.items[i];
-        if (e.flags.tombstone or e.flags.seam or e.flags.degenerate or e.coedge == .none) continue;
-        if (copies.has(e)) continue;
-        const c = e.coedge;
+        const f, const g = joinable(body, &copies, i) orelse continue;
+        if (one[@backingInt(f)] != one[@backingInt(g)]) continue;
+        const c = body.edges.items[i].coedge;
         const p = body.coedge(c).partner;
-        if (p == .none) continue;
-        const f = body.loop(body.coedge(c).loop).face;
-        const g = body.loop(body.coedge(p).loop).face;
-        if (f == g or !sameDomain(body, f, g)) continue;
         // The dying face is the one whose outer loop the edge is on
         const dying_coedge = if (body.face(f).first_loop == body.coedge(c).loop) c else if (body.face(g).first_loop == body.coedge(p).loop) p else continue;
         const dying = body.loop(body.coedge(dying_coedge).loop).face;
@@ -222,6 +225,253 @@ fn mergeFaces(body: *Body, diag: *Diagnostics, log: ?*Log) Error!bool {
     }
     return changed;
 }
+
+/// The two faces edge `i` lies between where they may be one (`sameDomain`) and the edge go; null
+/// for any other.
+fn joinable(body: *const Body, copies: *const Copies, i: usize) ?[2]types.FaceIndex {
+    const e = body.edges.items[i];
+    if (e.flags.tombstone or e.flags.seam or e.flags.degenerate or e.coedge == .none or copies.has(e)) return null;
+    const p = body.coedge(e.coedge).partner;
+    if (p == .none) return null;
+    const f = body.loop(body.coedge(e.coedge).loop).face;
+    const g = body.loop(body.coedge(p).loop).face;
+    return if (f == g or !sameDomain(body, f, g)) null else .{ f, g };
+}
+
+/// Which faces become one, each face's the least of its group; null where none may. All that lie
+/// about one another on one record, but for those that as one would lie on a third face folded back
+/// over them (`planar_faces.liesOver`, what the overlap rules find of the two once they are made).
+///
+/// Two such faces lie in one plane within the tolerance, and each may be a sound face where the two
+/// as one are not, for what the outline of the two holds between its corners: a roof whose front
+/// falls to its floor along two edges, 5 zones off one line at 0.0145 rad, was given and made in
+/// triangles, and cut by a box through its middle, far from the bend, its front was joined, lay on
+/// the floor between the edges' far ends, and the difference was refused `below_feature_size` (find
+/// vc2). The hull asks the same of its triangles, convex and of no body yet
+/// (`construct/hull_faces.zig`'s `lapped`), in the same order: the pairs that lie best in one plane
+/// first, so that a floor in one plane is one face and what bends over it stays in pieces, not the
+/// other way about. Pairs as near by the longer edge between them, then by where it is, never by the
+/// faces' numbers.
+///
+/// Only faces that would lie on each other joined whole are asked pair by pair: `overlap.foldsBack`
+/// gives the pairs that share corners off one line, and a face not on another whole is not in part.
+fn oneFaces(body: *const Body, copies: *const Copies, diag: *Diagnostics) Error!?[]u32 {
+    const allocator = body.allocator;
+    const groups = try allocator.alloc(u32, body.faces.items.len);
+    defer allocator.free(groups);
+    union_find.alone(groups);
+    var any = false;
+    for (0..body.edges.items.len) |i| {
+        const f, const g = joinable(body, copies, i) orelse continue;
+        union_find.unite(groups, @backingInt(f), @backingInt(g));
+        any = true;
+    }
+    if (!any) return null;
+    union_find.flatten(groups);
+    var asking = try Joining.init(allocator, body, groups, diag);
+    defer asking.deinit();
+    try asking.foldedPairs();
+    if (asking.folded.items.len == 0) return try allocator.dupe(u32, groups);
+    return try asking.byPairs(copies);
+}
+
+/// The faces of a body that may be one (`oneFaces`), and those of them that whole would lie on
+/// another.
+const Joining = struct {
+    allocator: std.mem.Allocator,
+    body: *const Body,
+    diag: *Diagnostics,
+    /// Each face's group were all joined, by its least face.
+    groups: []const u32,
+    /// The faces by group, each group's in a run.
+    order: []u32,
+    /// The pairs of groups that would lie on each other.
+    folded: std.ArrayList([2]u32) = .empty,
+    /// Scratch: the set of each side's faces, and of one side's corners, and the corners shared.
+    sets: [2]std.DynamicBitSetUnmanaged,
+    corners: std.DynamicBitSetUnmanaged,
+    shared: std.ArrayList(planar_faces.Mark) = .empty,
+
+    fn init(allocator: std.mem.Allocator, body: *const Body, groups: []const u32, diag: *Diagnostics) Error!Joining {
+        const order = try allocator.alloc(u32, groups.len);
+        errdefer allocator.free(order);
+        union_find.alone(order);
+        std.sort.pdq(u32, order, groups, union_find.byRoot);
+        var first = try std.DynamicBitSetUnmanaged.initEmpty(allocator, groups.len);
+        errdefer first.deinit(allocator);
+        var second = try std.DynamicBitSetUnmanaged.initEmpty(allocator, groups.len);
+        errdefer second.deinit(allocator);
+        return .{ .allocator = allocator, .body = body, .diag = diag, .groups = groups, .order = order, .sets = .{ first, second }, .corners = try .initEmpty(allocator, body.vertices.items.len) };
+    }
+
+    fn deinit(self: *Joining) void {
+        self.allocator.free(self.order);
+        self.folded.deinit(self.allocator);
+        for (&self.sets) |*set| set.deinit(self.allocator);
+        self.corners.deinit(self.allocator);
+        self.shared.deinit(self.allocator);
+    }
+
+    /// The faces of group `group`.
+    fn membersOf(self: *const Joining, group: u32) []const u32 {
+        const order: struct { u32, []const u32 } = .{ group, self.groups };
+        const range = std.sort.equalRange(u32, self.order, order, struct {
+            fn of(key: @TypeOf(order), f: u32) std.math.Order {
+                return std.math.order(key[0], key[1][f]);
+            }
+        }.of);
+        return self.order[range[0]..range[1]];
+    }
+
+    /// `folded` set to the pairs of groups that would lie on each other joined whole, or to
+    /// rounding, one of them at least of several faces.
+    fn foldedPairs(self: *Joining) Error!void {
+        const body = self.body;
+        var faces: std.ArrayList(types.FaceIndex) = .empty;
+        defer faces.deinit(self.allocator);
+        var as_one: std.ArrayList(u32) = .empty;
+        defer as_one.deinit(self.allocator);
+        const places = try self.allocator.alloc(u32, body.faces.items.len);
+        defer self.allocator.free(places);
+        for (body.faces.items, places, 0..) |f, *place, i| {
+            if (f.flags.tombstone) continue;
+            // A group's least face comes first
+            place.* = @intCast(faces.items.len);
+            try faces.append(self.allocator, .of(i));
+            try as_one.append(self.allocator, places[self.groups[i]]);
+        }
+        var folds: std.ArrayList(overlap.Fold) = .empty;
+        defer folds.deinit(self.allocator);
+        try overlap.foldsBack(self.allocator, body, faces.items, as_one.items, .{ .tol = body.tol, .scale = check.extentOf(body) }, &folds, self.diag);
+        for (folds.items) |fold| {
+            const a = self.membersOf(@backingInt(faces.items[fold.faces[0]]));
+            const b = self.membersOf(@backingInt(faces.items[fold.faces[1]]));
+            if (a.len == 1 and b.len == 1) continue;
+            if (try self.lies(.{ a, b }) != .apart) try self.folded.append(self.allocator, .{ self.groups[a[0]], self.groups[b[0]] });
+        }
+    }
+
+    /// Whether faces `sides[0]` as one and `sides[1]` as one would lie on each other between the
+    /// corners they share.
+    fn lies(self: *Joining, sides: [2][]const u32) Error!canonical.Verdict {
+        const body = self.body;
+        self.shared.clearRetainingCapacity();
+        defer for (&self.sets, sides) |*set, faces| for (faces) |f| set.unset(f);
+        for (&self.sets, sides) |*set, faces| for (faces) |f| set.set(f);
+        const Pass = enum { mark, share, clear };
+        for ([_]Pass{ .mark, .share, .clear }) |pass| for (sides[@intFromBool(pass == .share)]) |f| {
+            var loops = traverse.Loops.init(body, .of(f));
+            while (loops.next() catch return corrupt(self.diag)) |l| {
+                var it = traverse.Coedges.init(body, l);
+                while (it.next() catch return corrupt(self.diag)) |c| {
+                    const v = body.coedgeStart(c);
+                    switch (pass) {
+                        .mark => self.corners.set(@backingInt(v)),
+                        .clear => self.corners.unset(@backingInt(v)),
+                        .share => if (self.corners.isSet(@backingInt(v))) {
+                            self.corners.unset(@backingInt(v));
+                            try self.shared.append(self.allocator, .{ .p = body.point(v), .gap = body.vertex(v).gap, .in_both = true });
+                        },
+                    }
+                }
+            }
+        };
+        // Two corners are the ends of an edge, or of what lies between two others
+        if (self.shared.items.len < 3) return .apart;
+        var asked: [2]planar_faces.Side = undefined;
+        const listed = [2][]const types.FaceIndex{ @ptrCast(sides[0]), @ptrCast(sides[1]) };
+        for (&asked, listed, &self.sets) |*side, faces, *set| side.* = .{ .body = body, .f = faces[0], .joined = if (faces.len > 1) .{ .faces = faces, .set = set } else null };
+        return planar_faces.liesOver(self.allocator, asked, self.shared.items, body.tol, self.diag);
+    }
+
+    /// The groups joined pair by pair where they would lie on another (`folded`), whole elsewhere.
+    fn byPairs(self: *Joining, copies: *const Copies) Error![]u32 {
+        const allocator = self.allocator;
+        const body = self.body;
+        const root = try allocator.dupe(u32, self.groups);
+        errdefer allocator.free(root);
+        for (self.folded.items) |pair| for (pair) |group| for (self.membersOf(group)) |f| {
+            root[f] = f;
+        };
+        var pairs: std.ArrayList(Pair) = .empty;
+        defer pairs.deinit(allocator);
+        for (0..body.edges.items.len) |i| {
+            const f, const g = joinable(body, copies, i) orelse continue;
+            if (union_find.rootOf(root, @backingInt(f)) == union_find.rootOf(root, @backingInt(g))) continue;
+            try pairs.append(allocator, try .of(body, f, g, .of(i), self.diag));
+        }
+        std.sort.pdq(Pair, pairs.items, {}, Pair.before);
+        // The faces of each part so far, by its least
+        const parts = try allocator.alloc(std.ArrayList(u32), root.len);
+        defer {
+            for (parts) |*part| part.deinit(allocator);
+            allocator.free(parts);
+        }
+        @memset(parts, .empty);
+        for (self.folded.items) |pair| for (pair) |group| for (self.membersOf(group)) |f| {
+            if (parts[f].items.len == 0) try parts[f].append(allocator, f);
+        };
+        var together: std.ArrayList(u32) = .empty;
+        defer together.deinit(allocator);
+        var others: std.ArrayList(u32) = .empty;
+        defer others.deinit(allocator);
+        next: for (pairs.items) |pair| {
+            const a = union_find.rootOf(root, @backingInt(pair.faces[0]));
+            const b = union_find.rootOf(root, @backingInt(pair.faces[1]));
+            if (a == b) continue;
+            together.clearRetainingCapacity();
+            try together.appendSlice(allocator, parts[a].items);
+            try together.appendSlice(allocator, parts[b].items);
+            // The parts there are now of each group that would lie on theirs
+            others.clearRetainingCapacity();
+            for (self.folded.items) |folded| for (0..2) |k| {
+                if (folded[k] != self.groups[a]) continue;
+                for (self.membersOf(folded[1 - k])) |f| if (union_find.rootOf(root, f) == f) try others.append(allocator, f);
+            };
+            for (others.items) |other| switch (try self.lies(.{ together.items, parts[other].items })) {
+                .apart => {},
+                .same => continue :next,
+                .at_tolerance => |c| return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, a), .label = "two faces of one plane that as one would lie on a third or not, to within rounding", .measured = c.measured, .threshold = c.limit }),
+            };
+            union_find.unite(root, a, b);
+            const least = @min(a, b);
+            std.mem.swap(std.ArrayList(u32), &parts[least], &together);
+        }
+        union_find.flatten(root);
+        return root;
+    }
+
+    /// Two faces an edge may go from between, and what orders them.
+    const Pair = struct {
+        faces: [2]types.FaceIndex,
+        /// How far the farther's corners lie off their plane, 0 to rounding.
+        off: f64,
+        length: f64,
+        middle: vec.Vec3,
+
+        fn of(body: *const Body, f: types.FaceIndex, g: types.FaceIndex, e: types.EdgeIndex, diag: *Diagnostics) Error!Pair {
+            var off: f64 = 0;
+            if (planar_faces.frameOf(body, f)) |frame| {
+                const plane = planar_faces.planeOf(frame);
+                for ([2]types.FaceIndex{ f, g }) |face| {
+                    var loops = traverse.Loops.init(body, face);
+                    while (loops.next() catch return corrupt(diag)) |l| {
+                        var it = traverse.Coedges.init(body, l);
+                        while (it.next() catch return corrupt(diag)) |c| off = @max(off, @abs(plane.height(body.point(body.coedgeStart(c)))));
+                    }
+                }
+            }
+            const ends = [2]vec.Vec3{ body.point(body.edge(e).start), body.point(body.edge(e).end) };
+            return .{ .faces = .{ f, g }, .off = if (off <= canonical.largestBand(body.tol)) 0 else off, .length = vec.distance(ends[0], ends[1]), .middle = vec.lerp(ends[0], ends[1], 0.5) };
+        }
+
+        fn before(_: void, x: Pair, y: Pair) bool {
+            if (x.off != y.off) return x.off < y.off;
+            if (x.length != y.length) return x.length > y.length;
+            return vec.pointBefore(x.middle, y.middle);
+        }
+    };
+};
 
 /// Edges with both coedges in one loop, left by merges: spurs and bridges, each going
 /// whole. A vertex goes with them only when no edge uses it any more: where another shell

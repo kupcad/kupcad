@@ -82,6 +82,34 @@ const BESIDE_LONG: f64 = 24;
 const BESIDE_OVER = [_]f64{ 4.5, 6, 40 };
 const BESIDE_IN = [_]f64{ 0.5, 0.99, 1.2 };
 
+/// A roof `ROOF_SIZE` wide and deep, given in triangles, whose front falls to its floor at the sine
+/// `ROOF_SLOPE`, just past the angular tolerance, along corners at even places so many zones out:
+/// in how many faces the front is left when a tool far from it leaves its shape. Within the
+/// tolerance of one line it is one face, and so is a roof steep enough to clear its floor; past it
+/// the front as one would lie on the floor between its corners (find vc2).
+const ROOF_SIZE: Vec3 = .{ 20, 19.6, 0 };
+const ROOF_TOP_AT: f64 = 14;
+pub const ROOF_SLOPE: f64 = 0.0145;
+const ROOF_STEEP: f64 = 0.5;
+const ROOF_FRONTS = [_]struct { out: []const f64, slope: f64 = ROOF_SLOPE, front: usize }{
+    .{ .out = &.{0}, .front = 1 },
+    .{ .out = &.{1.8}, .front = 1 },
+    .{ .out = &.{5}, .front = 2 },
+    .{ .out = &.{5}, .slope = ROOF_STEEP, .front = 2 },
+    .{ .out = &.{ 5, 5 }, .front = 3 },
+    .{ .out = &.{ 5, 0, 5 }, .front = 3 },
+    .{ .out = &.{ 5, 0, 5, 0, 5, 0, 5, 0, 5 }, .front = 6 },
+    .{ .out = &.{ 1.8, 3.2, 4.2, 4.8, 5, 4.8, 4.2, 3.2, 1.8 }, .front = 3 },
+};
+/// The tools: a hole through its middle, the half of it on one side, a box over its back, a notch
+/// across its floor.
+pub const ROOF_TOOLS = [_][2]Vec3{
+    .{ .{ 9, 7.9, -1 }, .{ 10, 8.9, 20 } },
+    .{ .{ -1, -1, -1 }, .{ 8.7, 21, 20 } },
+    .{ .{ 6, 17, -1 }, .{ 11, 21, 1 } },
+    .{ .{ 7.2, -1, -1 }, .{ 7.7, 1.3, 1 } },
+};
+
 /// The middle of the solids fuzzer's grid, which it turns a placement about.
 const FUZZ_GRID_MIDDLE: Vec3 = .{ 2, 2, 2 };
 /// The solids fuzzer's turn at the angular tolerance (`1 − cos` of it is the tolerance less
@@ -7652,4 +7680,74 @@ test "degeneracy: two boxes end to end, an edge of each beside the other's by le
             }
         }
     };
+}
+
+/// The roof of `ROOF_FRONTS` whose front's corners are `out` zones out: the front and the floor in
+/// triangles from the top's point and from the back's far corner.
+pub fn frontRoof(out: []const f64, slope: f64) !Body {
+    const allocator = talloc.allocator();
+    var points: std.ArrayList(Vec3) = .empty;
+    defer points.deinit(allocator);
+    var triangles: std.ArrayList([3]u32) = .empty;
+    defer triangles.deinit(allocator);
+    const last: u32 = @intCast(out.len + 1);
+    for (0..last + 1) |i| {
+        const at = ROOF_SIZE[0] * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(last));
+        try points.append(allocator, .{ at, if (i == 0 or i == last) 0 else -out[i - 1] * tol.zone, 0 });
+    }
+    try points.appendSlice(allocator, &.{ .{ ROOF_SIZE[0], ROOF_SIZE[1], 0 }, .{ 0, ROOF_SIZE[1], 0 }, .{ ROOF_SIZE[0] / 2, ROOF_TOP_AT, ROOF_TOP_AT * slope } });
+    const right, const left, const top = [3]u32{ last + 1, last + 2, last + 3 };
+    for (0..last) |k| {
+        const i: u32 = @intCast(k);
+        try triangles.appendSlice(allocator, &.{ .{ i, i + 1, top }, .{ i + 1, i, left } });
+    }
+    try triangles.appendSlice(allocator, &.{ .{ last, right, top }, .{ right, left, top }, .{ left, 0, top }, .{ right, last, left } });
+    return polyhedron(points.items, triangles.items);
+}
+
+test "degeneracy: a roof given in triangles whose front's corners bend off one line is made with a hole, half of it, a box on it and a notch, its front in pieces that lie not on its floor and its floor one face, turned, mirrored and far (find vc2)" {
+    // The two triangles of the front lie in one plane, and simplify joined them: with the hole's
+    // edges far from the bend, the front as one lay on the floor and every result was refused
+    const transform = @import("../construct/transform.zig").transform;
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    for (ROOF_FRONTS) |case| {
+        var roof = try frontRoof(case.out, case.slope);
+        defer roof.deinit();
+        for (ROOF_TOOLS, 0..) |ends, k| {
+            var tool = try box(ends[0], ends[1]);
+            defer tool.deinit();
+            for (test_moves.MOVES) |move| {
+                errdefer std.debug.print("front {any} at {d}, tool {d}, {s}\n", .{ case.out, case.slope, k, move.name });
+                var a = try transform(allocator, &roof, &move.affine, .{}, &diag);
+                defer a.deinit();
+                var b = try transform(allocator, &tool, &move.affine, .{}, &diag);
+                defer b.deinit();
+                try helpers.expectIdentitiesAtTolerance(&a, &b);
+                if (k != 0) continue;
+                // Four walls of the hole, the floor, the three other sides and the front
+                var holed = try sound(&a, &b, .difference);
+                defer holed.deinit();
+                try testing.expectEqual(4 + 1 + 3 + case.front, holed.counts().faces);
+            }
+        }
+    }
+    // As far out as the tolerance, to rounding: the front is one face or two, and neither is taken
+    var roof = try frontRoof(&.{2}, ROOF_SLOPE);
+    defer roof.deinit();
+    var tool = try box(ROOF_TOOLS[0][0], ROOF_TOOLS[0][1]);
+    defer tool.deinit();
+    for (test_moves.MOVES) |move| {
+        errdefer std.debug.print("the front at the tolerance, {s}\n", .{move.name});
+        var a = try transform(allocator, &roof, &move.affine, .{}, &diag);
+        defer a.deinit();
+        var b = try transform(allocator, &tool, &move.affine, .{}, &diag);
+        defer b.deinit();
+        diag.clear();
+        try testing.expectError(error.Degenerate, pipeline.boolean(allocator, &a, &b, .difference, .{}, &diag, null));
+        try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
+    }
 }

@@ -1876,7 +1876,8 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   such a body by a union with a box anywhere, no face of it in a coplanar group. The hull
   gave a top and the chamfer beside it one face the same way, and so refused shallow cones and
   lenses thousands of zones thick; it keeps such faces apart now (`hull_faces.merge`, below;
-  find oa, 2026-12-31). A first rule in the boolean's
+  find oa, 2026-12-31), and `simplify` those of a boolean's result (`simplify.oneFaces`, §7.4;
+  find vc2, 2026-12-31). A first rule in the boolean's
   provenance, asked of the coplanar groups' planes, saw neither, and refused sound bodies
   too. After the rules, the distance `nearest` measured decides by itself (`overlap.Parted`):
   two features of one solid that do not meet, `xsect` apart or nearer, are the solid touching
@@ -3418,7 +3419,12 @@ importing only those before it, which the layering test holds):**
   solid), is a pinch and refused (`pinched`); then the
   checker's structural level on the assembled body, so no Euler operator runs on a body it
   fails (a fuzz find: a pinch the paves missed tripped `kef`'s debug check). Then `simplify.zig` (`kef` across edges between faces on one plane record of one
-  sense and attribute, never across an edge with a copy, whose line the touching solid
+  sense and attribute, asked first of all the faces at once whether those that would be one would as
+  one lie on a third folded back over them (`simplify.oneFaces`, by `planar_faces.liesOver`, the
+  overlap rules' question put before the faces are made): the faces of such a one are joined two by
+  two, those best in one plane first, as the hull joins its triangles, and those left apart stay
+  so. A roof given in triangles, its front falling to its floor along corners 5 zones off one line,
+  lost its front's edge to a hole far from it and was refused, find vc2, 2026-12-31; never across an edge with a copy, whose line the touching solid
   needs; spurs, each whole, its far vertex with it unless another shell's edges use it, a
   hole that was a lone slit then a point that goes too (`kvh`, its vertex kept likewise:
   a point of two shells' faces needs only one's boundary, and a slit kept to another
