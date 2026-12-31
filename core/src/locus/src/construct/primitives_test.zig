@@ -30,6 +30,9 @@ const Vec2 = vec.Vec2;
 const PI = std.math.pi;
 
 const tol = Tolerance.fromZone(1e-5);
+/// Cones far wider than high: their radii, and heights from past the feature size.
+const FLAT_CONE_RADII = [_]f64{ 1000, 10_000, 100_000 };
+const FLAT_CONE_HEIGHTS = [_]f64{ 4.5e-5, 1e-4, 1e-3, 1e-2 };
 /// A tetrahedron on the unit right triangle with its apex `LOW_THIN` or `LOW_APART` zones
 /// over (0.3, 0.3): under twice the zone (the intersection tolerance) its sides lie in its
 /// base's plane, faces on each other; past it, near the base but apart. Not the zone or
@@ -994,7 +997,7 @@ test "primitives: a cylinder or a cone one end of which is too small a circle is
     }
 }
 
-test "primitives: a cone so wide and low that its half angle's rounding lifts its pcurves off its edges carries the lift in its gaps, past the made-solid rules' reach too (the second review of find nc: no test held it)" {
+test "primitives: a cone however wide and low has its pcurves on its edges, past the made-solid rules' reach too (find of: by the half angle's cosine they were lifted off, and its gaps carried it)" {
     for ([_]f64{ 4.5e-5, 5e-5, 6e-5 }) |height| for ([_]bool{ false, true }) |upside| {
         var diag = Diagnostics.init(testing.allocator);
         defer diag.deinit();
@@ -1004,7 +1007,7 @@ test "primitives: a cone so wide and low that its half angle's rounding lifts it
         try testing.expect(!@import("../query/overlap.zig").mayRefuseMade(&solid, height, .{}));
         var gap: f64 = 0;
         for (solid.edges.items) |e| gap = @max(gap, e.gap);
-        try testing.expect(gap > 0.1 * tol.approx);
+        try testing.expect(gap <= canonical.largestBand(tol));
     };
 }
 
@@ -1276,5 +1279,17 @@ test "hull: a face of many triangles, each corner a part of the zone of its own 
         var body = try hull.hull(testing.allocator, tol, &points, &diag);
         defer body.deinit();
         try testing.expect(try test_helpers.expectRecords(&body) > 0);
+    };
+}
+
+test "cone: one hardly high across its radius is made and valid, to a point or cut off, either way up (find of: its generator's length by the angle's cosine, refused pcurves_disjoint or gap_too_large)" {
+    for (FLAT_CONE_RADII) |r| for (FLAT_CONE_HEIGHTS) |height| for ([_]f64{ 0, 0.5 }) |share| for ([_]bool{ false, true }) |up| {
+        errdefer std.debug.print("radius {d}, top {d} of it, height {e}, up {}\n", .{ r, share, height, up });
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const ends = [2]f64{ r, share * r };
+        var b = try primitives.cone(talloc.allocator(), tol, ends[@intFromBool(up)], ends[@intFromBool(!up)], height, false, &diag);
+        defer b.deinit();
+        try test_helpers.expectValidAt(&b, .global);
     };
 }

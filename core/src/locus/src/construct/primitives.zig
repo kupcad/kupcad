@@ -788,7 +788,9 @@ pub fn cone(allocator: std.mem.Allocator, tol: Tolerance, r1: f64, r2: f64, heig
     // The surface: v is the distance along a generator from the bottom, where the radius
     // is r1; the half-angle is negative for a cone that narrows upward
     const half_angle = trig.atan2(r2 - r1, height);
-    const v_top = height / @cos(half_angle);
+    // By its rise and its run: over the angle's cosine, which rounds by a share of one, it was up
+    // to 0.05 off on a cone 1e5 across and hardly high, refused (find of)
+    const v_top = std.math.hypot(height, r2 - r1);
     const surface = b.interner.cone(allocator, g, .{ .frame = Frame.init(.{ 0, 0, z0 }, vec.X3, vec.Z3), .r = r1, .half_angle = half_angle }) catch |e| return b.fail(e);
     // The ends: a circle with two vertices, or an apex
     const bottom_0 = try b.vertex(.{ r1, 0, z0 });
