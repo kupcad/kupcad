@@ -173,6 +173,7 @@ test {
     _ = @import("geometry/transform_test.zig");
     _ = @import("topology/body_test.zig");
     _ = @import("topology/euler_test.zig");
+    _ = @import("topology/extract_test.zig");
     _ = @import("topology/check_test.zig");
     _ = @import("topology/cover_test.zig");
     _ = @import("topology/beside_test.zig");

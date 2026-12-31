@@ -565,6 +565,7 @@ const PRODUCERS = [_]struct { at: []const u8, must: []const Closing, reason: []c
     .{ .at = "sketch/hull.zig:hull", .must = CHECKED },
     .{ .at = "sketch/offset.zig:offset", .must = CHECKED },
     .{ .at = "construct/decompose.zig:decompose", .must = &.{}, .reason = "each part is whole solids of its input, its shells kept as they are: as valid as the input" },
+    .{ .at = "topology/extract.zig:of", .must = &.{}, .reason = "whole shells of a body as they are: as valid as it, for a caller that takes whole solids" },
     .{ .at = "io/body_json.zig:load", .must = &.{}, .reason = "a reader: the body as written, which its caller grades as any body from outside the kernel (an operation checks its operands, `pipeline.validAt`)" },
     .{ .at = "topology/body.zig:init", .must = &.{}, .reason = "an empty body to build in" },
     .{ .at = "topology/body.zig:empty", .must = &.{}, .reason = "the empty body" },

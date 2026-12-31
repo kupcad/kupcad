@@ -4,8 +4,8 @@
 //! decide it (`overlap.Solids`: by a point strictly inside one of the void's faces, which
 //! a vertex is not where a solid touches the void). The mesh engine splits by its mesh's
 //! connected components, so a void comes back from it as a part of its own, inside out;
-//! here it stays with its solid. Each part is the body with the other shells taken away and
-//! compacted, so its faces and edges keep their geometry, tags and attributes. A sheet's
+//! here it stays with its solid. Each part holds what its shells use and no more
+//! (`topology/extract.zig`), its faces and edges with their geometry, tags and attributes. A sheet's
 //! shells are its parts too.
 
 const std = @import("std");
@@ -13,6 +13,7 @@ const diagnostics = @import("../diagnostics.zig");
 const types = @import("../topology/types.zig");
 const body_mod = @import("../topology/body.zig");
 const traverse = @import("../topology/traverse.zig");
+const extract = @import("../topology/extract.zig");
 const overlap = @import("../query/overlap.zig");
 const Body = body_mod.Body;
 const Diagnostics = diagnostics.Diagnostics;
@@ -46,70 +47,29 @@ pub fn decompose(allocator: std.mem.Allocator, body: *const Body, options: diagn
         for (parts.items) |*p| p.deinit();
         parts.deinit(allocator);
     }
-    const keep = try allocator.alloc(bool, body.shells.items.len);
-    defer allocator.free(keep);
-    for (outers.items) |s| {
+    // Each part's shells, in the body's order
+    const place = try allocator.alloc(u32, body.shells.items.len);
+    defer allocator.free(place);
+    for (outers.items, 0..) |s, k| place[@backingInt(s)] = @intCast(k);
+    const held = try allocator.alloc(std.ArrayList(types.ShellIndex), outers.items.len);
+    @memset(held, .empty);
+    defer {
+        for (held) |*list| list.deinit(allocator);
+        allocator.free(held);
+    }
+    shells = traverse.Shells.init(body);
+    while (shells.next() catch return corrupt(diag)) |s| try held[place[solids.owner[@backingInt(s)]]].append(allocator, s);
+    var extractor = try extract.Extractor.init(allocator, body);
+    defer extractor.deinit();
+    for (held) |list| {
         try options.checkCancel();
-        for (keep, solids.owner) |*k, owner| k.* = owner == @backingInt(s);
-        var part = body.clone(allocator) catch |e| return diagnostics.tooMany(diag, e);
-        errdefer part.deinit();
-        try keepShells(&part, keep, diag);
-        try parts.append(allocator, part);
+        try parts.ensureUnusedCapacity(allocator, 1);
+        parts.appendAssumeCapacity(extractor.of(list.items) catch |e| return switch (e) {
+            error.Corrupt => corrupt(diag),
+            error.OutOfMemory, error.TooMany => |err| diagnostics.tooMany(diag, err),
+        });
     }
     return parts.toOwnedSlice(allocator);
-}
-
-/// `body` with every shell not in `keep` taken away (its faces, loops, coedges and edges,
-/// and the vertices only they used), then compacted.
-fn keepShells(body: *Body, keep: []const bool, diag: *Diagnostics) Error!void {
-    var shells = traverse.Shells.init(body);
-    var gone: std.ArrayList(types.ShellIndex) = .empty;
-    defer gone.deinit(body.allocator);
-    while (shells.next() catch return corrupt(diag)) |s| {
-        if (!keep[@backingInt(s)]) try gone.append(body.allocator, s);
-    }
-    for (gone.items) |s| {
-        var faces = traverse.Faces.init(body, s);
-        while (faces.next() catch return corrupt(diag)) |f| {
-            var loops = traverse.Loops.init(body, f);
-            while (loops.next() catch return corrupt(diag)) |l| {
-                var it = traverse.Coedges.init(body, l);
-                while (it.next() catch return corrupt(diag)) |c| {
-                    body.coedge(c).tombstone = true;
-                    body.edge(body.coedge(c).edge).flags.tombstone = true;
-                }
-                body.loop(l).tombstone = true;
-            }
-            body.face(f).flags.tombstone = true;
-        }
-        body.removeShell(s);
-        body.shell(s).tombstone = true;
-    }
-    // The vertices the kept edges and loops no longer reach
-    const used = try body.allocator.alloc(bool, body.vertices.items.len);
-    defer body.allocator.free(used);
-    @memset(used, false);
-    for (body.edges.items) |e| {
-        if (e.flags.tombstone) continue;
-        used[@backingInt(e.start)] = true;
-        used[@backingInt(e.end)] = true;
-    }
-    for (body.loops.items) |l| {
-        if (!l.tombstone and l.vertex != .none) used[@backingInt(l.vertex)] = true;
-    }
-    for (body.vertices.items, used) |*v, u| {
-        if (u) continue;
-        v.tombstone = true;
-    }
-    // A kept vertex's coedge may have been one taken away (two shells touching there)
-    for (body.coedges.items, 0..) |c, i| {
-        if (c.tombstone) continue;
-        const start = body.coedgeStart(types.CoedgeIndex.of(i));
-        const at = body.vertex(start).coedge;
-        if (at == .none or body.coedge(at).tombstone) body.vertex(start).coedge = types.CoedgeIndex.of(i);
-    }
-    var remap = body.compact() catch |e| return diagnostics.tooMany(diag, e);
-    remap.deinit(body.allocator);
 }
 
 fn corrupt(diag: *Diagnostics) Error {

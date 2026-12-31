@@ -59,7 +59,7 @@ pub const EXERCISED = [_][]const u8{
     "sketch/offset.zig:offset",                 "construct/decompose.zig:decompose",
     "io/body_json.zig:load",                    "topology/body.zig:init",
     "topology/body.zig:empty",                  "topology/body.zig:clone",
-    "topology/beside.zig:place",
+    "topology/beside.zig:place",                "topology/extract.zig:of",
 };
 
 /// The moves of a sketch in z = 0: the test moves that keep the plane and its facing (all
