@@ -1486,7 +1486,7 @@ const Parted = struct {
         if (self.decide.within(d, limit) == .apart) return;
         if (self.best) |kept| if (!(d < kept.distance)) return;
         try self.prepare();
-        if (!self.oneSolid(a, b) or try self.joined(by, a, b, limit)) return;
+        if (!self.oneSolid(a, b) or try self.joined(by, d, a, b, limit)) return;
         self.best = .{ .distance = d, .limit = limit, .a = a.entity(), .b = b.entity() };
     }
 
@@ -1538,8 +1538,9 @@ const Parted = struct {
     /// chord across a disc joins the arc to its own far end nowhere near it, and a wall
     /// between the two is one as between any others, and so is one whose sides are as near each other
     /// at their other ends: a slanting wall cut off square was let through as a blunt corner. Nor is
-    /// a corner let off that closes again before it opens (`isStrip`).
-    fn joined(self: *Parted, by: By, a: Feature, b: Feature, limit: f64) Error!bool {
+    /// a corner let off that closes again before it opens (`isStrip`), nor two edges nearer each other
+    /// farther on, at `d`, than where that edge joins them: an arc that leaves the corner and bends back.
+    fn joined(self: *Parted, by: By, d: f64, a: Feature, b: Feature, limit: f64) Error!bool {
         const body = self.body;
         const joints = switch (by) {
             .edges => &self.edges,
@@ -1556,7 +1557,8 @@ const Parted = struct {
             };
             if (!meets) continue;
             const middle = joint.item.middle(body);
-            const ends_near = self.decide.within(@min(b.from(body, body.point(near)), a.from(body, body.point(joint.far))), limit) != .apart;
+            const apart = @min(b.from(body, body.point(near)), a.from(body, body.point(joint.far)));
+            const ends_near = self.decide.within(apart, limit) != .apart;
             if (!ends_near or self.decide.within(@min(a.from(body, middle), b.from(body, middle)), limit) == .apart) continue;
             // Near each other at their other ends too, they are the sides of a thin wall, whatever
             // way it is cut off here, but where one of them only crosses the tip the other
@@ -1565,13 +1567,25 @@ const Parted = struct {
             if (b.otherEnd(joint.far)) |v| if (self.decide.within(a.from(body, body.point(v)), limit) != .apart and !isTip(joints, near, v)) continue;
             return switch (a) {
                 .vertex => |v| !try self.isStrip(joints, by, v, b, limit),
-                .edge, .face => true,
+                .edge => |e| b != .edge or self.decide.within(d, apart) != .same or !self.arcsBend(e, b.edge),
+                .face => true,
             };
         };
         return switch (a) {
             .edge => |e| b == .face and try self.joinedBySide(e, b.face, limit),
             .vertex, .face => false,
         };
+    }
+
+    /// Whether one of the two is an arc and the other lies in its plane, so that the arc bends towards it or
+    /// away: a sweep's side leaning over the arc from the corner's tip is nearer it farther on too, at a
+    /// corner that opens.
+    fn arcsBend(self: *const Parted, a: Item, b: Item) bool {
+        const arc, const other = if (a.arc) |arc| .{ arc, b } else .{ b.arc orelse return false, a };
+        const n = arc.circle.normal();
+        const plane: curve_surface.Plane = .{ .n = n, .d = vec.dot(n, arc.circle.c) };
+        for (other.ends) |v| if (self.decide.onPlane(plane.height(self.body.point(v)), self.body.vertex(v).gap) == .apart) return false;
+        return self.decide.onPlane(plane.height(other.middle(self.body)), 0) != .apart;
     }
 
     /// Whether `v` ends a side of a corner that opens, beside planar face `f`, the corner's other
@@ -1585,7 +1599,7 @@ const Parted = struct {
         try self.prepare();
         const limit = incidence.reach(self.decide.tol, self.body.vertex(v).gap);
         if (self.decide.within((Feature{ .face = f }).from(self.body, self.body.point(v)), self.decide.tol.zone) != .apart) return false;
-        return try self.joined(.edges, .{ .vertex = v }, .{ .face = f }, limit) and try self.oneSide(v, f, limit);
+        return try self.joined(.edges, 0, .{ .vertex = v }, .{ .face = f }, limit) and try self.oneSide(v, f, limit);
     }
 
     /// Whether one face about `v` is the side of a corner with planar face `f` that `v` ends, and every

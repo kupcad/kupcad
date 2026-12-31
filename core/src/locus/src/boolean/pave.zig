@@ -2329,17 +2329,19 @@ const Filler = struct {
             const a = self.faces[k][item];
             if (next < off.len and off[next] == x) {
                 next += 1;
-                for (near[x + 1 .. count]) |other| try self.askMeeting(k, a, self.faces[k][other], v, reach, members, refusals);
-            } else for (off[next..]) |y| try self.askMeeting(k, a, self.faces[k][near[y]], v, reach, members, refusals);
+                for (near[x + 1 .. count]) |other| if (!try self.askMeeting(k, a, self.faces[k][other], v, reach, members, refusals)) return;
+            } else for (off[next..]) |y| if (!try self.askMeeting(k, a, self.faces[k][near[y]], v, reach, members, refusals)) return;
         }
     }
 
-    /// Faces `a` and `b` of operand `k`, both within `reach` of merged vertex `v`: refused, in
-    /// `refusals`, unless they meet there.
-    fn askMeeting(self: *Filler, k: usize, a: types.FaceIndex, b: types.FaceIndex, v: u32, reach: f64, members: *const Members, refusals: *diagnostics.Refusals) Error!void {
+    /// Whether faces `a` and `b` of operand `k`, both within `reach` of merged vertex `v`, meet there;
+    /// refused, in `refusals`, where they do not. Every such pair is refused alike and the first is kept, so
+    /// none is asked after it: a corner 3.5 zones under a steep cone's tip is within reach of all its sides.
+    fn askMeeting(self: *Filler, k: usize, a: types.FaceIndex, b: types.FaceIndex, v: u32, reach: f64, members: *const Members, refusals: *diagnostics.Refusals) Error!bool {
         work.add(.pave_pairs, 1);
-        if (try self.meetAt(k, a, b, v, members)) return;
+        if (try self.meetAt(k, a, b, v, members)) return true;
         refusals.add(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(b)), .label = if (k == 0) "two faces of the first operand within reach of one vertex," else "two faces of the second operand within reach of one vertex,", .threshold = reach });
+        return false;
     }
 
     /// Whether merged vertex `v` is on face `f` of operand `k` (`placeOnFace`); refused

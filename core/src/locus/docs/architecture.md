@@ -1871,7 +1871,8 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   face lies in the long one's plane by distance, and the face after it touches the long one, so
   the corner extruded, or turned with its long side square to the axis, was refused at any length
   and made turned any other way (find ue). It is nowhere thinner than the plain corner of its angle,
-  which is made. The side is one face, with every other at its end leaving (`oneSide`; of an arc,
+  which is made; not so where the next side is an arc that bends back nearer to the long one, a wall
+  (`arcsBend`). The side is one face, with every other at its end leaving (`oneSide`; of an arc,
   `joinedBySide`), and its end past the zone: nearer it lies on the face, a fin of no thickness. Two edges with the same two ends are a lens, as wide as at their
   middles (`lensWidth`). And with no gap, which widens what is read as touching and makes no
   body thinner. Two round sides whose edges do not say how near they are have a reading of their
@@ -3569,8 +3570,9 @@ importing only those before it, which the layering test holds):**
   operand or of the result that a walk cannot follow (a cycle longer than its list, a link
   into another one) is `list_corrupt`, every operation's one report of it
   (`diagnostics.corrupt`): the walk knows only that it broke, so it does not name the
-  checker's rule (`loop_not_closed` is the checker's, and a section left open's). A refusal for want of numbers (`CAPACITY`: more entities than an index counts) stands
-  apart, for no test can build one; nothing smaller is refused for its count.
+  checker's rule (`loop_not_closed` is the checker's, and a section left open's). A refusal where something runs out (`CAPACITY`: more entities than an index
+  counts, no clear ray left to classify a point by) stands apart: no input is known to
+  provoke one.
 - The degeneracy corpus, planar part (`boolean/degeneracy_test.zig`, and its classes with
   closed forms in KupCAD's case rig, compared with the mesh engine; its box configurations
   again in `boolean/corpus_test.zig` as OCCT states its cases, per operation the counts,

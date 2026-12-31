@@ -128,8 +128,9 @@ pub const GUARDS = [_]diagnostics.Code{
     .edge_coedge_count, // an edge of the result its faces do not pair along
 };
 
-/// Refusals for want of numbers: more entities than an index counts (`Body.MAX_ENTITIES`), which
-/// no test can build. Nothing smaller is refused for its count (find ug: 64 faces at a vertex were).
+/// Refusals where something runs out: more entities than an index counts (`Body.MAX_ENTITIES`), no ray
+/// of a point's classification clear, a loop's area not measured. No input is known to provoke one, so
+/// no case of the coverage test's does; a count of faces or edges at a corner is none (find ug: 64 were).
 pub const CAPACITY = [_]diagnostics.Code{.limit_exceeded};
 
 pub const Options = struct {

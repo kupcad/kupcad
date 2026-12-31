@@ -2492,6 +2492,60 @@ test "overlap: a corner whose short side ends beside the long one and turns away
     };
 }
 
+test "overlap: a corner whose next side is an arc that bends back to the long side is refused however it is swept, and made where the arc leaves" {
+    // The straight short side was let off as a corner's, and the arc after it as joined to the long side
+    // there: a wall 0.35 zones thick farther on was made. Zones: where the short side ends, and the arc
+    talloc.begin();
+    defer talloc.end();
+    const z = tol.zone;
+    const drawn = Tolerance.fromZone(1e-8);
+    const Case = struct { from: vec.Vec2, to: vec.Vec2, sag: f64, made: bool };
+    for ([_]Case{
+        .{ .from = .{ 169, 1.9 }, .to = .{ 191, 2.2 }, .sag = 1.7, .made = false },
+        .{ .from = .{ 3.2, 1.1 }, .to = .{ 117, 3 }, .sag = 0.8, .made = false },
+        .{ .from = .{ 40, 1.6 }, .to = .{ 3000, 3 }, .sag = 1.2, .made = false },
+        .{ .from = .{ 40, 1.6 }, .to = .{ 3000, 8 }, .sag = 0.4, .made = true },
+        .{ .from = .{ 3.2, 1.1 }, .to = .{ 117, 3 }, .sag = -0.8, .made = true },
+    }) |case| for ([_]enum { square, leaning, part, turned }{ .square, .leaning, .part, .turned }) |way| for ([_]bool{ false, true }) |mirrored| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{any}, {t}, mirrored {}: {f}\n", .{ case, way, mirrored, diag });
+        const turn: f64 = if (way == .turned) 0.4 else 0;
+        var edges: [8]primitives.OutlineEdge = undefined;
+        const ring = Strip.ring(&.{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ case.to[0] * z, 1 }, .{ case.to[0] * z, case.to[1] * z }, .{ case.from[0] * z, case.from[1] * z } }, &edges);
+        // The arc runs back from `to`, `sag` under its chord
+        const along = vec.scale2(vec.sub2(case.to, case.from), z);
+        const l = vec.length2(along);
+        const sag = @abs(case.sag) * z;
+        const r = (l * l / 4 + sag * sag) / (2 * sag);
+        const side = (r - sag) / l * std.math.sign(case.sag);
+        ring[4].arc = .{ .c = .{ (case.from[0] + case.to[0]) / 2 * z - along[1] * side, (case.from[1] + case.to[1]) / 2 * z + along[0] * side }, .r = r, .ccw = case.sag < 0 };
+        for (ring) |*e| {
+            e.a = Strip.place(e.a, turn);
+            e.b = Strip.place(e.b, turn);
+            if (e.arc) |*a| a.c = Strip.place(a.c, turn);
+        }
+        var flat = try primitives.outlines(talloc.allocator(), drawn, &.{ring}, &diag);
+        defer flat.deinit();
+        const move: mat.Affine = if (mirrored) .scaleBy(.{ 1, -1, 1 }) else .identity;
+        var sheet = try transform.transform(talloc.allocator(), &flat, &move, .{}, &diag);
+        defer sheet.deinit();
+        const swept = switch (way) {
+            .square => sweep.extrude(talloc.allocator(), &sheet, vec.Z3, .{ .tolerance = tol }, &diag),
+            .leaning => sweep.extrude(talloc.allocator(), &sheet, .{ 0.3, 0.2, 1 }, .{ .tolerance = tol }, &diag),
+            .part, .turned => sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, 0.8, .{ .tolerance = tol }, &diag),
+        };
+        if (!case.made) {
+            try testing.expectError(error.Degenerate, swept);
+            try testing.expectEqual(diagnostics.Code.pinched, diag.first().?.code);
+            continue;
+        }
+        var solid = try swept;
+        defer solid.deinit();
+        try overlap.check(talloc.allocator(), &solid, .{}, &diag);
+    };
+}
+
 test "overlap: a spike whose round flank meets the axis along it, or by less than the zone, is made in every frame, turned whole and in part, from either side; a ring as near the axis is not (the review of m5-thin, D1)" {
     // The flank is a torus whose circle's nearest place is the axis itself, no hole: its
     // end is on the axis, where the turn puts it from within the zone of it

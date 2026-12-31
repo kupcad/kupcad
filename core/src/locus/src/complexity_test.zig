@@ -987,6 +987,35 @@ test "Complexity: a cone's sides are not each asked with every other at its apex
     try expectGrowth(coneJoined, PRISM_SIDES, 4 * PRISM_SIDES, &.{ .pave_pairs, .bvh_visits, .walk_steps, .check_pairs }, &.{});
 }
 
+/// A steep cone of `n` flat sides and a box with a corner on its axis 3.5 zones under the tip: off the
+/// tip, and within reach of every side.
+fn cornerUnderTip(n: usize) !void {
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    const points = try allocator.alloc(Vec3, n + 1);
+    defer allocator.free(points);
+    for (points[0..n], 0..) |*p, i| {
+        const t = 2 * std.math.pi * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(n));
+        p.* = .{ 5 * @cos(t), 5 * @sin(t), 0 };
+    }
+    points[n] = .{ 0, 0, 10 };
+    var cone = try hull.hull(allocator, tol, points, &diag);
+    defer cone.deinit();
+    const under = 10 - 3.5 * tol.zone;
+    var beside = try pipeline_test.box(.{ 0, 0, under - 3 }, .{ 7, 7, under });
+    defer beside.deinit();
+    work.reset();
+    try testing.expectError(error.Degenerate, pipeline.boolean(allocator, &cone, &beside, .@"union", .{}, &diag, null));
+    try testing.expectEqual(.below_feature_size, diag.first().?.code);
+}
+
+test "Complexity: a corner within reach of all a cone's sides, off its tip, is refused by the first two that do not meet there" {
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(cornerUnderTip, PRISM_SIDES, 4 * PRISM_SIDES, &.{.pave_pairs}, &.{});
+}
+
 test "Complexity: many bars joined to their copies ask each plane and edge they share of the faces and features beside it alone (find su)" {
     talloc.begin();
     defer talloc.end();
