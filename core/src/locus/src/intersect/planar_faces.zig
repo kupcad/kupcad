@@ -749,7 +749,7 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
     if (places > 2) {
         var across: std.ArrayList(Across) = .empty;
         defer across.deinit(allocator);
-        try acrossPlaces(allocator, .{ .{ .body = a, .f = fa }, .{ .body = b, .f = fb } }, along, points, starts.items[0 .. places + 1], tol, &across, diag);
+        try acrossPlaces(allocator, .{ .{ .body = a, .f = fa }, .{ .body = b, .f = fb } }, along, points, starts.items[0 .. places + 1], .shared, tol, &across, diag);
         for (across.items) |found| {
             if (found.at) |met| if (!band.onlyByLoops(met)) continue;
             const m = points[found.ends[0]];
@@ -783,6 +783,11 @@ pub const Side = struct {
     }
 };
 
+/// What a segment between two shared points is asked for: to cut the faces along it (`cut`, the
+/// paves), which another shared point near it leaves no room for, or whether they lie on each other
+/// (`shared`, the overlap rules).
+pub const Room = enum { cut, shared };
+
 /// A segment two faces lie on each other along, between two of the points they share: which two,
 /// and what it hangs on where that is at its limit to rounding.
 pub const Across = struct { ends: [2]usize, at: ?Band.Met };
@@ -791,7 +796,8 @@ pub const Across = struct { ends: [2]usize, at: ?Band.Met };
 /// appended to `found`: between two of `points` (those in both faces), in the places along the
 /// faces' line that `starts` begins, with a place between them that has one, all along in both faces
 /// and clear of their boundaries at the middle (`liesInBoth`), and none of the others near it
-/// (`passesNear`). The longest alone: one between two
+/// (`passesNear`), or, for the rules, one near it and the two still wide between them (`narrow`).
+/// The longest alone: one between two
 /// others' ends, or theirs, is left out. The one owner of which points two faces share are asked
 /// beyond their neighbours (`Along.places`), for the overlap rules (`meet`) and the paves
 /// (`boolean/pave.zig`'s face–face).
@@ -808,7 +814,7 @@ pub const Across = struct { ends: [2]usize, at: ?Band.Met };
 /// passes a place where all between the points is outside a face (`closedBetween`), and points on
 /// one line to `BEND` tolerances have their gaps alone. So a comb costs its points, and a run with
 /// no such place between its points, off one line, every two of its own.
-pub fn acrossPlaces(allocator: std.mem.Allocator, sides: [2]Side, line: Vec3, points: []const Mark, starts: []const usize, tol: Tolerance, found: *std.ArrayList(Across), diag: *Diagnostics) Error!void {
+pub fn acrossPlaces(allocator: std.mem.Allocator, sides: [2]Side, line: Vec3, points: []const Mark, starts: []const usize, room: Room, tol: Tolerance, found: *std.ArrayList(Across), diag: *Diagnostics) Error!void {
     // Those in both faces, each with its place, counted among the places that have one
     var held: std.ArrayList(Held) = .empty;
     defer held.deinit(allocator);
@@ -862,7 +868,11 @@ pub fn acrossPlaces(allocator: std.mem.Allocator, sides: [2]Side, line: Vec3, po
                 work.add(.shared_pairs, 1);
                 const lies = try liesInBoth(allocator, sides, points[x.point], points[y.point], tol, diag) orelse continue;
                 const at = lies.at orelse switch (passesNear(planes, points, run, x.point, y.point, tol)) {
-                    .same => continue,
+                    .same => switch (if (room == .cut) canonical.Verdict.same else try narrow(sides, points[x.point], points[y.point], tol, diag)) {
+                        .same => continue,
+                        .apart => null,
+                        .at_tolerance => |c| Band.Met{ .face = sides[0].f, .comparison = c },
+                    },
                     .apart => null,
                     .at_tolerance => |c| Band.Met{ .face = sides[0].f, .comparison = c },
                 };
@@ -896,7 +906,7 @@ fn bends(points: []const Mark, held: []const Held, tol: Tolerance) bool {
 /// Whether the segment between `points` `m` and `n` comes within the tolerance of another of `run`'s
 /// in either face's plane, where what the two leave between them is no wider than the tolerance and
 /// nothing of the faces lies on each other: the segments from that point to the two are asked
-/// themselves. In the planes, as the paves' pieces are held apart in them (`sectionsApart`): a
+/// themselves. Not so where those have others near them in turn, which the rules ask (`narrow`). In the planes, as the paves' pieces are held apart in them (`sectionsApart`): a
 /// corner on two faces at 76° was the tolerance and a rounding off the segment past it, and a
 /// quarter of that in the plane of one.
 fn passesNear(planes: [2]Plane, points: []const Mark, run: []const Held, m: usize, n: usize, tol: Tolerance) canonical.Verdict {
@@ -912,6 +922,35 @@ fn passesNear(planes: [2]Plane, points: []const Mark, run: []const Held, m: usiz
             const to = vec.addScaled(b, plane.n, -vec.dot(b, plane.n));
             near = canonical.either(near, decide.within(incidence.segmentDistance(from, to, vec.ZERO3), tol.xsect));
             if (near == .same) return near;
+        }
+    }
+    return near;
+}
+
+/// Whether the middle of the segment between points `m` and `n` is within reach of the boundary of
+/// either face in that face's plane: then what the segment and the points near it leave between them
+/// is no wider than the tolerance. One shared point near a segment does not make it so: the segments
+/// from it to the two may have others near them in turn, each a little farther out, and a front whose
+/// corners crowd towards one end so was passed 3.9 tolerances over the floor. In the planes, as
+/// `passesNear` measures. A face with an edge that is no line is taken for narrow.
+fn narrow(sides: [2]Side, m: Mark, n: Mark, tol: Tolerance, diag: *Diagnostics) Error!canonical.Verdict {
+    const middle = vec.lerp(m.p, n.p, 0.5);
+    const limit = incidence.reach(tol, @max(m.gap, n.gap));
+    var near: canonical.Verdict = .apart;
+    for (sides) |side| {
+        const plane = planeOf(frameOf(side.body, side.f) orelse return notPlanar(diag, side.f));
+        var loops = traverse.Loops.init(side.body, side.f);
+        while (loops.next() catch return corrupt(diag)) |l| {
+            var it = traverse.Coedges.init(side.body, l);
+            while (it.next() catch return corrupt(diag)) |c| {
+                const edge = side.body.edge(side.body.coedge(c).edge);
+                if (edge.curve.kind != .line) return .same;
+                var ends = [2]Vec3{ vec.sub(side.body.point(edge.start), middle), vec.sub(side.body.point(edge.end), middle) };
+                const decide: incidence.Decider = .{ .tol = tol, .scale = canonical.magnitude(&.{ middle, side.body.point(edge.start), side.body.point(edge.end) }) };
+                for (&ends) |*e| e.* = vec.addScaled(e.*, plane.n, -vec.dot(e.*, plane.n));
+                near = canonical.either(near, decide.within(incidence.segmentDistance(ends[0], ends[1], vec.ZERO3), limit));
+                if (near == .same) return near;
+            }
         }
     }
     return near;
