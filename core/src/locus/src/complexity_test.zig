@@ -11,6 +11,9 @@
 const std = @import("std");
 const testing = std.testing;
 const talloc = @import("test_alloc.zig");
+const intern_set = @import("spatial/intern_set.zig");
+const curves = @import("geometry/curves.zig");
+const surfaces = @import("geometry/surfaces.zig");
 const work = @import("work.zig");
 const vec = @import("math/vec.zig");
 const mat = @import("math/mat.zig");
@@ -96,6 +99,9 @@ const RIM_PIECES: u64 = 2000;
 /// Slots of a comb asked along its length.
 const COMB_SLOTS = 25;
 const POLYGON_POINTS = 500;
+/// A star's points where many of its sides point one way, so that a tree of them is searched
+/// (`intern_set`'s cells hold as many as there are sides over a few hundred ways).
+const STAR_SIDES = 4000;
 /// Points along a side that is one line within the zone (its runs are asked for each pair of them).
 const SIDE_POINTS = 24;
 const TREE_BOXES = 1000;
@@ -883,6 +889,54 @@ fn starExtruded(n: usize) !void {
     star.deinit();
 }
 
+/// A box taken out of the middle of a star of `n` sides, through its top.
+fn starCut(n: usize) !void {
+    const allocator = talloc.allocator();
+    const points = try starPoints(allocator, n);
+    defer allocator.free(points);
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var sheet = try primitives.polygon(allocator, tol, points, &diag);
+    defer sheet.deinit();
+    var star = try sweep.extrude(allocator, &sheet, .{ 0, 0, 5 }, .{}, &diag);
+    defer star.deinit();
+    var hole = try pipeline_test.box(.{ -5, -5, 2 }, .{ 5, 5, 7 });
+    defer hole.deinit();
+    work.reset();
+    var cut = try pipeline.boolean(allocator, &star, &hole, .difference, .{}, &diag, null);
+    cut.deinit();
+}
+
+/// The lines of a star's `n` sides and the planes of the faces they rise as, decided together.
+fn starSets(n: usize) !void {
+    const allocator = talloc.allocator();
+    const points = try starPoints(allocator, n);
+    defer allocator.free(points);
+    const pieces = try allocator.alloc(intern_set.Piece, n);
+    defer allocator.free(pieces);
+    const corners = try allocator.alloc([4]Vec3, n);
+    defer allocator.free(corners);
+    const faces = try allocator.alloc(intern_set.Face, n);
+    defer allocator.free(faces);
+    for (pieces, corners, faces, 0..) |*piece, *c, *face, i| {
+        const p = points[i];
+        const q = points[(i + 1) % n];
+        piece.* = .{ .{ p[0], p[1], 0 }, .{ q[0], q[1], 0 } };
+        c.* = .{ piece[0], piece[1], .{ q[0], q[1], 5 }, .{ p[0], p[1], 5 } };
+        const along = vec.normalized(vec.sub(piece[1], piece[0])).?;
+        face.* = .{ .frame = .{ .origin = piece[0], .x = along, .y = .{ 0, 0, 1 }, .z = vec.cross(along, .{ 0, 0, 1 }) }, .holds = c };
+    }
+    work.reset();
+    var lines: intern_set.Decided(curves.Line) = .{};
+    defer lines.deinit(allocator);
+    try intern_set.lines(allocator, tol, pieces, &lines);
+    var planes: intern_set.Decided(surfaces.Plane) = .{};
+    defer planes.deinit(allocator);
+    try intern_set.planes(allocator, tol, faces, &planes);
+    try testing.expectEqual(n, lines.records.items.len);
+    try testing.expectEqual(n, planes.records.items.len);
+}
+
 /// A comb's outline of `n` teeth, `combExtruded`'s.
 fn combOutline(allocator: std.mem.Allocator, n: usize) ![]Vec2 {
     const points = try allocator.alloc(Vec2, 4 * n + 2);
@@ -1417,6 +1471,14 @@ test "Complexity: a comb's tips and floors, in turn on two lines, are decided ne
     try expectGrowth(combExtruded, COMB_TEETH, 4 * COMB_TEETH, &.{ .set_steps, .bvh_visits }, &.{});
 }
 
+test "Complexity: a star's sides, each beside others pointing its way on both sides of the star, are decided near linearly in them" {
+    // Searched for by their whole boxes, and with the two sides of the star in one node of the tree
+    // from its root to its leaves: a prism of 51,200 sides took 5.4 s, now 2.4
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(starSets, STAR_SIDES, 4 * STAR_SIDES, &.{ .set_steps, .bvh_visits }, &.{});
+}
+
 test "Complexity: a comb's overlap rules ask its top's marks on a tip's plane beside that tip alone (find nf)" {
     // At every tip each of the other tips' ends was asked of the top's every edge, and each two of
     // them of each other: 800 teeth took 38 s
@@ -1510,4 +1572,12 @@ test "Complexity: a noisy side's points are merged by the runs that can give the
     talloc.begin();
     defer talloc.end();
     try expectGrowth(noisySideMade, POLYGON_POINTS / 2, 2 * POLYGON_POINTS, &.{.runs_holds}, &.{});
+}
+
+test "Complexity: a boolean measures a star's sides for lying on each other only where they share a corner" {
+    // Each side's box holds hundreds of the other teeth's sides facing away from it, and every
+    // such pair was kept, sorted and measured: a third of the cut at 25,600 sides
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(starCut, STAR_SIDES / 8, STAR_SIDES / 2, &.{.lying_pairs}, &.{});
 }

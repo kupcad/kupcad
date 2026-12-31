@@ -362,23 +362,15 @@ pub fn refuseCrossingParallel(parallel: canonical.Verdict, crossing: canonical.V
     };
 }
 
-/// Points in lexicographic order (x, then y, then z): an order of the points themselves,
-/// which a choice among points takes so that it is not the order they were made in, which
-/// follows the operands'.
-pub fn pointBefore(p: Vec3, q: Vec3) bool {
-    for (0..3) |i| if (p[i] != q[i]) return p[i] < q[i];
-    return false;
-}
-
 /// Whether point `p` comes before `q` along a line of direction `line` (`lineDirection`'s):
 /// by their positions along it, two at one position by the points themselves
-/// (`pointBefore`). The exact pass of `Along.places`, which then cuts the points into
+/// (`vec.pointBefore`). The exact pass of `Along.places`, which then cuts the points into
 /// places along the line, unordered within each.
 pub fn alongBefore(line: Vec3, p: Vec3, q: Vec3) bool {
     const sp = vec.dot(p, line);
     const sq = vec.dot(q, line);
     if (sp != sq) return sp < sq;
-    return pointBefore(p, q);
+    return vec.pointBefore(p, q);
 }
 
 /// Points two planar faces share, along their line (D28's ties): points on two faces lie
@@ -657,7 +649,7 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
     // asked, as the paves ask a place's (`Along.places`), whatever order the noise of the
     // line puts them in, the same in every frame and either way round. Paired with their
     // neighbours along that noise, marks at one position along it were ordered by the
-    // points themselves (`pointBefore`), which a mirror turns over (two faces 2e-5 apart at
+    // points themselves (`vec.pointBefore`), which a mirror turns over (two faces 2e-5 apart at
     // 1e-9 rad, folded on their shared edges and lying on each other, two corners at one
     // height along the line, the one put second paired with the corner above, a gap across
     // both faces in place and along the shared edge mirrored: a union refused in place and

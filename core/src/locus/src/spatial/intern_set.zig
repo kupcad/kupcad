@@ -188,10 +188,21 @@ const LineKind = struct {
         return b;
     }
 
+    /// The points of the item a record holding it passes within the zone of, each of them.
+    fn heldPoints(item: *const Item) []const Vec3 {
+        return item;
+    }
+
     /// Where the record passes `base`, from it: alike for the pieces of one line, wherever on it.
     fn across(record: Record, base: Vec3) Vec3 {
         const from = vec.sub(record.o, base);
         return vec.addScaled(from, record.d, -vec.dot(from, record.d));
+    }
+
+    /// The two ways square to the line, along which a search by it is thin.
+    fn thin(record: Record) [2]Vec3 {
+        const u = vec.perpendicular(record.d);
+        return .{ u, vec.cross(record.d, u) };
     }
 
     /// The search for the items a line may hold: its stretch over the whole set's box,
@@ -369,9 +380,19 @@ const PlaneKind = struct {
         return b;
     }
 
+    /// The points of the item a record holding it passes within the zone of, each of them.
+    fn heldPoints(item: *const Item) []const Vec3 {
+        return item.holds;
+    }
+
     /// Where the record passes `base`, from it: alike for the faces of one plane, wherever on it.
     fn across(record: Record, base: Vec3) Vec3 {
         return vec.scale(record.frame.z, vec.dot(vec.sub(record.frame.origin, base), record.frame.z));
+    }
+
+    /// The way square to the plane, along which a search by it is thin.
+    fn thin(record: Record) [2]Vec3 {
+        return .{ record.frame.z, vec.ZERO3 };
     }
 
     /// The search for the items a plane may hold: the plane itself.
@@ -587,8 +608,9 @@ fn centroid(allocator: std.mem.Allocator, scratch: *Scratch, points: []const Vec
 /// wide over the half ball, each cell a range of the items by cell (a lookup an index, no
 /// hash); a query visits the cells about the record's direction turned so, and about its
 /// reverse where that reaches the upper half (a record within a chord of z = 0), and of
-/// their items those whose boxes, grown by the reach, the record's search meets (one by
-/// one, or by a tree of a cell's boxes where it holds many). Every item it leaves is one
+/// their items those whose boxes, grown by the reach, hold a point of the record's item (its
+/// first: a record of its group passes within the reach of every point it holds), one by
+/// one, or by a tree of a cell's boxes where it holds many. Every item it leaves is one
 /// the record's direction is apart from, which holds nothing (`Held`), and every item it
 /// gives one a tree of every box would: an index answers what a scan does (`scan.zig`),
 /// which a test's reference scan asks of every item's box in index order, as the tree of
@@ -685,7 +707,7 @@ fn Index(comptime Kind: type) type {
                 defer allocator.free(passes);
                 const base = cell_boxes[0].center();
                 for (passes, items) |*p, item| p.* = Kind.across(own[item], base);
-                self.trees.appendAssumeCapacity(try bvh.Bvh.buildSplit(allocator, cell_boxes, .{ .points = passes, .least = tol.zone }));
+                self.trees.appendAssumeCapacity(try bvh.Bvh.buildSplit(allocator, cell_boxes, .{ .points = passes, .least = tol.zone, .across = Kind.thin(own[items[0]]) }));
                 const groups = try allocator.alloc(u32, self.trees.getLast().nodes.len);
                 @memset(groups, MIXED);
                 self.groups.appendAssumeCapacity(groups);
@@ -812,6 +834,17 @@ fn Index(comptime Kind: type) type {
             }
         }
     };
+}
+
+/// The first of `points` along x, then y, then z: at one end of each of many like items, however
+/// each lists its own (a star's sides run out and in by turns), so that those near each other in
+/// a tree lie in small boxes.
+fn firstPoint(points: []const Vec3) Vec3 {
+    var first = points[0];
+    for (points[1..]) |p| {
+        if (vec.pointBefore(p, first)) first = p;
+    }
+    return first;
 }
 
 /// The root of `k`'s group, halving the path to it on the way (Tarjan's path halving):
@@ -951,17 +984,21 @@ fn Set(comptime Kind: type) type {
 
         /// Joins every two items one of whose records holds the other (`root`, union-find,
         /// the lesser root standing for both), and lists the holdings at the tolerance to
-        /// rounding. Each item's record is asked of the items whose boxes, grown by the
-        /// search's reach, it passes through: an item it holds has such a box.
+        /// rounding. Each item's record is asked of the items one of whose points (`firstPoint`)
+        /// it passes within the search's reach of: it holds an item only within the zone of
+        /// all of them. Asked by the items' whole boxes, as a test's reference scan is, a star's
+        /// sides each met those of all the teeth beside it, whose boxes lie across its line: a
+        /// prism of 51,200 sides took 5.4 s, 3.4 times one of half as many (2026-12-31).
         fn link(allocator: std.mem.Allocator, tol: Tolerance, items: []const Item, own: []const Record, root: []u32, at_band: *std.ArrayList(AtBand)) Error!void {
             const n = items.len;
             const reach = tol.zone + SEARCH_BANDS * canonical.widestBand(tol);
             const boxes = try allocator.alloc(Box3, n);
             defer allocator.free(boxes);
             var all = Box3.empty;
-            for (items, boxes) |item, *b| {
-                b.* = Kind.box(item);
-                all = all.merge(b.*);
+            for (items, boxes) |*item, *b| {
+                const whole = Kind.box(item.*);
+                all = all.merge(whole);
+                b.* = if (scan.scanning()) whole else Box3.ofPoint(firstPoint(Kind.heldPoints(item)));
             }
             var index = try Index(Kind).init(allocator, tol, own, boxes);
             defer index.deinit(allocator);

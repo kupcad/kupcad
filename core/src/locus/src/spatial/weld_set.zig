@@ -519,9 +519,5 @@ pub fn byRoot(root: []const u32, x: u32, y: u32) bool {
 
 /// By x, then y, then z.
 fn lesser(points: []const Vec3, x: u32, y: u32) bool {
-    const p = points[x];
-    const q = points[y];
-    if (p[0] != q[0]) return p[0] < q[0];
-    if (p[1] != q[1]) return p[1] < q[1];
-    return p[2] < q[2];
+    return vec.pointBefore(points[x], points[y]);
 }

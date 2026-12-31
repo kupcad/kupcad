@@ -196,3 +196,11 @@ pub inline fn addScaled4(a: Vec4, b: Vec4, s: f64) Vec4 {
 pub inline fn weighted(p: Vec3, w: f64) Vec4 {
     return .{ p[0] * w, p[1] * w, p[2] * w, w };
 }
+
+/// Points in lexicographic order (x, then y, then z): an order of the points themselves,
+/// which a choice among points takes so that it is not the order they were made in, which
+/// follows the operands'.
+pub fn pointBefore(p: Vec3, q: Vec3) bool {
+    for (0..3) |i| if (p[i] != q[i]) return p[i] < q[i];
+    return false;
+}

@@ -54,8 +54,11 @@ pub const Bvh = struct {
     }
 
     /// Where the items lie for the splits of the build, in place of their boxes' centres: one point
-    /// for each item. Items whose points spread no more than `least` are split by their boxes again.
-    pub const Split = struct { points: []const Vec3, least: f64 };
+    /// for each item. Items whose points spread no more than `least` are split by their boxes again,
+    /// and so are those the boxes' centres part into halves thinner along `across`, the ways a
+    /// query is thin: a star's teeth on its two sides lie along one line, their points between
+    /// each other's, and every node of them reached from side to side.
+    pub const Split = struct { points: []const Vec3, least: f64, across: [2]Vec3 };
 
     /// `build`, its items split by `split` when given: the same answers from another tree. For
     /// queries that pass over whole nodes of one group (`querySegmentPast`), a group's items are to
@@ -82,12 +85,6 @@ pub const Bvh = struct {
     fn buildRange(self: *Bvh, allocator: std.mem.Allocator, nodes: *std.ArrayList(Node), start: u32, end: u32, depth: usize, given: ?Split) Error!void {
         var box = Box3.empty;
         for (self.items[start..end]) |item| box = Box3.merge(box, self.boxes[item]);
-        var by: Places = .{ .boxes = self.boxes, .given = given };
-        var spread = by.spread(self.items[start..end]);
-        if (given) |split| if (!(vec.length(spread.box.size()) > split.least)) {
-            by.given = null;
-            spread = by.spread(self.items[start..end]);
-        };
         const index = nodes.items.len;
         try nodes.append(allocator, .{ .box = box, .right = 0, .count = 0 });
         const n = end - start;
@@ -95,19 +92,37 @@ pub const Bvh = struct {
             nodes.items[index] = .{ .box = box, .right = start, .count = n };
             return;
         }
-        // Split at the mean of the centres, along the direction they spread the most: along the box's
-        // longest side the sides of a tall part had all one centre to rounding, which then drew the
-        // line (find sw). When every centre is on one side (equal centres), at the median
-        const axis = vec.maxAxis(spread.box.size());
-        const at = spread.sum[axis] / @as(f64, @floatFromInt(n));
-        var mid = partition(self.items[start..end], by, axis, at) + start;
-        if (mid == start or mid == end) {
-            std.mem.sort(u32, self.items[start..end], SortContext{ .by = by, .axis = axis }, SortContext.lessThan);
-            mid = start + n / 2;
-        }
+        const items = self.items[start..end];
+        var by: Places = .{ .boxes = self.boxes, .given = given };
+        var left: u32 = undefined;
+        if (given) |split| {
+            if (vec.length(by.spread(items).box.size()) > split.least) {
+                const boxes: Places = .{ .boxes = self.boxes, .given = null };
+                const other = self.thickness(items, boxes.part(items), split.across);
+                left = by.part(items);
+                if (other < self.thickness(items, left, split.across)) left = boxes.part(items);
+            } else {
+                by.given = null;
+                left = by.part(items);
+            }
+        } else left = by.part(items);
+        const mid = start + left;
         try self.buildRange(allocator, nodes, start, mid, depth + 1, by.given);
         nodes.items[index].right = @intCast(nodes.items.len);
         try self.buildRange(allocator, nodes, mid, end, depth + 1, by.given);
+    }
+
+    /// How far the boxes of the first `left` of `items` and of the rest reach along `across`, each
+    /// half's as often as it has items.
+    fn thickness(self: *const Bvh, items: []const u32, left: u32, across: [2]Vec3) f64 {
+        var sum: f64 = 0;
+        for ([2][]const u32{ items[0..left], items[left..] }) |half| {
+            var box = Box3.empty;
+            for (half) |item| box = Box3.merge(box, self.boxes[item]);
+            const size = box.size();
+            for (across) |way| sum += @as(f64, @floatFromInt(half.len)) * (@abs(way[0]) * size[0] + @abs(way[1]) * size[1] + @abs(way[2]) * size[2]);
+        }
+        return sum;
     }
 
     /// Calls `visit(ctx, item)` for every item whose box overlaps `box`; `visit` returns
@@ -564,6 +579,19 @@ const Places = struct {
             sum = vec.add(sum, p);
         }
         return .{ .box = box, .sum = sum };
+    }
+
+    /// Puts `items` (two or more) in two halves, the first's to the front; returns how many it has,
+    /// neither none. At the mean of the places, along the direction they spread the most: along the
+    /// box's longest side the sides of a tall part had all one centre to rounding, which then drew
+    /// the line (find sw). When every place is on one side (equal places), at the median.
+    fn part(self: Places, items: []u32) u32 {
+        const all = self.spread(items);
+        const axis = vec.maxAxis(all.box.size());
+        const left = partition(items, self, axis, all.sum[axis] / @as(f64, @floatFromInt(items.len)));
+        if (left > 0 and left < items.len) return left;
+        std.mem.sort(u32, items, SortContext{ .by = self, .axis = axis }, SortContext.lessThan);
+        return @intCast(items.len / 2);
     }
 };
 

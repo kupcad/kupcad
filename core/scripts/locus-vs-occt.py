@@ -50,7 +50,6 @@ MEASURED = "measured"
 RSS_UNIT = 1e6 if sys.platform == "darwin" else 1e3
 
 TEETH = "an offset is an overlay of a region for each side and corner, not of one moved outline"
-STAR = "a prism of many sides grows faster than its sides (not traced yet)"
 
 
 def grid(n):
@@ -180,16 +179,14 @@ CASES = {
         "sizes": (1600, 6400),
         "time": 1.0,
         "memory": 1.0,
-        "growth": 14,
-        "known": STAR,
+        "growth": 8,
         "script": lambda n: f"puts polygon({listed(star(n))}).extrude(5).volume",
     },
     "star less a box": {
         "sizes": (1600, 6400),
         "time": 1.0,
         "memory": 1.0,
-        "growth": 14,
-        "known": STAR,
+        "growth": 8,
         "script": lambda n: (
             f"puts (polygon({listed(star(n))}).extrude(5)"
             " - cube([50, 50, 5]).translate(0.123, 0.217, 2)).volume"
