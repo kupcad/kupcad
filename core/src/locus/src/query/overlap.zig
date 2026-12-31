@@ -2058,24 +2058,88 @@ fn generators(allocator: std.mem.Allocator, body: *const Body) Error!?Generators
         allocator.free(others);
         return null;
     }
-    return .{ .others = others, .smooth = try Smooth.without(allocator, body, others) };
+    var smooth = try Smooth.without(allocator, body, others);
+    errdefer smooth.deinit(allocator);
+    var poles: Generators.Poles = .empty;
+    errdefer poles.deinit(allocator);
+    for (body.edges.items, others, 0..) |*e, other, i| {
+        if (other) continue;
+        const surface = body.face(body.loop(body.coedge(e.coedge).loop).face).surface;
+        if (surface.kind != .sphere) continue;
+        for ([_]types.VertexIndex{ e.start, e.end }) |v| {
+            if (smooth.at(v)) continue;
+            const pole = try poles.getOrPutValue(allocator, .{ .sphere = surface, .v = v }, .{});
+            if (pole.value_ptr.count < 2) pole.value_ptr.seams[pole.value_ptr.count] = @intCast(i);
+            pole.value_ptr.count += 1;
+        }
+    }
+    return .{ .others = others, .smooth = smooth, .poles = poles };
 }
 
 const Generators = struct {
     /// Which edges are none.
     others: []bool,
     smooth: Smooth,
+    /// The seams of each sphere that end at each vertex no run goes on through.
+    poles: Poles,
+
+    const Pole = struct { seams: [2]u32 = undefined, count: usize = 0 };
+    const Poles = std.AutoHashMapUnmanaged(struct { sphere: geometry.SurfaceRef, v: types.VertexIndex }, Pole);
+
+    /// A sphere's arc through its pole: its great circle, and the span from rim to rim.
+    const Over = union(enum) { none, other, arc: struct { circle: curves.Circle, span: Smooth.Span } };
+
+    /// The run `span` of generator `i`, from its first edge, with the one half a turn from it on the
+    /// same sphere past the pole the two meet at, as one arc of the sphere: read of the sphere, one
+    /// record, where the seams' own circles are two whenever their centre lies more than a rounding
+    /// beside the axis (find op). `none` where no such one is, a part turn's seam or a ball's from
+    /// pole to pole; `other` where the pair is told from the other's first edge.
+    fn overPole(self: *const Generators, body: *const Body, i: u32, span: Smooth.Span) Over {
+        const surface = body.face(body.loop(body.coedge(body.edges.items[i].coedge).loop).face).surface;
+        if (surface.kind != .sphere) return .none;
+        const s = body.geometry.surface(surface).sphere;
+        const tol = body.tol;
+        for ([_]types.VertexIndex{ span.start, span.end }, [_]types.VertexIndex{ span.end, span.start }) |v, rim| {
+            const pole = self.poles.get(.{ .sphere = surface, .v = v }) orelse continue;
+            if (pole.count != 2) continue;
+            const mine: usize = if (self.smooth.firstOf(body, pole.seams[0]) == i) 0 else 1;
+            const next = self.smooth.firstOf(body, pole.seams[1 - mine]);
+            const beyond = switch (self.smooth.run(body, next) orelse continue) {
+                .open => |run| if (run.start == v) run.end else run.start,
+                .whole => continue,
+            };
+            if (next == i or beyond == rim) continue;
+            const from = vec.sub(body.point(rim), s.frame.origin);
+            const top = vec.sub(body.point(v), s.frame.origin);
+            const to = vec.sub(body.point(beyond), s.frame.origin);
+            const n = vec.normalized(vec.cross(from, top)) orelse continue;
+            const x = vec.normalized(from) orelse continue;
+            // Half a turn apart: a turn's part has seams at other angles
+            if (!tol.parallel(n, vec.normalized(vec.cross(top, to)) orelse continue) or vec.dot(n, vec.cross(top, to)) < 0) continue;
+            if (next < i) return .other;
+            return .{ .arc = .{
+                .circle = .{ .c = s.frame.origin, .x = x, .y = vec.cross(n, x), .r = s.r },
+                .span = .{ .from = 0, .to = angleBetween(from, top) + angleBetween(top, to), .start = rim, .end = beyond },
+            } };
+        }
+        return .none;
+    }
+
+    fn angleBetween(a: Vec3, b: Vec3) f64 {
+        return trig.atan2(vec.length(vec.cross(a, b)), vec.dot(a, b));
+    }
 
     fn deinit(self: *Generators, allocator: std.mem.Allocator) void {
         self.smooth.deinit(allocator);
+        self.poles.deinit(allocator);
         allocator.free(self.others);
     }
 };
 
 /// The axis the face of edge `e` is turned about when `e` is a seam along a circle a sphere or
 /// a torus is swept from, its plane the axis's (the other seams of the two are latitudes, square
-/// to it), else null. A sphere's two, half a turn apart on one circle, are one run through the
-/// pole: a dome's over the disc under it, from the rim to the rim.
+/// to it), else null. A sphere's two, half a turn apart, are one arc through the pole
+/// (`Generators.overPole`): a dome's over the disc under it, from the rim to the rim.
 fn generatorAxis(body: *const Body, e: *const types.Edge) ?Vec3 {
     if (e.flags.tombstone or e.flags.degenerate or !e.flags.seam or e.coedge == .none or e.curve.kind != .circle) return null;
     const axis = switch (body.geometry.surface(body.face(body.loop(body.coedge(e.coedge).loop).face).surface)) {
@@ -2120,7 +2184,7 @@ fn curvedBetweenCorners(allocator: std.mem.Allocator, body: *const Body, index: 
         if (e.flags.tombstone or e.flags.degenerate or e.coedge == .none) continue;
         const runs = if (!e.flags.seam) smooth else if (swept) |*g| (if (g.others[i]) continue else &g.smooth) else continue;
         const axis = generatorAxis(body, &e);
-        const curve = body.geometry.curve(e.curve);
+        var curve = body.geometry.curve(e.curve);
         const normal = switch (curve) {
             .line, .nurbs => continue,
             .circle => |c| c.normal(),
@@ -2128,10 +2192,21 @@ fn curvedBetweenCorners(allocator: std.mem.Allocator, body: *const Body, index: 
         };
         // Each run once, from its first edge: a whole circle has no end to be a corner
         if (runs.at(e.start)) continue;
-        const span: Smooth.Span = if (runs.run(body, @intCast(i))) |run| switch (run) {
+        var span: Smooth.Span = if (runs.run(body, @intCast(i))) |run| switch (run) {
             .open => |span| span,
             .whole => continue,
         } else .{ .from = e.t0, .to = e.t1, .start = e.start, .end = e.end };
+        // A sphere's over its pole, from rim to rim
+        if (axis != null) {
+            switch (swept.?.overPole(body, @intCast(i), span)) {
+                .none => {},
+                .other => continue,
+                .arc => |over| {
+                    curve = .{ .circle = over.circle };
+                    span = over.span;
+                },
+            }
+        }
         near.out.clearRetainingCapacity();
         index.bvh.query(geometry.Box3.ofPoint(body.point(span.start)), &near, Collect.visit);
         if (near.failed) return error.OutOfMemory;

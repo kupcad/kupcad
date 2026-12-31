@@ -3560,6 +3560,45 @@ test "revolve: a level feature thinner than the intersection tolerance is refuse
     };
 }
 
+test "revolve: a dome turned fully is refused below the feature size under two zones, and made past them, wherever its arc's centre lies beside the axis within the zone, in every frame (op: read by the seams' two circles, one only to rounding, it was pinched)" {
+    const overlap = @import("../query/overlap.zig");
+    const fine = Tolerance.fromZone(1e-9);
+    for ([_]f64{ 0, 1e-10, 1e-7, 1e-3, 0.1, 0.9 }) |beside| for ([_]f64{ 1, -1 }) |side| for ([_]f64{ 0.03, 50 }) |r| for ([_]f64{ 1.05, 1.99, 2.05 }) |zones| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("centre {e} zones beside, side {d}, radius {d}, {d} zones: {f}\n", .{ beside, side, r, zones, diag });
+        const off = beside * side * tol.zone;
+        const h = zones * tol.zone;
+        const rim: vec.Vec2 = .{ @sqrt(h * (2 * r - h)) + off, 0 };
+        const pole: vec.Vec2 = .{ 0, @sqrt(r * r - off * off) - (r - h) };
+        var drawn = try primitives.outlines(talloc.allocator(), fine, &.{&.{
+            .{ .a = .{ 0, 0 }, .b = rim },
+            .{ .a = rim, .b = pole, .arc = .{ .c = .{ off, h - r }, .r = r, .ccw = true } },
+            .{ .a = pole, .b = .{ 0, 0 } },
+        }}, &diag);
+        defer drawn.deinit();
+        for (0..OFF_AXIS_FRAMES) |k| {
+            // Far out, a sheet of so fine a zone is not kept
+            if (k % 3 == 2) continue;
+            errdefer std.debug.print("frame {d}\n", .{k});
+            diag.clear();
+            const frame = offAxisFrame(k);
+            var profile = try @import("transform.zig").transform(talloc.allocator(), &drawn, &frame.map, .{}, &diag);
+            defer profile.deinit();
+            const along = frame.map.vector(vec.Y3);
+            const swept = sweep.revolve(talloc.allocator(), &profile, frame.map.point(vec.ZERO3), if (frame.mirrored) vec.neg(along) else along, 2 * std.math.pi, .{ .tolerance = tol }, &diag);
+            if (zones > 2) {
+                var solid = try swept;
+                defer solid.deinit();
+                try overlap.check(talloc.allocator(), &solid, .{}, &diag);
+                continue;
+            }
+            try testing.expectError(error.Degenerate, swept);
+            try testing.expectEqual(@import("../diagnostics.zig").Code.below_feature_size, diag.first().?.code);
+        }
+    };
+}
+
 test "revolve: the caps of a small disc turned partway are as near as their circles' nearest places, wherever the circles are split (find nc: two circles at an angle were compared nowhere)" {
     const overlap = @import("../query/overlap.zig");
     const FaceIndex = @import("../query/index.zig").FaceIndex;

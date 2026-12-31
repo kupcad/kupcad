@@ -2357,8 +2357,9 @@ const Copied = struct {
 /// however near (`copyCurve`). But a full turn's two copies are half a turn apart, where a
 /// circle about a centre on the axis is itself again the other way round: one record
 /// (`itselfAgain`), the sphere's one circle through its poles, whose two halves are the seams
-/// of its two faces and one run through each pole. On two, a dome 1.05 zones high was not
-/// seen to lie on the disc under it by its arc from rim to rim (`overlap.generatorAxis`).
+/// of its two faces. A reader that needs a sphere's arc from rim to rim takes it of the sphere
+/// (`overlap`'s `Generators.overPole`): two circles whose centre lies a part of the zone beside
+/// the axis are two records.
 const CopiedConics = struct {
     /// How many circles the sheet has, and how many circles and ellipses.
     circles: usize,
