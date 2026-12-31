@@ -38,6 +38,10 @@ LEAST_TIME = 0.02
 # Below this many megabytes a peak is the allocator's steps: read as this much
 LEAST_MEMORY = 10
 VOLUME = 1e-9
+# OpenCascade's mesh: how far a chord may lie off its curve, and how far it may turn, about as
+# fine as a script's circles are cut
+SAG = 0.05
+TURN = 0.2
 # How many times "moved copies" moves its plate
 COPIES = 20
 # What the line of OpenCascade's results starts with
@@ -217,6 +221,22 @@ CASES = {
         "writes": ".step",
         "script": lambda n: f"b = {drilled(n)}\nb",
     },
+    "drilled plate as STL": {
+        "sizes": (400, 1600),
+        "time": 1.0,
+        "memory": 1.0,
+        "growth": 8,
+        "writes": ".stl",
+        "script": lambda n: f"b = {drilled(n)}\nb",
+    },
+    "grooved shaft as STL": {
+        "sizes": (400, 1600),
+        "time": 1.0,
+        "memory": 1.0,
+        "growth": 8,
+        "writes": ".stl",
+        "script": lambda n: f"b = polygon({listed(grooves(n))}).revolve\nb",
+    },
     "slice of a plate": {
         "sizes": (400, 1600),
         "time": 1.0,
@@ -304,6 +324,7 @@ def occt(name, n, path):
     )
     from OCP.BRepCheck import BRepCheck_Analyzer
     from OCP.BRepGProp import BRepGProp
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffset
     from OCP.BRepPrimAPI import (
         BRepPrimAPI_MakeBox,
@@ -315,6 +336,7 @@ def occt(name, n, path):
     from OCP.gp import gp_Ax1, gp_Ax2, gp_Circ, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
     from OCP.GProp import GProp_GProps
     from OCP.STEPControl import STEPControl_StepModelType, STEPControl_Writer
+    from OCP.StlAPI import StlAPI_Writer
     from OCP.TopAbs import TopAbs_WIRE
     from OCP.TopExp import TopExp_Explorer
     from OCP.TopoDS import TopoDS
@@ -419,13 +441,13 @@ def occt(name, n, path):
         shape = prism()
     elif name == "star less a box":
         shape = run(BRepAlgoAPI_Cut, prism(), [box(0.123, 0.217, 2, 50, 50, 5)])
-    elif name == "grooved shaft":
+    elif name in ("grooved shaft", "grooved shaft as STL"):
         outline = face([(x, 0, z) for x, z in grooves(n)])
         shape = BRepPrimAPI_MakeRevol(outline, axis).Shape()
     elif name == "moved copies":
         shape = drilled()
         copies = range(COPIES)
-    elif name == "drilled plate as STEP":
+    elif name in ("drilled plate as STEP", "drilled plate as STL"):
         shape = drilled()
     elif name == "slice of a plate":
         plane = gp_Pln(gp_Pnt(0, 0, 2), gp_Dir(0, 0, 1))
@@ -458,7 +480,13 @@ def occt(name, n, path):
         shape, flat = grown(star(n), -0.5), True
     else:
         raise SystemExit(f"no such case: {name}")
-    if path:
+    if path and path.endswith(".stl"):
+        BRepMesh_IncrementalMesh(shape, SAG, False, TURN)
+        writer = StlAPI_Writer()
+        writer.ASCIIMode = False
+        writer.Write(shape, path)
+        result = 0
+    elif path:
         writer = STEPControl_Writer()
         writer.Transfer(shape, STEPControl_StepModelType.STEPControl_AsIs)
         writer.Write(path)
