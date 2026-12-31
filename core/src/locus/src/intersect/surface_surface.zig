@@ -8,7 +8,8 @@
 //! across its axis, the swept and NURBS kinds) wait for M5's surface intersections.
 //!
 //! "Along" and "across" are decided at the size of what is cut (`extent`): an axis is the
-//! normal when tilting it by its angle moves no point of the region by more than the zone,
+//! normal when tilting it by its angle moves no point of the region by more than the zone
+//! (in the plane, a cylinder's, over its length alone: `Region.along`),
 //! so a solid turned a right angle by rounded sines and cosines is cut as the exact one, and
 //! one the zone to rounding is refused, `at_tolerance` (D27). The circle a cone or a torus is
 //! cut in then is the leaning surface's own (`Lean`).
@@ -71,10 +72,11 @@ pub const Trace = struct {
 
 /// What a surface is cut over: a face's box, its centre `near` and its diagonal `extent`, which
 /// decide where a line's origin is put and what is parallel, and the size `scale` of the solid
-/// it is on, which its axis's directions and its points are rounded at (D27). `round`: the
-/// angles about its axis a face of a surface of revolution goes from and to, null where it goes
-/// all the way.
-pub const Region = struct { near: Vec3, extent: f64, scale: f64, round: ?[2]f64 = null };
+/// it is on, which its axis's directions and its points are rounded at (D27). `along`: how far a
+/// cylinder's face goes along its axis (`ownLength`), which decides whether it lies in the plane.
+/// `round`: the angles about its axis a face of a surface of revolution goes from and to, null
+/// where it goes all the way.
+pub const Region = struct { near: Vec3, extent: f64, scale: f64, along: ?f64 = null, round: ?[2]f64 = null };
 
 /// The trace of `plane` on `surface` about `region`. Whether the plane crosses a round face,
 /// touches it at its crown or misses it is the caller's, who has the face's vertices and
@@ -120,23 +122,32 @@ pub fn ownExtent(surface: Surface, uv: Box2) ?f64 {
     return std.math.hypot(across, turned.max[2] - turned.min[2]);
 }
 
+/// How far a patch of `surface`, a cylinder, whose UV box is `uv`, goes along its axis; null for
+/// any other surface, which moved along its axis is not itself (`inPlane`).
+pub fn ownLength(surface: Surface, uv: Box2) ?f64 {
+    return if (surface == .cylinder and !uv.isEmpty()) uv.max[1] - uv.min[1] else null;
+}
+
 /// Whether tilting `axis` onto the plane's normal moves no point of the region by more than
 /// the zone (`tiltWithin`).
 fn alongNormal(plane: Plane, axis: Vec3, region: Region, tol: Tolerance, diag: *Diagnostics) Error!bool {
-    return tiltWithin(vec.length(vec.cross(plane.n, axis)), region, tol, diag);
+    return tiltWithin(vec.length(vec.cross(plane.n, axis)), region.extent, region, tol, diag);
 }
 
-/// Whether tilting `axis` into the plane moves no point of the region by more than the
-/// zone (`tiltWithin`).
+/// Whether tilting a cylinder's `axis` into the plane moves its surface nowhere by more than the
+/// zone (`tiltWithin`): over its length, not its extent. A point `v` along the axis goes the tilt
+/// times `v` off the plane, one `w` over the axis the tilt times `w` along it, where the surface is
+/// itself. Read over the extent, a wheel 78 in radius and 36 long whose ends were 0.25 zones apart
+/// in height was refused as an ellipse (m5-sec's third review).
 fn inPlane(plane: Plane, axis: Vec3, region: Region, tol: Tolerance, diag: *Diagnostics) Error!bool {
-    return tiltWithin(@abs(vec.dot(plane.n, axis)), region, tol, diag);
+    return tiltWithin(@abs(vec.dot(plane.n, axis)), region.along orelse region.extent, region, tol, diag);
 }
 
-/// Whether a tilt by an angle of sine `sin` moves no point of the region by more than the
+/// Whether a tilt by an angle of sine `sin` moves no point of `size` by more than the
 /// zone; refused where it moves one by the zone to rounding at the solid's size (D27): a
 /// circle or a line one way and an ellipse the other, by how the frame rounds (find lq).
-fn tiltWithin(sin: f64, region: Region, tol: Tolerance, diag: *Diagnostics) Error!bool {
-    return switch (canonical.verdict(&.{.distance(sin * region.extent, tol.zone, @max(region.scale, region.extent))})) {
+fn tiltWithin(sin: f64, size: f64, region: Region, tol: Tolerance, diag: *Diagnostics) Error!bool {
+    return switch (canonical.verdict(&.{.distance(sin * size, tol.zone, @max(region.scale, region.extent))})) {
         .same => true,
         .apart => false,
         .at_tolerance => |c| diag.fail(error.Degenerate, .{ .code = .at_tolerance, .measured = c.measured, .threshold = c.limit, .label = "a face's axis tilted from the slicing plane or its normal by the zone over the face to within rounding: cut along it or across, either could be computed" }),

@@ -385,6 +385,11 @@ const CIRCLE_MOVES = [_]Affine{
 /// The turns about z the lying cylinder's outcome is the same under (`ownExtent`): its box
 /// in the world's axes wider each time, its box in its own frame the same.
 const TILT_TURNS = [_]f64{ 0.3, 1, 2.5, -0.7 };
+/// Wheels far wider than long, radius and length, laid as the family's cylinder: their ends'
+/// heights apart, in zones, and the heights they are sliced at, in radii.
+const WHEELS = [_][2]f64{ .{ 78.3, 36.5 }, .{ 50, 1 }, .{ 2, 0.01 } };
+const WHEEL_TILTS = [_]f64{ 0.25, 0.9, -0.9, 1.1 };
+const WHEEL_HEIGHTS = [_]f64{ 0, 0.4, -0.97 };
 /// How far apart two points of the family's cylinder and cone can be, and of its ring of radii
 /// `TILT_LENGTH` and `TILT_RADIUS`.
 const TILT_ROUND_SIZE: f64 = @sqrt(4 * TILT_RADIUS * TILT_RADIUS + TILT_LENGTH * TILT_LENGTH);
@@ -1764,9 +1769,6 @@ test "slice: a lying cylinder tilted within the zone over its length is cut wher
                 var d2 = Diagnostics.init(talloc.allocator());
                 defer d2.deinit();
                 var sheet = section.slice(talloc.allocator(), &moved, z, .{}, &d2) catch |e| {
-                    // Turned about z, the face's box is wider and the steepest tilt past
-                    // `inPlane` over it: an ellipse, which a sketch has no edge for yet
-                    if (e == error.NotImplemented and @abs(tilt) == TILT_TILTS[0]) continue;
                     try testing.expectEqual(error.Degenerate, e);
                     // Refused where one end crosses and the other does not
                     try testing.expectEqual(diagnostics.Code.below_feature_size, d2.first().?.code);
@@ -1910,6 +1912,39 @@ test "slice: a lying cylinder tilted within the zone over its length has the sam
     }
 }
 
+test "slice: a wheel lying in the plane within the zone over its length is cut however wide it is, turned or mirrored" {
+    // Read over how far apart its points can be, its diameter and all, a wheel whose ends were a
+    // quarter of the zone apart in height was refused as an ellipse. Moved along its axis a
+    // cylinder is itself, so only the ends' heights tell (`surface_surface.inPlane`)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (WHEELS) |size| {
+        const r, const long = size;
+        var wheel = try primitives.cylinder(talloc.allocator(), tol, r, long, false, &diag);
+        defer wheel.deinit();
+        for (WHEEL_TILTS) |zones| for (TILT_TURNS) |turn| for ([_]bool{ false, true }) |mirror| for (WHEEL_HEIGHTS) |height| {
+            errdefer std.debug.print("radius {d}, length {d}, its ends {d} zones apart, turned {d}, mirrored {}, at {d} radii\n", .{ r, long, zones, turn, mirror, height });
+            const tilt = std.math.asin(zones * tol.zone / long);
+            const move = if (mirror) Affine.rotate(vec.Z3, turn).compose(&Affine.mirror(vec.Y3)) else Affine.rotate(vec.Z3, turn);
+            var moved = try turned(&wheel, move.compose(&Affine.rotate(vec.X3, PI / 2.0 - tilt)));
+            defer moved.deinit();
+            const z = height * r;
+            const got = try tiltOutcome(&moved, z);
+            try testing.expectEqual(@as(?diagnostics.Code, if (zones > 1) .not_implemented else null), got.code);
+            if (zones > 1) continue;
+            // As wide at each end as the end's circle is at the plane's height
+            var width: f64 = 0;
+            for ([_]f64{ 0, long * @sin(tilt) }) |up| {
+                const over = (z - up) / @cos(tilt);
+                width += @sqrt((r - over) * (r + over));
+            }
+            try testing.expectApproxEqRel(width * long / @cos(tilt), got.area, TILT_AREA_SLACK);
+        };
+    }
+}
+
 test "slice: a face's axis tilted by the zone over the face, from the plane or its normal, to rounding, is refused, and past the band cut or not, alike in every frame (find lq)" {
     // Compared with the zone alone, a tilt at it was within it or past it by how the frame's sines
     // rounded: a cylinder was cut in lines in one frame and in an ellipse, refused
@@ -1927,12 +1962,12 @@ test "slice: a face's axis tilted by the zone over the face, from the plane or i
     const Case = struct { solid: *const Body, z: f64, size: f64, lying: bool = false };
     for ([_]Case{
         .{ .solid = &cylinder, .z = 0.5 * TILT_LENGTH, .size = TILT_ROUND_SIZE },
-        .{ .solid = &cylinder, .z = 0.5 * TILT_RADIUS, .size = TILT_ROUND_SIZE, .lying = true },
+        .{ .solid = &cylinder, .z = 0.5 * TILT_RADIUS, .size = TILT_LENGTH, .lying = true },
         .{ .solid = &cone, .z = 0.5 * TILT_LENGTH, .size = TILT_ROUND_SIZE },
         .{ .solid = &torus, .z = 0.5 * TILT_RADIUS, .size = TILT_RING_SIZE },
     }, 0..) |case, which| for ([_]f64{ -3, 0, 3 }) |share| for (TILT_TURNS) |turn| for ([_]bool{ false, true }) |mirror| {
         errdefer std.debug.print("case {d}, {d} bands past the zone, turned {d}, mirrored {}\n", .{ which, share, turn, mirror });
-        const angle = (tol.zone + share * canonical.roundingAt(case.size)) / case.size;
+        const angle = (tol.zone + share * canonical.roundingAt(TILT_ROUND_SIZE)) / case.size;
         const stand = Affine.rotate(vec.X3, if (case.lying) angle + PI / 2.0 else angle);
         const move = if (mirror) Affine.rotate(vec.Z3, turn).compose(&Affine.mirror(vec.Y3)) else Affine.rotate(vec.Z3, turn);
         var moved = try turned(case.solid, move.compose(&stand));

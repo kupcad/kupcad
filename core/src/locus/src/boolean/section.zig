@@ -680,8 +680,9 @@ const Section = struct {
         const surface = body.geometry.surface(body.face(f).surface);
         // The size of the patch in its surface's own frame, the same however the body is turned
         // and wherever its seams are (`joinedBox`), else its box's in the world's axes
-        const extent = surface_surface.ownExtent(surface, self.joinedBox(surface)) orelse vec.distance(box.min, box.max);
-        const region: surface_surface.Region = .{ .near = vec.scale(vec.add(box.min, box.max), 0.5), .extent = extent, .scale = self.scale, .round = self.roundOf(surface) };
+        const own = self.joinedBox(surface);
+        const extent = surface_surface.ownExtent(surface, own) orelse vec.distance(box.min, box.max);
+        const region: surface_surface.Region = .{ .near = vec.scale(vec.add(box.min, box.max), 0.5), .extent = extent, .scale = self.scale, .along = surface_surface.ownLength(surface, own), .round = self.roundOf(surface) };
         var traced: ?surface_surface.Trace = null;
         switch (surface) {
             .plane => try self.steepEnough(f, sides),
