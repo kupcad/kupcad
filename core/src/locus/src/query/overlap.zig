@@ -646,7 +646,7 @@ pub const Near = struct { distance: f64, limit: f64, a: diagnostics.EntityRef, b
 /// research/consistent-tolerances.md, T3), when within it: a vertex and a face it is not
 /// on (its plane where its foot is inside and its height within reach, else its boundary,
 /// `boundaryNear`), or an edge it does not end (`vertexNear`), or two edges sharing no
-/// vertex, or a circle's arc and a face it shares no corner with (`arcPlaces`; two planar
+/// vertex, or both their ends (`lensWidth`), or a circle's arc and a face it shares no corner with (`arcPlaces`; two planar
 /// faces bounded by lines and circles, apart, are nearest at one of those), or a curved edge
 /// and a planar face whose corners both its ends are (`CurvedNear`). Null when none is. A
 /// circle's arc is an edge of the pairs, a run across smooth vertices whole (`arcItem`): a
@@ -784,7 +784,7 @@ fn nearestOf(allocator: std.mem.Allocator, body: *const Body, index: *const inde
     // A curved edge and a planar face whose corners both its ends are
     const curved: CurvedNear = .{ .body = body, .best = &found.best, .tol = tol, .reach = reach, .band = band, .diag = diag };
     try curvedBetweenCorners(allocator, body, index, &smooth, &faces, tol, &curved, diag);
-    // Two edges sharing no vertex
+    // Two edges sharing no vertex, or both
     const Pairs = struct {
         allocator: std.mem.Allocator,
         body: *const Body,
@@ -794,10 +794,13 @@ fn nearestOf(allocator: std.mem.Allocator, body: *const Body, index: *const inde
         out: std.ArrayList([2]u32) = .empty,
         failed: bool = false,
         fn visit(c: *@This(), i: u32, j: u32) bool {
-            // Two edges sharing a vertex are no pair: left out before the sort
+            // Two edges sharing a vertex are no pair, but the sides of a lens, which share both:
+            // left out before the sort
             const x = c.ends[i];
             const y = c.ends[j];
-            if (x[0] == y[0] or x[0] == y[1] or x[1] == y[0] or x[1] == y[1]) return true;
+            if (x[0] == y[0] or x[0] == y[1] or x[1] == y[0] or x[1] == y[1]) {
+                if (!spansOneChord(x, y) or c.arcs[i] == null and c.arcs[j] == null) return true;
+            }
             // So are two straight ones past every limit: a long slanted edge's box holds much
             // it is nowhere near, a star's tooth's hundreds of the other teeth, and all of
             // them were kept, sorted and measured (find qz)
@@ -824,6 +827,10 @@ fn nearestOf(allocator: std.mem.Allocator, body: *const Body, index: *const inde
         const one: Item = .{ .edge = edges.items[pair[0]], .ends = x, .arc = arcs.items[pair[0]] };
         const other: Item = .{ .edge = edges.items[pair[1]], .ends = y, .arc = arcs.items[pair[1]] };
         const gaps = incidence.edgeGap(body.vertex(x[0]).gap, body.vertex(x[1]).gap) + incidence.edgeGap(body.vertex(y[0]).gap, body.vertex(y[1]).gap);
+        if (spansOneChord(x, y)) {
+            try found.pairBy(.none, lensWidth(body, one, other, null), reach + gaps, .{ .edge = one }, .{ .edge = other });
+            continue;
+        }
         try found.pair(edgesApart(body, one, other), reach + gaps, .{ .edge = one }, .{ .edge = other });
     }
     // Round faces no two edges say the distance of
@@ -948,6 +955,10 @@ fn turnedNear(allocator: std.mem.Allocator, body: *const Body, index: *const ind
         // Two of one surface are one line of the profile, split at different angles, or its
         // pieces, whose rims are edges
         if (turnedSurface(body, one).eql(turnedSurface(body, other)) or !sides.items[pair[0]].same(sides.items[pair[1]], body.tol)) continue;
+        if (spansOneChord(one.ends, other.ends)) {
+            try found.pairBy(.none, lensWidth(body, one, other, null), reach + one.gap(body) + other.gap(body), .{ .edge = one }, .{ .edge = other });
+            continue;
+        }
         if (one.meets(other)) {
             // Joined at one end: the other end of each, a corner of the profile
             for ([_]Item{ one, other }, [_]Item{ other, one }) |from, to| for (from.ends) |v| {
@@ -1189,6 +1200,7 @@ fn leaningNear(allocator: std.mem.Allocator, body: *const Body, smooth: *const S
     for (pairs.out.items) |pair| {
         const one = items.items[pair[0]];
         const other = items.items[pair[1]];
+        if (spansOneChord(one.item.ends, other.item.ends)) try found.pairBy(.none, lensWidth(body, one.item, other.item, one.along), reach + one.item.gap(body) + other.item.gap(body), .{ .edge = one.item }, .{ .edge = other.item });
         if (one.item.meets(other.item)) continue;
         if (one.apart(other, body.tol)) |d| try found.pairBy(.none, d, reach + one.item.gap(body) + other.item.gap(body), .{ .edge = one.item }, .{ .edge = other.item });
     }
@@ -1309,6 +1321,22 @@ const Found = struct {
     }
 };
 
+/// Whether two edges have the same two ends.
+fn spansOneChord(x: [2]types.VertexIndex, y: [2]types.VertexIndex) bool {
+    return x[0] != x[1] and (x[0] == y[0] and x[1] == y[1] or x[0] == y[1] and x[1] == y[0]);
+}
+
+/// How wide the lens between two edges with the same two ends is, across the sweep `along` when
+/// they are swept leaning: a line or an arc is alike either side of the middle of its chord, so the
+/// two are farthest apart at their middles.
+fn lensWidth(body: *const Body, a: Item, b: Item, along: ?Vec3) f64 {
+    const between = vec.sub(b.middle(body), a.middle(body));
+    const d = along orelse return vec.length(between);
+    // Across the wall's own sides, which hold the chord and the sweep
+    const across = vec.normalized(vec.cross(vec.sub(body.point(a.ends[1]), body.point(a.ends[0])), d)) orelse return vec.length(between);
+    return @abs(vec.dot(between, across));
+}
+
 /// A straight edge or an arc as `nearest` takes it: its first edge, its two ends, and the arc
 /// (`arcItem`), null for a straight one.
 const Item = struct {
@@ -1323,6 +1351,25 @@ const Item = struct {
     /// Whether the two share a vertex.
     fn meets(self: Item, other: Item) bool {
         return self.ends[0] == other.ends[0] or self.ends[0] == other.ends[1] or self.ends[1] == other.ends[0] or self.ends[1] == other.ends[1];
+    }
+
+    /// The places of the edge that say how far from `b` it gets: its ends, its middle, and an arc's
+    /// farthest from another arc's circle or a line of its plane.
+    fn places(self: Item, body: *const Body, b: Feature) Places {
+        var out: Places = .{};
+        for (self.ends) |v| out.add(body.point(v));
+        out.add(self.middle(body));
+        const arc = self.arc orelse return out;
+        const across = switch (b) {
+            .edge => |e| if (e.arc) |other| vec.sub(arc.circle.c, other.circle.c) else vec.cross(arc.circle.normal(), vec.sub(body.point(e.ends[1]), body.point(e.ends[0]))),
+            .vertex, .face => return out,
+        };
+        const way = vec.normalized(across) orelse return out;
+        for ([_]f64{ arc.circle.r, -arc.circle.r }) |r| {
+            const p = vec.addScaled(arc.circle.c, way, r);
+            if (arc.holds(arc.circle.project(p))) out.add(p);
+        }
+        return out;
     }
 
     fn middle(self: Item, body: *const Body) Vec3 {
@@ -1388,7 +1435,9 @@ const Feature = union(enum) {
 /// Two solids may touch at a point or along their edges, so features of two are no pair here;
 /// an edge lying over the other's face is the faces' rule's (`planar_faces.meet`). Nor are two
 /// features one edge joins that are near each other where it joins them (`joined`): the two
-/// sides of a sharp corner, whose faces the fold and the sliver rules read.
+/// sides of a sharp corner, whose faces the fold and the sliver rules read. A corner is let off
+/// only where it opens past the limit, however far from its tip (`isStrip`), and two edges with the
+/// same two ends never: they are as wide apart as a lens is at its middle (`lensWidth`).
 const Parted = struct {
     allocator: std.mem.Allocator,
     body: *const Body,
@@ -1479,7 +1528,8 @@ const Parted = struct {
     /// it within `limit` of one of them: its ends and, an arc leaving a chord, its middle. A
     /// chord across a disc joins the arc to its own far end nowhere near it, and a wall
     /// between the two is one as between any others, and so is one whose sides are as near each other
-    /// at their other ends: a slanting wall cut off square was let through as a blunt corner.
+    /// at their other ends: a slanting wall cut off square was let through as a blunt corner. Nor is
+    /// a corner let off that closes again before it opens (`isStrip`).
     fn joined(self: *Parted, by: By, a: Feature, b: Feature, limit: f64) Error!bool {
         const body = self.body;
         const joints = switch (by) {
@@ -1504,9 +1554,86 @@ const Parted = struct {
             // starts from
             if (a.otherEnd(near)) |v| if (self.decide.within(b.from(body, body.point(v)), limit) != .apart and !isTip(joints, joint.far, v)) continue;
             if (b.otherEnd(joint.far)) |v| if (self.decide.within(a.from(body, body.point(v)), limit) != .apart and !isTip(joints, near, v)) continue;
-            return true;
+            return switch (a) {
+                .vertex => |v| !try self.isStrip(joints, by, v, b, limit),
+                .edge, .face => true,
+            };
         };
         return false;
+    }
+
+    /// Whether the corner between feature `b` and vertex `v`, which an edge joins to an end of `b`,
+    /// closes again and never opens past `limit`: two edges from `v` lie within the limit of `b` all
+    /// along and end at two corners of it, a slit of three corners, and the solid, or the room beside
+    /// it, is as thin going down from there (`isWall`). A corner whose side ends beside the other and
+    /// turns away there opens, however long the side is: it parts sooner than the plain corner of the
+    /// same angle, which is no fault at any.
+    fn isStrip(self: *const Parted, joints: *const Joints, by: By, v: types.VertexIndex, b: Feature, limit: f64) Error!bool {
+        var first: ?types.VertexIndex = null;
+        for (joints.at(v)) |joint| {
+            if (!try self.runsAlong(joint, b, limit)) continue;
+            const corner = first orelse {
+                first = joint.far;
+                continue;
+            };
+            // A half plane of a turn holds the profile's sides alone, which say all
+            if (corner != joint.far) return by == .turned or try self.isWall(v, b, limit);
+        }
+        return false;
+    }
+
+    /// Whether the edges from vertex `v` that do not run along `b` keep within `limit` of a face at
+    /// `b` they do not bound, as the uprights of a slit keep to the slit's other side. One that leaves
+    /// says that there is no wall: beside a facet narrower than the limit two faces of a hull part,
+    /// and from the corner of a thin triangle a flat is cut in the other edges run off over the flat.
+    /// Nor is there one where there is no such edge, a side only bending at `v` between two faces.
+    fn isWall(self: *const Parted, v: types.VertexIndex, b: Feature, limit: f64) Error!bool {
+        const faces: [2]?types.FaceIndex = switch (b) {
+            .vertex => return false,
+            .edge => |e| facesOf(self.body, e.edge),
+            .face => |f| .{ f, null },
+        };
+        var down = false;
+        joints: for (self.at(v)) |joint| {
+            if (try self.runsAlong(joint, b, limit)) continue;
+            down = true;
+            for (faces) |face| {
+                const f = face orelse continue;
+                if (!bounds(self.body, joint.item.edge, f) and try self.keepsNear(joint.item, f, limit)) continue :joints;
+            }
+            return false;
+        }
+        return down;
+    }
+
+    /// Whether `joint` ends at a corner of `b` and lies within `limit` of it all along.
+    fn runsAlong(self: *const Parted, joint: Joint, b: Feature, limit: f64) Error!bool {
+        const ends_there = switch (b) {
+            .vertex => return false,
+            .edge => std.mem.indexOfScalar(types.VertexIndex, b.ends(), joint.far) != null,
+            .face => |f| try self.isCorner(f, joint.far),
+        };
+        if (!ends_there or !measured(self.body, joint.item)) return false;
+        for (joint.item.places(self.body, b).slice()) |p| {
+            if (self.decide.within(b.from(self.body, p), limit) == .apart) return false;
+        }
+        return true;
+    }
+
+    /// Whether `item` lies within `limit` of face `f` all along: of a planar face's region, whose
+    /// plane goes on past it, and of a curved one's surface, which a seam cuts in two faces.
+    fn keepsNear(self: *const Parted, item: Item, f: types.FaceIndex, limit: f64) Error!bool {
+        const body = self.body;
+        if (!measured(body, item)) return false;
+        for (item.places(body, .{ .face = f }).slice()) |p| {
+            const surface = body.geometry.surface(body.face(f).surface);
+            const uv = surface.project(p, body.tol.approx, in_face.NEWTON_STEPS);
+            const foot = surface.eval(uv[0], uv[1]);
+            if (self.decide.within(vec.distance(foot, p), limit) == .apart) return false;
+            if (surface != .plane or try in_face.classify(body, f, foot, in_face.uvOf(body, f, foot), 0, self.diag) == .inside) continue;
+            if (self.decide.within(try in_face.boundaryDistance(body, f, p, self.diag), limit) == .apart) return false;
+        }
+        return true;
     }
 
     /// Whether `tip`, which an edge joins to one end of a feature, has an edge to its other end
@@ -2516,6 +2643,22 @@ fn bounds(body: *const Body, e: types.EdgeIndex, f: types.FaceIndex) bool {
     if (body.loop(body.coedge(c).loop).face == f) return true;
     const other = body.coedge(c).partner;
     return other != .none and body.loop(body.coedge(other).loop).face == f;
+}
+
+/// The faces either side of edge `e`.
+fn facesOf(body: *const Body, e: types.EdgeIndex) [2]?types.FaceIndex {
+    const c = body.edge(e).coedge;
+    const other = body.coedge(c).partner;
+    return .{ body.loop(body.coedge(c).loop).face, if (other == .none) null else body.loop(body.coedge(other).loop).face };
+}
+
+/// Whether `item` is a line or a circle's arc, which its ends, its middle and its farthest place
+/// say the whole of.
+fn measured(body: *const Body, item: Item) bool {
+    return switch (body.edge(item.edge).curve.kind) {
+        .line, .circle => true,
+        .ellipse, .nurbs => false,
+    };
 }
 
 /// The shell of edge `e`'s faces.

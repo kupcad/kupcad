@@ -2337,6 +2337,102 @@ test "overlap: two sides facing each other, whatever they are, across a wall or 
     };
 }
 
+/// A strip whose sides share its corners at (-0.5, 0) and (0.5, 0), of the test below: a triangle, a
+/// lens of a line and an arc, or a crescent, `apart` high over the lower side; the solid or a hole.
+const Strip = enum {
+    needle,
+    slit,
+    lens,
+    lens_hole,
+    crescent,
+    crescent_hole,
+
+    /// How far the crescents' inner arcs bow.
+    const BOW = 0.1;
+
+    /// The arc over (-0.5, 0) to (0.5, 0) that rises by `rise`, run toward -x.
+    fn arc(rise: f64) primitives.OutlineEdge {
+        const r = (0.25 + rise * rise) / (2 * rise);
+        return .{ .a = .{ 0.5, 0 }, .b = .{ -0.5, 0 }, .arc = .{ .c = .{ 0, rise - r }, .r = r, .ccw = true } };
+    }
+
+    fn back(e: primitives.OutlineEdge) primitives.OutlineEdge {
+        var out = e;
+        std.mem.swap(vec.Vec2, &out.a, &out.b);
+        if (out.arc) |*a| a.ccw = !a.ccw;
+        return out;
+    }
+
+    fn ring(points: []const vec.Vec2, out: *[8]primitives.OutlineEdge) []primitives.OutlineEdge {
+        for (points, out[0..points.len], 0..) |p, *e, i| e.* = .{ .a = p, .b = points[(i + 1) % points.len] };
+        return out[0..points.len];
+    }
+
+    fn place(p: vec.Vec2, turn: f64) vec.Vec2 {
+        return .{ 4 + @cos(turn) * p[0] - @sin(turn) * p[1], 0.25 + @sin(turn) * p[0] + @cos(turn) * p[1] };
+    }
+
+    /// The outlines, turned by `turn` and put at (4, 0.25).
+    fn outlines(self: Strip, apart: f64, turn: f64, edges: *[2][8]primitives.OutlineEdge) [2][]const primitives.OutlineEdge {
+        const base: primitives.OutlineEdge = .{ .a = .{ -0.5, 0 }, .b = .{ 0.5, 0 } };
+        const outer = ring(&.{ .{ -2, -2 }, .{ 2, -2 }, .{ 2, 2 }, .{ -2, 2 } }, &edges[0]);
+        const out: [2][]primitives.OutlineEdge = switch (self) {
+            .slit => .{ outer, ring(&.{ .{ -0.5, 0 }, .{ 0.1, apart }, .{ 0.5, 0 } }, &edges[1]) },
+            .needle => .{ ring(&.{ .{ -0.5, 0 }, .{ 0.5, 0 }, .{ 0.1, apart } }, &edges[0]), edges[1][0..0] },
+            .lens, .lens_hole, .crescent, .crescent_hole => bowed: {
+                const round = self == .crescent or self == .crescent_hole;
+                edges[1][0..2].* = .{ if (round) back(arc(BOW)) else base, arc(apart + if (round) @as(f64, BOW) else 0) };
+                break :bowed if (self == .lens_hole or self == .crescent_hole) .{ outer, edges[1][0..2] } else .{ edges[1][0..2], edges[0][0..0] };
+            },
+        };
+        for (out) |loop| for (loop) |*e| {
+            e.a = place(e.a, turn);
+            e.b = place(e.b, turn);
+            if (e.arc) |*round| round.c = place(round.c, turn);
+        };
+        return .{ out[0], out[1] };
+    }
+};
+
+test "overlap: a strip whose sides share its corners is refused under two zones and made past them however it is swept, a needle or a slit of three corners, a lens or a crescent, in every frame (tf, pz)" {
+    // A corner near an edge that a side joins it to was let off as a sharp corner's though the other
+    // side joins it to the edge's far end, and two edges with the same two ends were no pair: made
+    // turned at any width, and lenses extruded too
+    talloc.begin();
+    defer talloc.end();
+    // Under which none of it is small, and a lens's arc, 24000 in radius, not too large
+    const drawn = Tolerance.fromZone(1e-7);
+    const far = mat.Affine.translate(.{ 3e3, -2e3, 1e3 }).compose(&mat.Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, 2.1));
+    const places = [_]struct { turn: f64, move: mat.Affine }{ .{ .turn = 0, .move = .identity }, .{ .turn = std.math.pi / 6.0, .move = mat.Affine.scaleBy(.{ -1, 1, 1 }) }, .{ .turn = 2, .move = far } };
+    for (std.enums.values(Strip)) |strip| for ([_]enum { square, leaning, whole, part }{ .square, .leaning, .whole, .part }) |way| {
+        for ([_]f64{ 1.05, 1.95, 2.05 }) |zones| for (places, 0..) |place, k| {
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            errdefer std.debug.print("{t}, {t}, {d} zones, place {d}: {f}\n", .{ strip, way, zones, k, diag });
+            var edges: [2][8]primitives.OutlineEdge = undefined;
+            // Leaning 60 degrees across the sides brings them to half their distance
+            const loops = strip.outlines(zones * tol.zone * @as(f64, if (way == .leaning) 2 else 1), place.turn, &edges);
+            var flat = try primitives.outlines(talloc.allocator(), drawn, loops[0..if (loops[1].len > 0) 2 else 1], &diag);
+            defer flat.deinit();
+            var sheet = try transform.transform(talloc.allocator(), &flat, &place.move, .{}, &diag);
+            defer sheet.deinit();
+            const across = 2 * @sqrt(0.75);
+            const result = switch (way) {
+                .square => sweep.extrude(talloc.allocator(), &sheet, place.move.vector(vec.Z3), .{ .tolerance = tol }, &diag),
+                .leaning => sweep.extrude(talloc.allocator(), &sheet, place.move.vector(.{ -@sin(place.turn) * across, @cos(place.turn) * across, 1 }), .{ .tolerance = tol }, &diag),
+                .whole, .part => sweep.revolve(talloc.allocator(), &sheet, place.move.point(vec.ZERO3), if (place.move.determinant() < 0) vec.neg(vec.Y3) else place.move.vector(vec.Y3), if (way == .whole) 2 * std.math.pi else 3.1, .{ .tolerance = tol }, &diag),
+            };
+            if (result) |made| {
+                var solid = made;
+                defer solid.deinit();
+                try testing.expect(zones > 2);
+            } else |_| {
+                try testing.expect(zones < 2);
+            }
+        };
+    };
+}
+
 test "overlap: a spike whose round flank meets the axis along it, or by less than the zone, is made in every frame, turned whole and in part, from either side; a ring as near the axis is not (the review of m5-thin, D1)" {
     // The flank is a torus whose circle's nearest place is the axis itself, no hole: its
     // end is on the axis, where the turn puts it from within the zone of it
@@ -2395,16 +2491,18 @@ test "overlap: a box is made whatever thin triangles its flat top is cut in, a c
     };
 }
 
-test "overlap: a sharp corner of a profile whose one side is a few zones long, its end nearer the other side than two, is made turned whole as turned in part, whichever way it points (the review of m5-thin, D3)" {
+test "overlap: a sharp corner of a profile whose one side ends nearer the other than two zones, a few zones long or many, and turns away there, is made turned whole as turned in part, whichever way it points (the review of m5-thin, D3)" {
     // The short side joins the two near features: a turned face's generator on a whole turn, or
     // the line square to the axis between two whole circles, which has no seam
     talloc.begin();
     defer talloc.end();
     const drawn = Tolerance.fromZone(1e-8);
-    for ([_]f64{ 2.2, 3.5 }) |zones| for ([_]f64{ 0.3, 0.5 }) |tip| for ([_]f64{ 1, -1 }) |up| for (0..12) |k| for ([_]f64{ 1.1, 2 * std.math.pi }) |angle| {
+    // Longer ones as well, whose ends are 1.5 zones off the other side
+    for ([_][2]f64{ .{ 2.2, 0.3 }, .{ 2.2, 0.5 }, .{ 3.5, 0.3 }, .{ 3.5, 0.5 }, .{ 17, 0.088 }, .{ 1000, 0.0015 } }) |side| for ([_]f64{ 1, -1 }) |up| for (0..12) |k| for ([_]f64{ 1.1, 2 * std.math.pi }) |angle| {
         var diag = Diagnostics.init(testing.allocator);
         defer diag.deinit();
-        errdefer std.debug.print("{d} zones, {d} rad, up {d}, {d} twelfths round, turned {d}: {f}\n", .{ zones, tip, up, k, angle, diag });
+        errdefer std.debug.print("{d} zones, {d} rad, up {d}, {d} twelfths round, turned {d}: {f}\n", .{ side[0], side[1], up, k, angle, diag });
+        const zones, const tip = side;
         const short = zones * tol.zone;
         const end: vec.Vec2 = .{ short * @cos(tip), short * @sin(tip) };
         const corners = [_]vec.Vec2{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ end[0], 1 }, end };

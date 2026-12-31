@@ -1862,15 +1862,19 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   thin features, 2026-12-27). Not of two solids, which may touch at a point or along their
   edges; not of two features one edge joins that are near each other where it joins them and not
   at their other ends, the sides of a sharp corner, nor of one across the tip the other starts
-  from, a cone's rim about its axis (`Parted.isTip`); and with no gap, which widens what is read as
-  touching and makes no body thinner. Two round sides whose edges do not
-  say how near they are have a reading of their own there, `nearest`'s like every other, so a
-  boolean's operand and every maker read it alike. Faces turned about one axis are as far
-  apart as their generators in one half plane of it (`overlap.turnedNear`), which a part turn
-  has on its caps and a full turn nowhere: its seams are asked, whose place says nothing,
-  since every half plane says the same (D7), the pieces a latitude splits one into as one
-  (`uniteTurned`). Arcs swept leaning are, seen along the sweep, ellipses of one shape,
-  parallel at one angle or half a turn apart, so the distance of two, or of a round bar's two
+  from, a cone's rim about its axis (`Parted.isTip`). A corner is let off only where it opens
+  past that distance, however far from its tip: one that closes again at the other side's far
+  end is a slit, a wall where the solid is as thin going down from there (`Parted.isStrip`,
+  `isWall`), refused by every maker; a hull's narrow facet and a flat's thin triangle, beside
+  which no wall lies, are none. Two edges with the same two ends are a lens, as wide as at their
+  middles (`lensWidth`). And with no gap, which widens what is read as touching and makes no
+  body thinner. Two round sides whose edges do not say how near they are have a reading of their
+  own there, `nearest`'s like every other, so a boolean's operand and every maker read it alike.
+  Faces turned about one axis are as far apart as their generators in one half plane of it
+  (`overlap.turnedNear`), which a part turn has on its caps and a full turn nowhere: its seams
+  are asked, whose place says nothing, since every half plane says the same (D7), the pieces a
+  latitude splits one into as one (`uniteTurned`). Arcs swept leaning are,
+  seen along the sweep, ellipses of one shape, parallel at one angle or half a turn apart, so the distance of two, or of a round bar's two
   sides, is a point's from such an ellipse (`overlap.leaningNear`). A round solid or hole is
   its diameter wide, which its whole circles (`overlap.roundWidths`) or, where none lies, its
   generators say (`overlap.generatorWidth`: a sphere, a torus's tube and hole, unless the
