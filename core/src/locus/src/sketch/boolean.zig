@@ -57,7 +57,8 @@ pub fn boolean(allocator: std.mem.Allocator, sheets: []const *const Body, op: Op
         _ = o.addInput() catch |e| return mapError(diag, e);
         try refuseTilted(s, diag);
         try addSheet(&o, s, diag);
-        if (s.tol.zone >= tol.zone) o.settleCorners() catch |e| return mapError(diag, e);
+        // A turn scales the tolerance by one to rounding (`Tolerance.scaled`)
+        if (s.tol.zone >= tol.zone - canonical.roundingAt(tol.zone)) o.settleCorners() catch |e| return mapError(diag, e);
     }
     try options.checkCancel();
     o.run() catch |e| return mapError(diag, e);
@@ -248,12 +249,14 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
     defer allocator.free(piece_starts);
     var pts: Points = .{ .o = o };
     defer pts.middles.deinit(allocator);
-    var boundary: Boundary = .{ .allocator = allocator, .o = o, .halves = halves.items };
+    var sides = try Sides.of(allocator, o, halves.items, starts.items, uses, tol);
+    defer sides.deinit(allocator);
+    var boundary: Boundary = .{ .allocator = allocator, .o = o, .sides = &sides };
     defer boundary.deinit();
     var n_pieces: u32 = 0;
     for (0..n_cycles) |ci| {
         piece_starts[ci] = n_pieces;
-        n_pieces += try cyclePieces(allocator, &pts, halves.items[starts.items[ci]..starts.items[ci + 1]], pieces[n_pieces..], uses, &boundary, tol, diag);
+        n_pieces += try cyclePieces(allocator, &pts, halves.items[starts.items[ci]..starts.items[ci + 1]], pieces[n_pieces..], &boundary, ci, tol, diag);
     }
     piece_starts[n_cycles] = n_pieces;
     const vertex_of = try allocator.alloc(types.VertexIndex, o.points.items.len + pts.middles.items.len);
@@ -393,11 +396,11 @@ const Points = struct {
 /// made it, the strip is a face narrower than the zone, refused by design (`sliver_face`,
 /// `Degenerate`). One reading for every cycle: a hole merged to no area, a slit, is a hole
 /// still.
-fn cyclePieces(allocator: std.mem.Allocator, pts: *Points, halves: []const u32, out: []Piece, uses: []const u32, boundary: *Boundary, tol: Tolerance, diag: *Diagnostics) Error!u32 {
+fn cyclePieces(allocator: std.mem.Allocator, pts: *Points, halves: []const u32, out: []Piece, boundary: *Boundary, cycle: usize, tol: Tolerance, diag: *Diagnostics) Error!u32 {
     const o = pts.o;
     for (halves, 0..) |h, i| out[i] = halfPiece(o, h);
     const outer = cycleArea(pts, out[0..halves.len]) > 0;
-    const n = try mergePieces(allocator, pts, halves, out, uses, boundary, tol, diag);
+    const n = try mergePieces(allocator, pts, out, boundary, cycle, tol, diag);
     if ((cycleArea(pts, out[0..n]) > 0) == outer) return n;
     for (halves, 0..) |h, i| out[i] = halfPiece(o, h);
     return @intCast(halves.len);
@@ -448,19 +451,17 @@ fn cycleArea(pts: *const Points, pieces: []const Piece) f64 {
 /// A whole circle, every piece an arc of it through vertices the boundary passes once, is
 /// one piece, made two halves by `wholeCircle` (D7). Returns how many pieces `out` got,
 /// round the cycle in its order.
-fn mergePieces(allocator: std.mem.Allocator, pts: *Points, every: []const u32, out: []Piece, uses: []const u32, boundary: *Boundary, tol: Tolerance, diag: *Diagnostics) Error!u32 {
+fn mergePieces(allocator: std.mem.Allocator, pts: *Points, out: []Piece, boundary: *Boundary, cycle: usize, tol: Tolerance, diag: *Diagnostics) Error!u32 {
     const o = pts.o;
-    const kept = try allocator.alloc(u32, every.len);
-    defer allocator.free(kept);
-    var near: Neighbours = .{ .boundary = boundary, .every = every };
+    const its = boundary.sides.starts[cycle..][0..2];
+    const halves = boundary.sides.halves[its[0]..its[1]];
+    var near: Neighbours = .{ .boundary = boundary, .halves = halves };
     defer near.deinit();
-    const halves = kept[0..try dropIdle(allocator, o, every, uses, &near, tol, kept)];
-    near.halves = halves;
     const n = halves.len;
-    var ctx: CycleRuns = .{ .o = o, .halves = halves, .near = &near, .tol = tol, .from = 0, .stops = &.{}, .straight_from = &.{} };
+    var ctx: CycleRuns = .{ .o = o, .halves = halves, .passes = boundary.sides.passes[its[0]..its[1]], .near = &near, .tol = tol, .from = 0, .stops = &.{}, .straight_from = &.{} };
     // The first vertex no run passes, the chain's start then
     var fixed: ?usize = null;
-    for (0..n) |k| if (!ctx.joins(uses, k)) {
+    for (0..n) |k| if (!ctx.passes[k]) {
         fixed = k;
         break;
     };
@@ -473,7 +474,7 @@ fn mergePieces(allocator: std.mem.Allocator, pts: *Points, every: []const u32, o
     defer allocator.free(stops);
     const straight_from = try allocator.alloc(usize, 2 * n + 1);
     defer allocator.free(straight_from);
-    ctx.fill(uses, stops, straight_from);
+    ctx.fill(stops, straight_from);
     var spans: std.ArrayList(chain_runs.Span) = .empty;
     defer spans.deinit(allocator);
     const refused = if (fixed != null) try chain_runs.spansOf(void, allocator, n, ctx, 0, true, tol, &spans) else try chain_runs.spansClosed(void, allocator, n, ctx, tol, &spans);
@@ -515,57 +516,115 @@ fn mergePieces(allocator: std.mem.Allocator, pts: *Points, every: []const u32, o
     return count;
 }
 
-/// Copies `halves` to `kept` less those that start at a vertex that says nothing: one the boundary
-/// passes once on a straight side, on the line between the side's ends to rounding. Kept, it was
-/// one more place a run could end at: a side with such a vertex in its middle was merged another way
-/// than the side without, and its solid made or refused by it (finds mw, ua), and a side of
-/// hundreds was asked every run of them (find sq: 78 s). Dropped here once, so every later step
-/// reads the sides alone. How many are left.
-fn dropIdle(allocator: std.mem.Allocator, o: *const Overlay, halves: []const u32, uses: []const u32, near: *Neighbours, tol: Tolerance, kept: []u32) Error!usize {
-    const n = halves.len;
-    const ctx: CycleRuns = .{ .o = o, .halves = halves, .near = near, .tol = tol, .from = 0, .stops = &.{}, .straight_from = &.{} };
-    const idle = try allocator.alloc(bool, n);
-    defer allocator.free(idle);
-    for (idle, 0..) |*yes, k| yes.* = ctx.isIdle(uses, k);
-    // A cycle has a corner; from one, each side in turn
-    const start = std.mem.findScalar(bool, idle, false) orelse 0;
-    var count: usize = 0;
-    var k = start;
-    while (k < start + n) {
-        var next = k + 1;
-        while (next < start + n and idle[next % n]) next += 1;
-        // Each lies on its neighbours' line, and all of them on the side's, or the side is bowed
-        const drop = ctx.isStraight(k, next);
-        for (k..next) |i| if (i == k or !drop) {
-            kept[count] = halves[i % n];
-            count += 1;
-        };
-        k = next;
+/// A boundary's sides, cycle by cycle: its half-edges, less those that start at a vertex that says
+/// nothing, one the boundary passes once on a straight side, on the line between the side's ends to
+/// rounding. Kept, it was one more place a run could end at: a side with such a vertex in its middle
+/// was merged another way than the side without, and its solid made or refused by it (finds mw, ua),
+/// and a side of hundreds was asked every run of them (find sq: 78 s). Left out here once, of every
+/// cycle, so every later step reads the sides alone, the cycle's own and those near it.
+const Sides = struct {
+    /// Each side's first half-edge, and the vertex it goes on to.
+    halves: []u32,
+    to: []u32,
+    /// Whether a run may pass each side's first vertex (`mayPass`), asked of the two half-edges that
+    /// meet there.
+    passes: []bool,
+    /// Each cycle's first side, and the end.
+    starts: []u32,
+
+    fn deinit(self: *Sides, allocator: std.mem.Allocator) void {
+        allocator.free(self.halves);
+        allocator.free(self.to);
+        allocator.free(self.passes);
+        allocator.free(self.starts);
     }
-    if (count >= 3 or count == n) return count;
-    // Two pieces between two vertices are one line twice, or an arc and its chord: left to the runs
-    @memcpy(kept, halves);
-    return n;
+
+    /// The sides of the cycles of `halves` that start at `starts`, a vertex passed `uses` times.
+    fn of(allocator: std.mem.Allocator, o: *const Overlay, halves: []const u32, starts: []const u32, uses: []const u32, tol: Tolerance) Error!Sides {
+        const kept = try allocator.alloc(u32, halves.len);
+        errdefer allocator.free(kept);
+        const to = try allocator.alloc(u32, halves.len);
+        errdefer allocator.free(to);
+        const passes = try allocator.alloc(bool, halves.len);
+        errdefer allocator.free(passes);
+        const firsts = try allocator.dupe(u32, starts);
+        errdefer allocator.free(firsts);
+        const idle = try allocator.alloc(bool, halves.len);
+        defer allocator.free(idle);
+        const all = try allocator.alloc(bool, halves.len);
+        defer allocator.free(all);
+        var count: u32 = 0;
+        for (starts[0 .. starts.len - 1], starts[1..], firsts[0 .. starts.len - 1]) |from, end, *first| {
+            first.* = count;
+            const cycle = halves[from..end];
+            const n = cycle.len;
+            for (all[from..end], 0..) |*yes, k| yes.* = mayPass(o, uses, cycle[(k + n - 1) % n], cycle[k]);
+            const ctx: CycleRuns = .{ .o = o, .halves = cycle, .passes = all[from..end], .near = null, .tol = tol, .from = 0, .stops = &.{}, .straight_from = &.{} };
+            for (idle[from..end], 0..) |*yes, k| yes.* = ctx.isIdle(k);
+            const left = dropIdle(ctx, idle[from..end], kept[count..], passes[count..]);
+            for (0..left) |k| to[count + k] = o.origin(kept[count + (k + 1) % left]);
+            count += @intCast(left);
+        }
+        firsts[firsts.len - 1] = count;
+        return .{ .halves = kept, .to = to, .passes = passes, .starts = firsts };
+    }
+
+    /// Copies a cycle's half-edges and whether a run may pass each one's origin, less those that
+    /// start at an `idle` vertex. How many are left.
+    fn dropIdle(ctx: CycleRuns, idle: []const bool, kept: []u32, passes: []bool) usize {
+        const n = ctx.halves.len;
+        // A cycle has a corner; from one, each side in turn
+        const start = std.mem.findScalar(bool, idle, false) orelse 0;
+        var count: usize = 0;
+        var k = start;
+        while (k < start + n) {
+            var next = k + 1;
+            while (next < start + n and idle[next % n]) next += 1;
+            // Each lies on its neighbours' line, and all of them on the side's, or the side is bowed
+            const drop = ctx.isStraight(k, next);
+            for (k..next) |i| if (i == k or !drop) {
+                kept[count] = ctx.halves[i % n];
+                passes[count] = ctx.passes[i % n];
+                count += 1;
+            };
+            k = next;
+        }
+        if (count >= 3 or count == n) return count;
+        // Two pieces between two vertices are one line twice, or an arc and its chord: left to the runs
+        @memcpy(kept[0..n], ctx.halves);
+        @memcpy(passes[0..n], ctx.passes);
+        return n;
+    }
+};
+
+/// Whether a run may pass the vertex half-edge `before` ends and `after` starts at: the boundary
+/// passes it once, between two straight pieces or two arcs of one circle, and it is no corner an
+/// operand settled (`Overlay.isSettled`).
+fn mayPass(o: *const Overlay, uses: []const u32, before: u32, after: u32) bool {
+    if (uses[o.origin(after)] != 1) return false;
+    if (o.arcOf(before)) |b| {
+        const a = o.arcOf(after) orelse return false;
+        return std.meta.eql(a, b);
+    }
+    return o.arcOf(after) == null and !o.isSettled(o.origin(after), before / 2, after / 2);
 }
 
-/// A boundary, its cycles' all: an index of its edges' boxes, built the first time a run is asked
+/// A boundary's sides, its cycles' all: an index of their boxes, built the first time a run is asked
 /// for (a boundary with nothing to merge pays nothing).
 const Boundary = struct {
     allocator: std.mem.Allocator,
     o: *const Overlay,
-    halves: []const u32,
+    sides: *const Sides,
     tree: ?bvh_mod.Bvh = null,
     /// The size of the boundary's farthest point, D27's bands taken at it.
     size: f64 = 0,
-    /// Where each vertex of the map lies on the cycle being asked about (`Neighbours`).
-    at: []Place = &.{},
-    /// Each edge's distance from the run being asked about, and the run it was measured for.
+    /// Which side of the cycle being asked about starts at each vertex of the map (`Neighbours`).
+    at: []u32 = &.{},
+    /// Each side's distance from the run being asked about, and the run it was measured for.
     was: []f64 = &.{},
     asked: []u32 = &.{},
     asks: u32 = 0,
 
-    /// A vertex's place on a cycle: that of its half-edge, or inside it (`dropIdle`'s, on its line).
-    const Place = struct { piece: u32 = none, inside: bool = false };
     const none = std.math.maxInt(u32);
 
     fn deinit(self: *Boundary) void {
@@ -576,19 +635,34 @@ const Boundary = struct {
     }
 
     fn build(self: *Boundary) error{OutOfMemory}!void {
-        const boxes = try self.allocator.alloc(Box3, self.halves.len);
+        const boxes = try self.allocator.alloc(Box3, self.sides.starts[self.sides.starts.len - 1]);
         defer self.allocator.free(boxes);
-        for (self.halves, boxes) |h, *b| {
-            const box = self.o.edgeBox(h / 2);
+        for (boxes, 0..) |*b, item| {
+            const h = self.sides.halves[item];
+            const ends = self.endsOf(item);
+            const box: Overlay.Box = if (self.o.arcOf(h) != null) self.o.edgeBox(h / 2) else .{
+                .min = .{ @min(ends[0][0], ends[1][0]), @min(ends[0][1], ends[1][1]) },
+                .max = .{ @max(ends[0][0], ends[1][0]), @max(ends[0][1], ends[1][1]) },
+            };
             b.* = .{ .min = .{ box.min[0], box.min[1], 0 }, .max = .{ box.max[0], box.max[1], 0 } };
             for ([2]Vec2{ box.min, box.max }) |corner| self.size = @max(self.size, overlay_mod.magnitude2(corner));
         }
-        self.at = try self.allocator.alloc(Place, self.o.points.items.len);
-        @memset(self.at, .{});
-        self.was = try self.allocator.alloc(f64, self.halves.len);
-        self.asked = try self.allocator.alloc(u32, self.halves.len);
+        self.at = try self.allocator.alloc(u32, self.o.points.items.len);
+        @memset(self.at, none);
+        self.was = try self.allocator.alloc(f64, boxes.len);
+        self.asked = try self.allocator.alloc(u32, boxes.len);
         @memset(self.asked, 0);
         self.tree = try bvh_mod.Bvh.build(self.allocator, boxes);
+    }
+
+    /// The points side `item` goes from and to.
+    fn endsOf(self: *const Boundary, item: usize) [2]Vec2 {
+        return .{ self.o.point(self.o.origin(self.sides.halves[item])), self.o.point(self.sides.to[item]) };
+    }
+
+    /// How far the segment from `p` to `q` lies from side `item`.
+    fn apartFrom(self: *const Boundary, item: usize, p: Vec2, q: Vec2) f64 {
+        return overlay_mod.apartFrom(self.endsOf(item), self.o.arcOf(self.sides.halves[item]), p, q);
     }
 };
 
@@ -598,20 +672,19 @@ const Boundary = struct {
 /// asking for itself, a side of 500 points took 15 s).
 const Neighbours = struct {
     boundary: *Boundary,
-    /// The cycle's half-edges, and those of them it is asked by (`dropIdle`).
-    every: []const u32,
-    halves: []const u32 = &.{},
+    /// The cycle's sides (`Sides`).
+    halves: []const u32,
     /// Each piece's stretch of `found`, once it is asked for.
     of: []?[2]u32 = &.{},
     found: std.ArrayList(Near) = .empty,
 
-    /// An edge of the boundary (its place in `Boundary.halves`), and how far it lies from the piece.
+    /// An edge of the boundary (its place in `Sides`), and how far it lies from the piece.
     const Near = struct { item: u32, distance: f64 };
 
     fn deinit(self: *Neighbours) void {
         const allocator = self.boundary.allocator;
-        if (self.of.len > 0) for (self.every) |h| {
-            self.boundary.at[self.boundary.o.origin(h)] = .{};
+        if (self.of.len > 0) for (self.halves) |h| {
+            self.boundary.at[self.boundary.o.origin(h)] = Boundary.none;
         };
         allocator.free(self.of);
         self.found.deinit(allocator);
@@ -622,14 +695,7 @@ const Neighbours = struct {
         if (b.tree == null) try b.build();
         self.of = try b.allocator.alloc(?[2]u32, self.halves.len);
         @memset(self.of, null);
-        for (self.halves, 0..) |h, k| b.at[b.o.origin(h)] = .{ .piece = @intCast(k) };
-        // The vertices left out lie inside the piece before them
-        const first = std.mem.findScalar(u32, self.every, self.halves[0]).?;
-        var piece: u32 = 0;
-        for (0..self.every.len) |i| {
-            const place = &b.at[b.o.origin(self.every[(first + i) % self.every.len])];
-            if (place.piece == Boundary.none) place.* = .{ .piece = piece, .inside = true } else piece = place.piece;
-        }
+        for (self.halves, 0..) |h, k| b.at[b.o.origin(h)] = @intCast(k);
     }
 
     /// The edges within reach of piece `k`: all its arcs, and the lines that do not end on it.
@@ -652,9 +718,8 @@ const Neighbours = struct {
 
             fn visit(ask: *@This(), item: u32) bool {
                 const map = ask.in.boundary.o;
-                const h = ask.in.boundary.halves[item];
-                if (map.arcOf(h) == null and ask.in.touches(h, ask.piece, 1)) return true;
-                const d = map.apartFrom(h / 2, ask.p, ask.q);
+                if (map.arcOf(ask.in.boundary.sides.halves[item]) == null and ask.in.touches(item, ask.piece, 1)) return true;
+                const d = ask.in.boundary.apartFrom(item, ask.p, ask.q);
                 if (d > ask.reach) return true;
                 ask.in.found.append(ask.in.boundary.allocator, .{ .item = item, .distance = d }) catch {
                     ask.failed = true;
@@ -674,16 +739,16 @@ const Neighbours = struct {
         return self.found.items[start..];
     }
 
-    /// Whether half-edge `h` ends at a vertex of the `count` pieces from `first`.
-    fn touches(self: *const Neighbours, h: u32, first: usize, count: usize) bool {
+    /// Whether side `item` ends at a vertex of the `count` pieces from `first`.
+    fn touches(self: *const Neighbours, item: u32, first: usize, count: usize) bool {
         const o = self.boundary.o;
         const n = self.halves.len;
         const ends = [2]u32{ o.origin(self.halves[first]), o.origin(self.halves[(first + count) % n]) };
-        for ([2]u32{ o.origin(h), o.target(h) }) |v| {
+        for ([2]u32{ o.origin(self.boundary.sides.halves[item]), self.boundary.sides.to[item] }) |v| {
             if (v == ends[0] or v == ends[1]) return true;
             const place = self.boundary.at[v];
             // A run passes only vertices the boundary passes once: one place each
-            if (place.piece != Boundary.none and (place.piece + n - first) % n < count) return true;
+            if (place != Boundary.none and (place + n - first) % n < count) return true;
         }
         return false;
     }
@@ -712,21 +777,21 @@ const Neighbours = struct {
         for (0..hi - lo) |i| for (try self.near((first + i) % n)) |x| {
             if (b.asked[x.item] != from) continue;
             b.asked[x.item] = b.asks;
-            const h = b.halves[x.item];
+            const h = b.sides.halves[x.item];
             if (b.o.arcOf(h) != null) clear = canonical.both(clear, b.o.lineClearOf(b.o.origin(run.half(lo)), b.o.origin(run.half(hi)), h / 2));
-            if (clear == .apart or (!self.touches(h, first, hi - lo) and self.crowds(h, run.point(lo), run.point(hi), b.was[x.item]))) return .apart;
+            if (clear == .apart or (!self.touches(x.item, first, hi - lo) and self.crowds(x.item, run.point(lo), run.point(hi), b.was[x.item]))) return .apart;
         };
         return clear;
     }
 
-    /// Whether the line from `p` to `q` lies within the zone of edge `h`, or within the minimum
+    /// Whether the line from `p` to `q` lies within the zone of side `item`, or within the minimum
     /// feature size, where no piece of the run does, the nearest `was` away: the merge would make a
     /// sheet too fine, or two parts of its boundary one place, of one that is neither. Not asked of
     /// an edge at a vertex of the run, which they meet at. At a limit to rounding the line is near
     /// and the pieces are not: the run is kept, which moves nothing.
-    fn crowds(self: *const Neighbours, h: u32, p: Vec2, q: Vec2, was: f64) bool {
+    fn crowds(self: *const Neighbours, item: u32, p: Vec2, q: Vec2, was: f64) bool {
         const o = self.boundary.o;
-        const now = o.apartFrom(h / 2, p, q);
+        const now = self.boundary.apartFrom(item, p, q);
         if (self.within(now, o.tol.xsect) == .apart) return false;
         const limit = if (self.within(now, o.tol.zone) == .apart) o.tol.xsect else o.tol.zone;
         return self.within(was, limit) != .same;
@@ -777,10 +842,13 @@ const Neighbours = struct {
 const CycleRuns = struct {
     o: *const Overlay,
     halves: []const u32,
-    near: *Neighbours,
+    /// Whether a run may pass each half-edge's origin (`mayPass`).
+    passes: []const bool,
+    /// What lies near the pieces, for `holdRun`.
+    near: ?*Neighbours,
     tol: Tolerance,
     from: usize,
-    /// How many vertices below `k` no run passes (`joins`), round the cycle twice.
+    /// How many vertices below `k` no run passes (`passes`), round the cycle twice.
     stops: []const u32,
     /// The first vertex of the longest run to vertex `k` that is exactly on one line, every
     /// piece forward (exact predicates: one line exactly, nothing to measure).
@@ -795,27 +863,11 @@ const CycleRuns = struct {
         return self.halves[(self.from + k) % self.halves.len];
     }
 
-    /// Whether a run may pass the origin of the cycle's half-edge `k` (numbered from the
-    /// cycle's first): the boundary passes it once, between two straight pieces or two
-    /// arcs of one circle, and it is no corner an operand settled (`Overlay.isSettled`).
-    fn joins(self: CycleRuns, uses: []const u32, k: usize) bool {
-        const n = self.halves.len;
-        const h = self.halves[k];
-        if (uses[self.o.origin(h)] != 1) return false;
-        const before = self.o.arcOf(self.halves[(k + n - 1) % n]);
-        const after = self.o.arcOf(h);
-        if (before) |b| {
-            const a = after orelse return false;
-            return std.meta.eql(a, b);
-        }
-        return after == null and !self.o.isSettled(self.o.origin(h), self.halves[(k + n - 1) % n] / 2, h / 2);
-    }
-
     /// Whether vertex `k` lies on the line between its neighbours to rounding, the boundary passing it
     /// once and forward between two straight pieces.
-    fn isIdle(self: CycleRuns, uses: []const u32, k: usize) bool {
+    fn isIdle(self: CycleRuns, k: usize) bool {
         const n = self.halves.len;
-        if (!self.joins(uses, k) or self.o.arcOf(self.halves[k]) != null) return false;
+        if (!self.passes[k] or self.o.arcOf(self.halves[k]) != null) return false;
         const q = self.point(k);
         if (vec.dot2(vec.sub2(q, self.point(k + n - 1)), vec.sub2(self.point(k + 1), q)) <= 0) return false;
         return self.isStraight(k + n - 1, k + n + 1);
@@ -833,15 +885,15 @@ const CycleRuns = struct {
     }
 
     /// `stops` and `straight_from`, from `from`.
-    fn fill(self: *CycleRuns, uses: []const u32, stops: []u32, straight_from: []usize) void {
+    fn fill(self: *CycleRuns, stops: []u32, straight_from: []usize) void {
         const n = self.halves.len;
         stops[0] = 0;
-        for (1..2 * n + 1) |k| stops[k] = stops[k - 1] + @intFromBool(!self.joins(uses, (self.from + k - 1) % n));
+        for (1..2 * n + 1) |k| stops[k] = stops[k - 1] + @intFromBool(!self.passes[(self.from + k - 1) % n]);
         straight_from[0] = 0;
         for (1..2 * n + 1) |k| {
             straight_from[k] = k - 1;
             if (k < 2 or self.o.arcOf(self.half(k - 1)) != null or self.o.arcOf(self.half(k - 2)) != null) continue;
-            if (!self.joins(uses, (self.from + k - 1) % n)) continue;
+            if (!self.passes[(self.from + k - 1) % n]) continue;
             const p = self.point(k - 2);
             const q = self.point(k - 1);
             const r = self.point(k);
@@ -957,7 +1009,7 @@ const CycleRuns = struct {
         if (!forward) return .apart;
         const verdict = tally.verdict();
         if (verdict == .apart) return .apart;
-        return switch (canonical.both(verdict, try self.near.clearOf(self, lo, hi))) {
+        return switch (canonical.both(verdict, try self.near.?.clearOf(self, lo, hi))) {
             .same => .{ .held = .{ .line = {}, .stray = stray } },
             .apart => .apart,
             .at_tolerance => |c2| .{ .at_tolerance = c2 },

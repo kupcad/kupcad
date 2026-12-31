@@ -2054,11 +2054,14 @@ one that would lie within the zone of a part of it, or within the minimum featur
 the pieces do not, is not drawn (`Neighbours.crowds`, find ub); the sheet had a gap that its
 next use took for a fault. Whatever comes near a line that holds a run is near one of the
 run's pieces, so each piece asks the boundary's index once, and a run reads its pieces'
-answers.
+answers. The boundary asked is its sides (`Sides`), every cycle's vertices that say nothing
+left out of it first: of the half-edges, a vertex along one side of a notch changed how the
+other side merged.
 
 A sheet given to a boolean has been through this already. Its corners stay where they were
 decided (`Overlay.settleCorners`, `isSettled`), unless the operation's tolerance is coarser
-than the sheet's: merging takes the fewest pieces that hold every vertex, so the pieces it
+than the sheet's past its rounding, or the corner is not between two lines of the sheet and no
+other edge (where a rounding starts, where a wedge touches a side: no merge asked it there): merging takes the fewest pieces that hold every vertex, so the pieces it
 leaves could merge again, and a sheet joined to one far from it lost a corner each time it
 was used (find uc).
 

@@ -164,6 +164,27 @@ pub const InputEdge = struct {
     }
 };
 
+/// How far the segment from `p` to `q` lies from the line, or the arc `along`, drawn between `ends`.
+pub fn apartFrom(ends: [2]Vec2, along: ?Arc, p: Vec2, q: Vec2) f64 {
+    const a = ends[0];
+    const b = ends[1];
+    var least = @min(segmentDistance2(p, q, a), segmentDistance2(p, q, b));
+    const arc = along orelse {
+        if (segmentsCross(.{ p, q }, .{ a, b })) return 0;
+        return @min(least, @min(segmentDistance2(a, b, p), segmentDistance2(a, b, q)));
+    };
+    const crossings = circleCrossings(.{ p, q }, arc);
+    for (crossings.points()) |x| if (onArcStrictly(a, b, arc, x)) return 0;
+    // Nearest a circle it does not cross at an end, or at the foot of the centre
+    const d = vec.sub2(q, p);
+    const len2 = vec.dot2(d, d);
+    const foot = if (len2 > 0) vec.addScaled2(p, d, std.math.clamp(vec.dot2(vec.sub2(arc.c, p), d) / len2, 0, 1)) else p;
+    for ([3]Vec2{ p, q, foot }) |x| if (onArcStrictly(a, b, arc, x)) {
+        least = @min(least, offCircle(arc, x));
+    };
+    return least;
+}
+
 /// Whether segments `p` and `q` cross, inside both, by the exact turns.
 fn segmentsCross(p: [2]Vec2, q: [2]Vec2) bool {
     return (predicates.orient2d(p[0], p[1], q[0]) > 0) != (predicates.orient2d(p[0], p[1], q[1]) > 0) and
@@ -286,10 +307,10 @@ pub const Overlay = struct {
     /// some visits them alone, not every vertex (`smoothVertices`, `allPlain`).
     smooth: std.ArrayList(u32) = .empty,
     gone: usize = 0,
-    /// The inputs whose corners are settled (`settleCorners`), and each of their corners' vertices
-    /// with its input.
+    /// The inputs whose corners are settled (`settleCorners`), and by each of their corners'
+    /// vertices, with its input, the edges of the input that end there.
     settled: std.ArrayList(u32) = .empty,
-    settled_corners: std.AutoHashMapUnmanaged([2]u32, void) = .empty,
+    settled_corners: std.AutoHashMapUnmanaged([2]u32, Ending) = .empty,
     /// The welding's memory (`weld_set`), and the points and their welds it is handed.
     welder: weld_set.Welder,
     scratch_points: std.ArrayList(Vec3) = .empty,
@@ -518,20 +539,27 @@ pub const Overlay = struct {
         return self.inputs - 1;
     }
 
+    /// The edges of one input that end at a vertex.
+    const Ending = struct { lines: u32 = 0, arcs: u32 = 0 };
+
     /// The last input opened is a sheet made at this tolerance or a coarser one: which of its
     /// vertices say something was decided then, and is not asked again (`isSettled`).
     pub fn settleCorners(self: *Overlay) Error!void {
         try self.settled.append(self.allocator, self.inputs - 1);
     }
 
-    /// Whether vertex `v` is a corner of a settled input between two edges of its own, `e` and `f`
+    /// Whether vertex `v` is a corner of a settled input between two lines of its own, `e` and `f`
     /// being of both: it stays, however near the line through its neighbours. Merged again with
     /// neighbours that were farther off before their own merge, a sheet changed each time it was
-    /// used (find uc: 698 of 16,000 ordinary outlines).
+    /// used (find uc: 698 of 16,000 ordinary outlines). Not where an arc of the input ends, or more
+    /// of its edges than two: its merge never asked whether these two are one line. Kept there, a
+    /// rounding's start stayed in a side its arc was drawn onto, and the place a wedge touched a
+    /// side stayed when the wedge was cut away.
     pub fn isSettled(self: *const Overlay, v: u32, e: u32, f: u32) bool {
         if (self.settled.items.len == 0) return false;
         for (self.contributionsOf(e)) |c| {
-            if (!self.settled_corners.contains(.{ v, c.input })) continue;
+            const ending = self.settled_corners.get(.{ v, c.input }) orelse continue;
+            if (ending.lines != 2 or ending.arcs != 0) continue;
             for (self.contributionsOf(f)) |d| if (d.input == c.input) return true;
         }
         return false;
@@ -611,7 +639,10 @@ pub const Overlay = struct {
                 if (ends.?[0] == ends.?[1]) ends = null;
             }
             if (ends) |v| if (std.mem.findScalar(u32, self.settled.items, s.input) != null) {
-                for (v) |x| try self.settled_corners.put(allocator, .{ x, s.input }, {});
+                for (v) |x| {
+                    const ending = try self.settled_corners.getOrPutValue(allocator, .{ x, s.input }, .{});
+                    if (s.arc == null) ending.value_ptr.lines += 1 else ending.value_ptr.arcs += 1;
+                }
             };
             if (s.arc != null) {
                 try self.addRun(s, ends, &anchors);
@@ -2946,28 +2977,6 @@ pub const Overlay = struct {
     pub fn lineClearOf(self: *const Overlay, a: u32, b: u32, e: u32) canonical.Verdict {
         const zone = self.tol.zone;
         return self.lineMeetsAtEnds(a, b, e) catch .{ .at_tolerance = .{ .measured = zone, .limit = zone, .band = 0 } };
-    }
-
-    /// How far the segment from `p` to `q` lies from edge `e`, as it is drawn between its vertices.
-    pub fn apartFrom(self: *const Overlay, e: u32, p: Vec2, q: Vec2) f64 {
-        const edge = self.edges.items[e];
-        const a = self.point(edge.a);
-        const b = self.point(edge.b);
-        var least = @min(segmentDistance2(p, q, a), segmentDistance2(p, q, b));
-        const arc = edge.arc orelse {
-            if (segmentsCross(.{ p, q }, .{ a, b })) return 0;
-            return @min(least, @min(segmentDistance2(a, b, p), segmentDistance2(a, b, q)));
-        };
-        const crossings = circleCrossings(.{ p, q }, arc);
-        for (crossings.points()) |x| if (onArcStrictly(a, b, arc, x)) return 0;
-        // Nearest a circle it does not cross at an end, or at the foot of the centre
-        const d = vec.sub2(q, p);
-        const len2 = vec.dot2(d, d);
-        const foot = if (len2 > 0) vec.addScaled2(p, d, std.math.clamp(vec.dot2(vec.sub2(arc.c, p), d) / len2, 0, 1)) else p;
-        for ([3]Vec2{ p, q, foot }) |x| if (onArcStrictly(a, b, arc, x)) {
-            least = @min(least, offCircle(arc, x));
-        };
-        return least;
     }
 
     fn lineMeetsAtEnds(self: *const Overlay, a: u32, b: u32, e: u32) Error!canonical.Verdict {

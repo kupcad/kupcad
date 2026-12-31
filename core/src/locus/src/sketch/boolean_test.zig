@@ -1810,6 +1810,139 @@ test "sketch boolean: a sheet joined to one far from it keeps its edges, however
     try testing.expect(asked > WAVY_CASES / 2);
 }
 
+/// A sheet of the closed outline through `points`.
+fn sheetOf(points: []const Vec2) !Body {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    return boolean.evenOdd(talloc.allocator(), tol, &.{points}, &diag);
+}
+
+test "sketch boolean: a corner of a sheet between a line and an arc, or where more than two of its edges end, does not stay in a side it lies along" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    // A plate with one round corner, and a box along its side that ends so many zones past the
+    // start of the rounding: the arc is the line there
+    for ([_]f64{ 1.2, 1.9, 2.5, 30, 100 }) |past| {
+        errdefer std.debug.print("{d} zones past\n", .{past});
+        const outline = [_]primitives.OutlineEdge{
+            .{ .a = .{ 0, 5 }, .b = .{ 0, 1 } },
+            .{ .a = .{ 0, 1 }, .b = .{ 1, 0 }, .arc = .{ .c = .{ 1, 1 }, .r = 1, .ccw = true } },
+            .{ .a = .{ 1, 0 }, .b = .{ 5, 0 } },
+            .{ .a = .{ 5, 0 }, .b = .{ 5, 5 } },
+            .{ .a = .{ 5, 5 }, .b = .{ 0, 5 } },
+        };
+        var plate = try primitives.outlines(allocator, tol, &.{&outline}, &diag);
+        defer plate.deinit();
+        const end = 1 - past * tol.zone;
+        var beside = try sheetOf(&.{ .{ 0, end }, .{ 2, end }, .{ 2, 3 }, .{ 0, 3 } });
+        defer beside.deinit();
+        var both = try boolean.boolean(allocator, &.{ &plate, &beside }, .intersection, .{}, &diag);
+        defer both.deinit();
+        try testing.expectEqual(4, both.edges.items.len);
+    }
+    // A plate a wedge touches in the middle of its side, and the wedge cut away
+    const square = [_]Vec2{ .{ 0, 0 }, .{ 10, 0 }, .{ 10, 10 }, .{ 0, 10 } };
+    const wedge = [_]Vec2{ .{ 5, 0 }, .{ 4, -3 }, .{ 6, -3 } };
+    var touched = try boolean.evenOdd(allocator, tol, &.{ &square, &wedge }, &diag);
+    defer touched.deinit();
+    var below = try sheetOf(&.{ .{ -1, -5 }, .{ 11, -5 }, .{ 11, 0 }, .{ -1, 0 } });
+    defer below.deinit();
+    var left = try boolean.boolean(allocator, &.{ &touched, &below }, .difference, .{}, &diag);
+    defer left.deinit();
+    try testing.expectEqual(4, left.edges.items.len);
+}
+
+test "sketch boolean: a turned sheet keeps its corners too, its tolerance the operation's to rounding (find uc)" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    // Its merged side could merge again
+    const z = tol.zone;
+    var far = try sheetOf(&.{ .{ 50, 50 }, .{ 51, 50 }, .{ 51, 51 }, .{ 50, 51 } });
+    defer far.deinit();
+    var finer: usize = 0;
+    for (0..WAVY_CASES) |case| {
+        var prng = std.Random.DefaultPrng.init(case);
+        const random = prng.random();
+        var corners: [WAVY_VERTICES + 4]Vec2 = undefined;
+        const end = WAVY_APART * (WAVY_VERTICES + 1) * z;
+        corners[0] = .{ 0, 0 };
+        for (corners[1 .. WAVY_VERTICES + 1], 1..) |*p, k| p.* = .{ @as(f64, @floatFromInt(k)) * WAVY_APART * z, (random.float(f64) * 2 - 1) * WAVY_OFF * z };
+        corners[WAVY_VERTICES + 1 ..][0..3].* = .{ .{ end, 0 }, .{ end, 1 }, .{ 0, 1 } };
+        var sheet = sheetOf(&corners) catch continue;
+        defer sheet.deinit();
+        // The zone an ulp or two finer, as a turn leaves it
+        sheet.tol.zone *= 1 - 2 * std.math.floatEps(f64);
+        finer += 1;
+        errdefer std.debug.print("case {d}\n", .{case});
+        var once = try boolean.boolean(allocator, &.{ &sheet, &far }, .@"union", .{}, &diag);
+        defer once.deinit();
+        try testing.expectEqual(sheet.edges.items.len + 4, once.edges.items.len);
+    }
+    try testing.expect(finer > WAVY_CASES / 2);
+}
+
+test "sketch boolean: a sheet's corners stay alike as drawn and mirrored where a block beside it goes on along its first side" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var asked: usize = 0;
+    for (0..WAVY_CASES) |case| {
+        errdefer std.debug.print("case {d}\n", .{case});
+        for ([_]f64{ 1, -1 }) |way| {
+            var prng = std.Random.DefaultPrng.init(case);
+            const random = prng.random();
+            var corners: [WAVY_VERTICES + 4]Vec2 = undefined;
+            const end = WAVY_APART * (WAVY_VERTICES + 1) * tol.zone;
+            corners[0] = .{ 0, 0 };
+            for (corners[1 .. WAVY_VERTICES + 1], 1..) |*p, k| p.* = .{ way * @as(f64, @floatFromInt(k)) * WAVY_APART * tol.zone, (random.float(f64) * 2 - 1) * WAVY_OFF * tol.zone };
+            corners[WAVY_VERTICES + 1 ..][0..3].* = .{ .{ way * end, 0 }, .{ way * end, 1 }, .{ 0, 1 } };
+            var sheet = sheetOf(&corners) catch continue;
+            defer sheet.deinit();
+            // The far end of the side from the corner at the origin, and the block on the other side of it
+            const next = for (sheet.edges.items) |e| {
+                const a = boolean.flat(sheet.point(e.start));
+                const b = boolean.flat(sheet.point(e.end));
+                if (vec.distance2(a, .{ 0, 0 }) == 0 and @abs(b[1]) < 0.5) break b;
+                if (vec.distance2(b, .{ 0, 0 }) == 0 and @abs(a[1]) < 0.5) break a;
+            } else return error.TestUnexpectedResult;
+            const out = vec.scale2(next, -20 * tol.zone / vec.distance2(next, .{ 0, 0 }));
+            var block = try sheetOf(&.{ .{ 0, 0 }, out, .{ out[0], 0.5 }, .{ 0, 0.5 } });
+            defer block.deinit();
+            var diag = Diagnostics.init(allocator);
+            defer diag.deinit();
+            var both = try boolean.boolean(allocator, &.{ &sheet, &block }, .@"union", .{}, &diag);
+            defer both.deinit();
+            // The block's side and its top are new
+            try testing.expectEqual(sheet.edges.items.len + 2, both.edges.items.len);
+            asked += 1;
+        }
+    }
+    try testing.expect(asked > WAVY_CASES);
+}
+
+test "even-odd fill: a vertex drawn along one side of a narrow notch changes nothing of how the other side merges" {
+    talloc.begin();
+    defer talloc.end();
+    const z = tol.zone;
+    // The notch's upper side bends 0.9 zones away from the lower 1,000 zones from the tip, where
+    // it is so many zones from it
+    const bend = 1000 * z;
+    for ([_]f64{ 2.2, 2.5, 2.8, 3.5 }) |up| for ([_]?f64{ null, 0.5, 0.9, 1, 1.2 }) |along| {
+        errdefer std.debug.print("{d} zones up, a vertex at {?d}\n", .{ up, along });
+        const end = 3 * bend;
+        const points = [_]Vec2{ .{ end, 0 }, .{ end, -1 }, .{ -1, -1 }, .{ -1, 1 }, .{ end, 1 }, .{ end, 3 * (up - 0.9) * z }, .{ bend, up * z }, .{ 0, 0 }, .{ (along orelse 0) * bend, 0 } };
+        var sheet = try sheetOf(points[0 .. points.len - @intFromBool(along == null)]);
+        defer sheet.deinit();
+        try testing.expectEqual(7, sheet.edges.items.len);
+    };
+}
+
 test "sketch boolean: a bent side is drawn as one line, but not where the line would come within the minimum feature size of a part of the boundary the side keeps clear of (find ub)" {
     talloc.begin();
     defer talloc.end();
