@@ -42,6 +42,10 @@ pub const Join = enum { round, miter, bevel, square };
 
 /// The least a miter may be limited to, in multiples of the offset (what the scripts get).
 pub const LEAST_MITER_LIMIT: f64 = 2;
+/// How many times wider the margin is that a region is cut by again where a chord of it came near
+/// something, and how often, before it goes in whole (`Band.settleCuts`).
+const WIDER: f64 = 4;
+const MOST_WIDENED: u8 = 3;
 /// How small the cross of two unit directions is before they are taken as parallel.
 const PARALLEL: f64 = 1e-12;
 /// The overlay's input the sheet is, and the one the band is.
@@ -60,6 +64,10 @@ pub fn offset(allocator: std.mem.Allocator, sheet: *const Body, delta: f64, join
     if (@abs(delta) <= tol.zone) return sheet.clone(allocator) catch return error.OutOfMemory;
     var pieces = std.ArrayList(Piece).empty;
     defer pieces.deinit(allocator);
+    // The outlines the band covers all of, given to it as they are, for all their regions
+    var covered = std.ArrayList(InputEdge).empty;
+    defer covered.deinit(allocator);
+    const lone = sheet.counts().faces == 1;
     var smooth = smooth_mod.Smooth.init(allocator, sheet) catch return error.OutOfMemory;
     defer smooth.deinit(allocator);
     var shells = traverse.Shells.init(sheet);
@@ -67,15 +75,21 @@ pub fn offset(allocator: std.mem.Allocator, sheet: *const Body, delta: f64, join
         var faces = traverse.Faces.init(sheet, s);
         while (faces.next() catch return corrupt(diag)) |f| {
             const face_down = try boolean.facesDown(sheet, f, diag);
+            const face_first = pieces.items.len;
             var loops = traverse.Loops.init(sheet, f);
             while (loops.next() catch return corrupt(diag)) |l| {
                 try options.checkCancel();
                 const first = pieces.items.len;
                 try loopPieces(allocator, sheet, &smooth, l, &pieces, diag);
                 if (face_down) turnAround(pieces.items[first..], @intCast(first));
+                // A hole grown shut
+                if (delta > 0 and join == .round and areaOf(pieces.items[first..]) < 0) try cover(allocator, &pieces, first, &covered, delta, tol);
             }
+            // The face shrunk to nothing. Another join may reach past it into the next face
+            if (delta < 0 and (join == .round or lone and join != .bevel)) try cover(allocator, &pieces, face_first, &covered, -delta, tol);
         }
     }
+    // Or all of the sheet is covered, and no piece is left
     if (try nothingLeft(pieces.items, delta, join, tol, diag)) {
         var gone = Body.empty(allocator, tol);
         gone.kind = .sheet;
@@ -104,6 +118,8 @@ pub fn offset(allocator: std.mem.Allocator, sheet: *const Body, delta: f64, join
     }
     try band.settleCuts(next, &options);
     for (band.regions.items) |r| try band.add(r);
+    // Covered: a face's outline as it runs, its region on its left, and a hole's turned around
+    for (covered.items) |e| try band.edge(if (delta < 0) e else Band.reversed(e));
     try options.checkCancel();
     o.run() catch |e| return boolean.mapError(diag, e);
     const keep = try allocator.alloc(bool, o.faces.items.len);
@@ -114,6 +130,24 @@ pub fn offset(allocator: std.mem.Allocator, sheet: *const Body, delta: f64, join
         k.* = if (delta > 0) in_sheet or in_band else in_sheet and !in_band;
     }
     return boolean.build(allocator, tol, &o, keep, diag);
+}
+
+/// Moves the pieces from `first` on to `covered` where the band surely holds all they bound
+/// (`cells.coversAll`): then no part of its boundary is theirs. Nor does the band of theirs hold a
+/// point anywhere else that another part of the boundary, nearer to it, does not.
+fn cover(allocator: std.mem.Allocator, pieces: *std.ArrayList(Piece), first: usize, covered: *std.ArrayList(InputEdge), reach: f64, tol: Tolerance) Error!void {
+    const start = covered.items.len;
+    for (pieces.items[first..]) |piece| try covered.append(allocator, piece.edge());
+    if (try cells.coversAll(allocator, covered.items[start..], tol.zone, reach)) {
+        pieces.shrinkRetainingCapacity(first);
+    } else covered.shrinkRetainingCapacity(start);
+}
+
+/// The area a loop's pieces run counter-clockwise about, a hole's below 0.
+fn areaOf(loop: []const Piece) f64 {
+    var twice: f64 = 0;
+    for (loop) |piece| twice += overlay_mod.pieceTerm(piece.a, piece.b, piece.arc, loop[0].a);
+    return twice / 2;
 }
 
 /// How far from the boundary the band surely reaches: every point of the offset's side as near
@@ -404,6 +438,8 @@ const Band = struct {
         /// Which of its two sides a neighbour has too (`findBoth`), and which of
         /// those go in with neither (`joinSides`).
         both: [2]bool = .{ false, false },
+        /// How often it was cut again, each time by a wider margin (`settleCuts`).
+        widened: u8 = 0,
         left_out: [2]bool = .{ false, false },
 
         fn loop(self: Region) Loop {
@@ -613,14 +649,14 @@ const Band = struct {
     /// Cuts `r` by its margin, or leaves it whole where nothing is nearer by as much.
     fn cut(self: *Band, before: []const u32, next: []const u32, r: *Region) Error!void {
         const element = r.element orelse return;
-        var its = cells.Cell.init(self.boundary, element, r.ends, self.edges.items[r.whole.start..][0..r.whole.count], r.whole.sides[0], r.whole.sides[1]);
+        var its = cells.Cell.init(self.boundary, self.boundary.margin * std.math.pow(f64, WIDER, @floatFromInt(r.widened)), element, r.ends, self.edges.items[r.whole.start..][0..r.whole.count], r.whole.sides[0], r.whole.sides[1]);
         if (element == .line) {
             const z = self.boundary.edges[before[r.piece]];
             const y = self.boundary.edges[next[r.piece]];
             its.leanOver(.{ if (z.arc == null and !r.both[0]) z.a else null, if (y.arc == null and !r.both[1]) y.b else null });
         }
         its.cut();
-        if (its.trimmed) r.trimmed = try self.keepCell(&its);
+        r.trimmed = if (its.trimmed) try self.keepCell(&its) else null;
     }
 
     fn keepCell(self: *Band, its: *const cells.Cell) Error!Loop {
@@ -639,9 +675,12 @@ const Band = struct {
 
     /// Settles which regions go in cut, before the overlay is given any: those whose chords are
     /// clear of everything else that goes in (`cells.findCrowded`). The chords are no part of the
-    /// sketch, so nothing may hang on where one lies: a region with one that is not clear goes in
-    /// whole. Whole it has longer sides and no chords, so the rest are asked again, until all are
-    /// clear; each time round fewer are cut, so it ends. No limit on how often: a whole region can be
+    /// sketch, so nothing may hang on where one lies: a region with one that is not clear is cut
+    /// again by a margin `WIDER` times as wide, the chord elsewhere (any margin above the least is as
+    /// true), and after `MOST_WIDENED` times it goes in whole. Whole at once, its long sides
+    /// crowded its neighbours, theirs the next, and a hundred crowded of 2,400 made all of them
+    /// whole, their crossings the square of them (find un). Then the rest are asked again, until all
+    /// are clear; each time round some are cut wider or fewer cut, so it ends. No limit on how often: a whole region can be
     /// refused where a cut one is made, and what one outline of the sheet asks would decide
     /// another's (the second review of find sa). Where a round
     /// outline is shrunk to its middle every region's cell ends there in a tip, hundreds within a
@@ -682,9 +721,15 @@ const Band = struct {
             }
             @memset(crowded, false);
             if (!try cells.findCrowded(allocator, placed.items, self.zone, rounding, crowded)) return;
-            for (rs, crowded) |*r, whole| if (whole) {
-                r.trimmed = null;
-            };
+            for (rs, crowded) |*r, near| {
+                if (!near) continue;
+                if (r.widened == MOST_WIDENED) {
+                    r.trimmed = null;
+                    continue;
+                }
+                r.widened += 1;
+                try self.cut(before, next, r);
+            }
         }
     }
 

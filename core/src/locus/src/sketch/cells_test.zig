@@ -92,7 +92,7 @@ test "cells: a star's sides and roots leave out only what is nearer elsewhere by
             const region: []const InputEdge = if (which == 2) &join else if (which == 1) &after.edges else &before.edges;
             const element: cells.Element = if (which == 2) .{ .corner = root } else if (which == 1) after.element else before.element;
             const ends: [2]Vec2 = if (which == 2) .{ root, root } else .{ edges[which].a, edges[which].b };
-            var cell = cells.Cell.init(&boundary, element, ends, region, 0, region.len - 1);
+            var cell = cells.Cell.init(&boundary, boundary.margin, element, ends, region, 0, region.len - 1);
             cell.cut();
             try testing.expect(cell.loop().len <= FEW);
             for (0..ASKED) |_| {
@@ -125,7 +125,7 @@ test "cells: a region with nothing nearer but its neighbours is as given, and on
         var boundary = try cells.Boundary.init(allocator, &edges, ZONE, by[1]);
         defer boundary.deinit(allocator);
         const given = sweep(edges[0], by[0]);
-        var cell = cells.Cell.init(&boundary, given.element, square[0..2].*, &given.edges, 3, 1);
+        var cell = cells.Cell.init(&boundary, boundary.margin, given.element, square[0..2].*, &given.edges, 3, 1);
         cell.cut();
         if (whole) {
             try testing.expectEqualSlices(InputEdge, &given.edges, cell.loop());
@@ -156,7 +156,7 @@ test "cells: a tooth's side ends along the side across from it and leaves out on
             const e = edges[which];
             const across = edges[(which + n - 1 + 2 * which) % n];
             const given = sweep(e, by);
-            var cell = cells.Cell.init(&boundary, given.element, .{ e.a, e.b }, &given.edges, 3, 1);
+            var cell = cells.Cell.init(&boundary, boundary.margin, given.element, .{ e.a, e.b }, &given.edges, 3, 1);
             cell.leanOver(if (which == 0) .{ across.a, null } else .{ null, across.b });
             // Its ledge is the side across, from its far end
             const ledge: InputEdge = if (which == 0) .{ .a = across.a, .b = e.a } else .{ .a = e.b, .b = across.b };

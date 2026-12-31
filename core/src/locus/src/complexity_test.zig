@@ -95,6 +95,12 @@ const TREE_BOXES = 1000;
 /// How far the star is grown and shrunk: over eight of its teeth at `POLYGON_POINTS / 2`, over
 /// thirty at four times that.
 const STAR_OFFSET: f64 = 1;
+/// The star shrunk by most of its size (`starShrunk`): its tips' distance from its middle, its
+/// roots', what leaves some of it, and what leaves nothing.
+const DEEP_TIPS: f64 = 100;
+const DEEP_ROOTS: f64 = 80;
+const DEEP_OFFSET: f64 = 60;
+const PAST_MIDDLE: f64 = 81;
 /// The regular polygon beside a star (`starBesideRound`): its sides, where its middle is, clear of
 /// the star, and its radius as a share of the offset.
 const ROUND_SIDES = 60;
@@ -895,6 +901,25 @@ fn starOffset(comptime join: offset.Join) fn (usize) anyerror!void {
     }.run;
 }
 
+/// A larger star of `n` points shrunk by `by`.
+fn starShrunk(comptime by: f64) fn (usize) anyerror!void {
+    return struct {
+        fn run(n: usize) !void {
+            const allocator = talloc.allocator();
+            const points = try starPoints(allocator, n);
+            defer allocator.free(points);
+            for (points, 0..) |*p, k| p.* = vec.scale2(vec.normalized2(p.*).?, if (k % 2 == 0) DEEP_TIPS else DEEP_ROOTS);
+            var diag = Diagnostics.init(allocator);
+            defer diag.deinit();
+            var sheet = try primitives.polygon(allocator, tol, points, &diag);
+            defer sheet.deinit();
+            work.reset();
+            var moved = try offset.offset(allocator, &sheet, -by, .round, 2, .{}, &diag);
+            moved.deinit();
+        }
+    }.run;
+}
+
 /// The same star shrunk, and beside it a small regular polygon shrunk past its middle, where every
 /// cut of its own ends within a few zones of the others.
 fn starBesideRound(n: usize) !void {
@@ -1261,6 +1286,20 @@ test "Complexity: a star grown and shrunk by more than its teeth are wide cuts e
     talloc.begin();
     defer talloc.end();
     try expectGrowth(starOffset(.round), POLYGON_POINTS / 4, POLYGON_POINTS, &.{ .offset_cuts, .offset_clear, .bvh_visits, .overlay_curves, .weld_near }, &.{});
+}
+
+test "Complexity: a star shrunk by most of its size cuts its regions again where a few are crowded" {
+    // A hundred of 2,400 regions had a chord a zone or two from another's; put in whole they
+    // crowded their neighbours, and those theirs, until all were whole: 24 s and 4 GB (find un)
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(starShrunk(DEEP_OFFSET), POLYGON_POINTS, 3 * POLYGON_POINTS, &.{ .offset_cuts, .overlay_curves }, &.{});
+}
+
+test "Complexity: a star shrunk past its middle is seen covered, and no region of it is made" {
+    talloc.begin();
+    defer talloc.end();
+    try expectNone(starShrunk(PAST_MIDDLE), 3 * POLYGON_POINTS, .offset_cuts, &.{ .overlay_curves, .offset_clear });
 }
 
 test "Complexity: a star keeps its cuts where another outline of its sheet can have none" {

@@ -3695,10 +3695,20 @@ edges that end there with it, or straight ones that pass one place of it to roun
 angles, one crossing to the overlay too (the sides on one line of a comb's teeth, where another tooth's side
 crosses them; `cells.findCrowded`). Every vertex of the overlay on it is then its
 crossing with one edge, or its end, and no weld, cut or order has anything else in reach there. A region
-with a crowded chord goes in whole; whole it has longer sides, so the rest are asked again, fewer cut
-each time, until all are clear, however often. The band is the same either way, but not what the overlay can
+with a crowded chord is cut again by a margin four times as wide, three times at most, and then goes in
+whole; whole it has longer sides, so the rest are asked again, until all are clear, however often. Whole at
+once, a hundred crowded regions of a star's 2,400 crowded their neighbours, and those theirs, until every
+one was whole: 24 s and 4 GB for 0.1 s. The band is the same either way, but not what the overlay can
 make of it: a whole region may be refused where a cut one is made. About a middle they all go in whole, and the overlay is the one without
 cells. It runs once, whichever is chosen.
+
+An outline shrunk past its middle, or a hole grown shut, has no regions made at all. `cells.coversAll`
+asks squares of the plane, in quarters, whether every point the outline bounds is surely nearer to it than the
+offset; if so the outline goes into the band as it is, all its area covered. It judges nothing: where it
+cannot tell in a few hundred squares, the regions do. A miter or a square cap may reach past its own
+face into the next, so with them only a sheet of one face is asked. What stays slow is an outline of
+thousands of points shrunk to just short of its middle, where the fronts of many neighbours run
+nearly parallel and no margin keeps a chord's end clear of the next.
 
 What keeps the chords of fine teeth clear, so that nearly every region is cut, is what no longer goes in.
 A side two regions share (a sweep's end and its corner's join) is cut by both at the farther one's place

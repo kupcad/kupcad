@@ -83,6 +83,9 @@ const SHORT_BEVEL_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 30, -20 }, .{ 1e4, 2e4 }, .{ 1
 /// moved: past several of its teeth.
 const TEETH_POINTS = [_]usize{ 200, 600 };
 const TEETH_TIPS: f64 = 10;
+/// How many teeth a star has that is shrunk to its middle, and how far its roots are from it.
+const COVER_TEETH = 41;
+const COVER_ROOTS: f64 = 6;
 const TEETH_ROOTS: f64 = 7;
 const TEETH_BY: f64 = 0.5;
 /// The small teeth's family: a hundred slots about a circle, the teeth between them ending in half
@@ -1880,6 +1883,72 @@ test "offset: a comb moved by more than its teeth and slots are wide keeps the b
     };
 }
 
+test "offset: a toothed outline is nothing just where its middle is reached, alone, as a hole, and beside or within another (find un)" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    // Its roots, `COVER_ROOTS` from its middle, are what the middle is nearest to
+    var star: [2 * COVER_TEETH]Vec2 = undefined;
+    var far: [2 * COVER_TEETH]Vec2 = undefined;
+    for (&star, &far, 0..) |*p, *q, k| {
+        const t = PI * @as(f64, @floatFromInt(k)) / COVER_TEETH;
+        const r: f64 = if (k % 2 == 0) TEETH_TIPS else COVER_ROOTS;
+        p.* = .{ r * @cos(t), r * @sin(t) };
+        q.* = .{ p[0] + 40, p[1] };
+    }
+    const box = [_]Vec2{ .{ -15, -15 }, .{ 15, -15 }, .{ 15, 15 }, .{ -15, 15 } };
+    for ([_]f64{ 0.1, 0.01, -0.01, -0.1 }) |left| for ([_]offset.Join{ .round, .miter, .square }) |join| {
+        errdefer std.debug.print("left {d}, {t}\n", .{ left, join });
+        const by = COVER_ROOTS - left;
+        // What is left is a polygon of as many sides as roots, its sides bowed in a little
+        const middle = if (left > 0) COVER_TEETH * left * left * @tan(PI / @as(f64, COVER_TEETH)) else 0;
+        var diag = Diagnostics.init(allocator);
+        defer diag.deinit();
+        const Ask = struct { rings: []const []const Vec2, by: f64, want: f64, round_only: bool = false };
+        const side = 30 - 2 * by;
+        const rounded = 900 + 120 * by + PI * by * by;
+        for ([_]Ask{
+            .{ .rings = &.{&star}, .by = -by, .want = middle },
+            .{ .rings = &.{ &box, &far }, .by = -by, .want = side * side + middle },
+            .{ .rings = &.{ &box, &star }, .by = by, .want = rounded - middle, .round_only = true },
+        }) |ask| {
+            if (ask.round_only and join != .round) continue;
+            var sheet = try boolean.evenOdd(allocator, tol, ask.rings, &diag);
+            defer sheet.deinit();
+            var moved = try offset.offset(allocator, &sheet, ask.by, join, 4, .{}, &diag);
+            defer moved.deinit();
+            const area = if (moved.isEmpty()) 0 else try areaOf(&moved);
+            try testing.expectApproxEqAbs(ask.want, area, 1e-9 * ask.want + middle * 0.01);
+            if (!moved.isEmpty()) try expectSoundSheet(&moved, &diag);
+        }
+    };
+}
+
+test "offset: a strip shrunk to nothing still takes from its neighbour what its notch's miter reaches (find un)" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    // A strip 1 high over a plate 0.3 below it, a notch of 40° in its top and its bottom rough
+    const half_angle = 20.0 * PI / 180.0;
+    const steps = 20;
+    var strip: [steps + 6]Vec2 = undefined;
+    for (strip[0 .. steps + 1], 0..) |*p, k| p.* = .{ @as(f64, @floatFromInt(k)) * 0.5 - 5, if (k % 2 == 0) 0 else 0.01 };
+    const mouth = 0.5 * @tan(half_angle);
+    strip[steps + 1 ..].* = .{ .{ 5, 1 }, .{ mouth, 1 }, .{ 0, 0.5 }, .{ -mouth, 1 }, .{ -5, 1 } };
+    const plate = [_]Vec2{ .{ -10, -20 }, .{ 10, -20 }, .{ 10, -0.3 }, .{ -10, -0.3 } };
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var sheet = try boolean.evenOdd(allocator, tol, &.{ &strip, &plate }, &diag);
+    defer sheet.deinit();
+    const tip: f64 = 1.0 / @sin(half_angle) - 0.5 - 1.3;
+    for ([_]offset.Join{ .round, .miter }) |join| {
+        var moved = try offset.offset(allocator, &sheet, -1, join, 4, .{}, &diag);
+        defer moved.deinit();
+        const taken = if (join == .miter) tip * tip * @tan(half_angle) else 0;
+        try testing.expectApproxEqAbs(18 * 17.7 - taken, try areaOf(&moved), 1e-9);
+    }
+}
+
 test "offset: a sharp star bevelled past its middle keeps what its corners' chords do not reach (the review of find sa)" {
     talloc.begin();
     defer talloc.end();
@@ -1899,8 +1968,8 @@ test "offset: a sharp star bevelled past its middle keeps what its corners' chor
     defer sheet.deinit();
     var moved = try offset.offset(allocator, &sheet, -4.04, .bevel, 4, .{}, &diag);
     defer moved.deinit();
-    // The area with every region whole
-    try testing.expectApproxEqAbs(45.10804744501914, try areaOf(&moved), 1e-9);
+    // By integrating along rays from the middle; at this zone the welds may move it by 1e-5
+    try testing.expectApproxEqAbs(45.108058304343, try areaOf(&moved), 2e-5);
 }
 
 test "offset: small round teeth grown over several of them leave no hole between a side's band and its corner's join, turned and mirrored" {
