@@ -278,8 +278,8 @@ CASES = {
     },
     "star shrunk": {
         "sizes": (400, 1600),
-        "time": 1.5,
-        "memory": 2.5,
+        "time": 1.0,
+        "memory": 1.5,
         "growth": 10,
         "known": TEETH,
         "script": lambda n: f"puts polygon({listed(star(n))}).offset(-0.5).area",
