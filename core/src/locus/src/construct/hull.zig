@@ -29,6 +29,8 @@ const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
 
 const NONE: u32 = std.math.maxInt(u32);
+/// The faces of the least solid with planar faces, a tetrahedron.
+const LEAST_FACES = 4;
 
 const HalfEdge = struct {
     end: u32,
@@ -940,6 +942,7 @@ pub fn hullOf(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3
     var points_of: std.ArrayList(u32) = .empty;
     defer points_of.deinit(allocator);
     var side: usize = 0;
+    var collapsed = false;
     for (faces.items, 0..) |key, g| {
         // The face's boundary as a successor map; a point with two successors is a face
         // touching itself
@@ -970,9 +973,16 @@ pub fn hullOf(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3
                 v = w.value;
                 if (v == start) break;
             }
-            if (v != start or cycle.items.len < 3) return diag.fail(error.Degenerate, .{ .code = .loop_not_closed, .label = "a face of the hull" });
+            if (v != start) return diag.fail(error.Degenerate, .{ .code = .loop_not_closed, .label = "a face of the hull" });
+            // Between two points alone, the others each on their line within the tolerance: the
+            // face is no wider than that, and the faces along it meet in the one edge
+            if (cycle.items.len < 3) continue;
             try cycles.append(allocator, .{ @intCast(points_of.items.len), @intCast(cycle.items.len) });
             try points_of.appendSlice(allocator, cycle.items);
+        }
+        if (cycles.items.len == 0) {
+            collapsed = true;
+            continue;
         }
         // The outer cycle first: the one of the largest area about the face's outward normal
         const plane = b.body.geometry.planes.items[key.plane];
@@ -1008,6 +1018,8 @@ pub fn hullOf(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3
         }
         try specs.append(allocator, .{ .surface = geometry.SurfaceRef.of(.plane, key.plane), .same_sense = key.same_sense, .loops = &.{}, .uv_box = uv, .off = groups.get(key).? });
     }
+    // Too few left to bound a solid: thinner than the tolerance all along
+    if (collapsed and specs.items.len < LEAST_FACES) return diag.fail(error.Degenerate, .{ .code = .sliver_face, .label = "the hull, its faces no wider than the tolerance," });
     for (loop_ranges.items) |range| try loop_specs.append(allocator, .{ .edges = edge_specs.items[range[0]..][0..range[1]] });
     for (specs.items, face_loops.items) |*spec, range| spec.loops = loop_specs.items[range[0]..][0..range[1]];
     return b.finish(specs.items, .outer);
