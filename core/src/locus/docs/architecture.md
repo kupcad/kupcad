@@ -1873,8 +1873,10 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   the bottom on the one face they became over a triangle 4.7e-3 long, away from the box.
   It is asked of the finished body, since only there are the faces those the maker joined:
   a wedge whose top is two triangles on one plane record, sound as built, was joined into
-  such a body by a union with a box anywhere, no face of it in a coplanar group, and the
-  hull gives a top and the chamfer beside it one face the same way. A first rule in the boolean's
+  such a body by a union with a box anywhere, no face of it in a coplanar group. The hull
+  gave a top and the chamfer beside it one face the same way, and so refused shallow cones and
+  lenses thousands of zones thick; it keeps such faces apart now (`hull_faces.merge`, below;
+  find oa, 2026-12-31). A first rule in the boolean's
   provenance, asked of the coplanar groups' planes, saw neither, and refused sound bodies
   too. After the rules, the distance `nearest` measured decides by itself (`overlap.Parted`):
   two features of one solid that do not meet, `xsect` apart or nearer, are the solid touching
@@ -1971,10 +1973,22 @@ faces: a point over a box's top's middle was refused in place, passed by turned 
 (measured against the first tetrahedron's face along the diagonal alone) and, half a band
 over, a ninth corner, the audit of 2026-12-06, batch 8a; the faces an eye replaces are
 those it lies over at all (exact, `orient3d`), not by the zone, so the hull of the
-corners is convex, every corner under every face's plane, and a face whose corners lie
-within the zone of a neighbouring face's plane is merged into it, in that plane (Qhull's
-merge of coplanar facets; the interner still makes the faces, the merge chooses only the
-plane a triangle asks it for): by the zone, a face an eye lay over within the zone stayed
+corners is convex, every corner under every face's plane, and two neighbouring faces whose
+corners lie within the zone of the plane of one of their triangles are merged, in that plane
+(`construct/hull_faces.zig`; Qhull's merge of coplanar facets; the interner still makes the
+faces, the merge chooses only the plane a triangle asks it for). Lying within the zone of one
+plane is not transitive, so not every such pair can be merged, and which are must not hang on
+the order the triangles were made in, which a turn or a mirror changes: the pair nearest one
+plane goes first, wherever it is, a face too narrow to stand alone (the checker's sliver
+measure) before any other. Two pairs stay apart though one plane holds them: faces facing
+opposite ways, which merged gave a loop winding the wrong way (`loop_winding`), and faces that
+as one would lie on a third folded back beneath them, the middle of two corners they share with
+it inside both past `xsect` from their boundaries, as `planar_faces.meet` finds the pair and
+the overlap rules refuse it. A face kept apart takes a plane record of its own
+(`Builder.ownPlane`). Merged in the order they were made, two facets beside the rim of a cone of
+500 sides, 0.05 high, were one face over the base: hulls of shallow cones and lenses were
+refused `below_feature_size`, in some orders of their points alone (finds oa and ui,
+2026-12-31). By the zone, a face an eye lay over within the zone stayed
 and the triangle of the horizon's edge and the eye, a face of its own, leant up to 9° off
 it, folding the hull along the edge, a corner 1.6 over its plane, in one hull in six of a
 run of points a few zones out along a box's edge, 2026-12-07; and a point passed by
@@ -5258,9 +5272,9 @@ bookkeeping (17.2 times on a sphere's points): the next face from a priority que
 scan's order, the removed faces' points placed again once each, and a round stitching
 only its new faces: the same hull, faces in the same order, and the same band decisions
 (`shaped_at_band`, `near`, `passedAtBand`), compared with the old on 65,800 point sets. And its
-merge of a flat end's triangles (cubic: eight times as long for twice a drum's points): a
-growing face keeps how far its corners lay from each neighbour's plane and measures the new
-ones alone (`Quickhull.Merging`), the same to the last bit on 2,800 point sets. And a ray's meeting
+merge of a flat end's triangles (cubic: eight times as long for twice a drum's points): of two
+faces merged the smaller is measured, from the planes the larger keeps, and the smaller's
+neighbours alone are asked again unless it brought a plane (`hull_faces.Merging`). And a ray's meeting
 with a face of many holes, which walked the face's loops for its edges' distance and again for
 the crossing count (15.6 times for four times the holes): the
 face index keeps each face of many edges in trees (`FaceEdges.buildForRays`), the count

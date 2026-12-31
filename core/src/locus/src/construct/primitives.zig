@@ -436,6 +436,17 @@ pub const Builder = struct {
         return .{ .surface = chosen.ref, .same_sense = vec.dot(record.frame.z, frame.z) > 0, .off = off, .shared = chosen.shared };
     }
 
+    /// The plane of `frame` for a face with the corners `holds`, a record of its own whatever
+    /// others lie near it: for a face its maker keeps from a neighbour one plane would hold it
+    /// with, which one record would make one face with it again (a boolean's simplification).
+    pub fn ownPlane(self: *Builder, frame: Frame, holds: []const Vec3) Error!Facing {
+        var refs: [1]geometry.SurfaceRef = undefined;
+        self.interner.planeSet(self.body.allocator, &self.body.geometry, &.{.{ .frame = frame, .holds = holds }}, &refs) catch |e| return self.fail(e);
+        var off: f64 = 0;
+        for (holds) |p| off = @max(off, @abs((surfaces.Plane{ .frame = frame }).height(p)));
+        return .{ .surface = refs[0], .same_sense = true, .off = off };
+    }
+
     /// The plane of `frame` for a face with the corners `holds`, as `facingPlane` finds it.
     fn chosenPlane(self: *Builder, frame: Frame, holds: []const Vec3) Error!Chosen(geometry.SurfaceRef) {
         if (holds.len > 0) if (self.decided_planes) |table| return table.get(holds).?;

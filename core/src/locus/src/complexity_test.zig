@@ -84,6 +84,11 @@ const DRUM_UNEVEN = 0.02;
 /// The points of a flat drum's hull (`flatDrumOf`), and how far off its rim a third lie.
 const FLAT_DRUM_POINTS = 480;
 const FLAT_DRUM_OFF = 0.9;
+/// The sides of a shallow cone (`shallowConeOf`), and its radius and height over that number
+/// squared.
+const SHALLOW_SIDES = 500;
+const SHALLOW_RADIUS: f64 = 10.0 / 500.0 / 500.0;
+const SHALLOW_HEIGHT: f64 = 0.05 / 500.0 / 500.0;
 /// Rims a ray passes beside, by their larger semi-axis, and the pieces of one asked at most: some
 /// thirty halvings, each keeping a few pieces, where the ray lies along the rim to the rounding.
 const RIM_SIZES = [_]f64{ 1e-4, 1e-3, 0.04, 1, 1e3 };
@@ -697,7 +702,7 @@ fn drumOf(n: usize) !void {
 
 /// Quickhull over a drum with flat ends, a point under a zone off the top rim over the middle
 /// of each of its sides: ends of many triangles in one plane each, merged into one face
-/// (`Quickhull.merge`).
+/// (`hull_faces.merge`).
 fn flatDrumOf(n: usize) !void {
     const allocator = talloc.allocator();
     const points = try allocator.alloc(Vec3, n);
@@ -713,6 +718,28 @@ fn flatDrumOf(n: usize) !void {
     var qh = hull.Quickhull.init(allocator, points, 0, tol);
     defer qh.deinit();
     try qh.build();
+}
+
+/// Quickhull over a cone of `n` sides each within the zone of the next one's plane, its three corners
+/// on the base some 79 zones off one line at any `n`: each pair of sides is kept apart, over a base
+/// of `n - 2` triangles (`hull_faces.merge`).
+fn shallowConeOf(n: usize) !void {
+    const allocator = talloc.allocator();
+    const points = try allocator.alloc(Vec3, n + 1);
+    defer allocator.free(points);
+    const sides: f64 = @floatFromInt(n);
+    const r = SHALLOW_RADIUS * sides * sides;
+    for (points[0..n], 0..) |*p, i| {
+        const t = 2 * std.math.pi * @as(f64, @floatFromInt(i)) / sides;
+        p.* = .{ r * @cos(t), r * @sin(t), 0 };
+    }
+    points[n] = .{ 0, 0, SHALLOW_HEIGHT * sides * sides };
+    var qh = hull.Quickhull.init(allocator, points, 0, tol);
+    defer qh.deinit();
+    try qh.build();
+    var faces: usize = 0;
+    for (qh.faces.items, 0..) |f, i| faces += @intFromBool(!f.disabled and f.plane == i);
+    try testing.expectEqual(n + 1, faces);
 }
 
 /// The interner's sets (`intern_set`): a polyhedron of a sphere's facets by `bands`
@@ -1332,7 +1359,13 @@ test "Complexity: the hull of a drum whose flat ends are many triangles in one p
     defer talloc.end();
     // Every corner of an end measured from every neighbour again each time the end had grown,
     // the steps grew as the cube: 0.4 s for 1,920 points (the review of 2026-12-27)
-    try expectGrowth(flatDrumOf, FLAT_DRUM_POINTS, 4 * FLAT_DRUM_POINTS, &.{}, &.{.hull_steps});
+    try expectGrowth(flatDrumOf, FLAT_DRUM_POINTS, 4 * FLAT_DRUM_POINTS, &.{.merge_steps}, &.{.hull_steps});
+}
+
+test "Complexity: the hull of a shallow cone, each side kept apart from the next over a base of as many triangles" {
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(shallowConeOf, SHALLOW_SIDES, 4 * SHALLOW_SIDES, &.{.merge_steps}, &.{});
 }
 
 test "Complexity: a cone's facets are not each asked for a fold with every other at its apex" {

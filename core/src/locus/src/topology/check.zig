@@ -340,9 +340,15 @@ const LoopMeasure = struct {
     /// How wide a strip of this area and perimeter is, negative run the other way round:
     /// the area over half the perimeter (none for a loop of no length).
     fn width(self: LoopMeasure) f64 {
-        return if (self.perimeter > 0) self.area / (self.perimeter / 2) else 0;
+        return stripWidth(self.area, self.perimeter);
     }
 };
+
+/// How wide a strip of this area and perimeter is: the area over half the perimeter, none of no
+/// length. A face no wider than the zone is a sliver (`sliverVerdict`).
+pub fn stripWidth(area: f64, perimeter: f64) f64 {
+    return if (perimeter > 0) area / (perimeter / 2) else 0;
+}
 
 /// The sliver rule's one decision, every reading of it: whether a strip `width` wide
 /// (`LoopMeasure.width`) is no wider than the zone, at it to rounding `at_tolerance` (D27) at

@@ -3360,21 +3360,22 @@ const NT_SPLIT_CASES = [_]struct { off: f64, refused: [oracle.OPS.len]?diagnosti
 /// Find nx (the fix of nt, its probe): a plate's top 1 by `length`, `top` over z = 0, a
 /// chamfer `wide` along its end falling `drop`, within the zone of the top's plane, and the
 /// under face at `slope` meeting the two at their corner: the hull gave the top and the
-/// chamfer one face, the under face lying on it.
-const NxCase = struct { top: f64, drop: f64, wide: f64, slope: f64, length: f64 = 2, refused: ?diagnostics.Code };
+/// chamfer one face, the under face lying on it. Kept apart (find oa) they are a sound solid,
+/// 200 zones thick or more at its end, the chamfer 157 wide.
+const NxCase = struct { top: f64, drop: f64, wide: f64, slope: f64, length: f64 = 2 };
 const NX_TOP: f64 = 3.5226260929731788e-6;
 const NX_DROP: f64 = NX_TOP + 3.170915992999107e-6;
 const NX_WIDE: f64 = 0.0015663249993013335;
 const NX_SLOPE: f64 = 0.012294142411830513 / 2.0 + NX_TOP / 2.0;
 const NX_CASES = [_]NxCase{
-    .{ .top = NX_TOP, .drop = NX_DROP, .wide = NX_WIDE, .slope = NX_SLOPE, .refused = .below_feature_size },
-    .{ .top = NX_TOP, .drop = NX_DROP, .wide = 10 * NX_WIDE, .slope = NX_SLOPE, .refused = .below_feature_size },
-    .{ .top = NX_TOP, .drop = NX_DROP, .wide = NX_WIDE, .slope = 0.001, .refused = .below_feature_size },
-    .{ .top = 0, .drop = NX_DROP / 2, .wide = NX_WIDE, .slope = NX_SLOPE, .length = 1, .refused = .below_feature_size },
+    .{ .top = NX_TOP, .drop = NX_DROP, .wide = NX_WIDE, .slope = NX_SLOPE },
+    .{ .top = NX_TOP, .drop = NX_DROP, .wide = 10 * NX_WIDE, .slope = NX_SLOPE },
+    .{ .top = NX_TOP, .drop = NX_DROP, .wide = NX_WIDE, .slope = 0.001 },
+    .{ .top = 0, .drop = NX_DROP / 2, .wide = NX_WIDE, .slope = NX_SLOPE, .length = 1 },
     // The bottom's angle past the angular tolerance: the two faces have a line
-    .{ .top = NX_TOP, .drop = NX_DROP, .wide = NX_WIDE, .slope = 0.0142, .refused = null },
+    .{ .top = NX_TOP, .drop = NX_DROP, .wide = NX_WIDE, .slope = 0.0142 },
     // The chamfer a face of its own
-    .{ .top = NX_TOP, .drop = 5e-5, .wide = NX_WIDE, .slope = NX_SLOPE, .refused = null },
+    .{ .top = NX_TOP, .drop = 5e-5, .wide = NX_WIDE, .slope = NX_SLOPE },
 };
 /// Find lb's check (the locus_solids smoke on 13ca768f): the box from (2, 1, 2) to (4, 3, 3)
 /// scaled (0.5, 1, 1), moved (0, 1, 1) and nudged `LB_BOX_NUDGE` along x, united with the
@@ -14614,10 +14615,11 @@ test "Fuzz solids: a hull hinged at 0.0085 rad on a block's top of four faces on
     }
 }
 
-test "Fuzz solids: a hull whose top takes the chamfer beside it, a shallow face beneath sharing the corners of both, is refused, never made with the two lying on each other, its points in any order, mirrored, turned and far (find nx)" {
-    // The hull's facets within the zone of one plane are one face: the top and the chamfer
-    // are, and the under face at 0.006 rad met that face along two lines (54 tolerances out
-    // of one), its features no nearer than the minimum, so no overlap rule was run
+test "Fuzz solids: a hull whose top and the chamfer beside it lie within the zone of one plane, a shallow face beneath sharing the corners of both, is made with the two kept apart, never one face lying on the one beneath, its points in any order, mirrored, turned and far (find nx, oa)" {
+    // Facets within the zone of one plane were one face, whatever shares their corners: the top
+    // and the chamfer were, and the under face at 0.006 rad met that face along two lines (54
+    // tolerances out of one), its features no nearer than the minimum, so no overlap rule was run.
+    // Then it was refused, until the hull kept such facets apart (`hull_faces.merge`)
     talloc.begin();
     defer talloc.end();
     for (NX_CASES, 0..) |case, i| {
@@ -14633,14 +14635,17 @@ test "Fuzz solids: a hull whose top takes the chamfer beside it, a shallow face 
             }
             var diag = Diagnostics.init(talloc.allocator());
             defer diag.deinit();
-            var made = solid_hull.hull(talloc.allocator(), tol, &points, &diag) catch |err| {
-                try testing.expectEqual(error.Degenerate, err);
-                try testing.expectEqual(case.refused, diag.first().?.code);
-                continue;
-            };
+            var made = try solid_hull.hull(talloc.allocator(), tol, &points, &diag);
             defer made.deinit();
             try expectSolid(&made, &diag);
-            try testing.expectEqual(case.refused, null);
+            // The wedge under the top, and that under the chamfer: a share `s` of the way across
+            // it, its under face starts at `s·cut`
+            const cut = case.drop / case.slope;
+            const rest = case.length - cut;
+            const wedge = case.slope * case.length * case.length / 2;
+            const under = case.wide * case.slope / 6 * (case.length * case.length + case.length * rest + rest * rest);
+            const area = 2 * case.length * (1 + case.wide);
+            try testing.expectApproxEqAbs(wedge + under, (try mass.mass(&made, .{}, &diag)).volume, area * tol.zone);
         };
     }
 }

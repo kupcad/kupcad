@@ -3,7 +3,7 @@
 //! the line of its neighbours to rounding (`straightThrough`), a point on a straight run
 //! of the boundary dropped from both its faces, and a corner just out of two faces along
 //! their edge, which neither folds a face along the edge nor leaves a corner of the hull
-//! over a face's plane (`Quickhull.seenFrom`, `Quickhull.merge`), and a face of the hull
+//! over a face's plane (`Quickhull.seenFrom`, `hull_faces.merge`), and a face of the hull
 //! whose middle triangle lies within the zone of a neighbour's plane, which once took that
 //! neighbour's plane record and left the face two triangles meeting at a point. The two
 //! other refusals, "a face of the hull touching itself" (`singular_vertex`) and a cycle that
@@ -26,12 +26,41 @@ const Diagnostics = diagnostics.Diagnostics;
 const check = @import("../topology/check.zig");
 const mass = @import("../measure/mass.zig");
 const hull = @import("hull.zig");
+const overlap = @import("../query/overlap.zig");
+const pipeline = @import("../boolean/pipeline.zig");
 const talloc = @import("../test_alloc.zig");
 const moves = @import("../test_moves.zig");
 const Body = @import("../topology/body.zig").Body;
 const Vec3 = vec.Vec3;
 
 const tol = Tolerance.fromZone(1e-5);
+/// Shallow cones: how many sides, the radius and the height, 500 to 5,000 zones. Two facets about
+/// the rim lie within the zone of one plane, their three corners on the base 16 to 79 zones off one
+/// line (find oa).
+const SHALLOW = [_]Shallow{ .{ .sides = 200, .r = 10, .height = 0.005 }, .{ .sides = 500, .r = 10, .height = 0.02 }, .{ .sides = 500, .r = 10, .height = 0.05 } };
+const Shallow = struct { sides: usize, r: f64, height: f64 };
+/// How many of the moves a shallow solid of more sides than 200 is made in.
+const SHALLOW_MOVES = 3;
+/// A roof's front of two faces meeting the floor along two lines, `BENT_LOW` high at its back: how
+/// far the front's middle corner is off the line of the other two, in intersection tolerances, and
+/// what the hull makes: both one face, a face each, or neither to rounding.
+const BENT = [_]struct { off: f64, faces: ?usize }{ .{ .off = 0.7, .faces = 5 }, .{ .off = 0.98, .faces = 5 }, .{ .off = 1, .faces = null }, .{ .off = 1.02, .faces = 6 }, .{ .off = 2, .faces = 6 }, .{ .off = 10, .faces = 6 } };
+const BENT_LOW = 0.01;
+/// Points whose facets are one face or another by which neighbours are joined first: about a long
+/// line, where a facet narrower than the zone is a sliver unless it is joined before the pairs
+/// nearer one plane, a cone 4.5 zones high over five points, where a base joined as listed takes a
+/// side in, and two boxes' edges, where the plane that holds a face and the next is not the nearest
+/// to the face alone, or is one the smaller of two brought, for the larger's neighbours too.
+const FIRST = [_][]const Vec3{
+    &.{ .{ 7731.155613, 2.9e-5, 6e-6 }, .{ 8729.766431, -1, 0 }, .{ 0, -1, 0 }, .{ 8423.091735, 1.7e-5, 1.2e-5 }, .{ 8729.766431, -1, -1 }, .{ 6355.178823, 2.9e-5, 1.9e-5 } },
+    &.{ .{ 0, 0, 4.5e-5 }, .{ -0.019323, -0.00664, 0 }, .{ 0.019899, 0.004637, 0 }, .{ 0.020024, 0.004064, 0 }, .{ 0.020281, 0.002484, 0 }, .{ 0.020197, 0.003092, 0 } },
+    &.{ .{ 4.545577, 0, -1 }, .{ 0, 0, -1 }, .{ 0.771711, 2.8e-5, 2.8e-5 }, .{ 0, -1, -1 }, .{ 3.733285, 2.6e-5, 1e-6 }, .{ 3.581628, 1.8e-5, 2.8e-5 } },
+    &.{ .{ 1.115123, 2.6e-5, 1.8e-5 }, .{ 0.844538, 8e-6, 2.6e-5 }, .{ 1.544828, 0, 0 }, .{ 1.544828, -1, 0 }, .{ 0.193545, 2.5e-5, 2e-5 }, .{ 0, -1, 0 }, .{ 0, -1, -1 } },
+};
+/// Points of two flats a few zones thick, in zones: a triangle under it by its rim lies within the
+/// zone of the plane of the one over it, facing the other way. The first with the faces joined in
+/// the order they were made, the second the nearest to one plane first.
+const UNDER = [_][]const Vec3{ &.{ .{ 202.3, 37.4, 1.6 }, .{ 143.2, -31, 2.2 }, .{ 177, 119.1, 1.1 }, .{ -247.7, 12.7, 0.6 }, .{ 46.4, -112.1, 2.6 }, .{ 49.8, -80.4, 3 }, .{ 55.1, 216.6, 1.1 } }, &.{ .{ 95.6, 263.8, 1.6 }, .{ -340.6, -195.1, 1.3 }, .{ -420.8, 127.7, 1.1 }, .{ -385.7, -77, 1.5 }, .{ -137.9, -101.7, 2.3 }, .{ 34.4, -410.1, 1 } } };
 /// The box whose corners the tests take: [0, BOX]³.
 const BOX = 10.0;
 const FAR: Vec3 = .{ 3e5, -3e5, 3e5 };
@@ -142,7 +171,7 @@ const LID_OUT = [_]f64{ 0.5, 5 };
 /// Where the point is under the top's plane, in bands past the zone: three under it
 /// (within the zone, the face merged into the top, 8 faces), half a band either side and
 /// none (the zone to rounding, refused), three over it (a face of its own, 9 faces). The
-/// edge matrix's plates nudged with a lid 0.5 thick reached this refusal (`Quickhull.merge`)
+/// edge matrix's plates nudged with a lid 0.5 thick reached this refusal (`hull_faces.merge`)
 /// with a corner exactly the zone over a face's plane, and no test did.
 const LID_BANDS = [_]f64{ -3, -0.5, 0, 0.5, 3 };
 /// Points beyond the box's top far corner, out along x (in zones, the zone `tol.zone`): the
@@ -880,4 +909,157 @@ test "hull: points past the scale guard are refused as too large, not by what th
         for (0..3) |k| p[k] = if (i >> @intCast(k) & 1 == 0) 0 else g;
     }
     try testing.expectEqual(Came{ .made = .{ 8, 12, 6 } }, try thinHull(&pts));
+}
+
+/// The corners of `shape`, its base's in turn, then its tip and, of a lens, the tip under it.
+fn shallowPoints(allocator: std.mem.Allocator, shape: Shallow, lens: bool) ![]Vec3 {
+    const pts = try allocator.alloc(Vec3, shape.sides + 1 + @intFromBool(lens));
+    for (pts[0..shape.sides], 0..) |*p, i| {
+        const a = 2 * std.math.pi * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(shape.sides));
+        p.* = .{ shape.r * @cos(a), shape.r * @sin(a), 0 };
+    }
+    pts[shape.sides] = .{ 0, 0, shape.height };
+    if (lens) pts[shape.sides + 1] = .{ 0, 0, -shape.height };
+    return pts;
+}
+
+/// The hull of `pts` made, valid, no feature of it on another, holding every point.
+fn soundHull(pts: []const Vec3, diag: *Diagnostics) !Body {
+    var made = try hull.hull(talloc.allocator(), tol, pts, diag);
+    errdefer made.deinit();
+    try expectSound(&made, diag);
+    try expectHolds(&made, pts);
+    return made;
+}
+
+fn expectSound(body: *const Body, diag: *Diagnostics) !void {
+    var report = try check.run(talloc.allocator(), body, .geometric);
+    defer report.deinit(talloc.allocator());
+    try testing.expect(report.ok());
+    try overlap.check(talloc.allocator(), body, .{}, diag);
+}
+
+fn volumeOf(body: *const Body, diag: *Diagnostics) !f64 {
+    return (try mass.mass(body, .{}, diag)).volume;
+}
+
+test "hull: shallow cones and lenses of many sides, whose neighbouring facets lie within the zone of one plane with corners on the base off one line, are made, their facets apart, whatever order the points are listed in, turned, mirrored and far (find oa)" {
+    talloc.begin();
+    defer talloc.end();
+    var prng = std.Random.DefaultPrng.init(0x0a);
+    for (SHALLOW) |shape| for ([_]bool{ false, true }) |lens| {
+        const given = try shallowPoints(talloc.allocator(), shape, lens);
+        defer talloc.allocator().free(given);
+        // The cone's own volume, of a regular polygon's base
+        const sides: f64 = @floatFromInt(shape.sides);
+        const base = sides / 2 * shape.r * shape.r * @sin(2 * std.math.pi / sides);
+        const volume = base * shape.height / 3 * @as(f64, if (lens) 2 else 1);
+        for (moves.MOVES[0..if (shape.sides > 200) SHALLOW_MOVES else moves.MOVES.len]) |move| {
+            errdefer std.debug.print("{any}, a lens {}, {s}\n", .{ shape, lens, move.name });
+            const pts = try talloc.allocator().dupe(Vec3, given);
+            defer talloc.allocator().free(pts);
+            for (pts) |*p| p.* = move.affine.point(p.*);
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            var made = try soundHull(pts, &diag);
+            defer made.deinit();
+            const counts = made.counts();
+            try testing.expectEqual(given.len, counts.vertices);
+            // Any two facets of the cone share three corners with its base; of a lens some may be
+            // one, those under them each a face
+            if (!lens) try testing.expectEqual(shape.sides + 1, counts.faces);
+            try testing.expectApproxEqAbs(volume, try volumeOf(&made, &diag), 2 * base * tol.zone);
+            for (0..2) |_| {
+                prng.random().shuffle(Vec3, pts);
+                var again = try soundHull(pts, &diag);
+                defer again.deinit();
+                try testing.expectEqual(counts, again.counts());
+            }
+        }
+    };
+}
+
+test "hull: a shallow cone of 64 and of 500 sides joined with a post through it, cut by it and met with it is sound, the volumes adding up (find oa)" {
+    talloc.begin();
+    defer talloc.end();
+    for ([_]usize{ 64, 500 }) |sides| {
+        errdefer std.debug.print("{d} sides\n", .{sides});
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const pts = try shallowPoints(talloc.allocator(), .{ .sides = sides, .r = 10, .height = 0.05 }, false);
+        defer talloc.allocator().free(pts);
+        var cone = try soundHull(pts, &diag);
+        defer cone.deinit();
+        var corners: [8]Vec3 = undefined;
+        for (&corners, 0..) |*p, i| p.* = .{ if (i & 1 == 0) 2 else 5, if (i & 2 == 0) -2 else 2, if (i & 4 == 0) -1 else 1 };
+        var post = try soundHull(&corners, &diag);
+        defer post.deinit();
+        var volumes: [3]f64 = undefined;
+        for ([_]pipeline.Op{ .@"union", .difference, .intersection }, &volumes) |op, *volume| {
+            var made = try pipeline.boolean(talloc.allocator(), &cone, &post, op, .{}, &diag, null);
+            defer made.deinit();
+            try expectSound(&made, &diag);
+            volume.* = try volumeOf(&made, &diag);
+        }
+        const own = try volumeOf(&cone, &diag);
+        try testing.expectApproxEqAbs(own + 24, volumes[0] + volumes[2], 1e-6);
+        try testing.expectApproxEqAbs(own, volumes[1] + volumes[2], 1e-6);
+    }
+}
+
+test "hull: a roof's front bent along the floor is one face while its middle corner is within the tolerance of the others' line, two past it, and refused at it to rounding, in every order, turned, mirrored and far (find oa's limit)" {
+    talloc.begin();
+    defer talloc.end();
+    for (BENT) |case| for (moves.MOVES) |move| {
+        errdefer std.debug.print("{any}, {s}\n", .{ case, move.name });
+        var pts = [_]Vec3{ .{ 0, 0, 0 }, .{ 1, -case.off * tol.xsect, 0 }, .{ 2, 0, 0 }, .{ 2, 1, 0 }, .{ 0, 1, 0 }, .{ 1, 0.7, BENT_LOW } };
+        for (&pts) |*p| p.* = move.affine.point(p.*);
+        for (0..pts.len) |_| {
+            std.mem.rotate(Vec3, &pts, 1);
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            const faces = case.faces orelse {
+                try testing.expectError(error.Degenerate, hull.hull(talloc.allocator(), tol, &pts, &diag));
+                try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
+                continue;
+            };
+            var made = try soundHull(&pts, &diag);
+            defer made.deinit();
+            try testing.expectEqual(faces, made.counts().faces);
+        }
+    };
+}
+
+test "hull: a face too narrow to stand alone is joined first, then the pair nearest one plane, whatever order the points are listed in, turned, mirrored and far" {
+    talloc.begin();
+    defer talloc.end();
+    for (FIRST) |given| for (moves.MOVES) |move| {
+        errdefer std.debug.print("{d} points, {s}\n", .{ given.len, move.name });
+        const pts = try talloc.allocator().dupe(Vec3, given);
+        defer talloc.allocator().free(pts);
+        for (pts) |*p| p.* = move.affine.point(p.*);
+        for (0..pts.len) |_| {
+            std.mem.rotate(Vec3, pts, 1);
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            var made = try soundHull(pts, &diag);
+            made.deinit();
+        }
+    };
+}
+
+test "hull: a triangle under a flat's rim, within the zone of the plane over it and facing the other way, is no part of the face there, which ran backwards, turned, mirrored and far and in every order" {
+    talloc.begin();
+    defer talloc.end();
+    for (UNDER) |given| for (moves.MOVES) |move| {
+        errdefer std.debug.print("{d} points, {s}\n", .{ given.len, move.name });
+        const pts = try talloc.allocator().dupe(Vec3, given);
+        defer talloc.allocator().free(pts);
+        for (pts) |*p| p.* = move.affine.point(vec.scale(p.*, tol.zone));
+        const came = try thinHull(pts);
+        for (0..pts.len) |_| {
+            std.mem.rotate(Vec3, pts, 1);
+            try testing.expectEqual(came, try thinHull(pts));
+        }
+    };
 }

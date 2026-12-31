@@ -18,6 +18,7 @@ const integrals = @import("../topology/integrals.zig");
 const primitives = @import("../construct/primitives.zig");
 const sweep = @import("../construct/sweep.zig");
 const sew = @import("../construct/sew.zig");
+const mass = @import("../measure/mass.zig");
 const overlap = @import("overlap.zig");
 const cover = @import("../topology/cover.zig");
 const transform = @import("../construct/transform.zig");
@@ -1702,21 +1703,22 @@ test "overlap: one solid's ridge over another's flat is refused under two zones 
     };
 }
 
-/// Hinges a few zones wide whose faces open out past the angular tolerance: how far apart the
-/// hinge's corners lie in zones, the slope in units of that tolerance, and whether they are
-/// made.
-const HINGES = [_]struct { zones: f64, slope: f64, made: bool }{
-    .{ .zones = 5, .slope = 0.5, .made = false },
-    .{ .zones = 5, .slope = 1.1, .made = false },
-    .{ .zones = 5, .slope = 2, .made = false },
-    .{ .zones = 5, .slope = 8, .made = false },
-    .{ .zones = 5, .slope = 20, .made = true },
-    .{ .zones = 10, .slope = 2, .made = false },
-    .{ .zones = 10, .slope = 5, .made = true },
+/// Hinges a few zones wide whose faces open out within the angular tolerance and past it: how far
+/// apart the hinge's corners lie in zones, and the slope in units of that tolerance.
+const HINGES = [_]struct { zones: f64, slope: f64 }{
+    .{ .zones = 5, .slope = 0.5 },
+    .{ .zones = 5, .slope = 1.1 },
+    .{ .zones = 5, .slope = 2 },
+    .{ .zones = 5, .slope = 8 },
+    .{ .zones = 5, .slope = 20 },
+    .{ .zones = 10, .slope = 2 },
+    .{ .zones = 10, .slope = 5 },
 };
 
-test "overlap: a hinge a few zones wide opening out past the angular tolerance is refused by its maker while its two faces lie through each other at the corners they share (find ol)" {
-    // Three corners of the top and the bottom within the zone of both planes, off one line
+test "overlap: a hinge a few zones wide opening out within the angular tolerance and past it is made by the hull with no face lying through another at the corners they share (finds ol and oa)" {
+    // Three corners of the top and the bottom within the zone of both planes, off one line: one
+    // face each, the two were through each other, first made so and then refused. The hull keeps
+    // the facets at the hinge apart
     for (HINGES) |case| for (test_moves.MOVES) |move| {
         var diag = Diagnostics.init(testing.allocator);
         defer diag.deinit();
@@ -1727,14 +1729,13 @@ test "overlap: a hinge a few zones wide opening out past the angular tolerance i
         const q: vec.Vec2 = .{ p[0] + h * @cos(std.math.pi / 6.0), p[1] - h * @sin(std.math.pi / 6.0) };
         var points = [_]Vec3{ .{ 0, 0, 0 }, .{ p[0], p[1], -k * p[1] }, .{ q[0], q[1], -k * q[1] }, .{ 1, 0.3, 0 }, .{ 1, 1, 0 }, .{ 0.6, 1, 0 }, .{ 1, 0.3, -0.3 * k }, .{ 1, 1, -k }, .{ 0.6, 1, -k } };
         for (&points) |*x| x.* = move.affine.point(x.*);
-        if (hull.hull(testing.allocator, tol, &points, &diag)) |made| {
-            var solid = made;
-            defer solid.deinit();
-            try testing.expect(case.made);
-        } else |_| {
-            try testing.expect(!case.made);
-            try testing.expectEqual(check.Rule.below_feature_size, diag.first().?.code);
-        }
+        var solid = try hull.hull(testing.allocator, tol, &points, &diag);
+        defer solid.deinit();
+        try overlap.check(testing.allocator, &solid, .{}, &diag);
+        // `k·y` high over the quadrilateral the hinge is a corner of, two triangles from it: a
+        // third of the heights at each one's corners times its area
+        const volume = k * (0.35 * (0.3 + 1) / 3.0 + 0.2 * (1.0 + 1) / 3.0);
+        try testing.expectApproxEqAbs(volume, (try mass.mass(&solid, .{}, &diag)).volume, 2 * tol.zone);
     };
 }
 

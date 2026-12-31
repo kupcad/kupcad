@@ -71,6 +71,9 @@ pub const Counter = enum {
     /// The 3D hull (construct/hull.zig): faces scanned for the next point, half-edges
     /// stitched, points tested against faces.
     hull_steps,
+    /// The hull's faces (construct/hull_faces.zig): triangles and corners measured from a plane,
+    /// half-edges walked round a corner, and edges near a point asked how far they lie.
+    merge_steps,
     /// The interner's sets (spatial/intern_set.zig): items a record's search by direction
     /// tested one by one, and records measured against an item (the links and the groups'
     /// decisions).
