@@ -1063,3 +1063,17 @@ test "hull: a triangle under a flat's rim, within the zone of the plane over it 
         }
     };
 }
+
+test "hull: whether two facets are one is read at the size their corners were computed at" {
+    talloc.begin();
+    defer talloc.end();
+    // The middle corner past the tolerance by more than rounding at the roof's own size, by less at 1e6
+    const pts = [_]Vec3{ .{ 0, 0, 0 }, .{ 1, -(1 + 1e-5) * tol.xsect, 0 }, .{ 2, 0, 0 }, .{ 2, 1, 0 }, .{ 0, 1, 0 }, .{ 1, 0.7, BENT_LOW } };
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var made = try soundHull(&pts, &diag);
+    defer made.deinit();
+    try testing.expectEqual(6, made.counts().faces);
+    try testing.expectError(error.Degenerate, hull.hullOf(talloc.allocator(), tol, &pts, &@as([pts.len]f64, @splat(1e6)), &diag));
+    try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
+}
