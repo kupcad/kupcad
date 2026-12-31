@@ -720,7 +720,7 @@ pub fn edgePaves(allocator: std.mem.Allocator, a: *const Body, b: *const Body, t
 
 /// `run` through every class, or until each edge's paves are final (`through`).
 fn runThrough(allocator: std.mem.Allocator, a: *const Body, b: *const Body, tol: Tolerance, options: diagnostics.Options, diag: *Diagnostics, stage: *Stage, through: Through) Error!Paves {
-    const decide: incidence.Decider = .{ .tol = tol, .scale = @max(check.extentOf(a), check.extentOf(b)) };
+    const decide: incidence.Decider = .{ .tol = tol, .scale = @max(check.computedAt(a), check.computedAt(b)) };
     const rounding = decide.band();
     var p: Paves = .{ .allocator = allocator, .tol = tol, .operands = .{ a, b }, .decide = decide, .rounding = rounding, .cells = cellsFor(tol, rounding) };
     errdefer p.deinit();

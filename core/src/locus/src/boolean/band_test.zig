@@ -412,6 +412,18 @@ const SHEET_LIFT_PAST: f64 = 1.2;
 /// How far the sheets of the family above are extruded, along z (out of their plane in
 /// every move, which keeps them in the xy plane but for a mirror in z).
 const SHEET_RISE: Vec3 = .{ 0, 0, 1 };
+/// The end of a bar so long, cut off by a box about the origin, and a box leaning towards its
+/// side, one edge the tolerance off it, more or less by such shares of what a length rounds by
+/// at the bar's size: within that, and past it; about the origin in so many turns (find pb).
+const BAR_LONG: f64 = 0x1p21;
+const BAR_END: f64 = 3;
+const BAR_KNIFE: Vec3 = .{ 5, 6, 6 };
+const BAR_TOOL: Vec3 = .{ 0.7, 0.6, 0.6 };
+const BAR_TOOL_AT: Vec3 = .{ 0.8, 0, -0.3 };
+const BAR_TOOL_LEAN: f64 = 0.4;
+const BAR_SHARES_WITHIN = [_]f64{ -0.01, 0, 0.01 };
+const BAR_SHARES_PAST = [_]f64{ -3, 3 };
+const BAR_TURNS = 12;
 
 /// One operation of a case in one frame: made (with how many warnings of the code a test
 /// watches), or refused with a code.
@@ -1680,6 +1692,51 @@ test "band: a sheet's edges on one line, one's end lifted, extruded: their caps'
                 try testing.expectEqual(records[0], got.lines);
                 try testing.expectEqual(records[1], got.planes);
             }
+        }
+    }
+}
+
+/// What the union of the bar's end and the box beside it comes to, turned about the origin by
+/// `turn`, the box's edge `gap` off the bar's side.
+fn barEndOutcome(turn: f64, gap: f64) !?diagnostics.Code {
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    const move = Affine.rotate(vec.Z3, turn);
+    const places = [_]Affine{
+        Affine.translate(.{ BAR_END - BAR_LONG, 0, 0 }),
+        Affine.identity,
+        Affine.translate(.{ BAR_TOOL_AT[0], -gap, BAR_TOOL_AT[2] }).compose(&Affine.rotate(vec.Z3, -BAR_TOOL_LEAN).compose(&Affine.translate(.{ 0, -BAR_TOOL[1], 0 }))),
+    };
+    var bodies: [3]Body = undefined;
+    for (&bodies, places, [_]Vec3{ .{ BAR_LONG, 1, 1 }, BAR_KNIFE, BAR_TOOL }, 0..) |*body, place, size, i| {
+        var box = try primitives.box(allocator, tol, size[0], size[1], size[2], i == 1, &diag);
+        defer box.deinit();
+        body.* = try transform.transform(allocator, &box, &move.compose(&place), .{}, &diag);
+    }
+    defer for (&bodies) |*body| body.deinit();
+    var end = try pipeline.boolean(allocator, &bodies[0], &bodies[1], .intersection, .{}, &diag, null);
+    defer end.deinit();
+    var both = pipeline.boolean(allocator, &end, &bodies[2], .@"union", .{}, &diag, null) catch return (diag.first() orelse return error.TestUnexpectedResult).code;
+    both.deinit();
+    return null;
+}
+
+test "band: a side cut from the end of a long bar, the tolerance from an edge to what its records round by, is refused however it is turned, and past that decided alike (find pb)" {
+    // The cut keeps the bar's lines and planes, through its middle 1e6 off: read against a band
+    // at the end's own size, the distance fell within the tolerance in some turns and past it in
+    // others
+    talloc.begin();
+    defer talloc.end();
+    const band = canonical.roundingAt(BAR_LONG);
+    for (BAR_SHARES_WITHIN ++ BAR_SHARES_PAST) |share| {
+        const gap = tol.xsect + share * band;
+        const first = try barEndOutcome(0, gap);
+        errdefer std.debug.print("{d} bands off, in place {any}\n", .{ share, first });
+        try testing.expectEqual(@abs(share) < 1, first == .at_tolerance);
+        for (1..BAR_TURNS) |i| {
+            errdefer std.debug.print("turn {d}\n", .{i});
+            try testing.expectEqual(first, try barEndOutcome(0.5 * @as(f64, @floatFromInt(i)), gap));
         }
     }
 }

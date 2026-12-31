@@ -1947,6 +1947,23 @@ pub fn extentOf(b: *const Body) f64 {
     return extent;
 }
 
+/// The size of the largest numbers a distance from `b`'s features is computed from, and rounded
+/// at: how far it reaches (`extentOf`), and where its curves and surfaces are computed
+/// (`computedAt`). A cut keeps its operand's records (D28): a cube cut from the end of a bar
+/// 3e6 long has lines and planes through the bar's middle. The paves', which read points
+/// against both: at the reach alone, a side of the cube at the tolerance from a corner was
+/// made in three turns of four and refused `at_tolerance` in the fourth (find pb).
+pub fn computedAt(b: *const Body) f64 {
+    var size = extentOf(b);
+    for (b.edges.items) |e| {
+        if (!e.flags.tombstone and !e.flags.degenerate) size = @max(size, b.geometry.curve(e.curve).computedAt());
+    }
+    for (b.faces.items) |f| {
+        if (!f.flags.tombstone) size = @max(size, b.geometry.surface(f.surface).computedAt());
+    }
+    return size;
+}
+
 /// How far from the origin a curve the edge-length rule evaluates reaches, moved by `by`:
 /// a circle's or an ellipse's centre's length and its largest radius, the size its points
 /// are computed at; a line's and a spline's points are their ends' and their control

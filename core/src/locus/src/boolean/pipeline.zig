@@ -268,7 +268,7 @@ pub fn boolean(allocator: std.mem.Allocator, a: *const Body, b: *const Body, op:
         return result;
     }
     for ([2]*const Body{ a, b }, 0..) |operand, k| try validAt(allocator, operand, tol, k, common, diag);
-    const decide: incidence.Decider = .{ .tol = tol, .scale = @max(check.extentOf(a), check.extentOf(b)) };
+    const decide: incidence.Decider = .{ .tol = tol, .scale = @max(check.computedAt(a), check.computedAt(b)) };
     for ([2]*const Body{ a, b }, 0..) |operand, k| try featureSize(allocator, operand, decide, k, diag);
 
     var paves = try pave.run(allocator, a, b, tol, common, diag, &stage);
@@ -510,7 +510,7 @@ const Groups = struct {
                 if (operand.kind != .solid) return diag.fail(error.InvalidInput, .{ .code = .empty_input, .label = "an operand: a solid" });
                 try planarOnly(operand, diag);
                 try diagnostics.input.scale(diag, try magnitudeOf(operand, diag), tol);
-                largest = @max(largest, check.extentOf(operand));
+                largest = @max(largest, check.computedAt(operand));
             }
             const decide: incidence.Decider = .{ .tol = tol, .scale = largest };
             const clear = CLEAR * (2 * tol.xsect + 2 * tol.zone + decide.band());
