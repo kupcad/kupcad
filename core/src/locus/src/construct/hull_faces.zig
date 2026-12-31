@@ -431,12 +431,17 @@ const Merging = struct {
     }
 
     /// Whether face `other` and faces `a` and `b` as one, facing opposite ways, lie on each other to
-    /// the overlap rules: the middle between two corners they share, on both, is inside both, past
-    /// the tolerance from either's boundary (as `planar_faces.meet` asks it of a made body, whose faces
-    /// need not be convex as these are: `planar_faces.acrossPlaces`). A corner lies on both by the
-    /// zone, so the middle does. Corners they share few zones apart do not make them so, however far
-    /// off one line for that. At the tolerance to rounding, and none clearly past it, is remembered
-    /// (`Quickhull.shaped_at_band`).
+    /// the overlap rules: the middle between two corners they share, on both, is inside `a` and `b`
+    /// past the tolerance from their boundary (`planar_faces.meet` asks it of a made body, of both
+    /// faces, which need not be convex as these are: `planar_faces.acrossPlaces`). How far inside
+    /// `other` it is says nothing yet: `other` may be one of the triangles of a face still in pieces,
+    /// the edge the middle is near no boundary of that face once they are joined. A front of four
+    /// corners on one line to rounding, a million out, was joined so while the floor under it was in
+    /// triangles, and nothing parted the two when the floor was one: the hull was refused.
+    ///
+    /// A corner lies on both by the zone, so the middle does. Corners they share few zones apart do
+    /// not make them so, however far off one line for that. At the tolerance to rounding, and none
+    /// clearly past it, is remembered (`Quickhull.shaped_at_band`).
     fn lapped(self: *Merging, a: u32, b: u32, other: u32) Error!bool {
         self.shared.clearRetainingCapacity();
         // The corners of the fewer sought among the more
@@ -461,10 +466,8 @@ const Merging = struct {
             const least = limit - self.qh.band;
             const inside = try self.fromBoundary(.{ a, b }, middle, limit);
             if (inside < least) continue;
-            const apart = @min(inside, try self.fromBoundary(.{ other, other }, middle, limit));
-            if (apart < least) continue;
-            if (apart > limit + self.qh.band) return true;
-            at_limit = .{ .measured = apart, .limit = limit, .band = self.qh.band };
+            if (inside > limit + self.qh.band) return true;
+            at_limit = .{ .measured = inside, .limit = limit, .band = self.qh.band };
         };
         self.qh.noteBand(at_limit orelse return false);
         return true;

@@ -1983,7 +1983,8 @@ plane goes first, wherever it is, a face too narrow to stand alone (the checker'
 measure) before any other. Two pairs stay apart though one plane holds them: faces facing
 opposite ways, which merged gave a loop winding the wrong way (`loop_winding`), and faces that
 as one would lie on a third folded back beneath them, the middle of two corners they share with
-it inside both past `xsect` from their boundaries. `planar_faces.meet` asks a made body so for
+it inside the one past `xsect` from its boundary (not asked of the third, which may be in triangles
+yet, their edges no boundary of the face they become). `planar_faces.meet` asks a made body so for
 the overlap rules, at any angle (`acrossPlaces`, §9.1). A face kept
 apart takes a plane record of its own
 (`Builder.ownPlane`). Merged in the order they were made, two facets beside the rim of a cone of
