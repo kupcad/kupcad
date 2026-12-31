@@ -121,6 +121,7 @@ pub const CORPUS = [_][]const u8{
     @embedFile("../tools/lint/snapshots/syntax_error.kup"),
     @embedFile("../tools/lint/snapshots/unknown_keyword.kup"),
     @embedFile("../tools/lint/snapshots/string_append_in_loop.kup"),
+    @embedFile("../tools/lint/snapshots/array_append_in_loop.kup"),
     @embedFile("../tools/lint/snapshots/unreachable_code.kup"),
     @embedFile("../tools/lint/snapshots/unused_param_dynamic.kup"),
     @embedFile("../tools/lint/snapshots/unused_param.kup"),

@@ -15,6 +15,7 @@ const verifier = @import("verifier.zig");
 const limits = @import("../core/limits.zig");
 const InstructionHooks = @import("instruction_hooks.zig").InstructionHooks;
 const value = @import("../core/value.zig");
+const hash_seed = @import("../core/hash_seed.zig");
 const ast = @import("../core/ast.zig");
 const identifier = @import("../core/identifier.zig");
 const parameters = @import("../core/parameters.zig");
@@ -23,6 +24,8 @@ const geom = @import("../core/geometry_handle.zig");
 const dag_evaluator = @import("dag_evaluator.zig");
 const profiler_mod = @import("profiler.zig");
 const kernel = @import("../kernel/kernel.zig");
+const kernel_interrupt = @import("../kernel/interrupt.zig");
+const RunWatch = @import("run_watch.zig").RunWatch;
 const Vfs = @import("../vfs/vfs.zig").Vfs;
 const LineIndex = @import("../core/line_index.zig").LineIndex;
 const EngineConfig = @import("../core/engine_config.zig").EngineConfig;
@@ -47,7 +50,7 @@ pub const SCRATCH_RECYCLE_BYTES = 64 * 1024;
 /// nanoseconds, these instructions tens of microseconds.
 const TIME_CHECK_INTERVAL = 4096;
 /// What stops a run past its time limit (VM.setTimeLimit), with the limit in milliseconds.
-const TIME_LIMIT_MESSAGE = "Time limit: the run took longer than {d} ms, the most it was given: a loop that never ends, or a model too heavy for that time.";
+pub const TIME_LIMIT_MESSAGE = "Time limit: the run took longer than {d} ms, the most it was given: a loop that never ends, or a model too heavy for that time.";
 
 /// Names an error lists (a module's exports, a JsonObject's keys) before "...".
 pub const MAX_NAMES_LISTED = 8;
@@ -299,8 +302,9 @@ pub const VM = struct {
     // One top-level namespace per imported module (see value.Namespace).
     module_namespaces: std.ArrayList(*value.Namespace) = .empty,
     modules: std.StringHashMapUnmanaged(parameters.CachedModule),
-    strings: std.StringHashMapUnmanaged(*value.ObjString),
-    symbols: std.StringHashMapUnmanaged(*value.ObjSymbol),
+    // By text, hashed from the process's seed: a script makes what Strings and Symbols it likes
+    strings: hash_seed.TextMap(*value.ObjString),
+    symbols: hash_seed.TextMap(*value.ObjSymbol),
 
     open_upvalues: ?*value.ObjUpvalue = null,
     rescue_frames: std.ArrayList(RescueFrame) = .empty,
@@ -398,6 +402,13 @@ pub const VM = struct {
     evaluates_geometry: bool = true,
 
     cancel_token: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// Where `s[i]` last read a string whose characters aren't a byte each, so the next
+    /// character is a step away (ObjString.Cursor). Dropped at each collection.
+    string_cursor: value.ObjString.Cursor = .{},
+    /// What stops the run's kernel operations from beside them, and the watch that asks it
+    /// to, past the time limit or on a cancel (enterKernel).
+    interrupt: kernel_interrupt.Interrupt = .{},
+    run_watch: RunWatch = .{},
 
     /// Bumped whenever a method table changes (op_method, op_class_method, op_mixin,
     /// op_inherit): an inline cache from an earlier epoch is stale (chunk.InlineCache).
@@ -439,6 +450,8 @@ pub const VM = struct {
     pub const MAX_STACK_STRING_LEN: usize = 1024;
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io) !VM {
+        // Before the first table of keys a script chooses is filled
+        hash_seed.ensure(io);
         // Each allocation is released if a later one fails, until the VM owns them all (a VM
         // that ran out of memory while starting leaked everything it had allocated so far).
         var vm = vm: {
@@ -515,6 +528,8 @@ pub const VM = struct {
     }
 
     pub fn deinit(self: *VM) void {
+        self.run_watch.deinit(self.io);
+        self.interrupt.deinit();
         self.resetStack();
         self.clearLastError();
         // Before what it clears is torn down (the parameters' list among it)
@@ -2110,6 +2125,8 @@ pub const VM = struct {
     /// interpreter looks at the clock every TIME_CHECK_INTERVAL instructions, the geometry
     /// evaluator at every node (failTimeLimit). Null lifts the limit.
     pub fn setTimeLimit(self: *VM, ms: ?u64) void {
+        // A limit set is a clock started: what an earlier one stopped is over
+        self.interrupt.reset();
         const limit = ms orelse return self.hooks.setDeadline(null, 0);
         const now = std.Io.Clock.now(.awake, self.io);
         self.hooks.setDeadline(now.addDuration(.fromMilliseconds(@intCast(@min(limit, std.math.maxInt(i64))))), limit);
@@ -2119,6 +2136,43 @@ pub const VM = struct {
     /// script again (`--watch`'s every run); nothing without one.
     pub fn restartTimeLimit(self: *VM) void {
         if (self.hooks.deadline != null) self.setTimeLimit(self.hooks.time_limit_ms);
+    }
+
+    /// A run begins: a `cancel` from before it doesn't stop it, and its time limit, if any,
+    /// is its own (`--watch` gives each run the whole of it).
+    pub fn beginRun(self: *VM) void {
+        self.cancel_token.store(false, .release);
+        self.interrupt.reset();
+        self.restartTimeLimit();
+    }
+
+    /// The evaluator is about to call the kernel, until `leave`: its operations hear the
+    /// run's interrupt, and with a time limit the watch asks it to stop them past the limit
+    /// or on a cancel (run_watch.zig).
+    pub fn enterKernel(self: *VM) KernelScope {
+        const watched = if (self.hooks.deadline) |deadline| watched: {
+            self.run_watch.enter(self.io, &self.interrupt, &self.cancel_token, deadline);
+            break :watched true;
+        } else false;
+        return .{ .vm = self, .scope = .enter(&self.interrupt), .watched = watched };
+    }
+
+    pub const KernelScope = struct {
+        vm: *VM,
+        scope: kernel_interrupt.Scope,
+        watched: bool,
+
+        pub fn leave(self: KernelScope) void {
+            self.scope.leave();
+            if (self.watched) self.vm.run_watch.leave(self.vm.io);
+        }
+    };
+
+    /// A kernel operation was stopped by the run's interrupt: the run ends as it would have
+    /// between two operations, canceled or past its time limit, and no `rescue` goes on.
+    pub fn stoppedInKernel(self: *VM) error{Canceled} {
+        if (self.cancel_token.load(.acquire)) return error.Canceled;
+        return self.failTimeLimit();
     }
 
     /// Whether the run is past its time limit; false without one.
@@ -3566,7 +3620,7 @@ pub const VM = struct {
     }
 
     /// Pushes the next element of the `for` loop whose state is in the frame's locals from
-    /// `slot` (the iterable, how far it has got: `taken`, and a Map's keys) and returns how
+    /// `slot` (the iterable, how far it has got: `taken`, and a Map's walk) and returns how
     /// far it has got then, or null when there are no more. A Range yields the values
     /// Range#each does and a Map or a JsonObject its [key, value] pairs; an Array is read
     /// live, so it may grow while the loop runs.
@@ -3585,30 +3639,44 @@ pub const VM = struct {
             self.push(value.Value.initNumber(span.at(taken)));
             return taken + 1;
         }
-        if (iterable.isMap() or iterable.isJsonObject()) return self.pushForEntry(frame, slot, .of(iterable), taken);
+        if (iterable.isMap() or iterable.isJsonObject()) return self.pushForEntry(frame, slot, iterable, taken);
         return self.fail(.TypeError, "for expects an Array, a Range, a Map or a JsonObject, got {s}", .{self.typeName(iterable)});
     }
 
     /// pushForElement for a Map's (or a JsonObject's) entries, as a block's walk of it gives
-    /// them (classes/map.zig's Walk): the [key, value] pair of the next of the keys there
-    /// when the loop began (kept in its third local) that is still there, with its value now.
-    /// One deleted before its turn is passed over (walked by position, deleting the entry
-    /// given skipped the next), and one added isn't given. `taken`: the keys passed.
-    fn pushForEntry(self: *VM, frame: *CallFrame, slot: usize, entries: value.Entries, taken: u64) error{OutOfMemory}!?u64 {
-        const map = entries.table;
-        if (self.getLocal(frame, slot + 2).isNil()) {
-            const keys = try self.gc.allocateArrayOfEntries(self, entries, .key);
-            self.setLocal(frame, slot + 2, value.Value.initObj(&keys.obj));
-        }
-        const keys = self.getLocal(frame, slot + 2).asArray().items.items;
+    /// them (classes/map.zig's Walk): the [key, value] pair of the next entry there when the
+    /// loop began that is still there, with its value now, read in place by position. One
+    /// deleted before its turn is passed over, and one added isn't given, nor one deleted
+    /// and put again (it is a new entry, past the last). `taken`: the position to read next.
+    /// The loop's third local holds the Map's token, which keeps the entries in their
+    /// places while the loop may go on (ObjMap.loop_token), and its fourth the position past
+    /// the last entry it gives; the keys were copied to an Array as each loop began, so a
+    /// loop left at its first entry cost as much as the Map is long.
+    fn pushForEntry(self: *VM, frame: *CallFrame, slot: usize, iterable: value.Value, taken: u64) error{OutOfMemory}!?u64 {
+        const table: *const value.ValueMap = if (iterable.isMap()) &iterable.asMap().table else &iterable.asJsonObject().map;
         var at: usize = @intCast(taken);
-        while (at < keys.len) : (at += 1) {
-            // The key is rooted by the keys kept, the value by the Map
-            const held = map.get(keys[at]) orelse continue;
+        if (self.getLocal(frame, slot + 3).isNil()) {
+            if (iterable.isMap()) {
+                const map = iterable.asMap();
+                // Kept by the loop's local, so that a collection leaves the Map its token
+                const token = map.loop_token orelse try self.gc.allocateArray(self);
+                self.setLocal(frame, slot + 2, value.Value.initObj(&token.obj));
+                map.loop_token = token;
+                at = map.first;
+            }
+            self.setLocal(frame, slot + 3, value.Value.initNumber(@floatFromInt(table.count())));
+        }
+        const end: usize = @intFromFloat(self.getLocal(frame, slot + 3).asNumber());
+        while (at < end) : (at += 1) {
+            const key = table.keys()[at];
+            if (key.isDeleted()) continue;
+            const held = table.values()[at];
+            // Both are the Map's still: nothing ran since they were read but the allocation,
+            // and a collection it runs marks the Map
             const pair = try self.gc.allocateArray(self);
             // Rooted before the items are added: appending may run a collection.
             self.push(value.Value.initObj(&pair.obj));
-            try pair.items.appendSlice(self.gc.trackingAllocator(), &.{ keys[at], held });
+            try pair.items.appendSlice(self.gc.trackingAllocator(), &.{ key, held });
             return at + 1;
         }
         return null;
@@ -3654,14 +3722,14 @@ pub const VM = struct {
         const result: value.Value = if (index.isNumber()) blk: {
             const i = self.resolveArrayIndex(len, index) catch return self.indexError(kind, index, len);
             if (!is_string) break :blk target.asArray().items.items[i];
-            const span = target.asString().span(i, 1);
+            const span = target.asString().spanNear(&self.string_cursor, i, 1);
             break :blk self.allocateString(chars[span.start..span.end]) catch |err| return self.allocationFailed(err);
         } else if (index.isRange()) blk: {
             const range = index.asRange();
             if (range.step != 1.0) return self.raiseError(.ArgumentError, "a stepped Range can't index {s} {s}", .{ if (is_string) "a" else "an", kind });
             const span = rangeSpan(range, len) orelse break :blk value.Value.initNil();
             if (is_string) {
-                const bytes = target.asString().span(span.start, span.end - span.start);
+                const bytes = target.asString().spanNear(&self.string_cursor, span.start, span.end - span.start);
                 break :blk self.allocateString(chars[bytes.start..bytes.end]) catch |err| return self.allocationFailed(err);
             }
             // `index` stays on the stack, keeping the Range rooted while the Array is built
@@ -3978,6 +4046,9 @@ pub const VM = struct {
         switch (err) {
             error.ExecutionLimitExceeded => return .execution_limit_exceeded,
             error.FatalError => return .runtime_error,
+            // The run was canceled or is past its time limit (failTimeLimit recorded which):
+            // its end, not a failure of what was called
+            error.Canceled => if (self.cancel_token.load(.acquire)) return .runtime_error else return self.nativeFailed(name, err),
             error.Unwind => {
                 self.restoreAfterUnwind(caller_depth);
                 return .ok;
@@ -4631,7 +4702,11 @@ pub const VM = struct {
     /// A kernel operation `name` (its script name) returned no result: a rescuable
     /// GeometryError naming it, with the reason when the engine kept one
     /// (kernel.takeFailure). Drivers never substitute an operand for a failed result.
-    pub fn kernelFailed(self: *VM, name: []const u8) error{RuntimeError} {
+    pub fn kernelFailed(self: *VM, name: []const u8) error{ RuntimeError, Canceled } {
+        if (self.interrupt.requested()) {
+            _ = kernel.takeFailure();
+            return self.stoppedInKernel();
+        }
         if (kernel.takeFailure()) |why| return self.fail(.GeometryError, error_kind.KERNEL_FAILED_WHY_FMT, .{ name, why });
         return self.fail(.GeometryError, error_kind.KERNEL_FAILED_FMT, .{name});
     }
@@ -4639,8 +4714,12 @@ pub const VM = struct {
     /// Raises `kernelFailed`'s error where `n`, what the kernel just measured of a shape for
     /// `name`, is its refusal to: NaN, with a reason kept. NaN without one is an overflow, the
     /// caller's to name.
-    pub fn requireMeasured(self: *VM, n: f64, name: []const u8) error{RuntimeError}!void {
+    pub fn requireMeasured(self: *VM, n: f64, name: []const u8) error{ RuntimeError, Canceled }!void {
         if (!std.math.isNan(n)) return;
+        if (self.interrupt.requested()) {
+            _ = kernel.takeFailure();
+            return self.stoppedInKernel();
+        }
         if (kernel.takeFailure()) |why| return self.fail(.GeometryError, error_kind.KERNEL_FAILED_WHY_FMT, .{ name, why });
     }
 

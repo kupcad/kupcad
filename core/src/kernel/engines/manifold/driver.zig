@@ -7,6 +7,7 @@ const kernel = @import("../../kernel.zig");
 const geom = @import("../../../core/geometry_handle.zig");
 const planar = @import("../../planar.zig");
 const manifold = @import("../../../bindings/manifold.zig");
+const interrupt = @import("../../interrupt.zig");
 const engine_config = @import("../../../core/engine_config.zig");
 const path_mod = @import("../../../core/path.zig");
 const rounded_rect = @import("../../../core/rounded_rect.zig");
@@ -147,8 +148,28 @@ fn booleanImpl(a: geom.GeometryHandle, b: geom.GeometryHandle, op: kernel.Boolea
 
     const m1: *manifold.ManifoldObj = @ptrCast(@alignCast(a.ptr));
     const m2: *manifold.ManifoldObj = @ptrCast(@alignCast(b.ptr));
-    const ptr = manifold.boolean(m1, m2, opOf(op)) orelse return null;
+    const ptr = watched(manifold.boolean(m1, m2, opOf(op)) orelse return null) orelse return null;
     return geom.GeometryHandle{ .engine = .manifold, .ptr = @ptrCast(ptr) };
+}
+
+/// `made`, a solid not evaluated yet, as the run's interrupt watches it (interrupt.zig): its
+/// evaluation, when its status is first asked, stops when the run is told to. Takes `made`.
+/// Itself when no run is to be stopped.
+fn watched(made: *manifold.ManifoldObj) ?*manifold.ManifoldObj {
+    const context = runContext() orelse return made;
+    defer manifold.destruct(made);
+    return manifold.withContext(made, context);
+}
+
+/// `operand` as the run's interrupt watches an operation that evaluates as it is called (a
+/// Minkowski sum, a hull): a copy to destroy after the call, or null when no run is to be
+/// stopped, and the operand itself is used.
+fn watchedOperand(operand: *manifold.ManifoldObj) ?*manifold.ManifoldObj {
+    return manifold.withContext(operand, runContext() orelse return null);
+}
+
+fn runContext() ?*manifold.ExecutionContext {
+    return (interrupt.current orelse return null).manifoldContext();
 }
 
 fn batchBooleanImpl(allocator: std.mem.Allocator, objs: []const geom.GeometryHandle, op: kernel.BooleanOp) ?geom.GeometryHandle {
@@ -161,7 +182,7 @@ fn batchBooleanImpl(allocator: std.mem.Allocator, objs: []const geom.GeometryHan
         m_objs[i] = @ptrCast(@alignCast(obj.ptr));
     }
 
-    const ptr = manifold.batchBoolean(m_objs, opOf(op)) orelse return null;
+    const ptr = watched(manifold.batchBoolean(m_objs, opOf(op)) orelse return null) orelse return null;
     return geom.GeometryHandle{ .engine = .manifold, .ptr = @ptrCast(ptr) };
 }
 
@@ -281,7 +302,10 @@ fn crossSectionBoundsImpl(handle: geom.CrossSectionHandle) ?geom.Rect2D {
 
 fn minkowskiImpl(a: geom.GeometryHandle, b: geom.GeometryHandle) ?geom.GeometryHandle {
     if (a.engine != .manifold or b.engine != .manifold) return null;
-    const ptr = manifold.minkowskiSum(@ptrCast(@alignCast(a.ptr)), @ptrCast(@alignCast(b.ptr))) orelse return null;
+    const first: *manifold.ManifoldObj = @ptrCast(@alignCast(a.ptr));
+    const seen = watchedOperand(first);
+    defer if (seen) |copy| manifold.destruct(copy);
+    const ptr = manifold.minkowskiSum(seen orelse first, @ptrCast(@alignCast(b.ptr))) orelse return null;
     return geom.GeometryHandle{ .engine = .manifold, .ptr = @ptrCast(ptr) };
 }
 
@@ -330,13 +354,13 @@ fn erodeImpl(a: geom.GeometryHandle, radius: f64, segments: i32) ?geom.GeometryH
     defer manifold.destruct(block);
     const box = manifold.translate(block, bounds.min[0] - margin, bounds.min[1] - margin, bounds.min[2] - margin) orelse return null;
     defer manifold.destruct(box);
-    const around = manifold.boolean(box, solid, .subtract) orelse return null;
+    const around = watched(manifold.boolean(box, solid, .subtract) orelse return null) orelse return null;
     defer manifold.destruct(around);
     const ball = manifold.sphere(radius, segments) orelse return null;
     defer manifold.destruct(ball);
     const grown = manifold.minkowskiSum(around, ball) orelse return null;
     defer manifold.destruct(grown);
-    const ptr = manifold.boolean(solid, grown, .subtract) orelse return null;
+    const ptr = watched(manifold.boolean(solid, grown, .subtract) orelse return null) orelse return null;
     return geom.GeometryHandle{ .engine = .manifold, .ptr = @ptrCast(ptr) };
 }
 
@@ -371,7 +395,10 @@ fn mirrorImpl(a: geom.GeometryHandle, nx: f64, ny: f64, nz: f64) ?geom.GeometryH
 
 fn hullImpl(a: geom.GeometryHandle) ?geom.GeometryHandle {
     std.debug.assert(a.engine == .manifold);
-    const ptr = manifold.hull(@ptrCast(@alignCast(a.ptr))) orelse return null;
+    const solid: *manifold.ManifoldObj = @ptrCast(@alignCast(a.ptr));
+    const seen = watchedOperand(solid);
+    defer if (seen) |copy| manifold.destruct(copy);
+    const ptr = manifold.hull(seen orelse solid) orelse return null;
     return geom.GeometryHandle{ .engine = .manifold, .ptr = @ptrCast(ptr) };
 }
 

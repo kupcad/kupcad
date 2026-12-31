@@ -1,0 +1,2 @@
+4:3 I [array-append-in-loop] 'cells' grows by '+' in a loop, which copies the whole Array at every step: add to it in place with push (push(*items) for several)
+15:3 I [array-append-in-loop] 'cells' grows by '+' in a loop, which copies the whole Array at every step: add to it in place with push (push(*items) for several)

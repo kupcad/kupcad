@@ -23,6 +23,7 @@ const script_options = @import("script_options.zig");
 const ScriptOptions = script_options.ScriptOptions;
 const LineIndex = @import("../core/line_index.zig").LineIndex;
 const progress = @import("progress.zig");
+const HardStop = @import("hard_stop.zig").HardStop;
 const watch = @import("watch.zig");
 pub const Outcome = @import("outcome.zig").Outcome;
 pub const Reporter = @import("reporter.zig").Reporter;
@@ -81,6 +82,8 @@ pub fn run(allocator: std.mem.Allocator, args_iter: anytype, environ: *const std
     progress.start(reporter, "Building {s}", .{std.fs.path.basename(options.input_path)});
     defer progress.stop();
     session.vm.progress = progress.core();
+    var hard_stop: HardStop = .{ .reporter = reporter, .input = options.input_path };
+    hard_stop.arm(&session.vm, options.timeout_ms);
     progress.stage("running the script", .{});
     if (!try runScript(allocator, &session, &root, &options, &options.exports, reporter)) return .failure;
     return if (try options.exports.write(allocator, &session.vm, options.input_path, reporter)) .success else .failure;

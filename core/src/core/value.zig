@@ -3,6 +3,7 @@
 //! `ObjClass`, `ObjGeometry`, ...), with number formatting and `Value.stringify` printing.
 
 const std = @import("std");
+const hash_seed = @import("hash_seed.zig");
 const geom = @import("geometry_handle.zig");
 const owned_keys = @import("owned_keys.zig");
 const path_mod = @import("path.zig");
@@ -152,18 +153,66 @@ pub const ObjString = struct {
         return self.length == self.chars.len;
     }
 
+    /// Where a character of a string was last found: what the next read nearby starts from.
+    /// A string whose characters aren't a byte each has no table of where they are, so
+    /// `s[i]` walked from the start at every call and a loop over a long text's characters
+    /// took a time its length squared. Held by whoever reads (the VM keeps one), not by the
+    /// string: a table for each would cost every string memory for the few that are read
+    /// so. Names a string by its address, so it is dropped before strings are freed.
+    pub const Cursor = struct {
+        string: ?*const ObjString = null,
+        char: usize = 0,
+        byte: usize = 0,
+    };
+
     /// The bytes of `count` characters starting at character `first`, cut at its end. At
     /// once when each character is a byte; otherwise found by walking the characters before.
     pub fn span(self: *const ObjString, first: usize, count: usize) Span {
+        var cursor: Cursor = .{};
+        return self.spanNear(&cursor, first, count);
+    }
+
+    /// `span`, found from the nearest of the string's start, its end and where `cursor` last
+    /// was in it, and `cursor` left at `first`: reading a text's characters in order, either
+    /// way, is a step each.
+    pub fn spanNear(self: *const ObjString, cursor: *Cursor, first: usize, count: usize) Span {
         const from = @min(first, self.length);
         const to = from + @min(count, self.length - from);
         if (self.isByteIndexed()) return .{ .start = from, .end = to };
         // Not byte-indexed, so its count succeeded: it is valid UTF-8
-        var it = std.unicode.Utf8View.initUnchecked(self.chars).iterator();
-        for (0..from) |_| _ = it.nextCodepointSlice();
-        const start = it.i;
-        for (from..to) |_| _ = it.nextCodepointSlice();
-        return .{ .start = start, .end = it.i };
+        var char: usize = 0;
+        var byte: usize = 0;
+        if (self.length - from < from) {
+            char = self.length;
+            byte = self.chars.len;
+        }
+        if (cursor.string == self and distance(cursor.char, from) < distance(char, from)) {
+            char = cursor.char;
+            byte = cursor.byte;
+        }
+        const start = self.walk(byte, char, from);
+        cursor.* = .{ .string = self, .char = from, .byte = start };
+        return .{ .start = start, .end = self.walk(start, from, to) };
+    }
+
+    fn distance(a: usize, b: usize) usize {
+        return @max(a, b) - @min(a, b);
+    }
+
+    /// The byte character `to` starts at, given that character `char` starts at `byte`.
+    fn walk(self: *const ObjString, byte: usize, char: usize, to: usize) usize {
+        var at = byte;
+        for (char..@max(char, to)) |_| at += std.unicode.utf8ByteSequenceLength(self.chars[at]) catch unreachable;
+        for (to..@max(char, to)) |_| {
+            at -= 1;
+            while (isContinuation(self.chars[at])) at -= 1;
+        }
+        return at;
+    }
+
+    /// Whether `byte` is inside a character of UTF-8, not its first byte.
+    fn isContinuation(byte: u8) bool {
+        return byte & 0b1100_0000 == 0b1000_0000;
     }
 };
 
@@ -372,9 +421,10 @@ fn numbersHash(seed: u64, numbers: []const f64) u64 {
 }
 
 /// `x`'s bits spread over the hash (SplitMix64's finalizer): keys close together, 1.0, 2.0
-/// and 3.0, hash far apart.
+/// and 3.0, hash far apart. From the process's seed (hash_seed.zig): the finalizer runs
+/// backwards as easily as forwards, so numbers made to share a slot were a script's to write.
 fn mixed(bits: u64) u64 {
-    var x = bits;
+    var x = bits ^ hash_seed.get();
     x ^= x >> 30;
     x *%= 0xbf58476d1ce4e5b9;
     x ^= x >> 27;
@@ -404,6 +454,12 @@ pub const ObjMap = struct {
     /// How many walks by position are under way (`beginWalk`): the deleted stay in their
     /// places until the last ends, as dropping them moves the entries a walk has yet to reach.
     walks: u32 = 0,
+    /// What each `for` loop walking it by position holds (in a local of its own), and the
+    /// Map holds weakly: while there is one the deleted stay in their places, as during a
+    /// walk. A `for` loop ends by a `break`, a `return` or an error as well as by running
+    /// out, so nothing ends its walk as `endWalk` does: a collection that finds no loop
+    /// holding the token takes it away (GC.releaseLoopTokens) and drops the deleted then.
+    loop_token: ?*ObjArray = null,
 
     /// Its deleted entries are dropped once they are this many and outnumber the live ones.
     pub const MIN_DELETED_DROPPED = 8;
@@ -429,7 +485,7 @@ pub const ObjMap = struct {
             const keys = self.table.keys();
             while (self.first < keys.len and keys[self.first].isDeleted()) self.first += 1;
         }
-        if (self.walks == 0) self.dropDeletedIfMany(allocator);
+        self.dropDeletedIfMany(allocator);
         return held;
     }
 
@@ -446,12 +502,14 @@ pub const ObjMap = struct {
 
     pub fn endWalk(self: *ObjMap, allocator: std.mem.Allocator) void {
         self.walks -= 1;
-        if (self.walks == 0) self.dropDeletedIfMany(allocator);
+        self.dropDeletedIfMany(allocator);
     }
 
     /// Drops the deleted once they outnumber the live ones: so many deletes pay for the
-    /// rebuild. Without the memory now, later.
-    fn dropDeletedIfMany(self: *ObjMap, allocator: std.mem.Allocator) void {
+    /// rebuild. Without the memory now, later; and not while something walks it by
+    /// position, as dropping them moves the entries the walk has yet to reach.
+    pub fn dropDeletedIfMany(self: *ObjMap, allocator: std.mem.Allocator) void {
+        if (self.walks > 0 or self.loop_token != null) return;
         if (self.deleted >= MIN_DELETED_DROPPED and self.deleted * 2 > self.table.count()) self.dropDeleted(allocator) catch {};
     }
 

@@ -176,6 +176,8 @@ pub const ScriptCase = struct {
     gc_stress: bool = false,
     /// When given, the script's file system holds these and nothing else (a MemoryVfs).
     files: []const ScriptFile = &.{},
+    /// The most time the script may take, when its test is that it takes little.
+    time_limit_ms: ?u64 = null,
 };
 
 /// Runs each script on a fresh VM and checks its `r`; names the offending script on failure.
@@ -192,6 +194,7 @@ pub fn expectScripts(cases: []const ScriptCase) !void {
         for (case.files) |file| try files.vfs().writeFile(file.path, file.data);
         if (case.files.len > 0) vm.vfs = files.vfs();
         vm.hooks.setZealousGc(case.gc_stress);
+        if (case.time_limit_ms) |limit| vm.setTimeLimit(limit);
         try std.testing.expectEqual(InterpretResult.ok, try runOn(&vm, case.src));
         const r = vm.globals.get("r") orelse return error.MissingGlobal;
         try expectValue(case.expected, r);

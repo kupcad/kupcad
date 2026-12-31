@@ -7,6 +7,7 @@ const std = @import("std");
 const path_mod = @import("../core/path.zig");
 const builtin = @import("builtin");
 const value = @import("../core/value.zig");
+const hash_seed = @import("../core/hash_seed.zig");
 const chunk = @import("chunk.zig");
 const VM = @import("vm.zig").VM;
 const kernel = @import("../kernel/kernel.zig");
@@ -241,6 +242,8 @@ pub const GC = struct {
         std.debug.assert(!self.is_gc_running);
         self.is_gc_running = true;
         defer self.is_gc_running = false;
+        // It names a string by its address, which a string made after this may be given
+        vm.string_cursor = .{};
 
         if (!force_full) {
             // Pre-allocate gray stack to absolute worst-case capacity to avoid mid-trace OOM
@@ -407,6 +410,7 @@ pub const GC = struct {
         ptr.deleted = 0;
         ptr.walks = 0;
         ptr.first = 0;
+        ptr.loop_token = null;
         return ptr;
     }
 
@@ -568,7 +572,7 @@ pub const GC = struct {
         value: u64,
 
         fn of(chars: []const u8) KnownHash {
-            return .{ .value = std.hash_map.hashString(chars) };
+            return .{ .value = hash_seed.hashText(chars) };
         }
 
         pub fn hash(self: KnownHash, _: []const u8) u64 {
@@ -895,7 +899,20 @@ pub const GC = struct {
         }
     }
 
+    /// Takes from each Map the token no `for` loop holds any more (ObjMap.loop_token: the
+    /// Map's own hold on it marks nothing), and drops the Map's deleted entries if they
+    /// waited for that. Before the sweep, which frees the tokens and resets the marks.
+    fn releaseLoopTokens(self: *GC) void {
+        for (self.maps.items) |map| {
+            const token = map.loop_token orelse continue;
+            if (token.obj.is_marked) continue;
+            map.loop_token = null;
+            if (map.obj.is_marked) map.dropDeletedIfMany(self.trackingAllocator());
+        }
+    }
+
     fn sweep(self: *GC, vm: *VM) void {
+        self.releaseLoopTokens();
         // --- SAFE ZERO-ALLOCATION MAP EVICTION ---
         // By iterating the backing arrays directly, we can safely remove from
         // the VM hashmaps without invalidating iterators or allocating temporary tracking lists.
@@ -910,8 +927,8 @@ pub const GC = struct {
         // A removal leaves a tombstone, which a lookup that misses probes past: kept, they
         // filled the tables, and 200k new Strings took a second where 100k took 35 ms. Rehashing
         // in place drops them, a pass over the table as the loops above are.
-        if (strings_removed) vm.strings.rehash(std.hash_map.StringContext{});
-        if (symbols_removed) vm.symbols.rehash(std.hash_map.StringContext{});
+        if (strings_removed) vm.strings.rehash(hash_seed.TextContext{});
+        if (symbols_removed) vm.symbols.rehash(hash_seed.TextContext{});
 
         // Sweep dependent objects before their referenced functions/primitives
         self.sweepList(vm, value.ObjBoundMethod, &self.bound_methods);

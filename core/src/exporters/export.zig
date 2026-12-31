@@ -344,7 +344,7 @@ fn threemfOf(allocator: std.mem.Allocator, vm: *VM, solids: []const value.Value,
 /// goes, the engine gives no mesh of when asked again as the writer asked (a preview's part for its
 /// picture, which one an export refuses may have): one whose mesher failed outright has no mesh
 /// to tell of it by (`kernel.meshFlaw`), and a flawed part after it was named in its place.
-fn meshRefused(vm: *VM, parts: []const MeshPart) error{RuntimeError} {
+fn meshRefused(vm: *VM, parts: []const MeshPart) error{ RuntimeError, Canceled } {
     for (parts) |part| {
         if (mesh_part.floatMesh(vm.allocator, part.handle, part.preview) catch null) |mesh| {
             vm.allocator.free(mesh.vert_props);

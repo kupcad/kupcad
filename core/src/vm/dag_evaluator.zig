@@ -106,7 +106,7 @@ fn crossSectionOf(entry: StackEntry) !geom.CrossSectionHandle {
 }
 
 /// A kernel operation returned no result (`VM.kernelFailed`, by the operation's script name).
-fn kernelFailed(vm: *VM, tag: dag.DAGTag) error{RuntimeError} {
+fn kernelFailed(vm: *VM, tag: dag.DAGTag) error{ RuntimeError, Canceled } {
     return vm.kernelFailed(dag.scriptName(tag));
 }
 
@@ -350,6 +350,8 @@ pub const EvaluationFrameStack = struct {
 fn evaluateInternal(vm: *VM, root_node_idx: dag.DAGNodeIndex) anyerror!ValueHandle {
     vm.progress.step(EVALUATING_STEP, null);
     defer vm.progress.done(EVALUATING_STEP);
+    const in_kernel = vm.enterKernel();
+    defer in_kernel.leave();
     var v_stack = IntermediateStack.init(vm.allocator);
     // Only evaluator-owned entries are destroyed on error; see StackEntry.
     errdefer v_stack.destructOwned();
@@ -898,6 +900,8 @@ fn cacheResult(vm: *VM, v_stack: *IntermediateStack, node: dag.DAGNode, node_has
             // result is still owned, so the evaluator's errdefer destroys it.
             if (!isPureTransform(tag)) {
                 if (kernel.problem(solid)) |reason| {
+                    // Stopped as it was evaluated: the run's end, not an invalid result
+                    if (vm.interrupt.requested()) return vm.stoppedInKernel();
                     return vm.fail(.GeometryError, error_kind.INVALID_RESULT_FMT, .{ dag.nameOf(node), reason });
                 }
                 try checkVertexLimit(vm, dag.nameOf(node), kernel.numVerts(solid), config, false);

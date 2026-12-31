@@ -26,4 +26,5 @@ pub const Config = struct {
     @"prefer-import": Level = .info,
     /// A suggestion: the script is right, and slow only once the loop is long.
     @"string-append-in-loop": Level = .info,
+    @"array-append-in-loop": Level = .info,
 };

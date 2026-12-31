@@ -7,7 +7,98 @@ const support = @import("../test_support.zig");
 const expectScripts = support.expectScripts;
 const rescued = support.rescued;
 
+/// Many times what a step a character takes in a Debug build on a busy machine, a small
+/// part of what the walk from the start took.
+const STEP_EACH_MS = 20_000;
 const TO_S_CLASS = "class P\n  def initialize(x)\n    @x = x\n  end\n  def to_s\n    \"P(#{@x})\"\n  end\nend\n";
+
+test "Language: a String's characters read by index in a loop take a step each, whatever their bytes" {
+    // A string with a character of several bytes has no table of where its characters are:
+    // s[i] walked from the start, so this loop over 200,000 took 20 thousand million steps,
+    // minutes of them. Read near the one before, either way, it is a step a character.
+    const text = "parts = []\n40_000.times { parts.push(\"é⌀😀ab\") }\ns = parts.join\n";
+    try expectScripts(&.{
+        .{ .src = text ++ "n = 0\ni = 0\nwhile i < s.length\n  n += 1 if s[i] == \"😀\"\n  i += 1\nend\nr = n", .expected = .{ .num = 40_000 }, .time_limit_ms = STEP_EACH_MS },
+        .{ .src = text ++ "n = 0\ni = s.length - 1\nwhile i >= 0\n  n += 1 if s[i] == \"⌀\"\n  i -= 1\nend\nr = n", .expected = .{ .num = 40_000 }, .time_limit_ms = STEP_EACH_MS },
+        .{ .src = text ++ "n = 0\ni = 0\nwhile i < s.length - 1\n  n += 1 if s[i..i + 1] == \"ab\"\n  i += 1\nend\nr = n", .expected = .{ .num = 40_000 }, .time_limit_ms = STEP_EACH_MS },
+        // Two strings read in turn, and one from both ends: what each read finds
+        .{ .src = "a = \"é⌀😀ab\"\nb = \"😀😀x\"\nr = [a[2], b[2], a[1], b[0], a[-1], a[0], a[4], b[-3], a[1..2], a[3..4]].join(\",\")", .expected = .{ .str = "😀,x,⌀,😀,b,é,b,😀,⌀😀,ab" } },
+        // A collection between two reads: the place kept is of a string that may be gone
+        .{ .src = "r = []\n3.times { |k| s = \"é⌀😀\" + k.to_s\n  r.push(s[3])\n  2000.times { |j| \"é#{j}#{k}\" }\n  r.push(s[2]) }\nr = r.join", .expected = .{ .str = "0😀1😀2😀" } },
+    });
+}
+
+test "Language: a for loop walks a Map in place: the entries there when it began, less those deleted since" {
+    const h = "h = { 1 => 10, 2 => 20, 3 => 30, 4 => 40 }\nr = []\n";
+    try expectScripts(&.{
+        .{ .src = h ++ "for k, v in h\n  r.push(k + v)\nend", .expected = .{ .nums = &.{ 11, 22, 33, 44 } } },
+        // The value now, one deleted passed over, one added not given
+        .{ .src = h ++ "for k, v in h\n  h.delete(3)\n  h[4] = 0\n  h[9] = 90\n  r.push(k + v)\nend", .expected = .{ .nums = &.{ 11, 22, 4 } } },
+        // One deleted and put again is a new entry, at the end, as Map#each has it. The
+        // loop walked a copy of the keys and looked each up, so it gave this one.
+        .{ .src = h ++ "for k, v in h\n  if k == 1\n    h.delete(3)\n    h[3] = 0\n  end\n  r.push(k)\nend", .expected = .{ .nums = &.{ 1, 2, 4 } } },
+        .{ .src = h ++ "h.each { |k, v|\n  if k == 1\n    h.delete(3)\n    h[3] = 0\n  end\n  r.push(k) }", .expected = .{ .nums = &.{ 1, 2, 4 } } },
+        // Every entry deleted as it is given, and many more than stay: each still given once
+        .{ .src = "h = {}\n200.times { |i| h[i] = i }\nn = 0\nfor k, v in h\n  h.delete(k)\n  h.delete(199 - k)\n  n += 1\nend\nr = [n, h.length]", .expected = .{ .nums = &.{ 100, 0 } }, .gc_stress = true },
+        // A loop in a loop over the same Map, and a block's walk inside one
+        .{ .src = "h = { 1 => 1, 2 => 2, 3 => 3 }\nr = []\nfor a, x in h\n  for b, y in h\n    h.delete(3)\n    r.push(a * 10 + b)\n  end\nend", .expected = .{ .nums = &.{ 11, 12, 21, 22 } } },
+        .{ .src = "h = { 1 => 1, 2 => 2, 3 => 3 }\nr = []\nfor a, x in h\n  h.each { |b, y| h.delete(2) if a == 1\n    r.push(a * 10 + b) }\nend", .expected = .{ .nums = &.{ 11, 13, 31, 33 } } },
+        // Left early and begun again, in a method and out of one
+        .{ .src = "def first_key(h)\n  for k, v in h\n    return k\n  end\nend\nh = { 5 => 1, 6 => 2 }\nr = [first_key(h), first_key(h)]\nfor k, v in h\n  break\nend\nfor k, v in h\n  r.push(k)\nend", .expected = .{ .nums = &.{ 5, 5, 5, 6 } } },
+        // The loop's value is the Map, and an empty Map's loop gives nothing
+        .{ .src = "h = { 1 => 2 }\nr = (for k, v in h\nend).length + (for k, v in {}\n  h[0] = 0\nend).length", .expected = .{ .num = 1 } },
+    });
+}
+
+test "Language: a for loop left at a Map's first entry costs a step, not the Map's length" {
+    // The loop copied the Map's keys as it began: taking the first of 100,000 entries
+    // 30,000 times copied 3 thousand million keys
+    try expectScripts(&.{
+        .{ .src = "h = {}\n100_000.times { |i| h[i] = i }\nn = 0\n30_000.times {\n  for k, v in h\n    n += v + 1\n    break\n  end\n}\nr = n", .expected = .{ .num = 30_000 }, .time_limit_ms = STEP_EACH_MS },
+    });
+}
+
+test "Language: a Map's deleted entries are dropped once no for loop over it goes on, however the loop ended" {
+    const filled = "h = {}\n64.times { |i| h[i] = i }\n";
+    const after = "\nx = 0\n8.times { |i| x += i }\n";
+    for ([_][]const u8{
+        // Run out, left by a break, and left by an error rescued where the loop was
+        filled ++ "for k, v in h\n  h.delete(k) if k < 60\nend" ++ after,
+        filled ++ "for k, v in h\n  h.delete(k)\n  break if k == 59\nend" ++ after,
+        filled ++ "def drain(h)\n  for k, v in h\n    h.delete(k)\n    raise \"stop\" if k == 59\n  end\nend\nbegin\n  drain(h)\nrescue\n  x = 1\nend" ++ after,
+        filled ++ "def drain(h)\n  for k, v in h\n    h.delete(k)\n    return k if k == 59\n  end\nend\ndrain(h)" ++ after,
+    }) |source| {
+        errdefer std.debug.print("script:\n{s}\n", .{source});
+        var vm = try support.initVm();
+        defer vm.deinit();
+        // A collection before every instruction: the first after the loop finds its token let go
+        vm.hooks.setZealousGc(true);
+        try testing.expectEqual(.ok, try support.runOn(&vm, source));
+        const map = vm.globals.get("h").?.asMap();
+        try testing.expectEqual(@as(usize, 4), map.count());
+        try testing.expect(map.loop_token == null);
+        try testing.expectEqual(@as(usize, 0), map.deleted);
+        try testing.expectEqual(@as(usize, 4), map.table.count());
+    }
+}
+
+test "Language: a Map's deleted entries stay in place while a for loop over it goes on" {
+    var vm = try support.initVm();
+    defer vm.deinit();
+    vm.hooks.setZealousGc(true);
+    // Read from inside the loop, 60 of 64 deleted: dropped, the four left would have moved
+    try testing.expectEqual(.ok, try support.runOn(&vm,
+        \\h = {}
+        \\64.times { |i| h[i] = i }
+        \\seen = []
+        \\for k, v in h
+        \\  60.times { |i| h.delete(i) } if k == 0
+        \\  seen.push(k)
+        \\end
+        \\r = seen
+    ));
+    try support.expectValue(.{ .nums = &.{ 0, 60, 61, 62, 63 } }, vm.globals.get("r").?);
+}
 
 test "Language: iterators follow the receiver as the block grows it" {
     // The block pushed to the array it iterated; the slice taken once read the freed buffer
