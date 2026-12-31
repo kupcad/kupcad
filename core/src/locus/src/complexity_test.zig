@@ -84,6 +84,8 @@ const FLAT_DRUM_OFF = 0.9;
 /// Slots of a comb asked along its length.
 const COMB_SLOTS = 25;
 const POLYGON_POINTS = 500;
+/// Points along a side that is one line within the zone (its runs are asked for each pair of them).
+const SIDE_POINTS = 24;
 const TREE_BOXES = 1000;
 /// How far the star is grown and shrunk: over eight of its teeth at `POLYGON_POINTS / 2`, over
 /// thirty at four times that.
@@ -820,6 +822,23 @@ fn starExtruded(n: usize) !void {
     star.deinit();
 }
 
+/// A polygon with a side of `n` points, each off its line by a little under a third of the zone.
+fn roughSide(n: usize) !void {
+    const allocator = talloc.allocator();
+    const points = try allocator.alloc(Vec2, n + 2);
+    defer allocator.free(points);
+    var random = std.Random.DefaultPrng.init(7);
+    for (points[0..n], 0..) |*p, k| p.* = .{ @as(f64, @floatFromInt(k)) * 4e-4, (random.random().float(f64) * 2 - 1) * 0.3 * tol.zone };
+    points[n] = .{ points[n - 1][0], 1 };
+    points[n + 1] = .{ 0, 1 };
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    work.reset();
+    var sheet = try primitives.polygon(allocator, tol, points, &diag);
+    defer sheet.deinit();
+    try testing.expectEqual(4, sheet.edges.items.len);
+}
+
 /// A star polygon of `n` points triangulated.
 fn starTriangulated(n: usize) !void {
     const allocator = talloc.allocator();
@@ -1120,6 +1139,14 @@ test "Complexity: a star's near features measure no pair of its slanted edges, w
     talloc.begin();
     defer talloc.end();
     try expectNone(starExtruded, POLYGON_POINTS, .bvh_visits, &.{.near_pairs});
+}
+
+test "Complexity: a side of many points on one line within the zone asks what lies near each piece once" {
+    // Each of the runs that may be one line asked the whole boundary for itself: 500 points took
+    // 15 s for 0.6
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(roughSide, SIDE_POINTS, 4 * SIDE_POINTS, &.{.bvh_visits}, &.{});
 }
 
 test "Complexity: a star polygon's triangulation grows near linearly in its points" {

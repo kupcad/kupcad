@@ -1982,7 +1982,7 @@ test "overlay: three circles crossing pairwise near one point, the third's radiu
     // 1.0 to 1.1 zones long, were cut at each other's ends in every pass and redrawn from
     // their copies, bowing by a millionth of a zone, to one side and then to the other, and
     // the passes never settled (`TooMany`). The first mean of one of the three bows by less
-    // than its circle rounds, so it is a line (`arcOfBulge`), and the vertex beside it is not
+    // than its circle rounds, so it is a line (`bowsPastRounding`), and the vertex beside it is not
     // between its ends (`between`): both are needed, and the third pass has nothing to cut
     for (JF_JOIN_STEPS) |step| {
         var first: ?usize = null;

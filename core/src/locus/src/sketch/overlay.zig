@@ -286,6 +286,10 @@ pub const Overlay = struct {
     /// some visits them alone, not every vertex (`smoothVertices`, `allPlain`).
     smooth: std.ArrayList(u32) = .empty,
     gone: usize = 0,
+    /// The inputs whose corners are settled (`settleCorners`), and each of their corners' vertices
+    /// with its input.
+    settled: std.ArrayList(u32) = .empty,
+    settled_corners: std.AutoHashMapUnmanaged([2]u32, void) = .empty,
     /// The welding's memory (`weld_set`), and the points and their welds it is handed.
     welder: weld_set.Welder,
     scratch_points: std.ArrayList(Vec3) = .empty,
@@ -479,6 +483,8 @@ pub const Overlay = struct {
         self.points.deinit(a);
         self.joints.deinit(a);
         self.smooth.deinit(a);
+        self.settled.deinit(a);
+        self.settled_corners.deinit(a);
         self.welder.deinit(a);
         self.scratch_points.deinit(a);
         self.scratch_of.deinit(a);
@@ -510,6 +516,30 @@ pub const Overlay = struct {
         if (self.inputs >= MAX_INPUTS) return error.TooMany;
         self.inputs += 1;
         return self.inputs - 1;
+    }
+
+    /// The last input opened is a sheet made at this tolerance or a coarser one: which of its
+    /// vertices say something was decided then, and is not asked again (`isSettled`).
+    pub fn settleCorners(self: *Overlay) Error!void {
+        try self.settled.append(self.allocator, self.inputs - 1);
+    }
+
+    /// Whether vertex `v` is a corner of a settled input between two edges of its own, `e` and `f`
+    /// being of both: it stays, however near the line through its neighbours. Merged again with
+    /// neighbours that were farther off before their own merge, a sheet changed each time it was
+    /// used (find uc: 698 of 16,000 ordinary outlines).
+    pub fn isSettled(self: *const Overlay, v: u32, e: u32, f: u32) bool {
+        if (self.settled.items.len == 0) return false;
+        for (self.contributionsOf(e)) |c| {
+            if (!self.settled_corners.contains(.{ v, c.input })) continue;
+            for (self.contributionsOf(f)) |d| if (d.input == c.input) return true;
+        }
+        return false;
+    }
+
+    fn contributionsOf(self: *const Overlay, e: u32) []const Contribution {
+        const edge = self.edges.items[e];
+        return self.contributions.items[edge.first_contribution..][0..edge.contributions];
     }
 
     /// An edge of the last input opened, welded when the overlay runs (`weldInputs`). A
@@ -549,6 +579,7 @@ pub const Overlay = struct {
         self.joints.clearRetainingCapacity();
         self.smooth.clearRetainingCapacity();
         self.gone = 0;
+        self.settled_corners.clearRetainingCapacity();
         self.places.clearRetainingCapacity();
         const circles = try self.weldCircles();
         defer allocator.free(circles);
@@ -579,6 +610,9 @@ pub const Overlay = struct {
                 corner += 2;
                 if (ends.?[0] == ends.?[1]) ends = null;
             }
+            if (ends) |v| if (std.mem.findScalar(u32, self.settled.items, s.input) != null) {
+                for (v) |x| try self.settled_corners.put(allocator, .{ x, s.input }, {});
+            };
             if (s.arc != null) {
                 try self.addRun(s, ends, &anchors);
             } else if (ends) |v| try self.given.append(allocator, .{ .a = v[0], .b = v[1], .arc = null, .input = s.input });
@@ -2770,10 +2804,12 @@ pub const Overlay = struct {
     const LinkMeeting = struct { p: Vec2, v: u32, on_link: [2]bool };
 
     /// The crossings of two given edges off their curves: a link of either with the other's
-    /// curve, and two links, into `out`. Not a link with an edge that ends at its vertex
-    /// (they meet there, and a crossing past it is no farther than the link is long), nor with an arc of its own circle: it ends on that circle, and
-    /// which side of it is the rounding's; two arcs of one circle overlap or end at a
-    /// vertex, never cross. Two links straight along the radii of one circle meet no more
+    /// curve, and two links, into `out`. Not a link within the zone with an edge that ends at its
+    /// vertex (they meet there, and a crossing past it is no farther than the link is long; a
+    /// corner and a circle each welded within the zone can be two apart, and passed over the map
+    /// was made with two edges crossing: find 2478), nor with an arc of its own circle: it ends on
+    /// that circle, and which side of it is the rounding's; two arcs of one circle overlap or end
+    /// at a vertex, never cross. Two links straight along the radii of one circle meet no more
     /// than the radii do.
     fn linkMeetings(self: *const Overlay, pair: [2]Given, out: *[MOST_LINK_MEETINGS]LinkMeeting) error{NotOnePoint}![]const LinkMeeting {
         var buffers: [2][2]Link = undefined;
@@ -2783,7 +2819,9 @@ pub const Overlay = struct {
         for (links, 0..) |its, k| {
             const other = pair[1 - k];
             for (its) |link| {
-                if (link.v == other.a or link.v == other.b or one_circle) continue;
+                if (one_circle) continue;
+                const long = vec.distance2(link.ends[0], link.ends[1]) > self.tol.zone;
+                if (!long and (link.v == other.a or link.v == other.b)) continue;
                 var found: Found = .{};
                 if (other.arc) |arc| {
                     const crossings = circleCrossings(link.ends, arc);
@@ -2908,6 +2946,28 @@ pub const Overlay = struct {
     pub fn lineClearOf(self: *const Overlay, a: u32, b: u32, e: u32) canonical.Verdict {
         const zone = self.tol.zone;
         return self.lineMeetsAtEnds(a, b, e) catch .{ .at_tolerance = .{ .measured = zone, .limit = zone, .band = 0 } };
+    }
+
+    /// How far the segment from `p` to `q` lies from edge `e`, as it is drawn between its vertices.
+    pub fn apartFrom(self: *const Overlay, e: u32, p: Vec2, q: Vec2) f64 {
+        const edge = self.edges.items[e];
+        const a = self.point(edge.a);
+        const b = self.point(edge.b);
+        var least = @min(segmentDistance2(p, q, a), segmentDistance2(p, q, b));
+        const arc = edge.arc orelse {
+            if (segmentsCross(.{ p, q }, .{ a, b })) return 0;
+            return @min(least, @min(segmentDistance2(a, b, p), segmentDistance2(a, b, q)));
+        };
+        const crossings = circleCrossings(.{ p, q }, arc);
+        for (crossings.points()) |x| if (onArcStrictly(a, b, arc, x)) return 0;
+        // Nearest a circle it does not cross at an end, or at the foot of the centre
+        const d = vec.sub2(q, p);
+        const len2 = vec.dot2(d, d);
+        const foot = if (len2 > 0) vec.addScaled2(p, d, std.math.clamp(vec.dot2(vec.sub2(arc.c, p), d) / len2, 0, 1)) else p;
+        for ([3]Vec2{ p, q, foot }) |x| if (onArcStrictly(a, b, arc, x)) {
+            least = @min(least, offCircle(arc, x));
+        };
+        return least;
     }
 
     fn lineMeetsAtEnds(self: *const Overlay, a: u32, b: u32, e: u32) Error!canonical.Verdict {
@@ -3286,8 +3346,9 @@ pub const Overlay = struct {
     /// where the sheet's own arc was split, D7; the piece between a line, a bevel beside it
     /// 9e-4 off at 1.5, the area 82.93347 in place and 82.93419 turned).
     ///
-    /// Returns how many edges were redrawn on a curve no edge had (`lensKeeper`'s mean
-    /// arc). The pass asked its crossings of the curves before, so the caller asks again; a
+    /// Returns how many edges were redrawn (`lensKeeper`): on another member's circle, between
+    /// vertices it was not asked between, or the line. The pass asked its crossings of the edges
+    /// before, so the caller asks again; a
     /// merge onto a curve the pass had leaves nothing unasked. Every such merge leaves
     /// fewer curves than it found, so passes that only redraw end. Passes that cut and
     /// redraw by turns need not: three vertices each about the zone from the next, an arc
@@ -3410,16 +3471,18 @@ pub const Overlay = struct {
         return redrawn;
     }
 
-    /// The edge a lens group's component merges into (`lensKeeper`), and whether on a curve
-    /// no edge had.
+    /// The edge a lens group's component merges into (`lensKeeper`), and whether its
+    /// curve is another than it had.
     const Keeper = struct { edge: u32, redrawn: bool = false };
 
     /// The edge component `k` of a lens group (`group`, its line first when `line_first`)
     /// merges into: the line, where it is within the zone of every other; else the
     /// component's first edge on one member's own circle, where every member is within the
-    /// zone of it (`keptCircle`), else on the arc of their mean bulge through the two vertices
-    /// (`arcOfBulge`); every member's bulge within the zone of the mean one, summed in order
-    /// of size, else refused (`NotTransitive`).
+    /// zone of it (`keptCircle`), else on the member's of the middle bulge (`middleMember`);
+    /// every member's bulge within the zone of its, else refused (`NotTransitive`). Always a
+    /// circle a member has: the arc of their mean bulge was one no decision before had seen, and
+    /// the sheet changed or was refused when it was given to the next step (the audit of
+    /// 2026-12-30).
     fn lensKeeper(self: *Overlay, group: []const u32, root: []u32, k: u32, line_first: bool) Error!Keeper {
         const first = self.edges.items[group[k]];
         const pa = self.point(first.a);
@@ -3455,30 +3518,40 @@ pub const Overlay = struct {
             try bulges.append(self.allocator, bulge(pa, pb, self.edges.items[y].arc));
         }
         std.mem.sort(f64, bulges.items, {}, std.sort.asc(f64));
-        var sum: f64 = 0;
-        for (bulges.items) |x| sum += x;
-        const mean = sum / @as(f64, @floatFromInt(bulges.items.len));
         const size = self.lensSize(first, first);
-        const kept = try self.keptCircle(group, root, k) orelse arcOfBulge(pa, pb, mean);
-        // The arc, or the line where it is nearer than any circle stored for the arc, or where
-        // the scale guard would refuse the circle and the line holds every member
-        const drawn: ?Arc = if (kept) |arc| (if (self.asLine(arc, mean, bulges.items, size)) null else arc) else null;
-        // Every member asked of the mean, and of the line where that is drawn, the first
-        // refusal by `Code.outranks` reported: the bulges in order of size, which a mirror
-        // reverses
-        var refused: Refused = .{};
-        for ([_]f64{ mean, if (drawn == null) 0 else mean }) |s| switch (self.withinBulge(bulges.items, s, size)) {
+        const kept = try self.keptCircle(group, root, k) orelse self.middleMember(group, root, k, bulges.items);
+        // The arc, or the line where that is nearer than any circle stored for the arc
+        const drawn: ?Arc = if (kept) |arc| (if (bowsPastRounding(bulge(pa, pb, arc), arc.r)) arc else null) else null;
+        switch (self.withinBulge(bulges.items, bulge(pa, pb, drawn), size)) {
             .same => {},
-            .apart => try refused.caught(error.NotTransitive),
-            .at_tolerance => try refused.caught(error.AtTolerance),
-        };
-        try refused.settle();
+            .apart => return error.NotTransitive,
+            .at_tolerance => return error.AtTolerance,
+        }
         const keeper = group[k];
         self.edges.items[keeper].arc = drawn;
         // From one vertex to the other, by their feet on it
         self.edges.items[keeper].at_a = AT_VERTEX;
         self.edges.items[keeper].at_b = AT_VERTEX;
         return .{ .edge = keeper, .redrawn = true };
+    }
+
+    /// The member's circle whose bulge is nearest the middle of the component's least and greatest;
+    /// none, the line, where that middle is no bulge: two that bow alike to the two sides are each
+    /// other's mirror image, and either would be a frame's choice.
+    fn middleMember(self: *const Overlay, group: []const u32, root: []u32, k: u32, bulges: []const f64) ?Arc {
+        const pa = self.point(self.edges.items[group[k]].a);
+        const pb = self.point(self.edges.items[group[k]].b);
+        const middle = (bulges[0] + bulges[bulges.len - 1]) / 2;
+        if (canonical.tieToRounding(self.tol, middle, 0)) return null;
+        var best: ?Candidate = null;
+        for (group, 0..) |y, o| {
+            if (componentOf(root, @intCast(o)) != k) continue;
+            const arc = self.edges.items[y].arc orelse continue;
+            const s = bulge(pa, pb, arc);
+            const x: Candidate = .{ .arc = arc, .off = @abs(s - middle), .bow = @abs(s) };
+            if (best == null or x.before(best.?, self.tol)) best = x;
+        }
+        return if (best) |x| x.arc else null;
     }
 
     /// Whether component `k` of a lens group holds both arcs of one circle between its two
@@ -3503,43 +3576,6 @@ pub const Overlay = struct {
         var holds: canonical.Verdict = .same;
         for (bulges) |x| holds = canonical.both(holds, canonical.verdict(&.{canonical.Comparison.distance(@abs(x - s), self.tol.zone, size)}));
         return holds;
-    }
-
-    /// Whether a lens component of `bulges`, their mean `mean`, is drawn as the line through
-    /// its vertices rather than as `arc`: where the arc bows by no more than its circle rounds
-    /// (`bowsPastRounding`), or where the scale guard would refuse its circle (`flatCircle`'s
-    /// `coordinateReach`, the very number the sheet's record of it is asked by) and every member
-    /// is within the zone of the line. Two sides 6 long, bowed half a zone one way and
-    /// 0.4 of one the other, have a mean circle of radius 9e6: the sketches were refused
-    /// `too_large_for_tolerance` for a circle neither had, and made at 0.47, the mean flat to
-    /// rounding (find rh). A long side that bows by more than the zone keeps its arc, and is
-    /// refused by its size where it bounds the result.
-    ///
-    /// With a member at the zone of the line to rounding it keeps its arc too: the choice
-    /// refuses nothing (`keptCircle` likewise). Drawn as the line the component was refused
-    /// `at_tolerance`, a side inside a union as well, which needs no circle: 10 of 606,211
-    /// builds were lost (the third review of round 2).
-    ///
-    /// A member's own circle (`keptCircle`) the guard has let in, and it is kept. Not by the
-    /// circle's reach from the origin (`circleReach`), up to √2 of its largest coordinate: by
-    /// it circles the guard takes were given up for the line, some in some turns only, and of
-    /// 62,445 builds of sketches 6e6 to 1.1e7 out 1,808 had another area for it. By the guard's
-    /// own number the line is only where the arc could bound no sheet.
-    fn asLine(self: *const Overlay, arc: Arc, mean: f64, bulges: []const f64, size: f64) bool {
-        if (!bowsPastRounding(mean, arc.r)) return true;
-        return diagnostics.pastScale(flatCircle(arc.c, arc.r).coordinateReach(), self.tol) and self.withinBulge(bulges, 0, size) == .same;
-    }
-
-    /// The arc from `a` to `b` bowing `s` from its chord (positive to its left, as `bulge`), a
-    /// major one where that is past half the chord; null where it bows by nothing: a line.
-    fn arcOfBulge(a: Vec2, b: Vec2, s: f64) ?Arc {
-        if (s == 0) return null;
-        const half = vec.distance2(a, b) / 2;
-        const r = (half * half + s * s) / (2 * @abs(s));
-        const left = vec.perp2(vec.scale2(vec.sub2(b, a), 1 / (2 * half)));
-        const mid = vec.lerp2(a, b, 0.5);
-        // Bowing left, the centre is to the right and the arc runs clockwise about it
-        return .{ .c = vec.addScaled2(mid, left, if (s > 0) s - r else s + r), .r = r, .ccw = s < 0 };
     }
 
     /// Whether an arc bowing `s` on a circle of radius `r` bows by more than the circle
@@ -3570,7 +3606,7 @@ pub const Overlay = struct {
     /// not within the zone of both vertices and of every member, at the vertices and as far
     /// as they bow between them. Within the zone of their mean bulge alone (`lensKeeper`),
     /// one was 1.4 zones from the arc it was kept on. At the zone to rounding there is none
-    /// either, and nothing is refused: the arc of the mean bulge holds them all.
+    /// either, and nothing is refused here.
     fn keptCircle(self: *Overlay, group: []const u32, root: []u32, k: u32) Error!?Arc {
         const allocator = self.allocator;
         const first = self.edges.items[group[k]];

@@ -1432,17 +1432,16 @@ vertices, the pieces of three copies of a rounding had circles within the zone o
 other and not all of one, and the sheet made was refused by the next step; on the mean of
 their circles, so were an offset's round joins a zone apart; and kept where they were
 within the zone of the pieces' mean bulge alone, a piece was 1.4 zones from the arc kept.
-Elsewhere, the zone to rounding included, they are the arc of their mean bulge through the
-vertices (`arcOfBulge`), which every piece's is within the zone of. Either is a line where
-it bows by no more than a circle of its radius rounds, wherever the sketch lies
+Elsewhere, the zone to rounding included, they are on the circle of the piece whose bulge is
+nearest the middle of the least and the greatest (`middleMember`), and refused where one's bulge
+is not within the zone of its. So a merged edge is always on a circle one of its pieces has, or
+is the line: the arc of their mean bulge was on one no decision before had seen, the sheet
+changed or was refused when it was given to the next step, and the scale guard could refuse a
+circle neither sketch had (find rh; the audit of 2026-12-30). It is the line where the middle is
+no bulge, two bowing alike to the two sides being each other's mirror image, and where the arc
+bows by no more than a circle of its radius rounds, wherever the sketch lies
 (`bowsPastRounding`): two pieces a zone long that bow by nothing were an arc of radius 1e9, all
-measured against it rounding by nearly the zone (find mb's lenses). So is the arc of a mean
-bulge whose circle the scale guard would refuse where the line holds every piece (`asLine`): two sketches
-sharing a side 6 long, bowed half a zone one way and 0.4 of one the other, were refused
-`too_large_for_tolerance` for a circle neither had (find rh). A piece's own circle the guard
-has let in, and it is kept. Where the line holds every piece but one at the zone to rounding the
-arc stays, refused by its size only where it bounds the result: as the line it was refused
-`at_tolerance` inside a union too, which needs no circle. Every band the overlay takes is the rounding of the
+measured against it rounding by nearly the zone (find mb's lenses). Every band the overlay takes is the rounding of the
 coordinates its points came from: a face flattened into its frame keeps its model
 coordinates' size (`Overlay.source_size`, `planar_faces.flatInto`, for the overlap rules'
 coplanar faces and the boolean's imprint), which its coordinates in the frame, small near
@@ -2005,7 +2004,7 @@ them giving way, and only then, no vertex moving any more, one loop that cuts ea
 at every vertex on it (`cutAt`, the one owner of cuts: an edge's end on another edge, a
 crossing's vertex and a vertex another pair made are one question). The passes end once
 one changes nothing: neither cuts an edge nor redraws one, as a lens of arcs merged onto
-the mean of them does (`mergeLenses`), whose crossings no pass had asked.
+another's circle does (`mergeLenses`), whose crossings no pass had asked.
 
 They do end: a vertex cuts a line only when it is nearer to each of its ends than they
 are to each other, past the rounding (`between`), so a piece is always shorter than the
@@ -2049,7 +2048,19 @@ holds may still have edges that cross where the windings agree.
 The rule outlives the map: a boundary's pieces merged into one line (`mergePieces`) lie
 within the zone of it, so no vertex and no line comes to its other side, but an arc that
 ends off its circle may cross it beside its vertex. A merge asks the same owner
-(`Overlay.lineClearOf`), and the pieces stay apart where it says no (find mc).
+(`Overlay.lineClearOf`), and the pieces stay apart where it says no (find mc). The merged
+line may also come nearer the rest of the boundary than its pieces do, by up to the zone:
+one that would lie within the zone of a part of it, or within the minimum feature size, where
+the pieces do not, is not drawn (`Neighbours.crowds`, find ub); the sheet had a gap that its
+next use took for a fault. Whatever comes near a line that holds a run is near one of the
+run's pieces, so each piece asks the boundary's index once, and a run reads its pieces'
+answers.
+
+A sheet given to a boolean has been through this already. Its corners stay where they were
+decided (`Overlay.settleCorners`, `isSettled`), unless the operation's tolerance is coarser
+than the sheet's: merging takes the fewest pieces that hold every vertex, so the pieces it
+leaves could merge again, and a sheet joined to one far from it lost a corner each time it
+was used (find uc).
 
 As built for plane sections (`boolean/section.zig`, KupCAD's `slice`, 2026-11-12, its outline
 closed by construction since find lk, 2026-12-24). The section is the solid just above the
@@ -2239,7 +2250,7 @@ top between them touched the one and crossed the other, two faces against one by
 operands' order. An arc's box, which finds the pairs to cut, is grown by how far its ends
 lie off its circle, so it holds every point the arc is read at. Edges between the same two
 vertices within the zone of each other become one: the line where it is within the zone of
-all the others, else the arc of their mean bulge, never the first arc (W3); where they are
+all the others, else on one of their own circles, never the first arc's as such (W3); where they are
 not all within the zone of it, within the zone not being transitive, the merge is refused
 `below_feature_size`. Two vertices
 cut onto one line at one foot to rounding have no order along it and are refused
