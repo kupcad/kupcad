@@ -3820,7 +3820,9 @@ a turn changes nothing and a mirror picks the mirror image. Two supporting lines
 current are never compared with each other (two square roots): each element is above the
 current on an arc of directions centred on its greatest lead, and two lines are ordered by
 where each element lies on the other's arc (Rappaport's "a small disc passes and falls
-behind"). The walk closes within a bounded count of events (asserted: not closing is a bug,
+behind"). Where every element left is a corner of the vertices' hull defined all round, the next
+event is the line to the next corner, and no other element is asked (`Walk.next`, find uw). The
+walk closes within a bounded count of events (asserted: not closing is a bug,
 not an input). (4) Points last, then D27 on the output: tangent points in floating point, a
 run's end's point where its piece starts or ends along that end of its domain, whichever
 element's event it is (`Walk.support`; a vertex outside its circle whose domain ended where
@@ -5283,7 +5285,13 @@ circle), each edge's box holding the side the face is drawn with there. The same
 trees are built the first time a ray asks of it, not with the index (built at once, 5% of
 the union of two 1000-sided prisms went to faces no ray met): published once by a
 compare-and-swap, so threads sharing one index each see the trees whole, a thread that
-built a copy too late frees it, and no answer hangs on which thread built first.
+built a copy too late frees it, and no answer hangs on which thread built first. And the
+teeth of combs, gears and turned rows, each asked of every other (2026-12-31, finds uv to uy):
+two planar faces' marks off either face's box are in no piece, and two too far apart along the
+faces' line for the angular tolerance are not compared (`planar_faces.meet`, `Along.places`); two
+rings, or a ring and a side, past every limit by their heights and radii are not measured
+(`distance.beyondCircles`, `beyondCircle`). Each passes over only what the full scan reads
+clearly apart.
 
 **CI.** Locus's own `zig build test` runs in Debug and ReleaseSafe on Linux, macOS and
 Windows, and under wasmtime for `wasm32-wasi`, in KupCAD's workflow; allocation-failure

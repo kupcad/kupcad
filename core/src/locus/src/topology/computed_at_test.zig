@@ -132,6 +132,10 @@ const Drawn = struct {
     }
 };
 
+fn vec3Of(p: Vec2) Vec3 {
+    return .{ p[0], p[1], 0 };
+}
+
 /// How high the circle of radius `r` whose highest point is the origin is at `x`.
 fn heightOn(r: f64, x: f64) f64 {
     return -x * x / (@sqrt(r * r - x * x) + r);
@@ -375,7 +379,7 @@ test "computed at: a hull's chord whose circle is gone, against a box a limit aw
     };
 }
 
-test "computed at: a hull's chord whose circle is gone is refused in every turn by the 3D hull, an offset's miter limit and an extrusion a limit away, as it is by a slice (the review of find lp)" {
+test "computed at: a hull's chord whose circle is gone is refused in every turn by the 3D hull, an offset's miter limit, an extrusion and a revolution a limit away, as it is by a slice (the review of find lp)" {
     // Each read the corner at its own coordinates' size: made one way in some turns and another in the
     // rest, and a height was refused as none under its limit and by the checker over it
     talloc.begin();
@@ -396,6 +400,12 @@ test "computed at: a hull's chord whose circle is gone is refused in every turn 
         var flat = try sketch_hull.hull(allocator, &.{&cut}, .{}, &diag);
         defer flat.deinit();
         try testing.expectError(error.Degenerate, sweep.extrude(allocator, &flat, .{ 0, 0, tol.xsect + by }, .{}, &diag));
+        try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
+        diag.clear();
+        // Turned about a line beside it until its caps are the tolerance apart at its near side
+        const foot_of = d.at(NEAR - 1, 0);
+        const up_way = vec.sub(vec3Of(d.at(NEAR - 1, 1)), vec3Of(foot_of));
+        try testing.expectError(error.Degenerate, sweep.revolve(allocator, &flat, vec3Of(foot_of), up_way, 2 * std.math.asin((tol.xsect + by) / 2), .{}, &diag));
         try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
         diag.clear();
         // Beside points whose side runs the zone under its corner
