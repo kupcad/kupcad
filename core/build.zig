@@ -34,7 +34,7 @@ const FUZZ_DIR = "f";
 
 /// Manifold's version, as its CMakeLists.txt sets it (MANIFOLD_VERSION_*): the header its
 /// CMake writes from cmake/version.h.in, which manifold.cpp includes, is written from it here.
-const MANIFOLD_VERSION = .{ .major = 3, .minor = 5, .patch = 1 };
+const MANIFOLD_VERSION = .{ .major = 4, .minor = 0, .patch = 0, .suffix = "" };
 
 const manifold_sources = &[_][]const u8{
     "vendor/manifold/bindings/c/box.cpp",
@@ -42,13 +42,13 @@ const manifold_sources = &[_][]const u8{
     "vendor/manifold/bindings/c/cross.cpp",
     "vendor/manifold/bindings/c/manifoldc.cpp",
     "vendor/manifold/bindings/c/rect.cpp",
-    "vendor/manifold/src/boolean_result.cpp",
     "vendor/manifold/src/boolean2.cpp",
     "vendor/manifold/src/boolean2_diagnostics.cpp",
     "vendor/manifold/src/boolean2_offset.cpp",
     "vendor/manifold/src/boolean2_predicates.cpp",
     "vendor/manifold/src/boolean2_sweep.cpp",
     "vendor/manifold/src/boolean3.cpp",
+    "vendor/manifold/src/boolean_result.cpp",
     "vendor/manifold/src/constructors.cpp",
     "vendor/manifold/src/cross_section.cpp",
     "vendor/manifold/src/csg_tree.cpp",
@@ -388,6 +388,8 @@ pub fn build(b: *std.Build) void {
         .MANIFOLD_VERSION_MAJOR = MANIFOLD_VERSION.major,
         .MANIFOLD_VERSION_MINOR = MANIFOLD_VERSION.minor,
         .MANIFOLD_VERSION_PATCH = MANIFOLD_VERSION.patch,
+        .MANIFOLD_VERSION = std.fmt.comptimePrint("{d}.{d}.{d}", .{ MANIFOLD_VERSION.major, MANIFOLD_VERSION.minor, MANIFOLD_VERSION.patch }),
+        .MANIFOLD_VERSION_SUFFIX = MANIFOLD_VERSION.suffix,
     }));
     native_mod.addIncludePath(b.path("vendor/manifold/bindings/c"));
     native_mod.addIncludePath(b.path("vendor/manifold/bindings/c/include"));
