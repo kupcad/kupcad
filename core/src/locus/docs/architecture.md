@@ -1983,8 +1983,10 @@ plane goes first, wherever it is, a face too narrow to stand alone (the checker'
 measure) before any other. Two pairs stay apart though one plane holds them: faces facing
 opposite ways, which merged gave a loop winding the wrong way (`loop_winding`), and faces that
 as one would lie on a third folded back beneath them, the middle of two corners they share with
-it inside both past `xsect` from their boundaries, as `planar_faces.meet` finds the pair and
-the overlap rules refuse it. A face kept apart takes a plane record of its own
+it inside both past `xsect` from their boundaries. `planar_faces.meet` asks a made body so for
+the overlap rules, but past the angular tolerance only of corners next to each other along the
+faces' line, so a fold steeper than that is found by the merge alone (find vc, open). A face kept
+apart takes a plane record of its own
 (`Builder.ownPlane`). Merged in the order they were made, two facets beside the rim of a cone of
 500 sides, 0.05 high, were one face over the base: hulls of shallow cones and lenses were
 refused `below_feature_size`, in some orders of their points alone (finds oa and ui,

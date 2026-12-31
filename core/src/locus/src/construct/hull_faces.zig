@@ -401,9 +401,12 @@ const Merging = struct {
     }
 
     /// Whether faces `a` and `b` as one, facing as triangle `plane`, would lie on a face folded back
-    /// over them (`lapped`). Neither does by itself, so such a face has a corner of the smaller that
-    /// is none of the larger's: only the faces about those are asked, from the edges of the
-    /// smaller's boundary (about a corner within it are its own triangles alone).
+    /// over them (`lapped`). Asked of the faces about the corners the smaller brings, none of the
+    /// larger's, from the edges of the smaller's boundary (about a corner within it are its own
+    /// triangles alone). Not every such face has one: three corners of the larger alone may lie on it,
+    /// the middle of two of them on the edge the two faces shared and inside them once joined. The
+    /// overlap rules refuse the hull then (`below_feature_size`); with every face about either asked,
+    /// none of 21 hulls so refused was made.
     fn liesOn(self: *Merging, a: u32, b: u32, plane: u32) Error!bool {
         const smaller, const larger = self.bySize(a, b);
         const normal = self.normalOf(plane);
@@ -429,10 +432,12 @@ const Merging = struct {
 
     /// Whether face `other` and faces `a` and `b` as one, facing opposite ways, lie on each other to
     /// the overlap rules: the middle between two corners they share, on both, is inside both, past
-    /// the tolerance from either's boundary (as `planar_faces.meet` asks it of a made body). A corner
-    /// lies on both by the zone, so the middle does. Corners they share few zones apart do not make
-    /// them so, however far off one line for that. At the tolerance to rounding, and none clearly
-    /// past it, is remembered (`Quickhull.shaped_at_band`).
+    /// the tolerance from either's boundary. `planar_faces.meet` asks a made body so, but only of
+    /// corners next to each other along the faces' line where the two are not parallel within the
+    /// angular tolerance: every two are asked here, whatever the angle. A corner lies on both by the
+    /// zone, so the middle does. Corners they share few zones apart do not make them so, however far
+    /// off one line for that. At the tolerance to rounding, and none clearly past it, is remembered
+    /// (`Quickhull.shaped_at_band`).
     fn lapped(self: *Merging, a: u32, b: u32, other: u32) Error!bool {
         self.shared.clearRetainingCapacity();
         // The corners of the fewer sought among the more
