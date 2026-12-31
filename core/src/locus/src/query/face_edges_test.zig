@@ -11,6 +11,7 @@ const face_edges = @import("face_edges.zig");
 const bbox = @import("../topology/bbox.zig");
 const transform = @import("../construct/transform.zig");
 const mat = @import("../math/mat.zig");
+const curves = @import("../geometry/curves.zig");
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 
@@ -24,6 +25,12 @@ const REACH = 0.05;
 /// of that vertex's foot its curve's range ends: within the tolerance together (zone 1e-5).
 const KZ_OFF: f64 = 1.2e-5;
 const KZ_SHORT: f64 = 1.2e-5;
+/// How far off its plane the corners of a many-sided face are moved, in zones, and where about each
+/// edge points are asked: along it, beside it and over it in zones.
+const LIFTS = [_]f64{ 0, 1.5, -2.5, 3, -0.7 };
+const ASKED_ALONG = [_]f64{ 0, 0.03, 0.5, 1 };
+const ASKED_BESIDE = [_]f64{ -1.4, -0.8, 0, 0.8, 1.4 };
+const ASKED_OVER = [_]f64{ -4, -2.4, -1.2, 0, 1.2, 2.4, 4 };
 
 test "face edges: a 64-gon with a hole answers as in_face's scans, distances within the reach and where points lie" {
     var diag = Diagnostics.init(testing.allocator);
@@ -113,4 +120,66 @@ test "face edges: a straight edge's box holds its line between its vertices' fee
         break;
     }
     try testing.expectEqual(1, asked);
+}
+
+test "face edges: a many-sided face whose corners lie off its plane answers a ray by its trees as by the scan, by the sides it is drawn with too" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var ring: [SIDES]Vec2 = undefined;
+    for (&ring, 0..) |*o, k| {
+        const t = 2 * std.math.pi * @as(f64, @floatFromInt(k)) / SIDES;
+        o.* = .{ 3 * @cos(t), 2 * @sin(t) };
+    }
+    var sheet = try primitives.polygon(testing.allocator, tol, &ring, &diag);
+    defer sheet.deinit();
+    var level = try sweep.extrude(testing.allocator, &sheet, .{ 0, 0, 1 }, .{}, &diag);
+    defer level.deinit();
+    // Askew, so that no box of an edge holds the side beside it by lying level with the face
+    const turn = mat.Affine.rotate(.{ 0.36, 0.48, 0.8 }, 1.1);
+    var solid = try transform.transform(testing.allocator, &level, &turn, .{}, &diag);
+    defer solid.deinit();
+    const up = turn.vector(vec.Z3);
+    const f: types.FaceIndex = for (solid.faces.items, 0..) |face, i| {
+        const plane = solid.geometry.planes.items[face.surface.index];
+        if (@abs(plane.height(vec.ZERO3)) < tol.zone and @abs(vec.dot(plane.frame.z, up)) > 0.5) break types.FaceIndex.of(i);
+    } else return error.NoFace;
+    // As a boolean leaves them (D28): the corners off the plane, the edges' lines with them
+    for (solid.vertices.items, 0..) |v, i| {
+        const at = &solid.geometry.points.items[@backingInt(v.point)];
+        if (@abs(vec.dot(at.*, up)) < tol.zone) at.* = vec.addScaled(at.*, up, LIFTS[i % LIFTS.len] * tol.zone);
+    }
+    for (solid.edges.items) |*e| {
+        if (e.flags.tombstone) continue;
+        const a = solid.point(e.start);
+        const b = solid.point(e.end);
+        solid.geometry.lines.items[e.curve.index] = curves.Line.through(a, b).?;
+        e.t0 = 0;
+        e.t1 = vec.distance(a, b);
+    }
+    var index = try face_edges.FaceEdges.buildForRays(testing.allocator, &solid, f, tol.zone, &diag);
+    defer index.deinit(testing.allocator);
+    try testing.expect(index.edges.len >= face_edges.INDEXED_AT_LEAST);
+    var places: std.ArrayList(u32) = .empty;
+    defer places.deinit(testing.allocator);
+    var by_side: usize = 0;
+    var off: usize = 0;
+    for (index.edges) |e| {
+        const a = solid.point(solid.edge(e).start);
+        const b = solid.point(solid.edge(e).end);
+        const beside = vec.normalized(vec.cross(up, vec.sub(b, a))).?;
+        for (ASKED_ALONG) |share| for (ASKED_BESIDE) |x| for (ASKED_OVER) |y| {
+            const p = vec.addScaled(vec.addScaled(vec.lerp(a, b, share), beside, x * tol.zone), up, y * tol.zone);
+            const scanned = try in_face.atEdge(&solid, f, p, tol.zone, &diag);
+            try testing.expectEqual(scanned, index.atEdge(&solid, p, tol.zone));
+            off += @intFromBool(!scanned);
+            if (scanned and !try in_face.nearEdge(&solid, f, p, tol.zone, &diag)) by_side += 1;
+            // A segment no longer than the place itself passes every edge there
+            try index.alongSegment(testing.allocator, p, up, 0, 1e-3 * tol.zone, &places);
+            for (index.edges, 0..) |other, k| {
+                if (!in_face.atSide(&solid, f, other, p, tol.zone) and in_face.boundaryEdgeDistance(&solid, other, p) > tol.zone) continue;
+                try testing.expect(std.mem.indexOfScalar(u32, places.items, @intCast(2 * k + 1)) != null);
+            }
+        };
+    }
+    try testing.expect(by_side > 0 and off > 0);
 }

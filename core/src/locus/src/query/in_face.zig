@@ -237,14 +237,17 @@ pub fn atEdgeIn(body: *const Body, f: types.FaceIndex, p: Vec3, within: f64, ind
     return atEdge(body, f, p, within, diag);
 }
 
-/// Whether `p` lies within `within` of an edge of face `f`.
+/// Whether `p` lies within `within` of an edge of face `f`, its end vertices with it
+/// (`boundaryEdgeDistance`), as the face's trees read it (`FaceEdges.boundaryDistance`): by the
+/// curves alone, a point by a vertex off its edges' lines was on the boundary of a face of 32
+/// edges and beside that of one of 31 (find vb).
 pub fn nearEdge(body: *const Body, f: types.FaceIndex, p: Vec3, within: f64, diag: *Diagnostics) Error!bool {
     var loops = traverse.Loops.init(body, f);
     while (loops.next() catch return corrupt(diag)) |l| {
         if (body.loop(l).vertex != .none and vec.distance(body.point(body.loop(l).vertex), p) <= within) return true;
         var it = traverse.Coedges.init(body, l);
         while (it.next() catch return corrupt(diag)) |c| {
-            if (edgeDistance(body, body.coedge(c).edge, p) <= within) return true;
+            if (boundaryEdgeDistance(body, body.coedge(c).edge, p) <= within) return true;
         }
     }
     return false;
