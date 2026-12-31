@@ -4725,7 +4725,8 @@ one), and a face passing through or lying on another does not (`faces_intersect`
 named before any pinch the pairs find, the pairs and a place's pieces taking no order a
 mirror keeps, find fo; a point at a face's boundary to rounding read on it and off it,
 on the side the face's loops put it, every such point of the pair alike, and refused
-`at_tolerance` only where the two readings find differently, `planar_faces.Band`: a box's
+`at_tolerance` only where two of the readings differ, or one is refused where the first is
+not (up to four, with the angle's: `overlap.agreed`, `planar_faces.Band`): a box's
 edge crossing a union's side the tolerance to rounding from the side's bottom edge,
 outside the side by its loops and on its own face's boundary, touches there or is no
 piece, and was refused one way round and made the other, the bottom edge joined on either

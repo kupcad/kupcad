@@ -587,8 +587,8 @@ pub const Along = struct {
 };
 
 /// What planar faces `fa` of `a` and `fb` of `b` share, the pieces appended to `pieces`
-/// in order along the line, a point at a face's boundary to rounding taken in `band`'s
-/// world; `smooth_a` and `smooth_b` the bodies' smooth vertices (`crossings`). Both faces
+/// in order along the line, a point at a face's boundary to rounding, and the faces' angle at
+/// the angular tolerance to rounding, taken in `band`'s worlds; `smooth_a` and `smooth_b` the bodies' smooth vertices (`crossings`). Both faces
 /// must be planar.
 pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smooth, fa: types.FaceIndex, b: *const Body, smooth_b: *const Smooth, fb: types.FaceIndex, tol: Tolerance, band: *Band, pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!Relation {
     const frame_a = frameOf(a, fa) orelse return notPlanar(diag, fa);
