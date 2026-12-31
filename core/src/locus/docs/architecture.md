@@ -3553,8 +3553,8 @@ importing only those before it, which the layering test holds):**
 - Parts (`construct/decompose.zig`): each outer shell with the voids it holds, a void given
   to the innermost outer shell around one of its vertices (`point_in_body` against a face
   index of that shell alone, `FaceIndex.buildShell`); each part the body with the other
-  shells taken away, compacted. The mesh engine's `Decompose` splits by mesh connectivity
-  and gives a void back as a part of its own, inside out: a known difference, by design.
+  shells taken away, compacted. The mesh engine's `Decompose` keeps a void with its solid
+  too since Manifold 4.0 (`parity_test.zig` holds the two to the same parts).
 - KupCAD's driver (M4's fifth item): `supports(.boolean, .trim_by_plane, .decompose,
   .empty)`; its batch booleans are `chain`; a solid with curved faces in a boolean or a cut
   is refused before the driver by a feature of its own, `curved_boolean`, which the B-Rep
@@ -5024,9 +5024,8 @@ each a decision of Leo's and in the parity tables, what Locus refuses by design 
 mesh engine builds (a pinch one solid cannot hold: a shell touching itself, or a void
 touching its outer shell or another void, at a point or along a line, M4's degeneracy
 corpus and research/manifold-parity.md, where the mesh engine keeps the contact as
-coincident vertices of separate components, each void a part of its own, inside out;
-operands the intersection tolerance apart to rounding, D27) and `decompose` keeping each solid with its
-voids where Manifold's components make a void a part of its own, inside out (2026-11-12). Where the mesh engine approximates by design (offset by shrink-then-grow,
+coincident vertices of separate components; operands the intersection tolerance apart to
+rounding, D27). Where the mesh engine approximates by design (offset by shrink-then-grow,
 curved hull as a polyhedron), the approximation is documented and the exact result is
 allowed to differ by the documented amount. A third kind of difference is a bug on one
 side; Locus is presumed right only once its oracle tests (§9.2) pass on the case.

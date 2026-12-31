@@ -694,8 +694,6 @@ test "index vs scan: sketch booleans with a vertex at the zone or the minimum fe
     };
 }
 
-/// The hull of points about `base` (the interner welds their copies, near points miss or
-/// meet at the zone), mirrored by `mirror`.
 /// A comb whose tips and floors stand up to `off` zones off their lines, with a bar across its teeth
 /// or its end cut off beside a tooth, and what the overlap rules say of the result. The marks of its
 /// top on a tip's plane are many, near and far, some at one place along the line.
@@ -853,6 +851,8 @@ test "index vs scan: hulls of sheets of corners alone, and of discs in and besid
     };
 }
 
+/// The hull of points about `base` (the interner welds their copies, near points miss or
+/// meet at the zone), mirrored by `mirror`.
 const Hull = struct {
     base: Vec3,
     mirror: usize,
