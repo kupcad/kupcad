@@ -15,6 +15,8 @@ const locus = @import("locus");
 
 /// How much slower than its budget a case may run before the step fails.
 const MARGIN: f64 = 1.2;
+/// How many vertices the compaction case's body holds at a time.
+const COMPACTED = 100_000;
 
 pub const Case = struct {
     name: []const u8,
@@ -165,16 +167,19 @@ fn jsonCase(allocator: std.mem.Allocator) !void {
 }
 
 fn compactCase(allocator: std.mem.Allocator) !void {
-    // A body of a million vertices, half tombstoned, compacted. Their room is taken first: a list
-    // grown to them copies itself over and over, which took most of the time and told of the
-    // record's size, not of `compact`
+    // A body of vertices, half tombstoned, compacted, and filled and compacted again in the same
+    // room until a million are read. Filled once with a million, the case timed the memory the
+    // system hands over page by page (on Linux nearly all of it), by the record's size
     var b = locus.Body.init(allocator, tol);
     defer b.deinit();
-    try b.vertices.ensureTotalCapacityPrecise(allocator, 1_000_000);
+    try b.vertices.ensureTotalCapacityPrecise(allocator, COMPACTED);
     const p = try b.geometry.addPoint(allocator, .{ 0, 0, 0 });
-    for (0..1_000_000) |i| _ = try b.addVertex(.{ .point = p, .tombstone = i % 2 == 0 });
-    var remap = try b.compact();
-    remap.deinit(allocator);
+    for (0..1_000_000 / COMPACTED) |_| {
+        b.vertices.clearRetainingCapacity();
+        for (0..COMPACTED) |i| _ = try b.addVertex(.{ .point = p, .tombstone = i % 2 == 0 });
+        var remap = try b.compact();
+        remap.deinit(allocator);
+    }
 }
 
 /// A regular prism of `n` sides of circumradius `r` about `(cx, 0)`, 5 high.
