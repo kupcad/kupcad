@@ -542,6 +542,33 @@ test "intern_set: a star's sides, doubled on the far side of it, take the record
     };
 }
 
+test "intern_set: a piece or a corner the zone and half a band off is found by the search, and refused, in place and far out" {
+    // The search reaches past the zone by the bands (`SEARCH_BANDS`): by the zone alone, the two
+    // never met, and each kept its own record
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    for ([_]Vec3{ vec.ZERO3, .{ 0, 0, 3e5 } }) |at| {
+        const off = tol.zone + 0.5 * canonical.roundingAt(vec.length(at) + 10);
+        const pieces = [_]intern_set.Piece{
+            .{ at, vec.add(at, .{ 10, 0, 0 }) },
+            .{ vec.add(at, .{ 3, off, 0 }), vec.add(at, .{ 7, off, 0 }) },
+        };
+        var lines: intern_set.Decided(curves.Line) = .{};
+        defer lines.deinit(allocator);
+        try testing.expectError(error.AtTolerance, intern_set.lines(allocator, tol, &pieces, &lines));
+        const low = [_]Vec3{ vec.add(at, .{ 10, 0, 0 }), vec.add(at, .{ 14, 0, 0 }), vec.add(at, .{ 10, 0, 4 }) };
+        const high = [_]Vec3{ vec.add(low[0], .{ 0, off, 0 }), vec.add(low[1], .{ 0, off, 0 }), vec.add(low[2], .{ 0, off, 0 }) };
+        const faces = [_]intern_set.Face{
+            .{ .frame = Frame.fromAxis(low[0], vec.Y3), .holds = &low },
+            .{ .frame = Frame.fromAxis(high[0], vec.Y3), .holds = &high },
+        };
+        var planes: intern_set.Decided(surfaces.Plane) = .{};
+        defer planes.deinit(allocator);
+        try testing.expectError(error.AtTolerance, intern_set.planes(allocator, tol, &faces, &planes));
+    }
+}
+
 test "intern_set: a flat side with corners lifted within the zone to both sides keeps the plane its flat faces share, in any order, mirrored, turned and far out" {
     // Through its corners' centroid the plane lay 0.4 zones off that of the flat faces, and past
     // the zone from the corner on the other side: a solid was refused for it

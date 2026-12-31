@@ -608,9 +608,9 @@ fn centroid(allocator: std.mem.Allocator, scratch: *Scratch, points: []const Vec
 /// wide over the half ball, each cell a range of the items by cell (a lookup an index, no
 /// hash); a query visits the cells about the record's direction turned so, and about its
 /// reverse where that reaches the upper half (a record within a chord of z = 0), and of
-/// their items those whose boxes, grown by the reach, hold a point of the record's item (its
-/// first: a record of its group passes within the reach of every point it holds), one by
-/// one, or by a tree of a cell's boxes where it holds many. Every item it leaves is one
+/// their items those whose boxes, each one point of its item (`Set.link`), grown by the reach,
+/// the record's search meets: a record passes within the reach of every point of an item it
+/// holds. One by one, or by a tree of a cell's boxes where it holds many. Every item it leaves is one
 /// the record's direction is apart from, which holds nothing (`Held`), and every item it
 /// gives one a tree of every box would: an index answers what a scan does (`scan.zig`),
 /// which a test's reference scan asks of every item's box in index order, as the tree of
