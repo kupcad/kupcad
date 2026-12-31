@@ -58,6 +58,13 @@ const BY_WALL: f64 = 3;
 /// ends, in shares of the half width, how far beside it points are asked, in zones, and how far
 /// off the square to it, in radians, rays through them run.
 const PARABOLAS = [_]f64{ 0.5, 2, 20 };
+/// A box's corner by a wedge's, the box leaning by `CORNER_LEAN` radians, and a ray past both, asked
+/// every `CORNER_STEP` zones (seed 1008, case 377 of the rays' judge).
+const CORNER_BOX: Vec3 = .{ -0.9999957929919606, 1, 2 };
+const CORNER_LEAN: f64 = 4.2306e-6;
+const CORNER_WEDGE: Vec3 = .{ -1, 1.0000189792868388, 0 };
+const CORNER_RAY = [2]Vec3{ .{ -0.000010456759128194499, 1.0001802388297278, 2.000010770861522 }, .{ 0.00010456784109529301, 0.9979837007812829, 1.9999661620597594 } };
+const CORNER_STEP: f64 = 0.05;
 const PARABOLA_FROM_END = [_]f64{ 1e-3, 3e-3, 0.01, 0.03, 0.1, 0.3, 1 };
 const PARABOLA_BESIDE = [_]f64{ 5, 50, 793 };
 const PARABOLA_LEANS = [_]f64{ -0.9, -0.3, 0, 0.5 };
@@ -2222,5 +2229,53 @@ test "containment: a point outside beside a thin tip whose edge lies off its fac
         var solid = try Indexed.of(try transform.transform(testing.allocator, &drawn, &.rotate(vec.Z3, 0.1 * @as(f64, @floatFromInt(i))), .{}, &diag));
         defer solid.deinit();
         try testing.expectEqual(point_in_body.Place.outside, try solid.place(mat.Affine.rotate(vec.Z3, 0.1 * @as(f64, @floatFromInt(i))).point(p)));
+    }
+}
+
+test "ray cast: the short stretch between a wall and the ball about a corner tells what is between them: every point clear of the walls is on the side the crossings say" {
+    // A box a hair over a wedge, two corners 1.9 zones apart and a ray by both: it is clear of the
+    // walls only for the bit between one's ball and the other's, which no wall and no edge run on
+    // past its end marks out. Not looked for there, the ray was out of the solid from the first
+    // corner on, two zones early
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    errdefer std.debug.print("{f}\n", .{diag});
+    var box = try primitives.box(testing.allocator, tol, 2, 1, 1, false, &diag);
+    defer box.deinit();
+    var over = try transform.transform(testing.allocator, &box, &mat.Affine.translate(CORNER_BOX).compose(&.rotate(.{ 0.6, 0.8, 0 }, CORNER_LEAN)), .{}, &diag);
+    defer over.deinit();
+    var profile = try primitives.polygon(testing.allocator, tol, &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 2 } }, &diag);
+    defer profile.deinit();
+    var wedge = try sweep.extrude(testing.allocator, &profile, .{ 0, 0, 2 }, .{}, &diag);
+    defer wedge.deinit();
+    var under = try transform.transform(testing.allocator, &wedge, &.translate(CORNER_WEDGE), .{}, &diag);
+    defer under.deinit();
+    var joined = try pipeline.boolean(testing.allocator, &over, &under, .@"union", .{}, &diag, null);
+    defer joined.deinit();
+    const length = vec.distance(CORNER_RAY[0], CORNER_RAY[1]);
+    for (test_moves.AFFINES, 0..) |map, m| {
+        var solid = try Indexed.of(try transform.transform(testing.allocator, &joined, &map, .{}, &diag));
+        defer solid.deinit();
+        for ([_]bool{ false, true }) |back| {
+            const ends = [2]Vec3{ map.point(CORNER_RAY[@intFromBool(back)]), map.point(CORNER_RAY[@intFromBool(!back)]) };
+            const hits = try solid.cast(ends[0], ends[1]);
+            defer testing.allocator.free(hits);
+            errdefer std.debug.print("move {d}, back {}: {any}\n", .{ m, back, hits });
+            const starts_in = try solid.place(ends[0]) == .inside;
+            var clear: usize = 0;
+            const steps: usize = @ceil(length / (CORNER_STEP * tol.zone));
+            for (0..steps) |i| {
+                const s = @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(steps));
+                const place = try solid.place(vec.lerp(ends[0], ends[1], s));
+                if (place == .boundary) continue;
+                clear += 1;
+                var sum: i32 = 0;
+                for (hits) |hit| {
+                    if (hit.t < s * length) sum += hit.crossing;
+                }
+                try testing.expectEqual(@as(i32, @intFromBool(place == .inside)) - @intFromBool(starts_in), sum);
+            }
+            try testing.expect(clear > 0);
+        }
     }
 }
