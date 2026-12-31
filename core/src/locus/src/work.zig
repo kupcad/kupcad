@@ -69,7 +69,7 @@ pub const Counter = enum {
     /// face's holes against each other).
     check_pairs,
     /// The 3D hull (construct/hull.zig): faces scanned for the next point, half-edges
-    /// stitched, points tested against faces.
+    /// stitched, points tested against faces, sides of the faces' boundaries gone over.
     hull_steps,
     /// The hull's faces (construct/hull_faces.zig): triangles and corners measured from a plane,
     /// half-edges walked round a corner, and edges near a point asked how far they lie.

@@ -911,6 +911,9 @@ pub fn hullOf(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3
     };
     const drop = try straightThrough(allocator, &b, kept.items, boundary.items, diag);
     defer allocator.free(drop);
+    // By face, each face's in the order met: every face asked of all of them, a cone of
+    // 40,000 sides went over 120,000 sides for each (2026-12-31)
+    std.mem.sort(Side, boundary.items, {}, Side.faceBefore);
 
     // Each face's cycles, the dropped points passed over, as faces
     const vertex_of = try allocator.alloc(types.VertexIndex, kept.items.len);
@@ -937,12 +940,14 @@ pub fn hullOf(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3
     defer cycles.deinit(allocator);
     var points_of: std.ArrayList(u32) = .empty;
     defer points_of.deinit(allocator);
+    var side: usize = 0;
     for (faces.items, 0..) |key, g| {
         // The face's boundary as a successor map; a point with two successors is a face
         // touching itself
         next.clearRetainingCapacity();
-        for (boundary.items) |s| {
-            if (s.face != g) continue;
+        while (side < boundary.items.len and boundary.items[side].face == g) : (side += 1) {
+            const s = boundary.items[side];
+            work.add(.hull_steps, 1);
             if ((try next.getOrPut(allocator, s.from)).found_existing) return diag.fail(error.Degenerate, .{ .code = .singular_vertex, .label = "a face of the hull touching itself" });
             next.putAssumeCapacity(s.from, s.to);
         }
@@ -1015,7 +1020,15 @@ const Group = struct { plane: u32, same_sense: bool };
 
 /// A side of a face's boundary, from point `from` to `to` (indices of the points), the way
 /// the face's triangles run it.
-const Side = struct { from: u32, to: u32, face: u32 };
+const Side = struct {
+    from: u32,
+    to: u32,
+    face: u32,
+
+    fn faceBefore(_: void, a: Side, b: Side) bool {
+        return a.face < b.face;
+    }
+};
 
 /// Which points lie on a straight run of the hull's boundary, to be dropped from both of
 /// its faces: a point on exactly two boundary sides, one into it and one out of it in each
