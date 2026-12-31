@@ -384,7 +384,7 @@ fn decideRevolved(b: *Builder, sheet: *const Body, along: []const bool, verts: [
 /// and the zone at the profile's largest radius): a solid. A partial turn whose caps come within the
 /// intersection tolerance of each other at the profile's smallest radius off the axis is
 /// refused (`below_feature_size`, `Turn.of`). The sheet must lie on one side of
-/// the axis; a point on it is allowed (an apex, a pole), an edge along it too (it sweeps
+/// the axis, the one `axis × normal` points to, its x being the distance from it; a point on it is allowed (an apex, a pole), an edge along it too (it sweeps
 /// nothing, `edgesAlongAxis`), but not an outline of nothing else (`refuseSweepingNothing`):
 /// a profile never turns into nothing, or loses a hole or a region, without a finding. The
 /// input is untouched.

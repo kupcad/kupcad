@@ -639,6 +639,25 @@ const FAR_SECTOR = [_]overlay.InputEdge{
     .{ .a = .{ 999.9999968883404, -1999.9999813650898 }, .b = .{ 1000.0000114302478, -1999.9999699800487 } },
     .{ .a = .{ 1000.0000114302478, -1999.9999699800487 }, .b = .{ 1000.0000002239084, -1999.999999529897 }, .arc = .{ .c = .{ 999.9999968883404, -1999.9999813650898 }, .r = 0.00001846851998682302, .ccw = true } },
 };
+/// Three outlines, one of each input, their corners and their circles each within the zone of
+/// another's: welded each by its own allowance, a corner lay two zones off its arc's circle, and
+/// the link between them crossed an edge that ends there (find 2478, from an oracle of clusters).
+const LONG_LINKED = [_][]const overlay.InputEdge{
+    &.{
+        .{ .a = .{ 0.007840599237390406, 0.00000285616150738384 }, .b = .{ 0.004322372654393309, -0.006255780163459984 } },
+        .{ .a = .{ 0.004322372654393309, -0.006255780163459984 }, .b = .{ 0.007210580109156425, -0.0037842342901671907 }, .arc = .{ .c = .{ 0.0026959361050053116, -0.0014318248615390618 }, .r = 0.005090760316899245, .ccw = true } },
+        .{ .a = .{ 0.007210580109156425, -0.0037842342901671907 }, .b = .{ 0.007840599237390406, 0.00000285616150738384 }, .arc = .{ .c = .{ 0.003569771555199678, -0.0012326004567290508 }, .r = 0.004445933214355658, .ccw = true } },
+    },
+    &.{
+        .{ .a = .{ 0.007841319788986107, -0.0000017082375424192536 }, .b = .{ 0.0071931437323522465, -0.0037754456914317214 } },
+        .{ .a = .{ 0.0071931437323522465, -0.0037754456914317214 }, .b = .{ 0.007841319788986107, -0.0000017082375424192536 }, .arc = .{ .c = .{ 0.003575361561517265, -0.0012115224760208562 }, .r = 0.004434191029955099, .ccw = true } },
+    },
+    &.{
+        .{ .a = .{ 0.007838164307428938, -0.000004358809342820866 }, .b = .{ 0.004320386991948814, -0.006241723192954277 } },
+        .{ .a = .{ 0.004320386991948814, -0.006241723192954277 }, .b = .{ 0.007202343410800893, -0.0037792099340087375 }, .arc = .{ .c = .{ 0.0027020466488134032, -0.0014300502112694047 }, .r = 0.005076536452040488, .ccw = true } },
+        .{ .a = .{ 0.007202343410800893, -0.0037792099340087375 }, .b = .{ 0.007838164307428938, -0.000004358809342820866 }, .arc = .{ .c = .{ 0.003577220371393081, -0.001227635507309748 }, .r = 0.004433063174130232, .ccw = true } },
+    },
+};
 /// The first piece's start round the disc, no axis's.
 const FINE_AT: f64 = 0.3;
 /// How far a third copy's seams stand from the first's: a rounding.
@@ -1777,6 +1796,30 @@ test "planar: a small disc far out keeps two vertices where its halves are half 
         // Clockwise as drawn
         try testing.expectApproxEqRel(-std.math.pi * r * r, woundArea(&o, @intFromBool(reversed)), SPECK_CLOSE);
     }
+}
+
+test "planar: three outlines whose corners and circles are each within the zone of another's make no map that crosses itself (find 2478)" {
+    talloc.begin();
+    defer talloc.end();
+    for (0..Frame.COUNT) |f| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("frame {d}, reversed {}\n", .{ f, reversed });
+        const frame = Frame.of(f);
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        for (0..LONG_LINKED.len) |i| {
+            _ = try o.addInput();
+            for (LONG_LINKED[if (reversed) LONG_LINKED.len - 1 - i else i]) |e| {
+                const placed = frame.edge(e);
+                try o.addEdge(if (reversed) test_reorder.flipped(placed) else placed);
+            }
+        }
+        // A map that crosses itself may be refused, never made
+        o.run() catch |e| {
+            try testing.expectEqual(error.NotPlanar, e);
+            continue;
+        };
+        try expectNoCrossing(&o);
+    };
 }
 
 test "planar: an arc whose two seams give way to one crossing is a point, never the circle round" {

@@ -1855,6 +1855,26 @@ test "sketch boolean: a corner of a sheet between a line and an arc, or where mo
     try testing.expectEqual(4, left.edges.items.len);
 }
 
+test "sketch boolean: a sheet's corners are asked again where the operation's tolerance is coarser than its own (find uc)" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var far = try sheetOf(&.{ .{ 50, 50 }, .{ 51, 50 }, .{ 51, 51 }, .{ 50, 51 } });
+    defer far.deinit();
+    // A side's middle, two of the sheet's zones off the line: a corner of it, and none at a
+    // tolerance ten times as coarse
+    var sheet = try sheetOf(&.{ .{ 0, 0 }, .{ 0.5, -2 * tol.zone }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } });
+    defer sheet.deinit();
+    try testing.expectEqual(@as(usize, 5), sheet.edges.items.len);
+    for ([_]f64{ 1, 10 }, [_]usize{ 5, 4 }) |coarser, sides| {
+        var joined = try boolean.boolean(allocator, &.{ &sheet, &far }, .@"union", .{ .tolerance = Tolerance.fromZone(coarser * tol.zone) }, &diag);
+        defer joined.deinit();
+        try testing.expectEqual(sides + 4, joined.edges.items.len);
+    }
+}
+
 test "sketch boolean: a turned sheet keeps its corners too, its tolerance the operation's to rounding (find uc)" {
     talloc.begin();
     defer talloc.end();
