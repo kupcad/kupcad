@@ -1902,7 +1902,7 @@ fn tooNarrow(tol: Tolerance, diag: *Diagnostics, at: usize, err: Error) Error {
         }
         // How wide the strip is: a sliver's area over half its perimeter, its limit over the zone
         const width = switch (f.code) {
-            .edge_too_short, .vertices_too_close => f.measured,
+            .edge_too_short, .vertices_too_close, .below_feature_size => f.measured,
             .sliver_face => if (f.threshold > 0) f.measured / f.threshold * tol.zone else 0,
             else => continue,
         };

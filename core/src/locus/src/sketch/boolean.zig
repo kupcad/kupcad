@@ -25,6 +25,7 @@ const canonical = @import("../geometry/canonical.zig");
 const incidence = @import("../geometry/incidence.zig");
 const chain_runs = @import("../geometry/runs.zig");
 const bvh_mod = @import("../spatial/bvh.zig");
+const in_face = @import("../query/in_face.zig");
 const Body = body_mod.Body;
 const Builder = primitives.Builder;
 const Overlay = overlay_mod.Overlay;
@@ -219,7 +220,7 @@ pub fn flat(p: Vec3) Vec2 {
 /// told by their signed areas, each hole in the innermost outer containing it, each outer
 /// a face; consecutive pieces of one line or one circle (what a cut at a crossing left,
 /// or a miter's meeting point) are one edge. What the booleans, the even-odd fill and the
-/// offset end with.
+/// offset end with. Refused where the boundary runs one edge both ways (`refuseStrip`).
 pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, keep: []const bool, diag: *Diagnostics) Error!Body {
     var halves = std.ArrayList(u32).empty;
     defer halves.deinit(allocator);
@@ -363,7 +364,32 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
         face_specs[fi] = .{ .surface = plane, .loops = loops[first..li], .uv_box = box };
         fi += 1;
     }
-    return b.finish(face_specs, .sheet);
+    const sheet = try b.finish(face_specs, .sheet);
+    try refuseStrip(&sheet, o, halves.items, vertex_of, diag);
+    return sheet;
+}
+
+/// Refuses `sheet`, built of `o`'s boundary `halves`, where two pieces of its boundary were merged
+/// onto one line or circle the opposite ways and sewn as one edge: the two sides of a strip of
+/// the region, or of a gap in it, narrower than the zone (`below_feature_size`). The overlay keeps the
+/// region on one side of each of its edges, so no other edge of a sheet has two coedges. Such a
+/// sheet passed its own rules, and every sweep of it was refused for a builder's fault, an edge of
+/// more than two faces (`edge_coedge_count`, find qd). `vertex_of`: the vertices made, none for a
+/// point a merged piece passes; how wide the strip is, the farthest of those within reach of the edge.
+fn refuseStrip(sheet: *const Body, o: *const Overlay, halves: []const u32, vertex_of: []const types.VertexIndex, diag: *Diagnostics) Error!void {
+    for (sheet.edges.items, 0..) |e, i| {
+        if (e.flags.tombstone or e.coedge == .none or sheet.coedge(e.coedge).partner == .none) continue;
+        const limit = check.shortest(sheet.tol);
+        const edge: types.EdgeIndex = .of(i);
+        var width: f64 = 0;
+        for (halves) |h| {
+            if (vertex_of[o.origin(h)] != .none) continue;
+            const p = o.point(o.origin(h));
+            const off = in_face.edgeDistance(sheet, edge, .{ p[0], p[1], 0 });
+            if (off < limit) width = @max(width, off);
+        }
+        return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.edge, i), .label = "the two sides of a strip of the sheet, or of a gap in it, merged onto one edge,", .measured = width, .threshold = limit });
+    }
 }
 
 /// A piece of a cycle's boundary, what consecutive half-edges on one curve merge into: a
@@ -395,7 +421,7 @@ const Points = struct {
 /// outer loop (`NotValid`; the solids session on e2f02498, find hd). Kept as the overlay
 /// made it, the strip is a face narrower than the zone, refused by design (`sliver_face`,
 /// `Degenerate`). One reading for every cycle: a hole merged to no area, a slit, is a hole
-/// still.
+/// still, and refused (`refuseStrip`).
 fn cyclePieces(allocator: std.mem.Allocator, pts: *Points, halves: []const u32, out: []Piece, boundary: *Boundary, cycle: usize, tol: Tolerance, diag: *Diagnostics) Error!u32 {
     const o = pts.o;
     for (halves, 0..) |h, i| out[i] = halfPiece(o, h);

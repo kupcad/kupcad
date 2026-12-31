@@ -3613,7 +3613,8 @@ vertices, one within the zone of either side, was refused, find se, 2026-12-30; 
 regular fine polygon, no pairing of whose ways is shorter than another, is refused), and only while the cycle keeps the
 sense its half-edges give it, outer (positive area) or hole, as the overlay reads its own
 cycles (an outer cycle the merge would leave of no area, or a hole it would leave of
-positive area, keeps its half-edges; a hole merged to no area, a slit, is a hole still: a flat
+positive area, keeps its half-edges; a hole merged to no area, a slit, is a hole still, and
+a sheet whose boundary runs one edge both ways so is refused, `refuseStrip`, find qd: a flat
 tetrahedron's section, a strip 1.02e-5 to 1.04e-5 across with its ends cut 1.3e-4 rad off
 its sides, merged into two edges between one pair of vertices, a hole in no face, where
 kept it is a face narrower than the zone, refused `sliver_face`; find hd, 2026-12-04); the
