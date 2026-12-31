@@ -7,24 +7,33 @@
 
 const std = @import("std");
 
-/// No seed drawn yet: the hashes are as they were without one.
-const UNSET: u64 = 0;
+/// The seed, written once by the VM that wins `state`, read by every hash after: a plain
+/// word, since a 64-bit atomic isn't to be had on 32-bit WebAssembly, and a hash reads it
+/// only after its VM's `ensure` has seen it written.
+var seed: u64 = 0;
+var state: std.atomic.Value(State) = .init(.unset);
 
-var seed: std.atomic.Value(u64) = .init(UNSET);
+const State = enum(u8) { unset, drawing, drawn };
 
-/// Draws the seed, if the process has none yet. Before the first table that hashes with it
-/// is filled: a seed drawn later would lose the table its entries. A VM draws it as it
-/// starts (VM.init).
+/// Draws the seed, if the process has none yet; back only once it is there. Before the
+/// first table that hashes with it is filled: a seed drawn later would lose the table its
+/// entries. A VM draws it as it starts (VM.init).
 pub fn ensure(io: std.Io) void {
-    if (seed.load(.acquire) != UNSET) return;
-    var bytes: [@sizeOf(u64)]u8 = undefined;
-    io.random(&bytes);
-    // Never UNSET; and the first to draw wins, where two VMs start at once
-    _ = seed.cmpxchgStrong(UNSET, std.mem.readInt(u64, &bytes, .little) | 1, .release, .acquire);
+    if (state.load(.acquire) == .drawn) return;
+    if (state.cmpxchgStrong(.unset, .drawing, .acquire, .acquire) == null) {
+        var bytes: [@sizeOf(u64)]u8 = undefined;
+        io.random(&bytes);
+        // Never 0, which would leave the hashes as they are without a seed
+        seed = std.mem.readInt(u64, &bytes, .little) | 1;
+        state.store(.drawn, .release);
+        return;
+    }
+    // Another VM, starting at the same moment, is drawing it: a few instructions' wait
+    while (state.load(.acquire) != .drawn) std.atomic.spinLoopHint();
 }
 
 pub fn get() u64 {
-    return seed.load(.monotonic);
+    return seed;
 }
 
 /// The hash of `chars` as a table of texts keyed by the seed takes it.
