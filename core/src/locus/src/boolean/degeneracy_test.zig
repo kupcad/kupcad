@@ -67,6 +67,14 @@ const TEETH_GAP: f64 = 20;
 const TEETH_OUT = [_]f64{ 15, 30 };
 const TEETH_SLOPE: f64 = 0.0145;
 
+/// Two boxes end to end, `BESIDE_LONG` each, overlapping along that way by each of `BESIDE_OVER`
+/// zones, their tops in one plane, the second's edge beside the first's by each of `BESIDE_IN` zones both ways across,
+/// so within the tolerance of it: the piece they share has a plane of each on its two faces
+/// (find ve).
+const BESIDE_LONG: f64 = 24;
+const BESIDE_OVER = [_]f64{ 4.5, 6, 40 };
+const BESIDE_IN = [_]f64{ 0.5, 0.99, 1.2 };
+
 const FUZZ_GRID_MIDDLE: Vec3 = .{ 2, 2, 2 };
 /// The solids fuzzer's turn at the angular tolerance (`1 − cos` of it is the tolerance less
 /// 1.4e-14) and one clear of it, and how far the hull of the tests of a top that shallow to
@@ -7518,4 +7526,37 @@ test "degeneracy: a comb sharpened along its tips is made, its faces no more on 
             }
         }
     }
+}
+
+test "degeneracy: two boxes end to end, an edge of each beside the other's by less than the tolerance where they overlap a few zones, are one the same far out as in place (find ve)" {
+    // The pieces of the two edges where the boxes overlap are one, on the line between them, which
+    // the joined edge takes, as near the faces of both. Drawn through the few zones between its ends
+    // it was known 3.7e5 out to 4e-3 at the boxes' far ends, and so held them or not to rounding
+    const transform = @import("../construct/transform.zig").transform;
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    for (BESIDE_OVER) |over| for (BESIDE_IN) |in| {
+        const d = in * tol.zone;
+        const from = BESIDE_LONG - over * tol.zone;
+        var boxes = [2]Body{ try helpers.boxAt(tol, vec.ZERO3, .{ 2, BESIDE_LONG, 2 }), try helpers.boxAt(tol, .{ d, from, -d }, .{ 1, 2 * BESIDE_LONG, 2 }) };
+        defer for (&boxes) |*b| b.deinit();
+        const whole = 4 * BESIDE_LONG + (1 - d) * (2 + d) * BESIDE_LONG;
+        var counts: ?@TypeOf(boxes[0].counts()) = null;
+        for (test_moves.MOVES) |move| {
+            var a = try transform(allocator, &boxes[0], &move.affine, .{}, &diag);
+            defer a.deinit();
+            var b = try transform(allocator, &boxes[1], &move.affine, .{}, &diag);
+            defer b.deinit();
+            for ([2][2]*const Body{ .{ &a, &b }, .{ &b, &a } }) |operands| {
+                errdefer std.debug.print("over {d} zones, beside by {d}, {s}\n", .{ over, in, move.name });
+                var made = try sound(operands[0], operands[1], .@"union");
+                defer made.deinit();
+                try testing.expectApproxEqAbs(whole, try volume(&made), 4 * BESIDE_LONG * tol.zone);
+                if (counts) |c| try testing.expectEqual(c, made.counts()) else counts = made.counts();
+            }
+        }
+    };
 }
