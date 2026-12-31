@@ -29,7 +29,7 @@ test "token span: the spans worked out in one walk are each node's own first and
     // Every node the walk reaches from the root: all of them, in a parsed file
     var reached: usize = 0;
     for (0..doc.tree.nodes.items.len) |i| {
-        const node: ast.NodeIndex = @enumFromInt(i);
+        const node: ast.NodeIndex = @fromBackingInt(@intCast(i));
         errdefer std.debug.print("node {d}: {s}\n", .{ i, @tagName(doc.tree.getNode(node).?.tag) });
         if (spans.firsts[i] == std.math.maxInt(u32)) continue;
         reached += 1;

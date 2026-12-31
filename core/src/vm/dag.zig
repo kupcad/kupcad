@@ -128,7 +128,7 @@ pub const AskedAs = enum(u8) { own = 0, offset, shell, round_edges };
 /// method it was made for (AskedAs).
 pub fn nameOf(node: DAGNode) []const u8 {
     if (node.tag == .erode or node.tag == .minkowski) {
-        const asked: AskedAs = @enumFromInt(node.flags);
+        const asked: AskedAs = @fromBackingInt(@intCast(node.flags));
         if (asked != .own) return @tagName(asked);
     }
     return scriptName(node.tag);
