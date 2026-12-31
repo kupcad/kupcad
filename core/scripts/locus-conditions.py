@@ -300,6 +300,8 @@ class Asked(typing.NamedTuple):
     failed: bool
     seconds: float
     text: str
+    # Stopped by its limit, not by a failure: a hang, or a machine too busy to tell
+    late: bool
 
 
 def ask(
@@ -324,7 +326,13 @@ def ask(
     answers = []
     for test in tests:
         started = time.monotonic()
-        timer = threading.Timer(limit, runner.p.kill)
+        late = threading.Event()
+
+        def stop(event: threading.Event = late) -> None:
+            event.set()
+            runner.p.kill()
+
+        timer = threading.Timer(limit, stop)
         timer.start()
         try:
             status, errors, leaks, text = runner.run(test)
@@ -333,7 +341,7 @@ def ask(
             failed, text = True, runner.tail(0)
         finally:
             timer.cancel()
-        answers.append(Asked(failed, time.monotonic() - started, text))
+        answers.append(Asked(failed, time.monotonic() - started, text, late.is_set()))
         if failed:
             break
     runner.p.kill()
@@ -400,7 +408,8 @@ def run(args: argparse.Namespace) -> None:
             answers = ask(binary, work, f"m{2 * number + k}", chosen, env, limit)
             fate = "survived" if len(chosen) == len(tests) else "survived the budget"
             if answers[-1].failed:
-                fate, by = "killed", names[chosen[len(answers) - 1]]
+                fate = "timed out" if answers[-1].late else "killed"
+                by = names[chosen[len(answers) - 1]]
         with lock:
             results.append(
                 {
