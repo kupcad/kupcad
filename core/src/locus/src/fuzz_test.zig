@@ -15,8 +15,8 @@
 //! it did, its result the same up to renumbering; and the chain with every sheet reordered. A plain run tallies its
 //! refusals by code, and fails when one takes more than its share of the runs.
 //! A failing chain is printed as its rings and operations, so it can become a parity case.
-//! And booleans of solids (M4, `-Dfuzz-target=locus_solids`): boxes and hulls of grid
-//! points and plates 50 times wider, placed by turns, scales and half-steps (an extreme one
+//! And booleans of solids (M4, `-Dfuzz-target=locus_solids`): boxes, hulls of grid
+//! points, shallow cones and lenses, and plates 50 times wider, placed by turns, scales and half-steps (an extreme one
 //! time in sixteen), each at the tolerance of its own size (`Tolerance.fromSize`: a plate's
 //! zone is ten times a box's, so a chain mixes zones), put
 //! through chains of booleans and cuts by planes; every result through the checker, the
@@ -212,6 +212,13 @@ const MAX_SOLID_OPS = 3;
 /// A hull's points, at least and at most.
 const MIN_HULL_POINTS = 4;
 const MAX_HULL_POINTS = 8;
+/// A dome's sides, how high its tip is over its ring and how far under it a lens's other tip, and
+/// its radius: from plainly pointed to so shallow that neighbouring facets, and at last all of
+/// them, lie within the zone of one plane, each solid many zones thick (finds oa and ui: which of
+/// the facets were joined, and in what order, made the hull or refused it).
+const DOME_SIDES = [_]usize{ 8, 24, 48 };
+const DOME_HEIGHTS = [_]f64{ 1, 0.05, 2e-3, 2e-4 };
+const DOME_RADII = [_]f64{ 1, 2 };
 /// A chain stops once its solid has this many faces: the work of every step is bounded.
 const SOLID_FACES_AT_MOST = 300;
 /// The turns a placement takes (radians): the grid's own, half of one, and one off it;
@@ -4569,12 +4576,13 @@ fn cleanSolid(err: anyerror) anyerror!Outcome {
     return .refused;
 }
 
-/// A drawn solid before its placement: a box from `lo` to `hi`, the hull of points, or a
-/// solid with a gap of its own.
+/// A drawn solid before its placement: a box from `lo` to `hi`, the hull of points, a dome, or
+/// a solid with a gap of its own.
 const SolidShape = union(enum) {
     box: [2]vec.Vec3,
     hull: struct { points: [MAX_HULL_POINTS]vec.Vec3, n: usize },
     gap: GapShape,
+    dome: Dome,
 
     /// The shape built at the tolerance `t`.
     fn build(self: *const SolidShape, t: tolerance.Tolerance, diag: *Diagnostics) !Body {
@@ -4582,7 +4590,29 @@ const SolidShape = union(enum) {
             .box => |b| return boxFrom(b[0], b[1], t, diag),
             .hull => |h| return solid_hull.hull(talloc.allocator(), t, h.points[0..h.n], diag),
             .gap => |g| return g.build(t, diag),
+            .dome => |d| return d.build(t, diag),
         }
+    }
+};
+
+/// The hull of a level ring of `sides` points about `at` and a tip over its middle: a shallow
+/// cone, or a lens with a tip as far under it (`DOME_HEIGHTS`).
+const Dome = struct {
+    at: vec.Vec3,
+    sides: usize,
+    radius: f64,
+    height: f64,
+    lens: bool,
+
+    fn build(self: Dome, t: tolerance.Tolerance, diag: *Diagnostics) !Body {
+        var points: [DOME_SIDES[DOME_SIDES.len - 1] + 2]vec.Vec3 = undefined;
+        for (points[0..self.sides], 0..) |*p, k| {
+            const turn = 2 * std.math.pi * @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(self.sides));
+            p.* = vec.add(self.at, .{ self.radius * @cos(turn), self.radius * @sin(turn), 0 });
+        }
+        points[self.sides] = vec.add(self.at, .{ 0, 0, self.height });
+        points[self.sides + 1] = vec.add(self.at, .{ 0, 0, -self.height });
+        return solid_hull.hull(talloc.allocator(), t, points[0 .. self.sides + 1 + @as(usize, @intFromBool(self.lens))], diag);
     }
 };
 
@@ -4640,8 +4670,8 @@ const NearMove = struct {
     }
 };
 
-/// A box, a plate, the hull of grid points or a solid with a gap of its own (`GapShape`),
-/// placed: sometimes turned about an axis through the grid's middle, sometimes scaled per
+/// A box, a plate, the hull of grid points, a solid with a gap of its own (`GapShape`) or a
+/// dome (`Dome`; last, so a replay line recorded before it draws the kind it drew), placed: sometimes turned about an axis through the grid's middle, sometimes scaled per
 /// axis (not a gap, which is in the solid's own tolerances), moved by half-steps or at the
 /// tolerance of it
 /// merged with `with` (the chain's solid's, when there is one; `NEAR_MOVES`); one time in
@@ -4661,8 +4691,13 @@ fn generatedSolid(source: anytype, log: *Log, with: ?tolerance.Tolerance, diag: 
 
 fn generatedBody(source: anytype, log: *Log, with: ?tolerance.Tolerance, diag: *Diagnostics, thin: *bool) !?Body {
     var drawn: SolidShape = undefined;
-    const kind = source.valueRangeAtMost(u8, 0, 3);
-    if (kind == 3) {
+    const kind = source.valueRangeAtMost(u8, 0, 4);
+    if (kind == 4) {
+        var dome: Dome = .{ .at = undefined, .sides = DOME_SIDES[source.index(DOME_SIDES.len)], .radius = DOME_RADII[source.index(DOME_RADII.len)], .height = DOME_HEIGHTS[source.index(DOME_HEIGHTS.len)], .lens = source.valueRangeAtMost(u8, 0, 1) == 1 };
+        for (&dome.at) |*c| c.* = @floatFromInt(source.valueRangeAtMost(i32, 0, SOLID_GRID));
+        try log.add("{s} of {d} sides about ({d}, {d}, {d}), radius {d}, {d} high", .{ if (dome.lens) "lens" else "cone", dome.sides, dome.at[0], dome.at[1], dome.at[2], dome.radius, dome.height });
+        drawn = .{ .dome = dome };
+    } else if (kind == 3) {
         var gap: GapShape = .{ .kind = pick(@FieldType(GapShape, "kind"), source), .at = undefined, .lo = undefined, .hi = undefined, .xsects = source.index(GAP_XSECTS.len) };
         for (0..3) |k| {
             gap.at[k] = @floatFromInt(source.valueRangeAtMost(i32, 0, SOLID_GRID));
