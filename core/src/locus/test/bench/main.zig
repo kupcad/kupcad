@@ -34,7 +34,7 @@ pub const CASES = [_]Case{
     .{ .name = "BVH: 10,000 boxes built and 10,000 queries", .run = bvhCase, .budget_ms = 5, .repeat = 30 },
     .{ .name = "STEP of a 2,000-face polyhedron", .run = stepCase, .budget_ms = 25, .repeat = 4 },
     .{ .name = "JSON dump and hash of a 2,000-face polyhedron", .run = jsonCase, .budget_ms = 35, .repeat = 3 },
-    .{ .name = "compact of 1,000,000 entities", .run = compactCase, .budget_ms = 10, .repeat = 15 },
+    .{ .name = "compact of 1,000,000 entities", .run = compactCase, .budget_ms = 6, .repeat = 30 },
     // The degeneracy corpus's two timed classes (research/solidcraft.md §1, tier 02: truck
     // grew 4–9× per doubling of pegs), measured 2026-11-13: the prisms 390 ms (1300 before
     // in_face's crossing count for planar faces), the pegs 480 ms, a chain of 64 steps each
@@ -165,9 +165,12 @@ fn jsonCase(allocator: std.mem.Allocator) !void {
 }
 
 fn compactCase(allocator: std.mem.Allocator) !void {
-    // A body of a million vertices, half tombstoned, compacted
+    // A body of a million vertices, half tombstoned, compacted. Their room is taken first: a list
+    // grown to them copies itself over and over, which took most of the time and told of the
+    // record's size, not of `compact`
     var b = locus.Body.init(allocator, tol);
     defer b.deinit();
+    try b.vertices.ensureTotalCapacityPrecise(allocator, 1_000_000);
     const p = try b.geometry.addPoint(allocator, .{ 0, 0, 0 });
     for (0..1_000_000) |i| _ = try b.addVertex(.{ .point = p, .tombstone = i % 2 == 0 });
     var remap = try b.compact();
