@@ -204,12 +204,8 @@ pub const Bvh = struct {
     }
 
     /// Calls `visit(ctx, item)` for every item whose box, grown by `grow`, the plane
-    /// through `origin` of unit normal `normal` meets; `visit` returns false to stop.
-    pub fn queryPlane(self: *const Bvh, origin: Vec3, normal: Vec3, grow: f64, ctx: anytype, comptime visit: fn (@TypeOf(ctx), u32) bool) void {
-        self.queryPlanePast(origin, normal, grow, ctx, visit, neverPast(@TypeOf(ctx)));
-    }
-
-    /// `queryPlane`, a node `past(ctx, node)` answers true for passed over with all under it.
+    /// through `origin` of unit normal `normal` meets; `visit` returns false to stop. A node
+    /// `past(ctx, node)` answers true for is passed over with all under it.
     pub fn queryPlanePast(self: *const Bvh, origin: Vec3, normal: Vec3, grow: f64, ctx: anytype, comptime visit: fn (@TypeOf(ctx), u32) bool, comptime past: fn (@TypeOf(ctx), u32) bool) void {
         if (scan.scanning()) {
             for (self.boxes, 0..) |b, item| if (planeMeetsBox(b.inflated(grow), origin, normal) and !visit(ctx, @intCast(item))) return;

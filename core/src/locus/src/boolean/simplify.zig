@@ -544,7 +544,7 @@ const Holding = struct { curve: CurveRef, off: Off, stray: Stray };
 ///
 /// Which records are as near, and whether they are a tie, is `canonical.nearestLine`'s,
 /// the one owner with `Provenance.sharedLine` and the interner, decided over the set:
-/// records one line to rounding (`canonical.oneLineOver`) but two records are a tie too (Leo
+/// records one line to rounding (`canonical.largestBand`) but two records are a tie too (Leo
 /// 2026-12-15, the interner's S16 rule for every line). Each nearest by a running pair
 /// hung on an order: the least record (a step's concave edge held by the floor's line and
 /// a box's 1e-12 off the faces, the area 9.999999999996 as stored and 9.99999999999525

@@ -2164,7 +2164,7 @@ const Provenance = struct {
     /// between the two (`betweenLine`), as the group the plane between its planes (D28's
     /// exceptions, Leo, 2026-12-02; through the block's ends, find go), refused
     /// `at_tolerance` where that line does not hold the block (`madeHolds`). Two records
-    /// one line only to the largest band (`canonical.oneLineOver`) are such a tie too: kept
+    /// one line only to the largest band (`canonical.largestBand`) are such a tie too: kept
     /// as one line, the block took A's line in A ∪ B and B's in B ∪ A, as far apart as the
     /// boxes' sides (find kf's review).
     fn tiedLines(self: *Provenance, diag: *Diagnostics) Error!void {

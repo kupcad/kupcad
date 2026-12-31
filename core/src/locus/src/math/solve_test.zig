@@ -17,33 +17,6 @@ const BOX_SLOPE: f64 = 1e-6;
 /// How near an end is at it.
 const BOX_END: f64 = 1e-12;
 
-test "solve.newtonScalar: the square root of two, and a flat function is singular" {
-    const Sqrt = struct {
-        fn f(_: void, t: f64) solve.Scalar {
-            return .{ .f = t * t - 2.0, .df = 2.0 * t };
-        }
-    };
-    const r = solve.newtonScalar({}, Sqrt.f, 1.0, .{ 0, 10 }, 1e-14, 1e-15, 50);
-    try testing.expectEqual(solve.Outcome.converged, r.outcome);
-    try testing.expectApproxEqAbs(@sqrt(2.0), r.t, 1e-14);
-
-    const Flat = struct {
-        fn f(_: void, _: f64) solve.Scalar {
-            return .{ .f = 1.0, .df = 0.0 };
-        }
-    };
-    try testing.expectEqual(solve.Outcome.singular, solve.newtonScalar({}, Flat.f, 1.0, .{ 0, 10 }, 1e-14, 1e-15, 50).outcome);
-
-    const Slow = struct {
-        fn f(_: void, t: f64) solve.Scalar {
-            // f = (t − 3)³: Newton converges linearly; few steps don't reach 1e-14
-            const d = t - 3.0;
-            return .{ .f = d * d * d, .df = 3.0 * d * d };
-        }
-    };
-    try testing.expectEqual(solve.Outcome.exhausted, solve.newtonScalar({}, Slow.f, 10.0, .{ 0, 100 }, 1e-30, 0, 3).outcome);
-}
-
 const Circle = struct {
     r: f64,
     fn sample(self: Circle, t: f64) solve.CurveSample {
@@ -306,14 +279,4 @@ test "solve.jacobiSymmetric3: known eigenvalues, ordered, with orthonormal vecto
     }
     try testing.expectApproxEqAbs(@as(f64, 0), vec.dot(e.vectors[0], e.vectors[1]), 1e-14);
     try testing.expectApproxEqAbs(@as(f64, 0), vec.dot(e.vectors[1], e.vectors[2]), 1e-14);
-}
-
-test "solve.fitPlaneNormal: the plane z = x + y, and a line has none" {
-    const pts = [_]Vec3{ .{ 0, 0, 0 }, .{ 10, 0, 10 }, .{ 0, 10, 10 }, .{ 10, 10, 20 } };
-    const n = solve.fitPlaneNormal(&pts, 1e-12).?;
-    const expected = vec.normalized(.{ 1, 1, -1 }).?;
-    try testing.expectApproxEqAbs(@as(f64, 1), @abs(vec.dot(n, expected)), 1e-12);
-    const line = [_]Vec3{ .{ 0, 0, 0 }, .{ 1, 1, 1 }, .{ 2, 2, 2 }, .{ 3, 3, 3 } };
-    try testing.expectEqual(@as(?Vec3, null), solve.fitPlaneNormal(&line, 1e-12));
-    try testing.expectEqual(@as(?Vec3, null), solve.fitPlaneNormal(pts[0..2], 1e-12));
 }

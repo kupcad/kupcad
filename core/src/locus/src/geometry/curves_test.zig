@@ -40,7 +40,6 @@ test "Line: through two points, parameterized by length, projected by dot produc
     try testing.expectEqual(@as(f64, 5), line.project(.{ 7, 7, 8 }));
     try testing.expectEqual(@as(?curves.Line, null), curves.Line.through(.{ 1, 2, 3 }, .{ 1, 2, 3 }));
     const c = Curve{ .line = line };
-    try testing.expect(!c.isPeriodic());
     try testing.expect(std.math.isInf(c.domain().t0));
     try expectDerivatives(c, 2.5);
     const box = c.bounds(-1, 2);
@@ -68,7 +67,6 @@ test "Circle: points at radius, derivatives, projection with the angle wrapped, 
     try expectVec(.{ 1, 3, 0 }, circle.eval(std.math.pi / 2.0), 1e-15);
     try expectVec(vec.Z3, circle.normal(), 1e-15);
     const c = Curve{ .circle = circle };
-    try testing.expect(c.isPeriodic());
     try expectDerivatives(c, 0.7);
     try expectDerivatives(c, 4.0);
     // Projection: the angle of the nearest point, in [0, 2π)

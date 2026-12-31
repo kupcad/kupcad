@@ -4189,10 +4189,6 @@ fn orderU32(key: u32, item: u32) std.math.Order {
     return std.math.order(key, item);
 }
 
-fn lessSecond(_: void, x: [2]u32, y: [2]u32) bool {
-    return x[1] < y[1] or (x[1] == y[1] and x[0] < y[0]);
-}
-
 fn lessPair(_: void, x: [2]u32, y: [2]u32) bool {
     return x[0] < y[0] or (x[0] == y[0] and x[1] < y[1]);
 }

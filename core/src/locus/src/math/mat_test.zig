@@ -4,7 +4,6 @@ const vec = @import("vec.zig");
 const mat = @import("mat.zig");
 const Vec3 = vec.Vec3;
 const Mat3 = mat.Mat3;
-const Mat4 = mat.Mat4;
 
 test "mat: determinants and inverses by the adjoint" {
     const m3 = Mat3{ 1, 2, 3, 0, 1, 4, 5, 6, 0 };
@@ -13,19 +12,6 @@ test "mat: determinants and inverses by the adjoint" {
     const id = mat.mul3(&m3, &inv3);
     for (id, mat.IDENTITY3) |got, want| try testing.expectApproxEqAbs(want, got, 1e-14);
     try testing.expectEqual(@as(?Mat3, null), mat.inverse3(&Mat3{ 1, 2, 3, 2, 4, 6, 0, 0, 1 }));
-
-    const m4 = Mat4{ 2, 0, 0, 1, 0, 3, 0, 2, 0, 0, 4, 3, 0, 0, 0, 1 };
-    try testing.expectEqual(@as(f64, 24), mat.det4(&m4));
-    const inv4 = mat.inverse4(&m4).?;
-    // M · M⁻¹ = I
-    for (0..4) |r| {
-        for (0..4) |c| {
-            var s: f64 = 0;
-            for (0..4) |k| s += m4[r * 4 + k] * inv4[k * 4 + c];
-            try testing.expectApproxEqAbs(@as(f64, if (r == c) 1 else 0), s, 1e-14);
-        }
-    }
-    try testing.expectEqual(@as(?Mat4, null), mat.inverse4(&Mat4{ 1, 2, 3, 4, 2, 4, 6, 8, 0, 0, 1, 0, 0, 0, 0, 1 }));
 }
 
 test "mat: affine maps compose, invert, and move normals by the inverse transpose" {

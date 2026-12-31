@@ -483,10 +483,6 @@ pub const Options = struct {
     pub fn checkCancel(self: *const Options) Error!void {
         if (self.cancel) |flag| if (flag.load(.acquire)) return error.Canceled;
     }
-
-    pub fn parallelOrSerial(self: *const Options) Parallel {
-        return self.parallel orelse Parallel.serial;
-    }
 };
 
 /// The checks at the boundary of every operation: a violation is `error.InvalidInput`

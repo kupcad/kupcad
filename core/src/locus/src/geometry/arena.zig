@@ -325,11 +325,6 @@ pub const Geometry = struct {
         return self.lines.items.len + self.circles.items.len + self.ellipses.items.len + self.nurbs_curves.items.len;
     }
 
-    pub fn surfaceCount(self: *const Geometry) usize {
-        return self.planes.items.len + self.cylinders.items.len + self.cones.items.len + self.spheres.items.len + self.tori.items.len +
-            self.extrusions.items.len + self.revolutions.items.len + self.nurbs_surfaces.items.len;
-    }
-
     /// How many records of surface kind `kind` the arena holds: `SurfaceRef.of(kind, i)` for
     /// `i` under it.
     pub fn surfacesOfKind(self: *const Geometry, kind: types.SurfaceKind) usize {

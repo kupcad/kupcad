@@ -346,7 +346,7 @@ bit-identical) is that record; a set of two or more records is a tie, the line t
 stretch's ends (through the group's farthest ends, its direction's first non-zero component
 positive, `canonical.unoriented`, for the interner), whether they are two lines (gk, hz),
 one line given from two origins or ways (S16), or one line only to the largest band
-(`canonical.oneLineOver`). Within the set the ends' distances summed, then the height, then
+(`canonical.largestBand`). Within the set the ends' distances summed, then the height, then
 the records' coordinates (the two feet in coordinate order, alike whichever way the
 stretch is walked) name a representative, what a caller measures a refusal against. A
 record holding a run only at the tolerance and as near refuses it unless it is a record of

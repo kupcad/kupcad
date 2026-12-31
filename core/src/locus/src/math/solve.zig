@@ -1,5 +1,5 @@
-//! The numerical solvers: Newton's method for a scalar equation and for the projection of a
-//! point onto a curve or a surface (with the NURBS Book's four stopping tests, §6.1), a
+//! The numerical solvers: Newton's method for the projection of a point onto a curve or a
+//! surface (with the NURBS Book's four stopping tests, §6.1), a
 //! Levenberg–Marquardt minimizer for small least-squares problems (the refinement step of
 //! surface marching), and the Jacobi eigen-decomposition of a symmetric 3×3 (a point set's
 //! best plane). Every loop is bounded by the step count the caller passes (`Limits`); a
@@ -27,44 +27,6 @@ pub const Outcome = enum {
     /// A derivative vanished, or a value stopped being a number.
     singular,
 };
-
-// ---------------------------------------------------------------------------------------
-// Newton on a scalar equation
-
-/// The value and derivative of a scalar function at a parameter.
-pub const Scalar = struct { f: f64, df: f64 };
-
-pub const ScalarResult = struct { t: f64, f: f64, outcome: Outcome };
-
-/// A root of `f(t) = 0` from `t0` by Newton's method, `t` held to `domain` (clamped at its
-/// ends). Converged when `|f| <= eps_f` or the step is below `eps_t`.
-pub fn newtonScalar(
-    ctx: anytype,
-    comptime evaluate: fn (ctx: @TypeOf(ctx), t: f64) Scalar,
-    t0: f64,
-    domain: [2]f64,
-    eps_f: f64,
-    eps_t: f64,
-    max_steps: u32,
-) ScalarResult {
-    var t = std.math.clamp(t0, domain[0], domain[1]);
-    var step: u32 = 0;
-    while (step < max_steps) : (step += 1) {
-        const s = evaluate(ctx, t);
-        if (!(s.f - s.f == 0)) return .{ .t = t, .f = s.f, .outcome = .singular };
-        if (@abs(s.f) <= eps_f) return .{ .t = t, .f = s.f, .outcome = .converged };
-        if (!(s.df != 0.0) or !(s.df - s.df == 0)) return .{ .t = t, .f = s.f, .outcome = .singular };
-        const next = std.math.clamp(t - s.f / s.df, domain[0], domain[1]);
-        const moved = @abs(next - t);
-        t = next;
-        if (moved <= eps_t) {
-            const final = evaluate(ctx, t);
-            return .{ .t = t, .f = final.f, .outcome = if (@abs(final.f) <= eps_f or moved <= eps_t) .converged else .exhausted };
-        }
-    }
-    const final = evaluate(ctx, t);
-    return .{ .t = t, .f = final.f, .outcome = if (@abs(final.f) <= eps_f) .converged else .exhausted };
-}
 
 // ---------------------------------------------------------------------------------------
 // Projection onto a curve (NURBS Book §6.1)
@@ -568,25 +530,4 @@ pub fn jacobiSymmetric3(m: *const mat.Mat3, eps: f64, max_sweeps: u32) Eigen3 {
         out.vectors[k] = .{ v[0][i], v[1][i], v[2][i] };
     }
     return out;
-}
-
-/// The unit normal of the plane that fits `points` best (least squares): the eigenvector
-/// of the covariance's smallest eigenvalue. Null for fewer than three points or points on
-/// a line (two eigenvalues zero, no plane preferred).
-pub fn fitPlaneNormal(points: []const Vec3, eps: f64) ?Vec3 {
-    if (points.len < 3) return null;
-    var centroid = vec.ZERO3;
-    for (points) |p| centroid = vec.add(centroid, p);
-    centroid = vec.scale(centroid, 1.0 / @as(f64, @floatFromInt(points.len)));
-    var cov: mat.Mat3 = @splat(0);
-    for (points) |p| {
-        const d = vec.sub(p, centroid);
-        for (0..3) |i| {
-            for (0..3) |j| cov[i * 3 + j] += d[i] * d[j];
-        }
-    }
-    const eig = jacobiSymmetric3(&cov, eps, 32);
-    // On a line the two smallest eigenvalues are both zero relative to the largest
-    if (eig.values[1] <= eps * @max(eig.values[2], 1e-300)) return null;
-    return vec.normalized(eig.vectors[0]);
 }

@@ -40,7 +40,7 @@ test "Diagnostics: a finding that can't be recorded is out of memory, and nothin
     try testing.expectEqual(error.OutOfMemory, diag.fail(error.NotValid, .{ .code = .empty_input }));
 }
 
-test "Options: the cancel flag is honoured only when set; the parallel defaults to serial" {
+test "Options: the cancel flag is honoured only when set" {
     var flag = std.atomic.Value(bool).init(false);
     const options: Options = .{ .cancel = &flag };
     try options.checkCancel();
@@ -48,7 +48,7 @@ test "Options: the cancel flag is honoured only when set; the parallel defaults 
     try testing.expectError(error.Canceled, options.checkCancel());
     const none: Options = .{};
     try none.checkCancel();
-    try testing.expectEqual(@as(usize, 1), none.parallelOrSerial().threads());
+    try testing.expect(none.parallel == null);
     try testing.expectEqual(@as(?Tolerance, null), none.tolerance);
     try testing.expect(none.trace == null);
 }

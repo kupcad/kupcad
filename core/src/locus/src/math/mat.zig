@@ -1,4 +1,4 @@
-//! Small dense matrices (3×3 and 4×4, row-major) with determinants and inverses by the
+//! Small dense matrices (3×3, row-major) with determinants and inverses by the
 //! adjoint, exact in form so the same input gives the same bytes on every platform, and
 //! `Affine`, the rigid moves, scales and mirrors a body is transformed by. Column vectors:
 //! a point `p` maps to `M·p + t`.
@@ -10,8 +10,6 @@ const Vec3 = vec.Vec3;
 
 /// Row-major 3×3: `m[row * 3 + col]`.
 pub const Mat3 = [9]f64;
-/// Row-major 4×4.
-pub const Mat4 = [16]f64;
 
 pub const IDENTITY3: Mat3 = .{ 1, 0, 0, 0, 1, 0, 0, 0, 1 };
 
@@ -19,19 +17,6 @@ pub fn det3(m: *const Mat3) f64 {
     return m[0] * (m[4] * m[8] - m[5] * m[7]) -
         m[1] * (m[3] * m[8] - m[5] * m[6]) +
         m[2] * (m[3] * m[7] - m[4] * m[6]);
-}
-
-pub fn det4(m: *const Mat4) f64 {
-    const s0 = m[10] * m[15] - m[11] * m[14];
-    const s1 = m[9] * m[15] - m[11] * m[13];
-    const s2 = m[9] * m[14] - m[10] * m[13];
-    const s3 = m[8] * m[15] - m[11] * m[12];
-    const s4 = m[8] * m[14] - m[10] * m[12];
-    const s5 = m[8] * m[13] - m[9] * m[12];
-    return m[0] * (m[5] * s0 - m[6] * s1 + m[7] * s2) -
-        m[1] * (m[4] * s0 - m[6] * s3 + m[7] * s4) +
-        m[2] * (m[4] * s1 - m[5] * s3 + m[7] * s5) -
-        m[3] * (m[4] * s2 - m[5] * s4 + m[6] * s5);
 }
 
 /// The inverse by the adjoint, or null when the determinant is zero or not finite. A nearly
@@ -45,39 +30,6 @@ pub fn inverse3(m: *const Mat3) ?Mat3 {
         (m[5] * m[6] - m[3] * m[8]) * inv, (m[0] * m[8] - m[2] * m[6]) * inv, (m[2] * m[3] - m[0] * m[5]) * inv,
         (m[3] * m[7] - m[4] * m[6]) * inv, (m[1] * m[6] - m[0] * m[7]) * inv, (m[0] * m[4] - m[1] * m[3]) * inv,
     };
-}
-
-/// The inverse by the adjoint (cofactors of the 3×3 minors), or null when singular.
-pub fn inverse4(m: *const Mat4) ?Mat4 {
-    var cof: Mat4 = undefined;
-    inline for (0..4) |r| {
-        inline for (0..4) |c| {
-            // The minor without row r and column c
-            var minor: Mat3 = undefined;
-            var k: usize = 0;
-            inline for (0..4) |i| {
-                if (i != r) {
-                    inline for (0..4) |j| {
-                        if (j != c) {
-                            minor[k] = m[i * 4 + j];
-                            k += 1;
-                        }
-                    }
-                }
-            }
-            const sign: f64 = if ((r + c) % 2 == 0) 1 else -1;
-            cof[r * 4 + c] = sign * det3(&minor);
-        }
-    }
-    // The determinant along the first row, from the cofactors already computed
-    const d = m[0] * cof[0] + m[1] * cof[1] + m[2] * cof[2] + m[3] * cof[3];
-    if (!(d != 0.0) or !(d - d == 0)) return null;
-    const inv = 1.0 / d;
-    var out: Mat4 = undefined;
-    inline for (0..4) |r| {
-        inline for (0..4) |c| out[r * 4 + c] = cof[c * 4 + r] * inv; // the adjoint is the transpose
-    }
-    return out;
 }
 
 pub fn mul3(a: *const Mat3, b: *const Mat3) Mat3 {
