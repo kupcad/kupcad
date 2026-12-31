@@ -13,7 +13,7 @@
  * the `kupcad` CLI as a process of its own. A process may fork between builds (a preforking
  * web server, multiprocessing): the last build to end ends the worker threads the builds
  * started, and each process starts its own again; but not while a build runs on another
- * thread.
+ * thread. On Linux the library stays loaded once it is: unloading it (dlclose) does nothing.
  */
 #ifndef KUPCAD_H
 #define KUPCAD_H

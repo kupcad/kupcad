@@ -60,6 +60,32 @@ fn io() std.Io {
     return std.Io.Threaded.global_single_threaded.io();
 }
 
+/// Keeps the library loaded once a host has loaded it. The C++ in it (oneTBB, Manifold, libc++)
+/// leaves destructors with the C library, which runs them as the process exits; a compiler's own
+/// startup files run them when the library is unloaded instead, and Zig links an ELF library
+/// without those. A host that unloaded it (Ruby's ffi does as Ruby exits) then crashed on its way
+/// out, its work done: the exit jumped to where a destructor had been. `-z nodelete` says this
+/// to the linker, but Zig's build has no way to pass it. Best effort: a library that can't be
+/// found again by its own name stays as it was.
+fn stayLoaded() callconv(.c) void {
+    var info: DlInfo = undefined;
+    if (dladdr(@ptrCast(&stayLoaded), &info) == 0) return;
+    _ = std.c.dlopen(info.file orelse return, .{ .LAZY = true, .NOLOAD = true, .NODELETE = true });
+}
+
+/// `Dl_info`, which std.c declares for Darwin alone.
+const DlInfo = extern struct { file: ?[*:0]const u8, base: ?*anyopaque, symbol: ?[*:0]const u8, address: ?*anyopaque };
+extern "c" fn dladdr(address: *const anyopaque, info: *DlInfo) c_int;
+
+/// `stayLoaded`, run as the library is loaded.
+const stay_loaded: *const fn () callconv(.c) void = &stayLoaded;
+
+comptime {
+    if (builtin.object_format == .elf and builtin.output_mode == .Lib and builtin.link_mode == .dynamic) {
+        @export(&stay_loaded, .{ .name = "stay_loaded", .section = ".init_array" });
+    }
+}
+
 fn handle(result: *const Result) *kupcad_result {
     return @ptrCast(@constCast(result));
 }
