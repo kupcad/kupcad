@@ -137,3 +137,92 @@ test "cells: a region with nothing nearer but its neighbours is as given, and on
         try testing.expect(most >= 5 + 16 * ZONE - 1e-12 and most <= 5 + 24 * ZONE + 1e-12);
     }
 }
+
+test "cells: a tooth's side ends along the side across from it and leaves out only what lies behind that or is nearer elsewhere (find sa)" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var prng = std.Random.DefaultPrng.init(20261231);
+    const random = prng.random();
+    const by: f64 = 2.5;
+    for (STAR_POINTS) |n| {
+        const edges = try star(n);
+        defer allocator.free(edges);
+        var boundary = try cells.Boundary.init(allocator, edges, ZONE, by);
+        defer boundary.deinit(allocator);
+        // The side from a tip to a root, and the one that ends at that tip; and the next pair
+        for ([_]usize{ 0, 1 }) |which| {
+            errdefer std.debug.print("{d} points, side {d}\n", .{ n, which });
+            const e = edges[which];
+            const across = edges[(which + n - 1 + 2 * which) % n];
+            const given = sweep(e, by);
+            var cell = cells.Cell.init(&boundary, given.element, .{ e.a, e.b }, &given.edges, 3, 1);
+            cell.leanOver(if (which == 0) .{ across.a, null } else .{ null, across.b });
+            // Its ledge is the side across, from its far end
+            const ledge: InputEdge = if (which == 0) .{ .a = across.a, .b = e.a } else .{ .a = e.b, .b = across.b };
+            var ledges: usize = 0;
+            for (cell.loop()) |x| ledges += @intFromBool(std.meta.eql(x, ledge));
+            try testing.expectEqual(1, ledges);
+            cell.cut();
+            try testing.expect(cell.trimmed and cell.loop().len <= FEW);
+            for (0..ASKED) |_| {
+                const p = vec.addScaled2(vec.lerp2(e.a, e.b, random.float(f64)), given.element.line.normal, by * random.float(f64));
+                if (holds(cell.loop(), p)) continue;
+                // Outside the star, or nearer to another part of it
+                const own = incidence.segmentDistance2(e.a, e.b, p);
+                try testing.expect(!holds(edges, p) or distance(edges, p) < own);
+            }
+        }
+    }
+}
+
+test "cells: a chord is crowded where two edges come near it at one place, or one at its end, and clear of copies, of its neighbours and of what crosses it alone" {
+    const near = 3 * ZONE;
+    const chord: InputEdge = .{ .a = .{ 0, 0 }, .b = .{ 10, 0 } };
+    const crossing: InputEdge = .{ .a = .{ 4, -1 }, .b = .{ 4, 1 } };
+    // Half a circle over the chord's middle, and the half under it
+    const circle: overlay.Arc = .{ .c = .{ 5, 1 }, .r = 2, .ccw = true };
+    const over: InputEdge = .{ .a = .{ 7, 1 }, .b = .{ 3, 1 }, .arc = circle };
+    const under: InputEdge = .{ .a = .{ 3, 1 }, .b = .{ 7, 1 }, .arc = circle };
+    const foot = 5 - @sqrt(3.0);
+    const Case = struct { others: []const InputEdge, crowded: bool };
+    for ([_]Case{
+        .{ .others = &.{}, .crowded = false },
+        .{ .others = &.{crossing}, .crowded = false },
+        .{ .others = &.{ crossing, crossing.reversed() }, .crowded = false },
+        .{ .others = &.{ crossing, .{ .a = .{ 4 + near, -1 }, .b = .{ 4 + near, 1 } } }, .crowded = true },
+        .{ .others = &.{ crossing, .{ .a = .{ 4 + 2 * near, -1 }, .b = .{ 4 + 2 * near, 1 } } }, .crowded = false },
+        // Two that cross on it, half a zone off it, and on it at an angle too small to tell where
+        .{ .others = &.{ crossing, .{ .a = .{ 3, -1 }, .b = .{ 5, 1 } } }, .crowded = false },
+        .{ .others = &.{ crossing, .{ .a = .{ 3 + ZONE / 2, -1 }, .b = .{ 5 + ZONE / 2, 1 } } }, .crowded = true },
+        .{ .others = &.{ crossing, .{ .a = .{ 4 - 1e-9, -1 }, .b = .{ 4 + 1e-9, 1 } } }, .crowded = true },
+        // Two on it that start there, and one that starts a zone past it
+        .{ .others = &.{ .{ .a = .{ 4, 0 }, .b = .{ 4, 1 } }, .{ .a = .{ 4, 0 }, .b = .{ 5, -1 } } }, .crowded = false },
+        .{ .others = &.{ crossing, .{ .a = .{ 4, -ZONE }, .b = .{ 5, 1 } } }, .crowded = true },
+        // One beside the other that ends short of it
+        .{ .others = &.{ crossing, .{ .a = .{ 4, 5 * ZONE }, .b = .{ 5, 1 } } }, .crowded = false },
+        // At its ends: an edge that ends there with it, one that passes, one that runs along it
+        .{ .others = &.{.{ .a = .{ 0, 0 }, .b = .{ 0, 1 } }}, .crowded = false },
+        .{ .others = &.{ .{ .a = .{ 0, 0 }, .b = .{ 0, 1 } }, .{ .a = .{ 10, 0 }, .b = .{ 10, 1 } } }, .crowded = false },
+        .{ .others = &.{.{ .a = .{ ZONE, -1 }, .b = .{ ZONE, 1 } }}, .crowded = true },
+        .{ .others = &.{.{ .a = .{ 0, -1 }, .b = .{ 0, 1 } }}, .crowded = false },
+        .{ .others = &.{.{ .a = .{ 0, 0 }, .b = .{ 11, ZONE } }}, .crowded = true },
+        // An arc crosses it where it runs, not where the rest of its circle does
+        .{ .others = &.{under}, .crowded = false },
+        .{ .others = &.{ under, .{ .a = .{ foot, -1 }, .b = .{ foot, 1 } } }, .crowded = true },
+        .{ .others = &.{ over, .{ .a = .{ foot, -1 }, .b = .{ foot, 1 } }, .{ .a = .{ foot + near, -1 }, .b = .{ foot + near, 1 } } }, .crowded = true },
+        .{ .others = &.{ over, .{ .a = .{ foot, -1 }, .b = .{ foot, 1 } } }, .crowded = false },
+    }, 0..) |case, i| {
+        errdefer std.debug.print("case {d}\n", .{i});
+        var placed: [4]cells.Placed = undefined;
+        // The others first, so that the chord is not the tree's first item
+        for (case.others, 0..) |e, k| placed[k] = .{ .edge = e, .region = 1, .chord = false };
+        placed[case.others.len] = .{ .edge = chord, .region = 0, .chord = true };
+        for ([_]bool{ false, true }) |turned| {
+            if (turned) placed[case.others.len].edge = chord.reversed();
+            var crowded: [2]bool = .{ false, false };
+            try testing.expectEqual(case.crowded, try cells.findCrowded(testing.allocator, placed[0 .. case.others.len + 1], ZONE, 1e-12, &crowded));
+            try testing.expectEqual([2]bool{ case.crowded, false }, crowded);
+        }
+    }
+}

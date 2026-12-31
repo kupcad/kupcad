@@ -13,7 +13,8 @@
 //! positive `delta` grows the region, a negative one shrinks it (to nothing, past its
 //! half-width). Each region is given to the overlay without what a nearer part of the
 //! boundary surely holds (`cells.zig`), so that features finer than the offset do not cross
-//! each other's regions all through the band.
+//! each other's regions all through the band; or whole, where a cut would come near anything
+//! else.
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
@@ -43,6 +44,9 @@ pub const Join = enum { round, miter, bevel, square };
 pub const LEAST_MITER_LIMIT: f64 = 2;
 /// How small the cross of two unit directions is before they are taken as parallel.
 const PARALLEL: f64 = 1e-12;
+/// How often the regions' cuts are asked after before all go in whole (`Band.settleCuts`): two or
+/// three times is common, and past this one region's sides crowd the next one's cut all along a row.
+const MOST_ASKED: usize = 8;
 /// The overlay's input the sheet is, and the one the band is.
 const SHEET: u32 = 0;
 const BAND: u32 = 1;
@@ -101,8 +105,7 @@ pub fn offset(allocator: std.mem.Allocator, sheet: *const Body, delta: f64, join
         try band.corner(piece, pieces.items[after]);
         band.piece += 1;
     }
-    try band.matchSides(next);
-    try options.checkCancel();
+    try band.settleCuts(next, &options);
     for (band.regions.items) |r| try band.add(r);
     try options.checkCancel();
     o.run() catch |e| return boolean.mapError(diag, e);
@@ -381,28 +384,40 @@ const Band = struct {
     /// The band's regions, each a stretch of `edges`, and which piece's they are.
     regions: std.ArrayList(Region) = .empty,
     edges: std.ArrayList(InputEdge) = .empty,
+    /// Which of `edges` are chords a region was cut by.
+    chords: std.DynamicBitSetUnmanaged = .{},
     piece: u32 = 0,
 
     const Kind = enum { sweep, join, past_centre };
 
-    /// A region as its loop, turned around when not `forward`.
+    /// A region's outline, a stretch of `edges`, and the sides in it that it shares with its
+    /// neighbours at its element's two ends (`cells.Role`), by their place in it.
+    const Loop = struct { start: u32, count: u32, sides: [2]u32 };
+
+    /// A region, whole and as it was cut, if it is; its loops turned around when not `forward`.
     const Region = struct {
         piece: u32,
         kind: Kind,
         forward: bool,
-        start: u32,
-        count: u32,
-        /// The sides it shares with its neighbours (`cells.Shared`), by their place in its loop,
-        /// and where each is cut to match the neighbour's shorter one.
-        sides: [2]?u32 = .{ null, null },
-        cuts: [2]?Vec2 = .{ null, null },
-        /// Whether it is less than it was given as.
-        trimmed: bool,
+        whole: Loop,
+        trimmed: ?Loop = null,
+        /// What it is cut by: its element, if it can be, and that one's ends.
+        element: ?cells.Element,
+        ends: [2]Vec2,
+        /// Which of its two sides a neighbour has too (`findBoth`), and which of
+        /// those go in with neither (`joinSides`).
+        both: [2]bool = .{ false, false },
+        left_out: [2]bool = .{ false, false },
+
+        fn loop(self: Region) Loop {
+            return self.trimmed orelse self.whole;
+        }
     };
 
     fn deinit(self: *Band, allocator: std.mem.Allocator) void {
         self.regions.deinit(allocator);
         self.edges.deinit(allocator);
+        self.chords.deinit(allocator);
     }
 
     /// The points within the offset of the piece on the offset side (the region's right
@@ -593,26 +608,111 @@ const Band = struct {
     /// ends are `ends`, holds of it (`cells.Cell`; no element: all of it). Its edges `first` and
     /// `last` are the sides it shares with its neighbours.
     fn region(self: *Band, kind: Kind, element: ?cells.Element, ends: [2]Vec2, edges: []const InputEdge, first: usize, last: usize, forward: bool) Error!void {
-        var its = cells.Cell.init(self.boundary, element orelse .{ .corner = ends[0] }, ends, edges, first, last);
-        if (element != null) its.cut();
-        const loop = its.loop();
-        var r: Region = .{ .piece = self.piece, .kind = kind, .forward = forward, .start = @intCast(self.edges.items.len), .count = @intCast(loop.len), .trimmed = its.trimmed };
-        for (its.shared[0..loop.len], 0..) |side, i| switch (side) {
-            .none => {},
-            .first => r.sides[0] = @intCast(i),
-            .last => r.sides[1] = @intCast(i),
-        };
-        try self.edges.appendSlice(self.allocator, loop);
+        const r: Region = .{ .piece = self.piece, .kind = kind, .forward = forward, .whole = .{ .start = @intCast(self.edges.items.len), .count = @intCast(edges.len), .sides = .{ @intCast(first), @intCast(last) } }, .element = element, .ends = ends };
+        try self.edges.appendSlice(self.allocator, edges);
         try self.regions.append(self.allocator, r);
     }
 
-    /// Makes the sides neighbours share copies of each other as far as both go. The region either
-    /// side of one lies within the band by the other alone, so the two must be cut alike: uncut
-    /// they are one edge to the overlay, but cut each at its own height, a vertex half a zone to
-    /// one side of them and one half a zone to the other were put on one each, and a hole 1.1
-    /// zones across opened between (a gear's round tips 1.3e-3 across, grown 4.5e-3). The longer
-    /// is given in two, at the shorter's end.
-    fn matchSides(self: *Band, next: []const u32) Error!void {
+    /// Cuts `r` by its margin, or leaves it whole where nothing is nearer by as much.
+    fn cut(self: *Band, before: []const u32, next: []const u32, r: *Region) Error!void {
+        const element = r.element orelse return;
+        var its = cells.Cell.init(self.boundary, element, r.ends, self.edges.items[r.whole.start..][0..r.whole.count], r.whole.sides[0], r.whole.sides[1]);
+        if (element == .line) {
+            const z = self.boundary.edges[before[r.piece]];
+            const y = self.boundary.edges[next[r.piece]];
+            its.leanOver(.{ if (z.arc == null and !r.both[0]) z.a else null, if (y.arc == null and !r.both[1]) y.b else null });
+        }
+        its.cut();
+        if (its.trimmed) r.trimmed = try self.keepCell(&its);
+    }
+
+    fn keepCell(self: *Band, its: *const cells.Cell) Error!Loop {
+        const loop = its.loop();
+        const start: u32 = @intCast(self.edges.items.len);
+        try self.edges.appendSlice(self.allocator, loop);
+        try self.chords.resize(self.allocator, self.edges.items.len, false);
+        var sides: [2]u32 = @splat(std.math.maxInt(u32));
+        for (its.roles[0..loop.len], 0..) |role, i| {
+            if (role == .chord) self.chords.set(start + i);
+            if (role == .first) sides[0] = @intCast(i);
+            if (role == .last) sides[1] = @intCast(i);
+        }
+        return .{ .start = start, .count = @intCast(loop.len), .sides = sides };
+    }
+
+    /// Settles which regions go in cut, before the overlay is given any: those whose chords are
+    /// clear of everything else that goes in (`cells.findCrowded`). The chords are no part of the
+    /// sketch, so nothing may hang on where one lies: a region with one that is not clear goes in
+    /// whole. Whole it has longer sides and no chords, so the rest are asked again, until all are
+    /// clear; each time round fewer are cut, and past `MOST_ASKED` times none. Where a round
+    /// outline is shrunk to its middle every region's cell ends there in a tip, hundreds within a
+    /// few zones of each other, no weld holding them all, and all go in whole; and where the ends
+    /// of a join's chord fell half a zone either side of two sweeps' sides crossing across from
+    /// it, at a corner nearly straight, each side was drawn to the other's place, a hole a zone
+    /// wide between them.
+    fn settleCuts(self: *Band, next: []const u32, options: *const diagnostics.Options) Error!void {
+        const allocator = self.allocator;
+        const rs = self.regions.items;
+        if (!(self.boundary.reach > self.boundary.margin)) return;
+        var size: f64 = 0;
+        for (self.edges.items) |e| size = @max(size, overlay_mod.magnitude2(e.a));
+        const rounding = canonical.roundingAt(size);
+        try self.atSides(next, rounding, findBoth);
+        const before = try allocator.alloc(u32, next.len);
+        defer allocator.free(before);
+        for (next, 0..) |after, i| before[after] = @intCast(i);
+        for (rs) |*r| try self.cut(before, next, r);
+        const crowded = try allocator.alloc(bool, rs.len);
+        defer allocator.free(crowded);
+        var placed = std.ArrayList(cells.Placed).empty;
+        defer placed.deinit(allocator);
+        var asked: usize = 0;
+        while (true) : (asked += 1) {
+            try options.checkCancel();
+            for (rs) |*r| r.left_out = .{ false, false };
+            if (!self.anyTrimmed()) return;
+            try self.atSides(next, rounding, joinSides);
+            placed.clearRetainingCapacity();
+            for (rs, 0..) |r, i| {
+                const loop = r.loop();
+                for (0..loop.count) |k| {
+                    const at = loop.start + k;
+                    const chord = r.trimmed != null and self.chords.isSet(at);
+                    if (isLeftOut(r, k)) continue;
+                    try placed.append(allocator, .{ .edge = self.edges.items[at], .region = @intCast(i), .chord = chord });
+                }
+            }
+            @memset(crowded, false);
+            if (!try cells.findCrowded(allocator, placed.items, self.zone, rounding, crowded)) return;
+            for (rs, crowded) |*r, whole| if (whole or asked == MOST_ASKED) {
+                r.trimmed = null;
+            };
+        }
+    }
+
+    fn anyTrimmed(self: *const Band) bool {
+        for (self.regions.items) |r| if (r.trimmed != null) return true;
+        return false;
+    }
+
+    /// Whether edge `k` of `r`'s loop is a side that goes in with neither of its two regions.
+    fn isLeftOut(r: Region, k: usize) bool {
+        for (r.loop().sides, r.left_out) |side, out| if (out and side == k) return true;
+        return false;
+    }
+
+    /// Notes side `i` of `x` and side `j` of `y` where they are one side both regions have, given to
+    /// each to rounding: an arc's sweep and its corner's join compute it each their own way.
+    fn findBoth(self: *Band, x: *Region, i: usize, y: *Region, j: usize, rounding: f64) void {
+        const s = self.edges.items[x.whole.start + x.whole.sides[i]];
+        const t = self.edges.items[y.whole.start + y.whole.sides[j]];
+        if (!cells.sameEdge(s, t, rounding)) return;
+        x.both[i] = true;
+        y.both[j] = true;
+    }
+
+    /// Calls `pair` with the two regions at each side shared, and which of its sides that is.
+    fn atSides(self: *Band, next: []const u32, rounding: f64, comptime pair: fn (*Band, *Region, usize, *Region, usize, f64) void) Error!void {
         const rs = self.regions.items;
         // Each piece's sweep, and its corner's join
         const none = std.math.maxInt(u32);
@@ -630,48 +730,58 @@ const Band = struct {
             const start = &rs[sweeps[after]];
             if (join_at == none) {
                 // With no join the two sides are one where the boundary runs straight on
-                self.match(&rs[sweep_at], 1, start, 0);
+                pair(self, &rs[sweep_at], 1, start, 0, rounding);
                 continue;
             }
-            self.match(&rs[sweep_at], 1, &rs[join_at], 0);
-            self.match(&rs[join_at], 1, start, 0);
+            pair(self, &rs[sweep_at], 1, &rs[join_at], 0, rounding);
+            pair(self, &rs[join_at], 1, start, 0, rounding);
         }
     }
 
-    /// Side `i` of `x` and side `j` of `y` from the vertex they share: the longer cut at the
-    /// shorter's end, if that lies within the zone of it (else they are two sides). Regions given
-    /// whole stay as they are.
-    fn match(self: *Band, x: *Region, i: usize, y: *Region, j: usize) void {
-        if (!x.trimmed and !y.trimmed) return;
-        const s = self.edges.items[x.start + x.sides[i].?];
-        const t = self.edges.items[y.start + y.sides[j].?];
-        // The one side is given toward its vertex, the other from it
-        const v = if (overlay_mod.sameBits(s.a, t.a) or overlay_mod.sameBits(s.a, t.b)) s.a else s.b;
-        const s_end = if (overlay_mod.sameBits(s.a, v)) s.b else s.a;
-        const t_end = if (overlay_mod.sameBits(t.a, v)) t.b else t.a;
-        const longer = vec.distance2(v, s_end) > vec.distance2(v, t_end);
-        const at = if (longer) t_end else s_end;
-        const far = if (longer) s_end else t_end;
-        if (vec.distance2(at, far) <= self.zone or incidence.segmentDistance2(v, far, at) > self.zone) return;
-        if (longer) x.cuts[i] = at else y.cuts[j] = at;
+    /// Side `i` of `x` and side `j` of `y`, one side two regions have, where either region is cut:
+    /// both cut at the farther place, and left out of both. They run opposite ways, so the winding
+    /// is the same without them, and the two regions are one across it. The nearer cut's end moves
+    /// out along the side, so that its region leaves out less than it may and nothing more.
+    fn joinSides(self: *Band, x: *Region, i: usize, y: *Region, j: usize, _: f64) void {
+        if (!x.both[i] or !y.both[j] or (x.trimmed == null and y.trimmed == null)) return;
+        const p = self.farEnd(x, i);
+        const q = self.farEnd(y, j);
+        const v = x.ends[i];
+        if (vec.distance2(v, p) < vec.distance2(v, q)) self.moveEnd(x, i, q) else self.moveEnd(y, j, p);
+        x.left_out[i] = true;
+        y.left_out[j] = true;
+    }
+
+    /// Where `r`'s side `i` ends, away from its element.
+    fn farEnd(self: *const Band, r: *const Region, i: usize) Vec2 {
+        const e = self.edges.items[r.loop().start + r.loop().sides[i]];
+        return if (overlay_mod.sameBits(e.a, r.ends[i])) e.b else e.a;
+    }
+
+    /// Moves the end of `r`'s side `i` to `p`, and the chord that starts there with it.
+    fn moveEnd(self: *Band, r: *const Region, i: usize, p: Vec2) void {
+        const loop = r.trimmed orelse return;
+        const k = loop.sides[i];
+        const its = self.edges.items[loop.start..][0..loop.count];
+        if (overlay_mod.sameBits(its[k].a, r.ends[i])) {
+            its[k].b = p;
+            its[(k + 1) % loop.count].a = p;
+        } else {
+            its[k].a = p;
+            its[(k + loop.count - 1) % loop.count].b = p;
+        }
     }
 
     /// Gives `r` to the overlay, as given when `forward`, else each edge turned around in the
     /// opposite order. An edge whose ends weld to one vertex is nothing (the overlay drops it),
     /// so a loop may have degenerate edges.
     fn add(self: *Band, r: Region) Error!void {
-        for (0..r.count) |k| {
-            const i = if (r.forward) k else r.count - 1 - k;
-            const e = self.edges.items[r.start + i];
-            const at = for (r.sides, r.cuts) |side, cut| {
-                if (side == @as(u32, @intCast(i))) break cut;
-            } else null;
-            const m = at orelse {
-                try self.edge(if (r.forward) e else reversed(e));
-                continue;
-            };
-            const halves = [2]InputEdge{ .{ .a = e.a, .b = m }, .{ .a = m, .b = e.b } };
-            for ([2]usize{ 0, 1 }) |h| try self.edge(if (r.forward) halves[h] else reversed(halves[1 - h]));
+        const loop = r.loop();
+        for (0..loop.count) |k| {
+            const i = if (r.forward) k else loop.count - 1 - k;
+            if (isLeftOut(r, i)) continue;
+            const e = self.edges.items[loop.start + i];
+            try self.edge(if (r.forward) e else reversed(e));
         }
     }
 

@@ -40,6 +40,8 @@ pub const Counter = enum {
     overlay_smooth,
     /// The offset's cells (sketch/cells.zig): corners of a region a nearer point is looked for.
     offset_cuts,
+    /// The offset's cells: edges asked how near a chord they lie.
+    offset_clear,
     /// The weld set (spatial/weld_set.zig): neighbours a point's grid query handed out.
     weld_near,
     /// The chain programme (geometry/runs.zig): runs asked whether a line holds them.

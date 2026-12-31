@@ -3647,13 +3647,39 @@ out, so an outline with sharp opening corners keeps its bevelled regions whole. 
 inside a circle are kept whole too: their moved side is hollow, and a chord could pass outside
 them. The reflected pie of an arc whose centre the offset passes is a bevel's alone: a point of it
 is nearer an end of the arc than it is to the arc through the centre, so the nearest part's region
-has it. A side two regions share (a sweep's end and its corner's join) is cut by both at the shorter's
-end (`offset.Band.matchSides`), as only the other holds the band beyond it: cut apart, they took
-vertices half a zone either side of them, and a hole 1.1 zones wide stood between. OCCT trims the
+has it.
+
+A cut is no part of the sketch, so where it lies must decide nothing, nor refuse anything. The first
+form of the cells left that to the 32 zones (a review, 2026-12-31): a star of 60 points shrunk to its
+middle was refused, every region's cell ending there in a tip, dozens within a few zones of each other;
+and a chord's ends half a zone either side of two sides that crossed at a small angle drew each to the
+other's place, a hole a zone wide between them. So which regions are cut is settled before the overlay
+is given any (`offset.Band.settleCuts`): a chord is *clear* when every edge that comes within two zones
+of it does so along a stretch of its own, apart from every other's and from the chord's ends, but for the
+edges that end there with it, or straight ones that pass one place of it to rounding at clearly different
+angles, one crossing to the overlay too (the sides on one line of a comb's teeth, where another tooth's side
+crosses them; `cells.findCrowded`). Every vertex of the overlay on it is then its
+crossing with one edge, or its end, and no weld, cut or order has anything else in reach there. A region
+with a crowded chord goes in whole; whole it has longer sides, so the rest are asked again, fewer cut
+each time, until all are clear; past eight times (`MOST_ASKED`) all go in whole, a question of cost alone,
+either answer being the same band. About a middle they all go in whole, and the overlay is the one without
+cells. It runs once, whichever is chosen.
+
+What keeps the chords of fine teeth clear, so that nearly every region is cut, is what no longer goes in.
+A side two regions share (a sweep's end and its corner's join) is cut by both at the farther one's place
+and left out of both (`Band.joinSides`): the copies run opposite ways, and the winding is the same
+without them. And at a corner that closes, a tooth's tip shrunk, the sweep of one side is ended along
+the other side, bit for bit, as far as that goes, and square to its own from there (`Cell.leanOver`; at a
+slot's square corner too, where the other side's far end is the place squared from):
+behind it a point is off the sheet, or nearer the other side. Before, the sides of all the teeth ran on
+beside each other, tangent to the circle of their tips or roots and a few zones apart, across every chord
+there. A bevel's sweeps get no such end, its nearest corner holding only what is nearer than its chord.
+
+OCCT trims the
 moved sides by the bisectors between them (`BRepFill_OffsetWire` over `MAT2d`), which decides the
 result by a second construction; Clipper keeps every crossing and fills by winding. Here the
-overlay still decides everything. A star of 3,200 points shrunk 0.5: 2.5 s and 756 MB, now 0.25 s
-and 99 MB.
+overlay still decides everything. A star of 3,200 points shrunk 0.5: 2.5 s, now 0.11 s; of 6,400,
+19 s and 0.25 s.
 
 The hull is the exact convex hull of the vertices and the arcs
 (`sketch/hull.zig`; the walk of 2026-12-11, after `research/hull-of-arcs.md`, option (a)):
@@ -5093,7 +5119,8 @@ factors wait for the profiler.
 **Complexity guards** (2026-12-07, research brepkit-foundations idea 9). The hot loops
 count their steps in `work.zig`: the paves' candidate pairs and merge searches, the
 overlay's cut passes, pair tests, curves asked where they meet, face gathering, nesting and
-smooth vertices, the corners of an offset's regions a nearer point is looked for, the weld
+smooth vertices, the corners of an offset's regions a nearer point is looked for and the edges asked
+how near a cut they lie, the weld
 set's neighbours, the chain programme's runs asked, the rays and the faces they meet, the
 triangulator's steps, the BVH's visits, the walks over a body's lists, the checker's
 pairs, the hull's steps. Counting is on in test builds only (`builtin.is_test`): elsewhere `work.add` is an

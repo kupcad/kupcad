@@ -88,6 +88,11 @@ const TREE_BOXES = 1000;
 /// How far the star is grown and shrunk: over eight of its teeth at `POLYGON_POINTS / 2`, over
 /// thirty at four times that.
 const STAR_OFFSET: f64 = 1;
+/// The regular polygon beside a star (`starBesideRound`): its sides, where its middle is, clear of
+/// the star, and its radius as a share of the offset.
+const ROUND_SIDES = 60;
+const ROUND_AT: f64 = 40;
+const ROUND_SHARE: f64 = 0.9;
 /// How flat the squarish outline's sides are (`flatOvalMade`): the power its points' coordinates
 /// add up in.
 const OVAL_POWER: f64 = 8;
@@ -848,6 +853,26 @@ fn starOffset(comptime join: offset.Join) fn (usize) anyerror!void {
     }.run;
 }
 
+/// The same star shrunk, and beside it a small regular polygon shrunk past its middle, where every
+/// cut of its own ends within a few zones of the others.
+fn starBesideRound(n: usize) !void {
+    const allocator = talloc.allocator();
+    const points = try starPoints(allocator, n);
+    defer allocator.free(points);
+    var round: [ROUND_SIDES]Vec2 = undefined;
+    for (&round, 0..) |*p, k| {
+        const t = 2 * std.math.pi * @as(f64, @floatFromInt(k)) / ROUND_SIDES;
+        p.* = .{ ROUND_AT + ROUND_SHARE * STAR_OFFSET * @cos(t), ROUND_SHARE * STAR_OFFSET * @sin(t) };
+    }
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var sheet = try sketch_boolean.evenOdd(allocator, tol, &.{ points, &round }, &diag);
+    defer sheet.deinit();
+    work.reset();
+    var moved = try offset.offset(allocator, &sheet, -STAR_OFFSET, .round, 2, .{}, &diag);
+    moved.deinit();
+}
+
 /// An outline of `n` points with four sides so flat that a line holds a run of them, the first
 /// point in the middle of one.
 fn flatOvalMade(n: usize) !void {
@@ -1112,7 +1137,13 @@ test "Complexity: a tree's queries grow as n log n" {
 test "Complexity: a star grown and shrunk by more than its teeth are wide cuts each side to the part needed" {
     talloc.begin();
     defer talloc.end();
-    try expectGrowth(starOffset(.round), POLYGON_POINTS / 4, POLYGON_POINTS, &.{ .offset_cuts, .bvh_visits, .overlay_curves, .weld_near }, &.{});
+    try expectGrowth(starOffset(.round), POLYGON_POINTS / 4, POLYGON_POINTS, &.{ .offset_cuts, .offset_clear, .bvh_visits, .overlay_curves, .weld_near }, &.{});
+}
+
+test "Complexity: a star keeps its cuts where another outline of its sheet can have none" {
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(starBesideRound, POLYGON_POINTS / 4, POLYGON_POINTS, &.{ .offset_clear, .overlay_curves }, &.{});
 }
 
 test "Complexity: a line's pieces are merged round from a corner no run passes" {

@@ -25,11 +25,21 @@
 //! whose corners (and arcs) all lie in that set, and with them all of it (`Cell.cutAt`).
 //! However few chords are cut, or badly placed, the band is the same.
 //!
+//! The band, but not yet the overlay's word on it: a chord's end half a zone from an edge, or
+//! hundreds of chords within a few zones of each other, are edges it may weld wrongly or refuse,
+//! and nothing may hang on where a chord lies. So before the overlay is given any, each chord is
+//! asked whether it is clear of everything else that goes in (`findCrowded`), and a region with
+//! one that is not goes in whole (`offset.Band.settleCuts`). Two things keep the chords of an
+//! outline with fine teeth clear: the side between two regions, which both have, goes in with
+//! neither once they are cut alike along it (`offset.Band.joinSides`); and the sweep of a tooth's
+//! side ends along the side across from it (`Cell.leanOver`).
+//!
 //! A bevel's join does not hold all the points within the offset of its corner, only those up
 //! to its chord; there the nearest point must lie nearer than the lowest chord (`reach`).
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
+const trig = @import("../math/trig.zig");
 const incidence = @import("../geometry/incidence.zig");
 const bvh_mod = @import("../spatial/bvh.zig");
 const work = @import("../work.zig");
@@ -45,16 +55,20 @@ const Box3 = @import("../geometry/types.zig").Box3;
 /// and cuts move a point by, taken together, so that neighbours' cells lie over each other all
 /// along their chords and no gap can open between them.
 const MARGIN: f64 = 32;
-/// What a cut's end lies from the end kept of the side it is on, in zones: a multiple of this.
-/// Two regions share the side between them (a sweep's end and its join's), and cut it each by
-/// its own witness: at places on one scale the two cuts are one point or well apart, never a
-/// few points strung out about a zone from each other, which no weld takes as one.
+/// How finely a cut's end is placed along the side it is on, in zones: at a multiple of this.
 const STEP: f64 = 8;
+/// How far, in zones, everything the overlay decides near a chord keeps from everything else there
+/// (`findCrowded`): past the two zones between points a weld or a cut may join by way of a third,
+/// from each side of a crossing.
+const CLEAR: f64 = 2;
+/// The most lines that may pass one place of a chord (`Place`).
+const MOST_LINES: usize = 8;
 /// The most chords a region is cut by. A region facing many features (a long side over a
 /// comb) would take one for each and gain nothing by it; any number is right.
 const MOST_CUTS: usize = 16;
-/// The most edges a region is given with (`offset.Band`: a square cap's five).
-const MOST_GIVEN: usize = 5;
+/// The most edges a region has before it is cut: a square cap's five, a line's sweep with a
+/// ledge at both ends.
+const MOST_GIVEN: usize = 6;
 /// The most edges a cell has: a cut puts one edge more, its chord, and drops a corner.
 const MOST_EDGES: usize = MOST_GIVEN + MOST_CUTS;
 /// Boxes in the tree for each edge of the boundary, on average at most, beside its own: a long
@@ -174,9 +188,21 @@ pub const Boundary = struct {
     }
 };
 
-/// Which of its element's ends a side of a region runs out from, square to the element: a side
-/// the region shares with the next one there (a sweep's end is its corner's join's first).
-pub const Shared = enum { none, first, last };
+/// Whether `x` and `y` are one edge, either way round, their ends within `rounding` of each other.
+pub fn sameEdge(x: InputEdge, y: InputEdge, rounding: f64) bool {
+    const same = vec.distance2(x.a, y.a) <= rounding and vec.distance2(x.b, y.b) <= rounding;
+    const turned = vec.distance2(x.a, y.b) <= rounding and vec.distance2(x.b, y.a) <= rounding;
+    if (!same and !turned) return false;
+    const p = x.arc orelse return y.arc == null;
+    const q = y.arc orelse return false;
+    return overlay_mod.sameBits(p.c, q.c) and p.r == q.r and (p.ccw == q.ccw) == same;
+}
+
+/// What an edge of a region is beside a part of its outline: a side it shares with the next region
+/// at its element's first or last end, running out from there square to the element (a sweep's end
+/// is its corner's join's first), a chord it was cut by, or a neighbour's edge it ends along
+/// (`Cell.leanOver`).
+pub const Role = enum { none, first, last, chord, ledge };
 
 /// A region of the band as it is cut: a closed loop of edges, either way round.
 pub const Cell = struct {
@@ -185,7 +211,7 @@ pub const Cell = struct {
     /// The ends of the element, a corner twice: what touches them is no witness.
     ends: [2]Vec2,
     buffer: [MOST_EDGES]InputEdge = undefined,
-    shared: [MOST_EDGES]Shared = @splat(.none),
+    roles: [MOST_EDGES]Role = @splat(.none),
     n: usize,
     /// Whether a chord was cut.
     trimmed: bool = false,
@@ -193,13 +219,68 @@ pub const Cell = struct {
     settled: [MOST_EDGES]bool = @splat(false),
 
     /// The region `edges` of `element`, as given. An element at its height 0 everywhere bounds
-    /// it, so a cut never takes it all. `first` and `last` are the edges it shares (`Shared`).
+    /// it, so a cut never takes it all. `first` and `last` are the sides
+    /// at its ends (`Role`).
     pub fn init(boundary: *const Boundary, element: Element, ends: [2]Vec2, edges: []const InputEdge, first: usize, last: usize) Cell {
         var self: Cell = .{ .boundary = boundary, .element = element, .ends = ends, .n = edges.len };
         @memcpy(self.buffer[0..edges.len], edges);
-        self.shared[first] = .first;
-        self.shared[last] = .last;
+        self.roles[first] = .first;
+        self.roles[last] = .last;
         return self;
+    }
+
+    /// Leaves out of a line's sweep, given as the line, the side at its last end, the moved line and
+    /// the side at its first, what lies behind the edges next to it where they lean over it:
+    /// `far[1]` is where the one that starts at its last end ends, `far[0]` where the one that ends
+    /// at its first end starts (none for an arc). What is behind such an edge, seen from the line,
+    /// is off the offset's side beside it, and nearer to it than to the line, the segment to the
+    /// line crossing it: where that is in the sheet again, the nearest element's region holds it. So the cell ends along that edge, a ledge, and square to the line from
+    /// where the ledge ends; a chord then starts there, at a corner of the outline. Else the side
+    /// at a tooth's tip would run on outside the tooth, across those of the teeth beside it, a few
+    /// zones from each other about the tips' circle.
+    pub fn leanOver(self: *Cell, far: [2]?Vec2) void {
+        const line = self.element.line;
+        const given = self.buffer;
+        const along: Side = .of(given[0]);
+        const top = self.element.height(given[2].a);
+        // A bevel's nearest corner may not hold all that lies behind (`reach`)
+        if (top > self.boundary.reach + self.boundary.margin) return;
+        var feet: [2]f64 = .{ 0, along.length };
+        var ledges: [2]?Vec2 = .{ null, null };
+        for (far, 0..) |end, i| {
+            const w = end orelse continue;
+            const h = self.element.height(w);
+            const foot = vec.dot2(vec.sub2(w, along.from), along.along);
+            const margin = self.boundary.margin;
+            // Square to the line or nearly (a slot), it may lean out a little: what the cell gains
+            // by that lies along the edge or over its far end, and far within the band
+            if (!(h > margin and h < top - margin and foot > -margin and foot < along.length + margin)) continue;
+            ledges[i] = w;
+            feet[i] = foot;
+        }
+        if (!(feet[0] < feet[1])) return;
+        self.n = 1;
+        var from = given[2].a;
+        if (ledges[1]) |w| {
+            from = vec.addScaled2(w, line.normal, top - self.element.height(w));
+            self.append(.{ .a = given[0].b, .b = w }, .ledge);
+            self.append(.{ .a = w, .b = from }, .none);
+        } else self.append(given[1], .last);
+        if (ledges[0]) |w| {
+            const to = vec.addScaled2(w, line.normal, top - self.element.height(w));
+            self.append(.{ .a = from, .b = to }, .none);
+            self.append(.{ .a = to, .b = w }, .none);
+            self.append(.{ .a = w, .b = given[0].a }, .ledge);
+        } else {
+            self.append(.{ .a = from, .b = given[2].b }, .none);
+            self.append(given[3], .first);
+        }
+    }
+
+    fn append(self: *Cell, e: InputEdge, role: Role) void {
+        self.buffer[self.n] = e;
+        self.roles[self.n] = role;
+        self.n += 1;
     }
 
     pub fn loop(self: *const Cell) []const InputEdge {
@@ -257,22 +338,22 @@ pub const Cell = struct {
         // The edges the loop leaves the witness's set along, after the corner and before it.
         // The element's own points are never in it, so there are such, and not one edge twice
         var last = at;
-        while (self.leaves(w, self.buffer[last].b)) last = (last + 1) % n;
+        while (self.roles[last] != .ledge and self.leaves(w, self.buffer[last].b)) last = (last + 1) % n;
         var first = (at + n - 1) % n;
-        while (self.leaves(w, self.buffer[first].a)) first = (first + n - 1) % n;
-        const to = self.exit(w, self.buffer[last], true);
-        const from = self.exit(w, self.buffer[first], false);
+        while (self.roles[first] != .ledge and self.leaves(w, self.buffer[first].a)) first = (first + n - 1) % n;
+        const to = self.exit(w, last, true);
+        const from = self.exit(w, first, false);
         if (overlay_mod.sameBits(to, corner) or overlay_mod.sameBits(from, corner)) return false;
         // The loop from the exit on round to the entry, closed by the chord
         var kept: [MOST_EDGES]InputEdge = undefined;
         var settled: [MOST_EDGES]bool = @splat(false);
-        var shared: [MOST_EDGES]Shared = @splat(.none);
+        var roles: [MOST_EDGES]Role = @splat(.none);
         var count: usize = 0;
         var i = last;
         while (true) : (i = (i + 1) % n) {
             var e = self.buffer[i];
             settled[count] = self.settled[i];
-            shared[count] = self.shared[i];
+            roles[count] = self.roles[i];
             if (i == last) {
                 settled[count] = false;
                 e.a = to;
@@ -283,23 +364,27 @@ pub const Cell = struct {
             if (i == first) break;
         }
         kept[count] = .{ .a = from, .b = to };
+        roles[count] = .chord;
         count += 1;
         self.buffer = kept;
         self.settled = settled;
-        self.shared = shared;
+        self.roles = roles;
         self.trimmed = true;
         self.n = count;
         return true;
     }
 
-    /// The place that may be left out for `w` nearest the end of edge `e` that may not, its end
-    /// (`at_end`) or its start, the other one may: a multiple of the step from there, or the
-    /// other end. The places that
-    /// may be are one stretch of the edge ending at `drop`, a convex set's part of a line, or a
-    /// disc's of an arc within a half turn; halved until found, each place asked as it is.
-    fn exit(self: *const Cell, w: Witness, e: InputEdge, at_end: bool) Vec2 {
+    /// The place that may be left out for `w` nearest the end of edge `i` that may not, its end
+    /// (`at_end`) or its start, the other one may, to a step: a multiple of it from there, or the
+    /// other end. The places that may be are one stretch of the edge ending at `drop`, a convex
+    /// set's part of a line, or a disc's of an arc within a half turn; halved until found, each
+    /// place asked as it is.
+    fn exit(self: *const Cell, w: Witness, i: usize, at_end: bool) Vec2 {
+        const e = self.buffer[i];
         const drop = if (at_end) e.a else e.b;
-        const side: Side = if (!at_end) .of(e) else .of(.{ .a = e.b, .b = e.a, .arc = if (e.arc) |arc| .{ .c = arc.c, .r = arc.r, .ccw = !arc.ccw } else null });
+        // Its far end is a corner of the outline, and where the chord starts
+        if (self.roles[i] == .ledge) return drop;
+        const side: Side = .of(if (at_end) e.reversed() else e);
         var out: f64 = 0;
         var in = @floor(side.length / self.boundary.step);
         if (in < 1 or !self.leaves(w, side.at(in * self.boundary.step))) return drop;
@@ -331,8 +416,233 @@ const Side = struct {
         const u = vec.sub2(self.from, circle.c);
         return vec.addScaled2(vec.addScaled2(circle.c, u, @cos(turn)), vec.perp2(u), @sin(turn));
     }
+
+    /// The stretches of this line's side that `e` may lie within `clear` of, none left out, in
+    /// `found`: one of a line, two at most of an arc.
+    fn near(self: Side, e: InputEdge, clear: f64, found: *[2][2]f64) []const [2]f64 {
+        const arc = e.arc orelse {
+            const other: Side = .of(e);
+            const from = vec.sub2(self.from, other.from);
+            var s: [2]f64 = .{ 0, self.length };
+            // Beside its line, and between its ends
+            if (!cutTo(&s, vec.cross2(other.along, from), vec.cross2(other.along, self.along), -clear, clear)) return &.{};
+            if (!cutTo(&s, vec.dot2(other.along, from), vec.dot2(other.along, self.along), -clear, other.length + clear)) return &.{};
+            found[0] = s;
+            return found[0..1];
+        };
+        // An arc's ends lie within the zone of its circle, not on it
+        const reach = clear + @max(@abs(vec.distance2(e.a, arc.c) - arc.r), @abs(vec.distance2(e.b, arc.c) - arc.r));
+        const from = vec.sub2(self.from, arc.c);
+        const middle = -vec.dot2(from, self.along);
+        const off = vec.cross2(self.along, from);
+        const outer = (arc.r + reach) * (arc.r + reach) - off * off;
+        if (!(outer >= 0)) return &.{};
+        const far = @sqrt(outer);
+        const hollow = arc.r - reach;
+        const inner = if (hollow > 0) hollow * hollow - off * off else -1;
+        // Where the line passes inside the circle, a stretch each side of the hollow
+        const hole = if (inner > 0) @sqrt(inner) else 0;
+        const bands = [2][2]f64{ .{ middle - far, middle - hole }, .{ middle + hole, middle + far } };
+        var count: usize = 0;
+        for (bands) |band| {
+            const s: [2]f64 = .{ @max(0, band[0]), @min(self.length, band[1]) };
+            if (!(s[0] <= s[1])) continue;
+            if (hollow > 0 and !facesArc(e, arc, vec.addScaled2(from, self.along, s[0]), vec.addScaled2(from, self.along, s[1]), reach)) continue;
+            // The two are one where nothing parts them
+            if (count == 1 and hole == 0) {
+                found[0][1] = s[1];
+                continue;
+            }
+            found[count] = s;
+            count += 1;
+        }
+        return found[0..count];
+    }
+
+    /// Cuts `s` to where `at + slope * s` lies from `lo` to `hi`; whether any of it does.
+    fn cutTo(s: *[2]f64, at_start: f64, slope: f64, lo: f64, hi: f64) bool {
+        if (@abs(slope) < std.math.floatMin(f64)) return at_start >= lo and at_start <= hi;
+        const p = (lo - at_start) / slope;
+        const q = (hi - at_start) / slope;
+        s[0] = @max(s[0], @min(p, q));
+        s[1] = @min(s[1], @max(p, q));
+        return s[0] <= s[1];
+    }
+
+    /// Whether `arc` of edge `e`, and `reach` past its ends, comes between the directions `u` and
+    /// `v` from its centre, the way round under a half turn.
+    fn facesArc(e: InputEdge, arc: Arc, u: Vec2, v: Vec2, reach: f64) bool {
+        const start = vec.sub2(if (arc.ccw) e.a else e.b, arc.c);
+        const width = trig.atan2(vec.cross2(u, v), vec.dot2(u, v));
+        const first = if (width < 0) v else u;
+        const slack = reach / (arc.r - reach);
+        const turn = @mod(trig.atan2(vec.cross2(start, first), vec.dot2(start, first)), 2 * std.math.pi);
+        return turn <= overlay_mod.arcSweep(e.a, e.b, arc) + slack or turn + @abs(width) >= 2 * std.math.pi - slack;
+    }
 };
 
 fn flat(p: Vec2) Vec3 {
     return .{ p[0], p[1], 0 };
 }
+
+/// An edge of a region as the overlay would be given it.
+pub const Placed = struct { edge: InputEdge, region: u32, chord: bool };
+
+/// Finds the regions with a chord something lies too near: `crowded[r]` is set for each, the others
+/// left as they are; whether any was.
+///
+/// A chord is clear when every edge that comes within `CLEAR` zones of it does so along a stretch
+/// of its own, apart from every other edge's and from both the chord's ends, but for the edges that
+/// end there with it. Each vertex the overlay makes on the chord is then its crossing with one edge,
+/// or its end, and nothing else is in reach of a weld, a cut or an order there: no decision hangs on
+/// it. Copies of one edge (a side two regions share) are one to the overlay, and here; and edges that
+/// pass one place to rounding meet there, as they do to the overlay (`Place`).
+pub fn findCrowded(allocator: std.mem.Allocator, placed: []const Placed, zone: f64, rounding: f64, crowded: []bool) error{OutOfMemory}!bool {
+    const boxes = try allocator.alloc(Box3, placed.len);
+    defer allocator.free(boxes);
+    for (placed, boxes) |x, *box| {
+        const its = overlay_mod.Overlay.boxOfInput(x.edge);
+        box.* = .{ .min = flat(its.min), .max = flat(its.max) };
+    }
+    var tree = try bvh_mod.Bvh.build(allocator, boxes);
+    defer tree.deinit(allocator);
+    var beside: Beside = .{ .allocator = allocator, .placed = placed, .clear = CLEAR * zone, .rounding = rounding };
+    defer beside.stretches.deinit(allocator);
+    var any = false;
+    for (placed, 0..) |x, i| {
+        if (!x.chord or crowded[x.region]) continue;
+        if (!try beside.isCrowded(&tree, @intCast(i))) continue;
+        crowded[x.region] = true;
+        any = true;
+    }
+    return any;
+}
+
+/// A place on a chord that edges pass or end at to rounding: one vertex, whatever takes it as such.
+/// Outlines drawn on a grid have many (a comb's slots end on one line, and the sides from their
+/// corners run along it).
+const Place = struct {
+    p: Vec2,
+    /// The directions of the lines that pass it, no two alike.
+    lines: [MOST_LINES]Vec2 = undefined,
+    count: usize = 0,
+
+    /// Whether line `e` passes the place or ends there, with no other end near it, and crosses
+    /// each line that passes it right there, or is that line; then counted with them.
+    fn takes(self: *Place, e: InputEdge, clear: f64, rounding: f64) bool {
+        if (e.arc != null or incidence.segmentDistance2(e.a, e.b, self.p) > rounding) return false;
+        for ([2]Vec2{ e.a, e.b }) |end| {
+            const d = vec.distance2(end, self.p);
+            if (d > rounding and d <= 2 * clear) return false;
+        }
+        const side: Side = .of(e);
+        for (self.lines[0..self.count]) |line| {
+            const across = @abs(vec.cross2(line, side.along));
+            if (across * side.length <= rounding) return true;
+            // Two lines a rounding from the place cross as far off as they are nearly one
+            if (across * clear < MOST_LINES * rounding) return false;
+        }
+        if (self.count == MOST_LINES) return false;
+        self.lines[self.count] = side.along;
+        self.count += 1;
+        return true;
+    }
+};
+
+/// What lies beside a chord (`findCrowded`).
+const Beside = struct {
+    allocator: std.mem.Allocator,
+    placed: []const Placed,
+    clear: f64,
+    rounding: f64,
+    chord: u32 = 0,
+    side: Side = undefined,
+    stretches: std.ArrayList(Stretch) = .empty,
+    out_of_memory: bool = false,
+
+    /// Where along the chord an edge is near it.
+    const Stretch = struct {
+        lo: f64,
+        hi: f64,
+        edge: u32,
+
+        fn lessThan(_: void, x: Stretch, y: Stretch) bool {
+            return x.lo < y.lo or (x.lo == y.lo and x.edge < y.edge);
+        }
+    };
+
+    fn isCrowded(self: *Beside, tree: *const bvh_mod.Bvh, chord: u32) error{OutOfMemory}!bool {
+        const e = self.placed[chord].edge;
+        self.chord = chord;
+        self.side = .of(e);
+        self.stretches.clearRetainingCapacity();
+        tree.querySegment(flat(e.a), flat(self.side.along), 0, self.side.length, self.clear, self, visit);
+        if (self.out_of_memory) return error.OutOfMemory;
+        const its = self.stretches.items;
+        std.mem.sort(Stretch, its, {}, Stretch.lessThan);
+        // How far from each end the edges that end there with it, or pass there, are near it
+        var from: f64 = 0;
+        var to = self.side.length;
+        var start: Place = .{ .p = e.a };
+        var end: Place = .{ .p = e.b };
+        var rest: usize = 0;
+        for (its) |s| {
+            const x = self.placed[s.edge].edge;
+            if (s.lo <= 0 and (endsAt(x, e.a) or start.takes(x, self.clear, self.rounding))) {
+                from = @max(from, s.hi);
+            } else if (s.hi >= self.side.length and (endsAt(x, e.b) or end.takes(x, self.clear, self.rounding))) {
+                to = @min(to, s.lo);
+            } else {
+                its[rest] = s;
+                rest += 1;
+            }
+        }
+        if (!(from < to)) return true;
+        var last: ?Stretch = null;
+        var place: ?Place = null;
+        for (its[0..rest]) |s| {
+            if (s.lo <= from or s.hi >= to) return true;
+            const x = self.placed[s.edge].edge;
+            if (last) |*before| if (s.lo <= before.hi) {
+                const first = self.placed[before.edge].edge;
+                if (sameEdge(first, x, self.rounding)) continue;
+                if (place == null) {
+                    place = .{ .p = self.crossing(first) orelse return true };
+                    if (!place.?.takes(first, self.clear, self.rounding)) return true;
+                }
+                if (!place.?.takes(x, self.clear, self.rounding)) return true;
+                before.hi = @max(before.hi, s.hi);
+                continue;
+            };
+            last = s;
+            place = null;
+        }
+        return false;
+    }
+
+    /// Where the chord's line crosses that of `e`; none for an arc.
+    fn crossing(self: *const Beside, e: InputEdge) ?Vec2 {
+        if (e.arc != null) return null;
+        const along = Side.of(e).along;
+        const across = vec.cross2(self.side.along, along);
+        if (@abs(across) <= self.rounding / self.clear) return null;
+        return self.side.at(vec.cross2(vec.sub2(e.a, self.side.from), along) / across);
+    }
+
+    fn visit(self: *Beside, item: u32) bool {
+        if (item == self.chord) return true;
+        work.add(.offset_clear, 1);
+        var found: [2][2]f64 = undefined;
+        for (self.side.near(self.placed[item].edge, self.clear, &found)) |s| {
+            self.stretches.append(self.allocator, .{ .lo = s[0], .hi = s[1], .edge = item }) catch {
+                self.out_of_memory = true;
+                return false;
+            };
+        }
+        return true;
+    }
+
+    fn endsAt(e: InputEdge, p: Vec2) bool {
+        return overlay_mod.sameBits(e.a, p) or overlay_mod.sameBits(e.b, p);
+    }
+};

@@ -86,6 +86,8 @@ const SMALL_ROOTS: f64 = 0.0428;
 const SMALL_OFF: f64 = 6e-5;
 const SMALL_BY: f64 = 0.0045;
 const SMALL_DRAWN = 12;
+/// How many of them, each drawn mirrored too, are made.
+const SMALL_MADE: usize = 8;
 /// The fine circle's family (find se): a regular polygon's sides about `ROUND_RADIUS` and how far
 /// it is shrunk, each corner of whose band has two vertices within the zone of the corner's other
 /// side. The last's pairs lie a third of a side apart, and the other pairing of its vertices,
@@ -1704,10 +1706,144 @@ test "offset: a star moved past several of its teeth is the discs about its tips
     };
 }
 
+test "offset: a round outline shrunk to its middle or past it is nothing, and as a hole grown shut leaves its plate whole, sharp or toothed, by every join (the review of find sa)" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    // Each side is cut to a tip about the middle, a hundred tips within a few zones of each other
+    for ([_]usize{ 60, 100 }) |n| for ([_]f64{ 1, 0.9, 0.7 }) |roots| for ([_]offset.Join{ .round, .miter, .square }) |join| for ([_]f64{ 1.01, 1.1 }) |by| for ([_]bool{ false, true }) |hole| {
+        errdefer std.debug.print("{d} points, roots {d}, {t}, by {d}, a hole {}\n", .{ n, roots, join, by, hole });
+        const pts = try allocator.alloc(Vec2, n);
+        defer allocator.free(pts);
+        for (pts, 0..) |*p, i| {
+            const t = @as(f64, @floatFromInt(i)) * 2 * PI / @as(f64, @floatFromInt(n));
+            const r = if (i % 2 == 0) TEETH_TIPS else TEETH_TIPS * roots;
+            p.* = .{ r * @cos(t), r * @sin(t) };
+        }
+        const plate = [_]Vec2{ .{ -20, -20 }, .{ 20, -20 }, .{ 20, 20 }, .{ -20, 20 } };
+        var diag = Diagnostics.init(allocator);
+        defer diag.deinit();
+        var sheet = try boolean.evenOdd(allocator, tol, if (hole) &.{ &plate, pts } else &.{pts}, &diag);
+        defer sheet.deinit();
+        const delta = TEETH_TIPS * roots * by;
+        var moved = try offset.offset(allocator, &sheet, if (hole) delta else -delta, join, 4, .{}, &diag);
+        defer moved.deinit();
+        if (!hole) {
+            try testing.expect(moved.isEmpty());
+            continue;
+        }
+        const side = 40 + 2 * delta;
+        const corners = switch (join) {
+            .round => (4 - PI) * delta * delta,
+            // Each corner less the triangle past the cap
+            .square => 4 * delta * delta * (3 - 2 * @sqrt(2.0)),
+            else => 0,
+        };
+        try testing.expectApproxEqAbs(side * side - corners, try areaOf(&moved), 1e-6);
+        try test_helpers.expectValid(&moved);
+    };
+}
+
+test "offset: a thin zigzag strip shrunk by more than it is thick is nothing, no sliver left at its nearly straight corners (the review of find sa)" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    const n = 16;
+    var pts: [2 * (n + 1)]Vec2 = undefined;
+    for ([_]bool{ false, true }) |mirrored| for ([_]f64{ 0.99, 1, 1.01 }) |share| {
+        errdefer std.debug.print("mirrored {}, share {d}\n", .{ mirrored, share });
+        for (0..n + 1) |i| {
+            const x = 0.0025 * @as(f64, @floatFromInt(i));
+            const bent: f64 = if (i % 2 == 0) 3.665923e-5 else 0;
+            const y: f64 = if (mirrored) -1 else 1;
+            pts[i] = .{ x, y * bent };
+            pts[pts.len - 1 - i] = .{ x, y * (bent + 4.4032331e-4) };
+        }
+        var diag = Diagnostics.init(allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("{f}\n", .{&diag});
+        var sheet = try primitives.polygon(allocator, tol, &pts, &diag);
+        defer sheet.deinit();
+        var moved = try offset.offset(allocator, &sheet, -8.77292587e-4 * share, .round, 2, .{}, &diag);
+        defer moved.deinit();
+        try testing.expect(moved.isEmpty());
+    };
+}
+
+test "offset: a comb moved by more than its teeth and slots are wide keeps the bar and a scallop for each, whichever way it is laid (the review of find sa)" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    // Teeth on a bar, their feet on one line and their tips on another, along which every side's
+    // band runs across all the rest
+    const n = 60;
+    const w: f64 = 0.2;
+    const high: f64 = 3;
+    const deep: f64 = 10;
+    const beside: f64 = 2;
+    const by: f64 = 0.5;
+    const row = (2 * n - 1) * w;
+    const wide = row + 2 * beside;
+    // What two discs of the offset's radius a tooth or a slot apart leave of the strip under them
+    const scallop = w * by - (w / 2.0 * @sqrt(by * by - w * w / 4.0) + by * by * std.math.asin(w / (2 * by)));
+    const off_corner = by * by * (1 - PI / 4.0);
+    const smaller = (wide - 2 * by) * (deep - 2 * by) + n * scallop;
+    const larger = (wide + 2 * by) * (deep + 2 * by) - 4 * off_corner + (row + 2 * by) * high - 2 * off_corner - (n - 1) * scallop;
+    for ([_]f64{ 0, 0.5 * PI, 0.3 }) |angle| for ([_]bool{ false, true }) |mirrored| for (ROUND_SHIFTS) |shift| for ([_]f64{ -by, by }) |delta| {
+        errdefer std.debug.print("turned {d}, mirrored {}, shifted {any}, by {d}\n", .{ angle, mirrored, shift, delta });
+        var pts: [4 + 4 * n]Vec2 = undefined;
+        pts[0..3].* = .{ .{ 0, 0 }, .{ 0, -deep }, .{ wide, -deep } };
+        pts[3] = .{ wide, 0 };
+        for (0..n) |i| {
+            const x = wide - beside - 2 * w * @as(f64, @floatFromInt(i));
+            pts[4 + 4 * i ..][0..4].* = .{ .{ x, 0 }, .{ x, high }, .{ x - w, high }, .{ x - w, 0 } };
+        }
+        for (&pts) |*p| {
+            const x = if (mirrored) -p[0] else p[0];
+            p.* = .{ shift[0] + x * @cos(angle) - p[1] * @sin(angle), shift[1] + x * @sin(angle) + p[1] * @cos(angle) };
+        }
+        var diag = Diagnostics.init(allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("{f}\n", .{&diag});
+        var sheet = try primitives.polygon(allocator, tol, &pts, &diag);
+        defer sheet.deinit();
+        var moved = try offset.offset(allocator, &sheet, delta, .round, 2, .{}, &diag);
+        defer moved.deinit();
+        try testing.expectApproxEqAbs(if (delta < 0) smaller else larger, try areaOf(&moved), 1e-6);
+        try test_helpers.expectValid(&moved);
+    };
+}
+
+test "offset: a sharp star bevelled past its middle keeps what its corners' chords do not reach (the review of find sa)" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    // A bevel's band is not all within the offset: a side behind the one across from it was once
+    // left out where no nearer corner's chord reached
+    const n = 200;
+    var pts: [n]Vec2 = undefined;
+    for (&pts, 0..) |*p, i| {
+        const t = @as(f64, @floatFromInt(i)) * 2 * PI / n;
+        const r: f64 = if (i % 2 == 0) TEETH_TIPS else 4;
+        p.* = .{ r * @cos(t), r * @sin(t) };
+    }
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var sheet = try primitives.polygon(allocator, tol, &pts, &diag);
+    defer sheet.deinit();
+    var moved = try offset.offset(allocator, &sheet, -4.04, .bevel, 4, .{}, &diag);
+    defer moved.deinit();
+    // The area with every region whole
+    try testing.expectApproxEqAbs(45.10804744501914, try areaOf(&moved), 1e-9);
+}
+
 test "offset: small round teeth grown over several of them leave no hole between a side's band and its corner's join, turned and mirrored" {
     talloc.begin();
     defer talloc.end();
     const allocator = talloc.allocator();
+    // Some are refused, the bands' own edges a few zones from each other: with every region whole
+    // too, the same ones (2026-12-31)
+    var made: usize = 0;
     for (0..SMALL_DRAWN) |seed| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("drawn {d}, mirrored {}\n", .{ seed, mirrored });
         var prng = std.Random.DefaultPrng.init(seed);
@@ -1738,8 +1874,14 @@ test "offset: small round teeth grown over several of them leave no hole between
         errdefer std.debug.print("{f}\n", .{&diag});
         var sheet = try primitives.outlines(allocator, tol, &.{&edges}, &diag);
         defer sheet.deinit();
-        var moved = try offset.offset(allocator, &sheet, SMALL_BY, .round, 2, .{}, &diag);
+        var moved = offset.offset(allocator, &sheet, SMALL_BY, .round, 2, .{}, &diag) catch |e| {
+            try testing.expectEqual(error.Degenerate, e);
+            try testing.expectEqual(.below_feature_size, diag.findings.items[0].code);
+            continue;
+        };
         defer moved.deinit();
         try testing.expectEqual(1, moved.counts().loops);
+        made += 1;
     };
+    try testing.expectEqual(SMALL_MADE, made);
 }

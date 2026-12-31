@@ -2692,6 +2692,11 @@ pub const Overlay = struct {
         return box;
     }
 
+    /// The box of an edge as it is given.
+    pub fn boxOfInput(e: InputEdge) Box {
+        return curveBox(.{ e.a, e.b }, .{ e.a, e.b }, e.arc);
+    }
+
     /// Where two given edges cross, for the pass's to be welded (`weldCrossings`), and the
     /// pair in `linked` when either is an arc with an end off its circle (`settle`). A vertex
     /// of one on the other, and so the overlap of collinear or cocircular pieces, is cut with
