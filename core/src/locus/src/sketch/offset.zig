@@ -623,11 +623,10 @@ const Band = struct {
 
     /// The size the points about the corner `piece` and `next` share are rounded at: the
     /// corner's own and its arcs' circles' (`overlay.circleReach`), which the tangents are
-    /// computed from, moved out by the offset. Lengths, which a turn keeps (find lj).
+    /// computed from, and what the ends of its lines were computed at (`types.Vertex.computed_at`: the
+    /// circle may be gone), moved out by the offset. Lengths, which a turn keeps (find lj).
     fn cornerSize(self: *const Band, piece: Piece, next: Piece) f64 {
-        var size = overlay_mod.magnitude2(piece.b);
-        for ([_]?Arc{ piece.arc, next.arc }) |arc| size = @max(size, if (arc) |a| overlay_mod.circleReach(a) else 0);
-        return size + @abs(self.delta);
+        return @max(overlay_mod.magnitude2(piece.b), piece.movedAt(1), next.movedAt(0)) + @abs(self.delta);
     }
 
     /// The corner capped: the line at the offset distance from the corner along the

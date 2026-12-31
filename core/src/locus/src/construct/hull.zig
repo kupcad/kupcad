@@ -141,10 +141,12 @@ pub const Quickhull = struct {
     /// one (`merge`) hanging on it (D27).
     shaped_at_band: ?canonical.Comparison = null,
 
-    pub fn init(allocator: std.mem.Allocator, points: []const Vec3, tol: Tolerance) Quickhull {
+    /// `computed_at` is the largest size a point was computed at (`types.Vertex.computed_at`), 0 where
+    /// all are given: the points are rounded at it too.
+    pub fn init(allocator: std.mem.Allocator, points: []const Vec3, computed_at: f64, tol: Tolerance) Quickhull {
         var box = geometry.Box3.empty;
         for (points) |p| box.grow(p);
-        return .{ .allocator = allocator, .points = points, .epsilon = tol.zone, .band = canonical.Comparison.distance(0, tol.zone, canonical.magnitude(points)).band, .centre = vec.scale(vec.add(box.min, box.max), 0.5), .tol = tol };
+        return .{ .allocator = allocator, .points = points, .epsilon = tol.zone, .band = canonical.Comparison.distance(0, tol.zone, @max(canonical.magnitude(points), computed_at)).band, .centre = vec.scale(vec.add(box.min, box.max), 0.5), .tol = tol };
     }
 
     pub fn deinit(self: *Quickhull) void {
@@ -925,7 +927,7 @@ pub fn hullOf(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3
         try kept.append(allocator, p);
         if (computed_at.len != 0) try kept_at.append(allocator, computed_at[i]);
     }
-    var qh = Quickhull.init(allocator, kept.items, tol);
+    var qh = Quickhull.init(allocator, kept.items, if (kept_at.items.len == 0) 0 else std.mem.max(f64, kept_at.items), tol);
     defer qh.deinit();
     qh.build() catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,

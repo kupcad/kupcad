@@ -375,6 +375,64 @@ test "computed at: a hull's chord whose circle is gone, against a box a limit aw
     };
 }
 
+test "computed at: a hull's chord whose circle is gone is refused in every turn by the 3D hull, an offset's miter limit and an extrusion a limit away, as it is by a slice (the review of find lp)" {
+    // Each read the corner at its own coordinates' size: made one way in some turns and another in the
+    // rest, and a height was refused as none under its limit and by the checker over it
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    const r = READER_RADIUS;
+    const top = heightOn(r, NEAR);
+    const leaning: f64 = 50.0 * std.math.pi / 180.0;
+    const out = 0.05;
+    for (TURNS) |angle| for ([_]f64{ 0, WITHIN, -WITHIN }) |share| {
+        var diag = Diagnostics.init(allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("turned {d}, off by {d}: {f}\n", .{ angle, share, diag });
+        const d = Drawn.turned(angle);
+        const by = share * canonical.roundingAt(r);
+        var cut = try d.cut(r, &diag);
+        defer cut.deinit();
+        var flat = try sketch_hull.hull(allocator, &.{&cut}, .{}, &diag);
+        defer flat.deinit();
+        try testing.expectError(error.Degenerate, sweep.extrude(allocator, &flat, .{ 0, 0, tol.xsect + by }, .{}, &diag));
+        try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
+        diag.clear();
+        // Beside points whose side runs the zone under its corner
+        var points: std.ArrayList(Vec3) = .empty;
+        defer points.deinit(allocator);
+        var computed: std.ArrayList(f64) = .empty;
+        defer computed.deinit(allocator);
+        for ([_]f64{ 0, 1 }) |z| for (flat.vertices.items) |v| {
+            if (v.tombstone) continue;
+            const p = flat.geometry.point(v.point);
+            try points.append(allocator, .{ p[0], p[1], z });
+            try computed.append(allocator, v.computed_at);
+        };
+        for ([_]f64{ -1, 2 }) |x| for ([_]f64{ -1, top - tol.zone - by }) |y| for ([_]f64{ -1, 2 }) |z| {
+            const p = d.at(x, y);
+            try points.append(allocator, .{ p[0], p[1], z });
+            try computed.append(allocator, 0);
+        };
+        try testing.expectError(error.Degenerate, hull.hullOf(allocator, tol, points.items, computed.items, &diag));
+        try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
+        diag.clear();
+        // A sharp corner on the circle, its miter the limit and the zone long
+        var whole = try d.disc(r, 0, &diag);
+        defer whole.deinit();
+        const foot = [2]f64{ NEAR + 0.1 / @tan(leaning), top - 0.1 };
+        var wedge = try d.polygon(&.{ foot, .{ FAR, foot[1] }, .{ FAR, 1 }, .{ NEAR - @cos(leaning), top + @sin(leaning) } }, &diag);
+        defer wedge.deinit();
+        var sharp = try sketch_boolean.boolean(allocator, &.{ &whole, &wedge }, .intersection, .{}, &diag);
+        defer sharp.deinit();
+        var tip = try sketch_hull.hull(allocator, &.{&sharp}, .{}, &diag);
+        defer tip.deinit();
+        const half = (leaning + std.math.atan((heightOn(r, FAR) - top) / (FAR - NEAR))) / 2;
+        try testing.expectError(error.Degenerate, offset.offset(allocator, &tip, out, .miter, (out / @sin(half) - tol.zone - by) / out, .{}, &diag));
+        try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
+    };
+}
+
 test "computed at: every join of a far arc's offset, and of a hull's chord whose circle is gone, says what it was computed at (find lp)" {
     talloc.begin();
     defer talloc.end();

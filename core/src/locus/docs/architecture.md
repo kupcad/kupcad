@@ -801,7 +801,8 @@ sweep and a hull as it was, a map times its factor or its largest stretch
 (`Affine.largestStretch`). A crossing welded onto a corner leaves the corner its own. A vertex that
 decides nothing (`topology/smooth.zig`) has 0. A slice reads each corner's height at it
 (`Section.sideOf`), and it is part of the size a body or a map is read at (`check.extentOf`,
-`Overlay.source_size`), since the circle may be gone: hulled, the arc's chord a zone or two from a
+`Overlay.source_size`), and a 3D hull, an offset's corner (`Band.cornerSize`) and a sweep's
+height and gap are read at (find lp's review), since the circle may be gone: hulled, the arc's chord a zone or two from a
 box was one with it in some turns of the drawing and not in others. JSON writes it where it is not
 0. A body drawn far out and moved back still says nothing of it.
 
@@ -3731,8 +3732,9 @@ asks squares of the plane, in quarters, whether every point the outline bounds i
 offset; if so the outline goes into the band as it is, all its area covered. It judges nothing: where it
 cannot tell in a few hundred squares, the regions do. A miter or a square cap may reach past its own
 face into the next, so with them only a sheet of one face is asked. What stays slow is an outline of
-thousands of points shrunk to just short of its middle, where the fronts of many neighbours run
-nearly parallel and no margin keeps a chord's end clear of the next.
+thousands of points shrunk by most of its size, where the fronts of many neighbours run
+nearly parallel and no margin keeps a chord's end clear of the next: the star above, shrunk by 60 of
+its 80, takes 0.4 s at 2,400 points and gigabytes at 3,200; shrunk by 78, 1,600 are too many.
 
 What keeps the chords of fine teeth clear, so that nearly every region is cut, is what no longer goes in.
 A side two regions share (a sweep's end and its corner's join) is cut by both at the farther one's place
@@ -3930,7 +3932,8 @@ share and twice the area between the two, `r²(θ − sin θ)` by its series whe
 (`curves.segmentTerm`, which the overlay's cycles and the checker's loops take too; its moment
 by `integrals.segmentMoment`): by its
 centre, the terms are of size r² and cancel down to θ³ (find ll). Genus from
-`V − E + F − (L − F) = 2(S − G)` per shell. `contains?` is the point-in-body classifier; `ray_cast` intersects the ray with
+`V − E + F − (L − F) = 2(S − G)` per shell, a vertex once for each fan of faces about it
+(`condition.characteristics`). `contains?` is the point-in-body classifier; `ray_cast` intersects the ray with
 each face's surface (closed form for quadrics) and keeps hits inside the face's loops;
 `min_gap` is a BVH-guided closest-point search over face pairs; `faces(direction, tol)`
 returns faces by normal and centroid with their tags.

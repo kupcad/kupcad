@@ -114,7 +114,7 @@ pub fn extrude(allocator: std.mem.Allocator, input: *const Body, direction: Vec3
     for (sheet.vertices.items) |v| {
         if (v.tombstone) continue;
         const p = sheet.geometry.point(v.point);
-        scale = @max(scale, vec.length(p), vec.length(vec.add(p, direction)));
+        scale = @max(scale, vec.length(p), vec.length(vec.add(p, direction)), v.computed_at);
     }
     for (sheet.edges.items) |e| {
         if (e.flags.tombstone) continue;
@@ -1107,7 +1107,7 @@ fn profileReach(sheet: *const Body, frame: ProfileFrame, tol: Tolerance) Reach {
         const p = sheet.geometry.point(v.point);
         const radius = @abs(frame.place(p).radius);
         reach.radius = @max(reach.radius, radius);
-        reach.scale = @max(reach.scale, frame.sweptReach(p));
+        reach.scale = @max(reach.scale, frame.sweptReach(p), v.computed_at);
         if (frame.onAxisVerdict(radius, tol) == .apart) reach.least = @min(reach.least orelse radius, radius);
     }
     const radial = frame.radial();

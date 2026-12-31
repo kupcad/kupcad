@@ -684,7 +684,7 @@ fn drumOf(n: usize) !void {
     }
     points[n] = .{ 0, 0, -50 };
     points[n + 1] = .{ 0, 0, 60 };
-    var qh = hull.Quickhull.init(allocator, points, tol);
+    var qh = hull.Quickhull.init(allocator, points, 0, tol);
     defer qh.deinit();
     try qh.build();
     // Each of them a corner
@@ -706,7 +706,7 @@ fn flatDrumOf(n: usize) !void {
         const r = 50 * @cos(w / 2) + off;
         p.* = if (i < 2 * k) .{ 50 * @cos(t), 50 * @sin(t), if (i < k) 0 else 10 } else .{ r * @cos(t + w / 2), r * @sin(t + w / 2), 10 + off };
     }
-    var qh = hull.Quickhull.init(allocator, points, tol);
+    var qh = hull.Quickhull.init(allocator, points, 0, tol);
     defer qh.deinit();
     try qh.build();
 }
