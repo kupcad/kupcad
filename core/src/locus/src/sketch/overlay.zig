@@ -25,6 +25,7 @@ const trig = @import("../math/trig.zig");
 const predicates = @import("../math/predicates.zig");
 const canonical = @import("../geometry/canonical.zig");
 const meeting_mod = @import("../geometry/meeting.zig");
+const union_find = @import("../math/union_find.zig");
 const LineCircle = meeting_mod.LineCircle;
 const CommonChord = meeting_mod.CommonChord;
 const curves = @import("../geometry/curves.zig");
@@ -2179,8 +2180,8 @@ pub const Overlay = struct {
             if (closed) {
                 kept = .{ 0, 0 };
                 for (run_vertices.items[0..last], 0..) |w, k| {
-                    if (lefter(self.point(w), self.point(run_vertices.items[kept[0]]))) kept[0] = k;
-                    if (lefter(self.point(run_vertices.items[kept[1]]), self.point(w))) kept[1] = k;
+                    if (vec.pointBefore2(self.point(w), self.point(run_vertices.items[kept[0]]))) kept[0] = k;
+                    if (vec.pointBefore2(self.point(run_vertices.items[kept[1]]), self.point(w))) kept[1] = k;
                 }
                 if (kept[0] > kept[1]) std.mem.swap(usize, &kept[0], &kept[1]);
             } else if (self.runGoesRound(run_vertices.items, run_edges.items)) {
@@ -2565,7 +2566,7 @@ pub const Overlay = struct {
             tree.insert(@intCast(l));
             try crossed.push(allocator, @intCast(l));
         }
-        std.mem.sort([2]u32, collect.pairs.items, {}, lessPair);
+        std.mem.sort([2]u32, collect.pairs.items, {}, vec.pairBefore);
         return collect.pairs;
     }
 
@@ -2611,7 +2612,7 @@ pub const Overlay = struct {
             collect.asked = .{ .{ p[0], p[1] }, .{ p[0], p[1] } };
             work.add(.overlay_pairs, try tree.query(p[1], p[1], &collect, Collect.firstOf));
         }
-        std.mem.sort([2]u32, collect.pairs.items, {}, lessPair);
+        std.mem.sort([2]u32, collect.pairs.items, {}, vec.pairBefore);
         return collect.pairs;
     }
 
@@ -2655,10 +2656,6 @@ pub const Overlay = struct {
 
     fn lessAt(values: []const f64, a: u32, b: u32) bool {
         return values[a] < values[b] or (values[a] == values[b] and a < b);
-    }
-
-    fn lessPair(_: void, a: [2]u32, b: [2]u32) bool {
-        return a[0] < b[0] or (a[0] == b[0] and a[1] < b[1]);
     }
 
     pub fn byMinX(boxes: []const Box, i: u32, j: u32) bool {
@@ -3346,7 +3343,7 @@ pub const Overlay = struct {
     fn onArcBetween(self: *const Overlay, a: Stop, b: Stop, arc: Arc, p: Vec2) bool {
         if (onArcStrictly(self.placeOf(a.v, a.at), self.placeOf(b.v, b.at), arc, p)) return true;
         for ([2]u32{ a.v, b.v }) |v| {
-            if (self.joints.items[v] == .smooth and onRay(arc.c, self.point(v), p)) return true;
+            if (self.joints.items[v] == .smooth and oneRay(self.point(v), p, arc.c)) return true;
         }
         return false;
     }
@@ -3493,21 +3490,19 @@ pub const Overlay = struct {
                             continue;
                         },
                     }
-                    const rk = componentOf(root, @intCast(k));
-                    const rl = componentOf(root, @intCast(l));
-                    if (rk != rl) root[@max(rk, rl)] = @min(rk, rl);
+                    union_find.unite(root, @intCast(k), @intCast(l));
                 }
             }
             var at_band_apart = false;
-            for (at_band.items) |pair| at_band_apart = at_band_apart or componentOf(root, pair[0]) != componentOf(root, pair[1]);
+            for (at_band.items) |pair| at_band_apart = at_band_apart or union_find.rootOf(root, pair[0]) != union_find.rootOf(root, pair[1]);
             if (at_band_apart) {
                 try refused.caught(error.AtTolerance);
                 continue;
             }
             for (group.items, 0..) |_, k| {
-                if (componentOf(root, @intCast(k)) != k) continue;
+                if (union_find.rootOf(root, @intCast(k)) != k) continue;
                 var size: usize = 0;
-                for (0..group.items.len) |o| size += @intFromBool(componentOf(root, @intCast(o)) == k);
+                for (0..group.items.len) |o| size += @intFromBool(union_find.rootOf(root, @intCast(o)) == k);
                 if (size == 1) continue;
                 const keep = self.lensKeeper(group.items, root, @intCast(k), line_first) catch |err| {
                     try refused.caught(err);
@@ -3516,7 +3511,7 @@ pub const Overlay = struct {
                 const keeper = keep.edge;
                 redrawn += @intFromBool(keep.redrawn);
                 for (group.items, 0..) |y, o| {
-                    if (y == keeper or componentOf(root, @intCast(o)) != k) continue;
+                    if (y == keeper or union_find.rootOf(root, @intCast(o)) != k) continue;
                     into[y] = keeper;
                     merges += 1;
                 }
@@ -3561,7 +3556,7 @@ pub const Overlay = struct {
             // else one at it to rounding refused (D27)
             var holds: canonical.Verdict = .same;
             for (group[1..], 1..) |y, o| {
-                if (componentOf(root, @intCast(o)) != k) continue;
+                if (union_find.rootOf(root, @intCast(o)) != k) continue;
                 holds = canonical.both(holds, self.withinZone(self.edges.items[group[0]], self.edges.items[y]));
             }
             switch (holds) {
@@ -3573,7 +3568,7 @@ pub const Overlay = struct {
         // Every member of one welded circle: the keeper keeps its bits, so its smooth
         // vertices still read it as theirs (`mergeableAt`, `smooth_circles`)
         const one_circle = for (group, 0..) |y, o| {
-            if (componentOf(root, @intCast(o)) != k) continue;
+            if (union_find.rootOf(root, @intCast(o)) != k) continue;
             const arc = self.edges.items[y].arc orelse break false;
             const own = first.arc orelse break false;
             if (!oneCircle(arc, own)) break false;
@@ -3582,7 +3577,7 @@ pub const Overlay = struct {
         var bulges: std.ArrayList(f64) = .empty;
         defer bulges.deinit(self.allocator);
         for (group, 0..) |y, o| {
-            if (componentOf(root, @intCast(o)) != k) continue;
+            if (union_find.rootOf(root, @intCast(o)) != k) continue;
             try bulges.append(self.allocator, bulge(pa, pb, self.edges.items[y].arc));
         }
         std.mem.sort(f64, bulges.items, {}, std.sort.asc(f64));
@@ -3613,7 +3608,7 @@ pub const Overlay = struct {
         if (canonical.tieToRounding(self.tol, middle, 0)) return null;
         var best: ?Candidate = null;
         for (group, 0..) |y, o| {
-            if (componentOf(root, @intCast(o)) != k) continue;
+            if (union_find.rootOf(root, @intCast(o)) != k) continue;
             const arc = self.edges.items[y].arc orelse continue;
             const s = bulge(pa, pb, arc);
             const x: Candidate = .{ .arc = arc, .off = @abs(s - middle), .bow = @abs(s) };
@@ -3629,10 +3624,10 @@ pub const Overlay = struct {
     fn goesRound(self: *const Overlay, group: []const u32, root: []u32, k: u32) bool {
         for (group, 0..) |x, i| {
             const arc = self.edges.items[x].arc orelse continue;
-            if (componentOf(root, @intCast(i)) != k) continue;
+            if (union_find.rootOf(root, @intCast(i)) != k) continue;
             for (group[i + 1 ..], i + 1..) |y, j| {
                 const other = self.edges.items[y].arc orelse continue;
-                if (arc.ccw != other.ccw and std.mem.eql(u64, &circleBits(arc), &circleBits(other)) and componentOf(root, @intCast(j)) == k) return true;
+                if (arc.ccw != other.ccw and std.mem.eql(u64, &circleBits(arc), &circleBits(other)) and union_find.rootOf(root, @intCast(j)) == k) return true;
             }
         }
         return false;
@@ -3683,7 +3678,7 @@ pub const Overlay = struct {
         var circles: std.ArrayList(Arc) = .empty;
         defer circles.deinit(allocator);
         for (group, 0..) |y, o| {
-            if (componentOf(root, @intCast(o)) != k) continue;
+            if (union_find.rootOf(root, @intCast(o)) != k) continue;
             const arc = self.edges.items[y].arc orelse return null;
             if (circles.items.len > 0 and arc.ccw != circles.items[0].ccw) return null;
             try circles.append(allocator, arc);
@@ -3746,13 +3741,6 @@ pub const Overlay = struct {
     fn withinAt(self: *const Overlay, d: f64, arc: Arc, p: Vec2) canonical.Verdict {
         const size = self.sizeAt(@max(circleReach(arc), magnitude2(p)));
         return canonical.verdict(&.{canonical.Comparison.distance(@abs(d), self.tol.zone, size)});
-    }
-
-    /// The first member of `k`'s component: roots point at a smaller member.
-    fn componentOf(root: []u32, k: u32) u32 {
-        var r = k;
-        while (root[r] != r) r = root[r];
-        return r;
     }
 
     /// Whether two edges between the same vertices lie within the zone of each other: each
@@ -5207,7 +5195,7 @@ fn bendSign(x: Leaving) i2 {
 /// built in, whichever way it runs (`lineArc`, `lineLine`), and a point's place along it
 /// measured (`paramOn`).
 fn canonicalEnds(ends: [2]Vec2) [2]Vec2 {
-    return if (lefter(ends[1], ends[0])) .{ ends[1], ends[0] } else ends;
+    return if (vec.pointBefore2(ends[1], ends[0])) .{ ends[1], ends[0] } else ends;
 }
 
 /// Two segments' ends (`canonicalEnds`), the segments in the order of their ends by x
@@ -5215,7 +5203,7 @@ fn canonicalEnds(ends: [2]Vec2) [2]Vec2 {
 fn canonicalPair(p: [2]Vec2, q: [2]Vec2) [2][2]Vec2 {
     const x = canonicalEnds(p);
     const y = canonicalEnds(q);
-    const y_first = lefter(y[0], x[0]) or (y[0][0] == x[0][0] and y[0][1] == x[0][1] and lefter(y[1], x[1]));
+    const y_first = vec.pointBefore2(y[0], x[0]) or (y[0][0] == x[0][0] and y[0][1] == x[0][1] and vec.pointBefore2(y[1], x[1]));
     return if (y_first) .{ y, x } else .{ x, y };
 }
 
@@ -5393,7 +5381,7 @@ const Place = union(enum) {
     /// Whether the place lies on the ray from `c` through `q`.
     fn onRayThrough(self: Place, c: Vec2, q: Vec2) bool {
         return switch (self) {
-            .point => |p| onRay(c, q, p),
+            .point => |p| oneRay(q, p, c),
             .extreme => |extreme| q[0] == c[0] and (if (extreme == .top) q[1] > c[1] else q[1] < c[1]),
         };
     }
@@ -5402,11 +5390,6 @@ const Place = union(enum) {
 /// Whether `p` and `q` are one point at their exact bits.
 pub fn sameBits(p: Vec2, q: Vec2) bool {
     return @as(u64, @bitCast(p[0])) == @as(u64, @bitCast(q[0])) and @as(u64, @bitCast(p[1])) == @as(u64, @bitCast(q[1]));
-}
-
-/// Whether `p` lies on the ray from `c` through `a`.
-fn onRay(c: Vec2, a: Vec2, p: Vec2) bool {
-    return predicates.orient2d(c, a, p) == 0 and vec.dot2(vec.sub2(a, c), vec.sub2(p, c)) > 0;
 }
 
 /// The point of `arc`'s circle opposite `p` through its centre, `p` off the circle by the zone
@@ -5630,24 +5613,13 @@ const Component = struct {
 /// Each of the `n` cycles' component, as `Component` names them.
 fn componentsOf(allocator: std.mem.Allocator, segments: []const Segment, n: usize) error{OutOfMemory}![]u32 {
     const of = try allocator.alloc(u32, n);
-    for (of, 0..) |*c, i| c.* = @intCast(i);
+    union_find.alone(of);
     for (segments) |s| {
         if (s.beyond == UNBOUNDED) continue;
-        const a = rootOf(of, s.cycle);
-        const b = rootOf(of, s.beyond);
-        of[@max(a, b)] = @min(a, b);
+        union_find.unite(of, s.cycle, s.beyond);
     }
-    for (0..n) |i| of[i] = rootOf(of, @intCast(i));
+    union_find.flatten(of);
     return of;
-}
-
-fn rootOf(of: []u32, from: u32) u32 {
-    var i = from;
-    while (of[i] != i) {
-        of[i] = of[of[i]];
-        i = of[i];
-    }
-    return i;
 }
 
 /// The counter-clockwise cycle clockwise cycle `i` lies in by `parent` (each hole's cycle
@@ -5685,14 +5657,14 @@ fn holeParent(allocator: std.mem.Allocator, search: *NestSearch, segments: []con
     var v = segments[starts[i]].a;
     var v_at: Crossing = .{ .point = v[0] };
     for (segments[starts[i]..starts[i + 1]]) |s| {
-        if (lefter(s.a, v)) {
+        if (vec.pointBefore2(s.a, v)) {
             v = s.a;
             v_at = .{ .point = v[0] };
         }
         if (s.arc) |arc| if (!readAsChord(s, zone, source_size, chord_at_tolerance)) {
             const west: Vec2 = .{ arc.c[0] - arc.r, arc.c[1] };
             const at_end = vec.distance2(west, s.a) <= zone or vec.distance2(west, s.b) <= zone;
-            if (!at_end and onArcStrictly(s.a, s.b, arc, west) and lefter(west, v)) {
+            if (!at_end and onArcStrictly(s.a, s.b, arc, west) and vec.pointBefore2(west, v)) {
                 v = west;
                 v_at = .{ .arc = .{ .c = arc.c, .r = arc.r, .side = .west } };
             }
@@ -6271,11 +6243,6 @@ pub fn magnitude2(p: Vec2) f64 {
 /// How far from the origin `arc`'s circle reaches: the size its points are computed at.
 pub fn circleReach(arc: Arc) f64 {
     return vec.length2(arc.c) + arc.r;
-}
-
-/// Whether `p` is left of `q`: by x, then by y.
-fn lefter(p: Vec2, q: Vec2) bool {
-    return p[0] < q[0] or (p[0] == q[0] and p[1] < q[1]);
 }
 
 /// The other of a smooth vertex's two edges (`Overlay.mergeSmooth`).

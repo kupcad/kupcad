@@ -57,6 +57,8 @@ const beside = @import("../topology/beside.zig");
 const traverse = @import("../topology/traverse.zig");
 const check = @import("../topology/check.zig");
 const cover = @import("../topology/cover.zig");
+const union_find = @import("../math/union_find.zig");
+const collect = @import("../spatial/collect.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const trace = @import("../io/trace.zig");
 const work = @import("../work.zig");
@@ -617,7 +619,7 @@ const Groups = struct {
         }
         const placed = try allocator.create(Body);
         errdefer allocator.destroy(placed);
-        placed.* = beside.place(allocator, bodies, tol, first_face) catch |e| return tooMany(diag, e);
+        placed.* = beside.place(allocator, bodies, tol, first_face) catch |e| return diagnostics.tooMany(diag, e);
         return .{ .members = members, .first_face = first_face, .body = placed, .placed = placed };
     }
 
@@ -761,7 +763,7 @@ fn featureSize(allocator: std.mem.Allocator, operand: *const Body, decide: incid
 /// union's faces meeting away from their boundaries).
 fn validAt(allocator: std.mem.Allocator, operand: *const Body, tol: Tolerance, k: usize, common: diagnostics.Options, diag: *Diagnostics) Error!void {
     if (std.meta.eql(operand.tol, tol)) return;
-    var held = operand.clone(allocator) catch |e| return tooMany(diag, e);
+    var held = operand.clone(allocator) catch |e| return diagnostics.tooMany(diag, e);
     defer held.deinit();
     held.tol = tol;
     const label = if (k == 0) "the first operand" else "the second operand";
@@ -865,7 +867,7 @@ fn emptyOperand(allocator: std.mem.Allocator, a: *const Body, b: *const Body, op
 /// zones, and ignored a tolerance the options gave (the audit of 2026-12-06, B2).
 fn heldAt(allocator: std.mem.Allocator, body: *const Body, tol: Tolerance, k: usize, common: diagnostics.Options, diag: *Diagnostics) Error!Body {
     try validAt(allocator, body, tol, k, common, diag);
-    var copy = body.clone(allocator) catch |e| return tooMany(diag, e);
+    var copy = body.clone(allocator) catch |e| return diagnostics.tooMany(diag, e);
     copy.tol = tol;
     return copy;
 }
@@ -1172,7 +1174,7 @@ fn assemble(allocator: std.mem.Allocator, paves: *const pave.Paves, fragments: *
         try face_loops.append(allocator, .{ first_loop, @intCast(loop_ranges.items.len - first_loop) });
         try normals.append(allocator, normal);
         const own = made.tagIn(fragment.operand, body.face(f).tag);
-        const tag = if (made.pieces[fragment.operand][fragment.face] > 1) b.body.tags.split(allocator, tag_op, own) catch |e| return tooMany(diag, e) else own;
+        const tag = if (made.pieces[fragment.operand][fragment.face] > 1) b.body.tags.split(allocator, tag_op, own) catch |e| return diagnostics.tooMany(diag, e) else own;
         try faces.append(allocator, .{ .surface = facing.surface, .same_sense = facing.same_sense, .loops = &.{}, .attribute = body.face(f).attribute, .tag = tag });
         try face_fragment.append(allocator, @intCast(i));
         try face_tag.append(allocator, tag);
@@ -1535,7 +1537,7 @@ fn refuseLyingOnOwn(allocator: std.mem.Allocator, paves: *const pave.Paves, frag
     tree.selfPairs(&pairs, Pairs.visit);
     if (pairs.failed) return error.OutOfMemory;
     // Each pair once, so an unstable sort gives the index order too
-    std.sort.pdq([2]u32, pairs.out.items, {}, lessPair);
+    std.sort.pdq([2]u32, pairs.out.items, {}, vec.pairBefore);
     var samples: std.ArrayList(Vec3) = .empty;
     defer samples.deinit(allocator);
     // A pair at the tolerance to rounding, refused once no pair lies clearly
@@ -1564,10 +1566,6 @@ fn refuseLyingOnOwn(allocator: std.mem.Allocator, paves: *const pave.Paves, frag
         };
     }
     if (at) |d| return diag.fail(error.Degenerate, d);
-}
-
-fn lessPair(_: void, x: [2]u32, y: [2]u32) bool {
-    return x[0] < y[0] or (x[0] == y[0] and x[1] < y[1]);
 }
 
 /// Whether fragment `i` lies in the plane of fragment `j`'s face (a verdict, at the
@@ -1692,13 +1690,13 @@ fn faceMap(allocator: std.mem.Allocator, result: *Body, made: *const Made, log: 
         const i = made.face_fragment[j];
         const fragment = made.fragments.items.items[i];
         try sources.append(allocator, .{ .operand = fragment.operand, .input = fragment.face, .reversed = made.keeps[i] == .flip, .result = res });
-        tags[res] = result.tags.merged(result.allocator, tag_op, tags[res], made.face_tag[j]) catch |e| return tooMany(diag, e);
+        tags[res] = result.tags.merged(result.allocator, tag_op, tags[res], made.face_tag[j]) catch |e| return diagnostics.tooMany(diag, e);
         const c = made.classes[i];
         if (c.class == .on_same and c.partner != classify.NONE) {
             const other: u1 = 1 - fragment.operand;
             try sources.append(allocator, .{ .operand = other, .input = c.partner, .reversed = false, .result = res });
             const partner_tag = made.tagIn(other, made.operands[other].face(types.FaceIndex.of(c.partner)).tag);
-            tags[res] = result.tags.merged(result.allocator, tag_op, tags[res], partner_tag) catch |e| return tooMany(diag, e);
+            tags[res] = result.tags.merged(result.allocator, tag_op, tags[res], partner_tag) catch |e| return diagnostics.tooMany(diag, e);
         }
     }
     for (tags, 0..) |tag, f| {
@@ -1884,22 +1882,9 @@ const Provenance = struct {
 
         /// The features near `box`, in the order of their numbers.
         fn near(self: *const Features, allocator: std.mem.Allocator, box: Box3, out: *std.ArrayList(u32)) Error!void {
-            const Found = struct {
-                allocator: std.mem.Allocator,
-                out: *std.ArrayList(u32),
-                failed: bool = false,
-
-                fn visit(found: *@This(), item: u32) bool {
-                    found.out.append(found.allocator, item) catch {
-                        found.failed = true;
-                        return false;
-                    };
-                    return true;
-                }
-            };
-            var found: Found = .{ .allocator = allocator, .out = out };
-            self.tree.query(box.inflated(self.reach), &found, Found.visit);
-            if (found.failed) return error.OutOfMemory;
+            var found: collect.Items = .{ .allocator = allocator, .out = out };
+            self.tree.query(box.inflated(self.reach), &found, collect.Items.visit);
+            try found.done();
             std.mem.sort(u32, out.items, {}, std.sort.asc(u32));
             work.add(.result_sources, out.items.len);
         }
@@ -2434,13 +2419,11 @@ const Provenance = struct {
         const r_a: u32 = @intCast(p.operands[0].geometry.planes.items.len);
         const parent = try self.allocator.alloc(u32, r_a + p.operands[1].geometry.planes.items.len);
         defer self.allocator.free(parent);
-        for (parent, 0..) |*x, i| x.* = @intCast(i);
+        union_find.alone(parent);
         for (p.coplanar.items) |pair| {
-            const x = findRoot(parent, recordNode(p, .{ .operand = 0, .face = pair[0] }, r_a));
-            const y = findRoot(parent, recordNode(p, .{ .operand = 1, .face = pair[1] }, r_a));
-            if (x != y) parent[@max(x, y)] = @min(x, y);
+            union_find.unite(parent, recordNode(p, .{ .operand = 0, .face = pair[0] }, r_a), recordNode(p, .{ .operand = 1, .face = pair[1] }, r_a));
         }
-        for (parent, 0..) |_, i| parent[i] = findRoot(parent, @intCast(i));
+        union_find.flatten(parent);
         // A group: every face carried on a record of a domain, each operand's (a record
         // no pair joined is no group's: its faces keep it)
         var paired = try std.DynamicBitSetUnmanaged.initEmpty(self.allocator, parent.len);
@@ -3347,12 +3330,6 @@ fn crossingAlong(tol: Tolerance, frame: Frame, a: Vec3, b: Vec3, c: Vec3, d: Vec
 /// Where two segments meet (`crossingAlong`): up to two parameters along the first.
 const Meets = struct { at: [2]f64 = .{ 0, 0 }, count: u8 = 0 };
 
-fn findRoot(parent: []u32, i: u32) u32 {
-    var r = i;
-    while (parent[r] != r) r = parent[r];
-    return r;
-}
-
 /// The largest absolute coordinate of `body`'s points: what the scale guard measures (a
 /// band's size is `check.computedAt`).
 fn magnitudeOf(body: *const Body, diag: *Diagnostics) Error!f64 {
@@ -3680,12 +3657,4 @@ fn parallelAfter(tol: Tolerance, sides: Sides, specs: []const sew.EdgeSpec, uses
 
 fn corrupt(diag: *Diagnostics) Error {
     return diagnostics.corrupt(diag, "a boolean's operand or result");
-}
-
-/// A body's tables' errors as the operation's.
-pub fn tooMany(diag: *Diagnostics, err: error{ OutOfMemory, TooMany }) Error {
-    return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.TooMany => diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "entities" }),
-    };
 }

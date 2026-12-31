@@ -527,6 +527,14 @@ pub fn pastScale(magnitude: f64, tol: Tolerance) bool {
     return !(tol.zone >= magnitude * SCALE_GUARD);
 }
 
+/// A body's tables' errors as the operation's.
+pub fn tooMany(diag: *Diagnostics, err: error{ OutOfMemory, TooMany }) Error {
+    return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.TooMany => diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "entities" }),
+    };
+}
+
 /// `error.NotValid` with a finding, for a body whose lists a walk could not follow
 /// (`traverse.Error.Corrupt`: a cycle longer than its list, a link into another one),
 /// naming what was walked (`list_corrupt`: the checker's own rules, such as

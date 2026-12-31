@@ -595,7 +595,7 @@ const Rings = struct {
         while (lo < hi) {
             const mid = lo + (hi - lo) / 2;
             work.add(.mesh_steps, 1);
-            if (lessXYPoint(self.points[by_x[mid]], p)) lo = mid + 1 else hi = mid;
+            if (vec.pointBefore2(self.points[by_x[mid]], p)) lo = mid + 1 else hi = mid;
         }
         return lo;
     }
@@ -740,13 +740,9 @@ fn lessAbove(points: []const Vec2, a: u32, b: u32) bool {
 
 /// The points by x, then y, then index.
 fn lessXY(points: []const Vec2, a: u32, b: u32) bool {
-    if (lessXYPoint(points[a], points[b])) return true;
-    if (lessXYPoint(points[b], points[a])) return false;
+    if (vec.pointBefore2(points[a], points[b])) return true;
+    if (vec.pointBefore2(points[b], points[a])) return false;
     return a < b;
-}
-
-fn lessXYPoint(p: Vec2, q: Vec2) bool {
-    return p[0] < q[0] or (p[0] == q[0] and p[1] < q[1]);
 }
 
 fn samePlace(p: Vec2, q: Vec2) bool {

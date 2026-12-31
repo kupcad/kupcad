@@ -43,6 +43,7 @@ const types = @import("../topology/types.zig");
 const checker = @import("../topology/check.zig");
 const body_mod = @import("../topology/body.zig");
 const traverse = @import("../topology/traverse.zig");
+const collect = @import("../spatial/collect.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const index_mod = @import("index.zig");
 const in_face = @import("in_face.zig");
@@ -714,8 +715,9 @@ fn nearestOf(allocator: std.mem.Allocator, body: *const Body, index: *const inde
     }
     var tree = try bvh_mod.Bvh.build(allocator, boxes.items);
     defer tree.deinit(allocator);
-    var near: Collected = .{ .allocator = allocator };
-    defer near.out.deinit(allocator);
+    var near_items: std.ArrayList(u32) = .empty;
+    defer near_items.deinit(allocator);
+    var near: collect.Items = .{ .allocator = allocator, .out = &near_items };
     // The faces a vertex is asked against, each's corners and edges found once
     var largest_gap: f64 = 0;
     for (body.vertices.items) |v| {
@@ -735,8 +737,8 @@ fn nearestOf(allocator: std.mem.Allocator, body: *const Body, index: *const inde
         const within = reach + v.gap;
         // A vertex and an edge it does not end
         near.out.clearRetainingCapacity();
-        tree.query(geometry.Box3.ofPoint(p).inflated(reach / 2 + v.gap + band), &near, Collected.visit);
-        if (near.failed) return error.OutOfMemory;
+        tree.query(geometry.Box3.ofPoint(p).inflated(reach / 2 + v.gap + band), &near, collect.Items.visit);
+        try near.done();
         for (near.out.items) |item| {
             const e = ends.items[item];
             if (e[0] == vertex or e[1] == vertex) continue;
@@ -750,8 +752,8 @@ fn nearestOf(allocator: std.mem.Allocator, body: *const Body, index: *const inde
         // the boundary's reading; the gates only filter, `closer` decides each reading
         // against its own limit
         near.out.clearRetainingCapacity();
-        index.bvh.query(geometry.Box3.ofPoint(p).inflated(within + largest_gap + band), &near, Collected.visit);
-        if (near.failed) return error.OutOfMemory;
+        index.bvh.query(geometry.Box3.ofPoint(p).inflated(within + largest_gap + band), &near, collect.Items.visit);
+        try near.done();
         for (near.out.items) |item| {
             const f = index.faces[item];
             const frame = planar_faces.frameOf(body, f) orelse continue;
@@ -841,7 +843,7 @@ fn nearestOf(allocator: std.mem.Allocator, body: *const Body, index: *const inde
     if (pairs.failed) return error.OutOfMemory;
     // In index order, so that of pairs as far inside their limits the first is kept; each
     // pair once, so an unstable sort gives that order too
-    std.sort.pdq([2]u32, pairs.out.items, {}, lessPair);
+    std.sort.pdq([2]u32, pairs.out.items, {}, vec.pairBefore);
     for (pairs.out.items) |pair| {
         const x = ends.items[pair[0]];
         const y = ends.items[pair[1]];
@@ -873,10 +875,11 @@ fn arcNearFaces(allocator: std.mem.Allocator, body: *const Body, index: *const i
     const within = reach + item.gap(body);
     // A generator ends at a smooth vertex of a rim
     const closed = !body.edge(item.edge).flags.seam and smooth.at(item.ends[0]);
-    var near: Collected = .{ .allocator = allocator };
-    defer near.out.deinit(allocator);
-    index.bvh.query(arc.circle.bounds(arc.from, arc.to).inflated(within + found.band), &near, Collected.visit);
-    if (near.failed) return error.OutOfMemory;
+    var near_items: std.ArrayList(u32) = .empty;
+    defer near_items.deinit(allocator);
+    var near: collect.Items = .{ .allocator = allocator, .out = &near_items };
+    index.bvh.query(arc.circle.bounds(arc.from, arc.to).inflated(within + found.band), &near, collect.Items.visit);
+    try near.done();
     for (near.out.items) |i| {
         const f = index.faces[i];
         if (bounds(body, item.edge, f)) continue;
@@ -896,21 +899,6 @@ fn arcNearFaces(allocator: std.mem.Allocator, body: *const Body, index: *const i
         }
     }
 }
-
-/// The items a tree's search found.
-const Collected = struct {
-    allocator: std.mem.Allocator,
-    out: std.ArrayList(u32) = .empty,
-    failed: bool = false,
-
-    fn visit(c: *Collected, item: u32) bool {
-        c.out.append(c.allocator, item) catch {
-            c.failed = true;
-            return false;
-        };
-        return true;
-    }
-};
 
 /// The pairs of faces of `body` turned about one axis, to `found`, by their generators in one
 /// half plane of it: two such faces are as far apart as their generators are in any half plane
@@ -965,12 +953,13 @@ fn turnedNear(allocator: std.mem.Allocator, body: *const Body, index: *const ind
     defer if (found.parted) |parted| parted.forgetTurned();
     var tree = try bvh_mod.Bvh.build(allocator, boxes.items);
     defer tree.deinit(allocator);
-    var pairs: ItemPairs = .{ .allocator = allocator };
-    defer pairs.out.deinit(allocator);
-    tree.selfPairs(&pairs, ItemPairs.visit);
-    if (pairs.failed) return error.OutOfMemory;
-    std.sort.pdq([2]u32, pairs.out.items, {}, lessPair);
-    for (pairs.out.items) |pair| {
+    var pairs: std.ArrayList([2]u32) = .empty;
+    defer pairs.deinit(allocator);
+    var gathered: collect.Pairs = .{ .allocator = allocator, .out = &pairs };
+    tree.selfPairs(&gathered, collect.Pairs.visit);
+    try gathered.done();
+    std.sort.pdq([2]u32, pairs.items, {}, vec.pairBefore);
+    for (pairs.items) |pair| {
         const one = items.items[pair[0]];
         const other = items.items[pair[1]];
         // Two of one surface are one line of the profile, split at different angles, or its
@@ -1088,21 +1077,6 @@ fn uniteTurned(allocator: std.mem.Allocator, body: *const Body, smooth: *const S
     sides.shrinkRetainingCapacity(kept);
 }
 
-/// The pairs of a tree of `Item`s whose boxes meet.
-const ItemPairs = struct {
-    allocator: std.mem.Allocator,
-    out: std.ArrayList([2]u32) = .empty,
-    failed: bool = false,
-
-    fn visit(c: *ItemPairs, i: u32, j: u32) bool {
-        c.out.append(c.allocator, .{ i, j }) catch {
-            c.failed = true;
-            return false;
-        };
-        return true;
-    }
-};
-
 /// A half plane of an axis: the axis, and the way out from it.
 const HalfPlane = struct {
     axis: curves.Line,
@@ -1213,12 +1187,13 @@ fn leaningNear(allocator: std.mem.Allocator, body: *const Body, smooth: *const S
     }
     var tree = try bvh_mod.Bvh.build(allocator, boxes.items);
     defer tree.deinit(allocator);
-    var pairs: ItemPairs = .{ .allocator = allocator };
-    defer pairs.out.deinit(allocator);
-    tree.selfPairs(&pairs, ItemPairs.visit);
-    if (pairs.failed) return error.OutOfMemory;
-    std.sort.pdq([2]u32, pairs.out.items, {}, lessPair);
-    for (pairs.out.items) |pair| {
+    var pairs: std.ArrayList([2]u32) = .empty;
+    defer pairs.deinit(allocator);
+    var gathered: collect.Pairs = .{ .allocator = allocator, .out = &pairs };
+    tree.selfPairs(&gathered, collect.Pairs.visit);
+    try gathered.done();
+    std.sort.pdq([2]u32, pairs.items, {}, vec.pairBefore);
+    for (pairs.items) |pair| {
         const one = items.items[pair[0]];
         const other = items.items[pair[1]];
         if (spansOneChord(one.item.ends, other.item.ends)) try found.pairBy(.none, lensWidth(body, one.item, other.item, one.along), reach + one.item.gap(body) + other.item.gap(body), .{ .edge = one.item }, .{ .edge = other.item });
@@ -2206,20 +2181,9 @@ fn generatorAxis(body: *const Body, e: *const types.Edge) ?Vec3 {
 /// the ball's own material, was refused `below_feature_size` (find ny). No edge is asked against
 /// a face it bounds (`bounds`), on whose boundary it lies. Free-form edges are M5's.
 fn curvedBetweenCorners(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, smooth: *const Smooth, faces: *FacesAsked, tol: Tolerance, visitor: anytype, diag: *Diagnostics) Error!void {
-    const Collect = struct {
-        allocator: std.mem.Allocator,
-        out: std.ArrayList(u32) = .empty,
-        failed: bool = false,
-        fn visit(c: *@This(), item: u32) bool {
-            c.out.append(c.allocator, item) catch {
-                c.failed = true;
-                return false;
-            };
-            return true;
-        }
-    };
-    var near: Collect = .{ .allocator = allocator };
-    defer near.out.deinit(allocator);
+    var near_items: std.ArrayList(u32) = .empty;
+    defer near_items.deinit(allocator);
+    var near: collect.Items = .{ .allocator = allocator, .out = &near_items };
     var swept = try generators(allocator, body);
     defer if (swept) |*g| g.deinit(allocator);
     for (body.edges.items, 0..) |e, i| {
@@ -2250,8 +2214,8 @@ fn curvedBetweenCorners(allocator: std.mem.Allocator, body: *const Body, index: 
             }
         }
         near.out.clearRetainingCapacity();
-        index.bvh.query(geometry.Box3.ofPoint(body.point(span.start)), &near, Collect.visit);
-        if (near.failed) return error.OutOfMemory;
+        index.bvh.query(geometry.Box3.ofPoint(body.point(span.start)), &near, collect.Items.visit);
+        try near.done();
         for (near.out.items) |item| {
             const f = index.faces[item];
             if (bounds(body, .of(i), f)) continue;
@@ -2755,10 +2719,6 @@ fn orderU32(key: u32, item: u32) std.math.Order {
     return std.math.order(key, item);
 }
 
-fn lessPair(_: void, x: [2]u32, y: [2]u32) bool {
-    return x[0] < y[0] or (x[0] == y[0] and x[1] < y[1]);
-}
-
 /// Which solid each shell of a body belongs to (ISO 10303-42: a solid is an outer shell and
 /// the voids inside it; solids may touch each other, its own shells may not): an outer shell
 /// its own; a void the innermost outer shell around a point strictly inside one of its
@@ -2984,27 +2944,13 @@ pub fn pointInside(allocator: std.mem.Allocator, body: *const Body, f: types.Fac
 /// The first rule over every pair of faces whose boxes overlap, in order of their items;
 /// `near` as `rules` takes it.
 fn facePairs(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, solids: *const Solids, smooth: *const Smooth, parted: *Parted, near: bool, tol: Tolerance, options: diagnostics.Options, diag: *Diagnostics) Error!void {
-    const Collect = struct {
-        allocator: std.mem.Allocator,
-        out: std.ArrayList([2]u32) = .empty,
-        failed: bool = false,
-        fn visit(self: *@This(), i: u32, j: u32) bool {
-            self.out.append(self.allocator, .{ i, j }) catch {
-                self.failed = true;
-                return false;
-            };
-            return true;
-        }
-        fn lessThan(_: void, x: [2]u32, y: [2]u32) bool {
-            return x[0] < y[0] or (x[0] == y[0] and x[1] < y[1]);
-        }
-    };
-    var collect: Collect = .{ .allocator = allocator };
-    defer collect.out.deinit(allocator);
-    index.bvh.selfPairs(&collect, Collect.visit);
-    if (collect.failed) return error.OutOfMemory;
+    var pairs: std.ArrayList([2]u32) = .empty;
+    defer pairs.deinit(allocator);
+    var gathered: collect.Pairs = .{ .allocator = allocator, .out = &pairs };
+    index.bvh.selfPairs(&gathered, collect.Pairs.visit);
+    try gathered.done();
     // Each pair once, so an unstable sort gives the items' order too
-    std.sort.pdq([2]u32, collect.out.items, {}, Collect.lessThan);
+    std.sort.pdq([2]u32, pairs.items, {}, vec.pairBefore);
 
     // The pairs come in the faces' order, which a mirror or the operands' order
     // renumbers, so they are a set no order ranks: every pair is asked and its finding
@@ -3022,7 +2968,7 @@ fn facePairs(allocator: std.mem.Allocator, body: *const Body, index: *const inde
     // renumbered-operand move, 2026-12-13)
     var rule: PairRule = .{ .allocator = allocator, .body = body, .solids = solids, .smooth = smooth, .parted = parted, .near = near, .tol = tol, .diag = diag };
     defer rule.deinit();
-    for (collect.out.items) |pair| {
+    for (pairs.items) |pair| {
         try options.checkCancel();
         const f = index.faces[pair[0]];
         const g = index.faces[pair[1]];

@@ -1409,7 +1409,7 @@ const Checker = struct {
                     for (0..PCURVE_SAMPLES) |k| {
                         const uv = if (k == 0) start_uv else if (k == PCURVE_SAMPLES - 1) end_uv else pc.eval(pcurveSample(from, to, k));
                         // The metric is asked only of a point outside
-                        if (inBox(face.uv_box, uv)) continue;
+                        if (face.uv_box.contains(uv)) continue;
                         const out = outsideBox(face.uv_box, uv, Slack.at(surface, face.uv_box, uv, tol.zone, e.flags.degenerate).by);
                         if (!(out <= 1)) {
                             try self.add(.pcurve_outside_box, .of(.coedge, @backingInt(c)), out * tol.zone, tol.zone);
@@ -1755,11 +1755,6 @@ fn outsideDomain(surface: anytype, du: geometry.Domain, dv: geometry.Domain, box
 /// Parameter `k` of the `PCURVE_SAMPLES` from `from` to `to`.
 fn pcurveSample(from: f64, to: f64, k: usize) f64 {
     return from + (to - from) * @as(f64, @floatFromInt(k)) / (PCURVE_SAMPLES - 1);
-}
-
-/// Whether `uv` is inside `box`, no slack.
-fn inBox(box: geometry.Box2, uv: Vec2) bool {
-    return uv[0] >= box.min[0] and uv[0] <= box.max[0] and uv[1] >= box.min[1] and uv[1] <= box.max[1];
 }
 
 /// How far `uv` lies outside `box`, as a share of `slack` in the worse direction (at

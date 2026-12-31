@@ -26,6 +26,7 @@ const canonical = @import("../geometry/canonical.zig");
 const traverse = @import("../topology/traverse.zig");
 const types = @import("../topology/types.zig");
 const work = @import("../work.zig");
+const collect = @import("../spatial/collect.zig");
 const Vec3 = vec.Vec3;
 const Body = body_mod.Body;
 const Box3 = geometry.Box3;
@@ -277,21 +278,9 @@ fn passesEdge(allocator: std.mem.Allocator, body: *const Body, index: *const Fac
 
 /// The items whose (grown) boxes overlap `box`. Appended to `out`.
 fn collectBox(allocator: std.mem.Allocator, index: *const FaceIndex, box: Box3, out: *std.ArrayList(u32)) Error!void {
-    const Collect = struct {
-        allocator: std.mem.Allocator,
-        out: *std.ArrayList(u32),
-        failed: bool = false,
-        fn visit(self: *@This(), item: u32) bool {
-            self.out.append(self.allocator, item) catch {
-                self.failed = true;
-                return false;
-            };
-            return true;
-        }
-    };
-    var collect: Collect = .{ .allocator = allocator, .out = out };
-    index.bvh.query(box, &collect, Collect.visit);
-    if (collect.failed) return error.OutOfMemory;
+    var found: collect.Items = .{ .allocator = allocator, .out = out };
+    index.bvh.query(box, &found, collect.Items.visit);
+    try found.done();
 }
 
 fn corrupt(diag: *Diagnostics) Error {

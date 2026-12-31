@@ -51,7 +51,7 @@ pub fn decompose(allocator: std.mem.Allocator, body: *const Body, options: diagn
     for (outers.items) |s| {
         try options.checkCancel();
         for (keep, solids.owner) |*k, owner| k.* = owner == @backingInt(s);
-        var part = body.clone(allocator) catch |e| return tooMany(diag, e);
+        var part = body.clone(allocator) catch |e| return diagnostics.tooMany(diag, e);
         errdefer part.deinit();
         try keepShells(&part, keep, diag);
         try parts.append(allocator, part);
@@ -108,15 +108,8 @@ fn keepShells(body: *Body, keep: []const bool, diag: *Diagnostics) Error!void {
         const at = body.vertex(start).coedge;
         if (at == .none or body.coedge(at).tombstone) body.vertex(start).coedge = types.CoedgeIndex.of(i);
     }
-    var remap = body.compact() catch |e| return tooMany(diag, e);
+    var remap = body.compact() catch |e| return diagnostics.tooMany(diag, e);
     remap.deinit(body.allocator);
-}
-
-fn tooMany(diag: *Diagnostics, err: error{ OutOfMemory, TooMany }) Error {
-    return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.TooMany => diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "entities" }),
-    };
 }
 
 fn corrupt(diag: *Diagnostics) Error {

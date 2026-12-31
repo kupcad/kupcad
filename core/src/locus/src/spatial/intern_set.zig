@@ -41,6 +41,7 @@ const geometry = @import("../geometry/types.zig");
 const curves = @import("../geometry/curves.zig");
 const surfaces = @import("../geometry/surfaces.zig");
 const canonical = @import("../geometry/canonical.zig");
+const union_find = @import("../math/union_find.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const bvh = @import("bvh.zig");
 const scan = @import("scan.zig");
@@ -195,8 +196,7 @@ const LineKind = struct {
 
     /// Where the record passes `base`, from it: alike for the pieces of one line, wherever on it.
     fn across(record: Record, base: Vec3) Vec3 {
-        const from = vec.sub(record.o, base);
-        return vec.addScaled(from, record.d, -vec.dot(from, record.d));
+        return canonical.lineKey(record, base);
     }
 
     /// The two ways square to the line, along which a search by it is thin.
@@ -766,18 +766,18 @@ fn Index(comptime Kind: type) type {
                     if (node.isLeaf()) {
                         const first = self.items[self.tree.items[node.right]];
                         for (self.tree.items[node.right..][0..node.count]) |k| {
-                            if (componentOf(self.root, self.items[k]) != componentOf(self.root, first)) return false;
+                            if (union_find.rootOf(self.root, self.items[k]) != union_find.rootOf(self.root, first)) return false;
                         }
                         group.* = first;
                     } else {
                         const left = self.groups[at_node + 1];
                         const right = self.groups[node.right];
                         if (left == MIXED or right == MIXED) return false;
-                        if (componentOf(self.root, left) != componentOf(self.root, right)) return false;
+                        if (union_find.rootOf(self.root, left) != union_find.rootOf(self.root, right)) return false;
                         group.* = left;
                     }
                 }
-                return componentOf(self.root, group.*) == componentOf(self.root, self.asker);
+                return union_find.rootOf(self.root, group.*) == union_find.rootOf(self.root, self.asker);
             }
 
             fn visit(self: *const InCell, k: u32) bool {
@@ -847,25 +847,6 @@ fn firstPoint(points: []const Vec3) Vec3 {
     return first;
 }
 
-/// The root of `k`'s group, halving the path to it on the way (Tarjan's path halving):
-/// every item still leads to the same root, so the groups and their least members are
-/// those the links make, in near-constant time a find.
-fn componentOf(root: []u32, k: u32) u32 {
-    var r = k;
-    while (root[r] != r) {
-        root[r] = root[root[r]];
-        r = root[r];
-    }
-    return r;
-}
-
-/// Joins the groups of `a` and `b`, the lesser root standing for both.
-fn unite(root: []u32, a: u32, b: u32) void {
-    const ra = componentOf(root, a);
-    const rb = componentOf(root, b);
-    if (ra != rb) root[@max(ra, rb)] = @min(ra, rb);
-}
-
 /// A link at the tolerance to rounding: item `a`'s record holding item `b` only to it.
 const AtBand = struct {
     a: u32,
@@ -903,11 +884,11 @@ fn Set(comptime Kind: type) type {
             for (items, own) |item, *r| r.* = Kind.own(item);
             const root = try allocator.alloc(u32, n);
             defer allocator.free(root);
-            for (root, 0..) |*r, i| r.* = @intCast(i);
+            union_find.alone(root);
             var at_band: std.ArrayList(AtBand) = .empty;
             defer at_band.deinit(allocator);
             try link(allocator, tol, items, own, root, &at_band);
-            for (root, 0..) |*r, i| r.* = componentOf(root, @intCast(i));
+            union_find.flatten(root);
             // A link at the tolerance between two groups: whether they are one hangs on it
             for (at_band.items) |x| {
                 if (root[x.a] != root[x.b]) return refuse(out, x.at);
@@ -1012,11 +993,11 @@ fn Set(comptime Kind: type) type {
                     if (j == i) continue;
                     // Two items of one group already: whatever the record says joins
                     // nothing, and a link at the tolerance within a group refuses nothing
-                    if (componentOf(root, @intCast(i)) == componentOf(root, j)) continue;
+                    if (union_find.rootOf(root, @intCast(i)) == union_find.rootOf(root, j)) continue;
                     var held: Held = .{};
                     holding(tol, items, own, record, j, &held);
                     switch (held.tally.verdict()) {
-                        .same => unite(root, @intCast(i), j),
+                        .same => union_find.unite(root, @intCast(i), j),
                         .apart => {},
                         .at_tolerance => |c| try at_band.append(allocator, .{ .a = @intCast(i), .b = j, .at = c }),
                     }

@@ -6,6 +6,7 @@
 pub const math = struct {
     pub const vec = @import("math/vec.zig");
     pub const mat = @import("math/mat.zig");
+    pub const union_find = @import("math/union_find.zig");
     pub const predicates = @import("math/predicates.zig");
     pub const interval = @import("math/interval.zig");
     pub const solve = @import("math/solve.zig");
@@ -145,6 +146,7 @@ test {
     _ = @import("parallel_test.zig");
     _ = @import("math/vec_test.zig");
     _ = @import("math/mat_test.zig");
+    _ = @import("math/union_find_test.zig");
     _ = @import("math/predicates_test.zig");
     _ = @import("math/ray_crossing_test.zig");
     _ = @import("math/interval_test.zig");

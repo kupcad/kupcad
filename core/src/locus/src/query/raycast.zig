@@ -61,6 +61,7 @@ const traverse = @import("../topology/traverse.zig");
 const canonical = @import("../geometry/canonical.zig");
 const curves = @import("../geometry/curves.zig");
 const work = @import("../work.zig");
+const collect = @import("../spatial/collect.zig");
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 const Body = body_mod.Body;
@@ -468,21 +469,9 @@ const Sides = struct {
 /// Appends to `out`, in order, the items of `index` whose boxes, grown by `grow`, the line
 /// `origin + t·dir` meets for a `t` from `lo` to `hi`.
 fn facesAlong(allocator: std.mem.Allocator, index: *const FaceIndex, origin: Vec3, dir: Vec3, lo: f64, hi: f64, grow: f64, out: *std.ArrayList(u32)) Error!void {
-    const Collect = struct {
-        allocator: std.mem.Allocator,
-        items: *std.ArrayList(u32),
-        failed: bool = false,
-        fn visit(self: *@This(), item: u32) bool {
-            self.items.append(self.allocator, item) catch {
-                self.failed = true;
-                return false;
-            };
-            return true;
-        }
-    };
-    var collect: Collect = .{ .allocator = allocator, .items = out };
-    index.bvh.querySegment(origin, dir, lo, hi, grow, &collect, Collect.visit);
-    if (collect.failed) return error.OutOfMemory;
+    var found: collect.Items = .{ .allocator = allocator, .out = out };
+    index.bvh.querySegment(origin, dir, lo, hi, grow, &found, collect.Items.visit);
+    try found.done();
     std.mem.sort(u32, out.items, {}, std.sort.asc(u32));
 }
 

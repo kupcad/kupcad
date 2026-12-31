@@ -204,3 +204,13 @@ pub fn pointBefore(p: Vec3, q: Vec3) bool {
     for (0..3) |i| if (p[i] != q[i]) return p[i] < q[i];
     return false;
 }
+
+/// `pointBefore` in a plane: left first, then lower.
+pub fn pointBefore2(p: Vec2, q: Vec2) bool {
+    return p[0] < q[0] or (p[0] == q[0] and p[1] < q[1]);
+}
+
+/// Pairs of numbers by the first, then the second (`std.mem.sort`'s order).
+pub fn pairBefore(_: void, x: [2]u32, y: [2]u32) bool {
+    return x[0] < y[0] or (x[0] == y[0] and x[1] < y[1]);
+}

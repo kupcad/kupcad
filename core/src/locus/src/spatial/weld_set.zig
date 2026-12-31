@@ -27,6 +27,8 @@ const canonical = @import("../geometry/canonical.zig");
 const grid = @import("grid.zig");
 const work = @import("../work.zig");
 const diagnostics = @import("../diagnostics.zig");
+const union_find = @import("../math/union_find.zig");
+const collect = @import("collect.zig");
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
 
@@ -160,13 +162,13 @@ pub const Welder = struct {
             }
             if (taken) |j| {
                 self.at_band.shrinkRetainingCapacity(at_band);
-                unite(root, @intCast(i), j);
+                union_find.unite(root, @intCast(i), j);
                 joins = true;
             } else for (self.near.items) |j| {
-                if (j < fixed or componentOf(root, j) < fixed) continue;
+                if (j < fixed or union_find.rootOf(root, j) < fixed) continue;
                 switch (decide(points[i], points[j], radius, size)) {
                     .same => {
-                        unite(root, @intCast(i), j);
+                        union_find.unite(root, @intCast(i), j);
                         joins = true;
                     },
                     .at_tolerance => try self.at_band.append(allocator, .{ @intCast(i), j }),
@@ -229,11 +231,11 @@ pub const Welder = struct {
             // The points but copies grouped by component, each component in index order
             self.by_root.clearRetainingCapacity();
             for (root, copy_of, 0..) |_, c, i| {
-                root[i] = componentOf(root, @intCast(i));
+                root[i] = union_find.rootOf(root, @intCast(i));
                 if (c == i) try self.by_root.append(allocator, @intCast(i));
             }
             const by_root = self.by_root.items;
-            std.mem.sort(u32, by_root, root, byRoot);
+            std.mem.sort(u32, by_root, root, union_find.byRoot);
             // Each component and each member decided on its own, in the points' order: their
             // refusals gathered, the first by `Code.outranks` reported (`codeOf`), so a
             // member past the radius is refused as such whichever member comes first
@@ -282,7 +284,7 @@ pub const Welder = struct {
                     if (other >= fixed and l < k) continue;
                     switch (decide(p, self.stands.items[l], radius, size)) {
                         .same => {
-                            unite(root, r, other);
+                            union_find.unite(root, r, other);
                             joined = true;
                         },
                         .at_tolerance => return error.AtTolerance,
@@ -292,7 +294,7 @@ pub const Welder = struct {
             }
             if (!joined) break;
         }
-        for (root, 0..) |_, i| root[i] = componentOf(root, @intCast(i));
+        union_find.flatten(root);
     }
 };
 
@@ -344,10 +346,10 @@ pub fn groupWithin(allocator: std.mem.Allocator, points: []const Vec3, radius: f
         for (order[k + 1 ..]) |y| {
             if (y.at - x.at > reach) break;
             work.add(.weld_near, 1);
-            if (vec.distance(points[x.point], points[y.point]) <= radius) unite(root, x.point, y.point);
+            if (vec.distance(points[x.point], points[y.point]) <= radius) union_find.unite(root, x.point, y.point);
         }
     }
-    for (root, 0..) |*r, i| r.* = componentOf(root, @intCast(i));
+    union_find.flatten(root);
     // A group's least member is its root
     var groups: u32 = 0;
     for (of, root, 0..) |*o, r, i| {
@@ -480,41 +482,11 @@ fn decide(p: Vec3, q: Vec3, radius: f64, size: f64) canonical.Verdict {
 /// in ascending order.
 fn within(allocator: std.mem.Allocator, cells: *const grid.Grid, p: Vec3, reach: f64, out: *std.ArrayList(u32)) Error!void {
     out.clearRetainingCapacity();
-    const Visit = struct {
-        out: *std.ArrayList(u32),
-        allocator: std.mem.Allocator,
-        failed: bool = false,
-        fn visit(self: *@This(), index: u32) bool {
-            self.out.append(self.allocator, index) catch {
-                self.failed = true;
-                return false;
-            };
-            return true;
-        }
-    };
-    var v: Visit = .{ .out = out, .allocator = allocator };
-    try cells.query(p, reach, &v, Visit.visit);
-    if (v.failed) return error.OutOfMemory;
+    var found: collect.Items = .{ .allocator = allocator, .out = out };
+    try cells.query(p, reach, &found, collect.Items.visit);
+    try found.done();
     work.add(.weld_near, out.items.len);
     std.mem.sort(u32, out.items, {}, std.sort.asc(u32));
-}
-
-pub fn componentOf(root: []u32, k: u32) u32 {
-    var r = k;
-    while (root[r] != r) : (work.add(.weld_near, 1)) r = root[r];
-    return r;
-}
-
-/// Joins the components of `a` and `b`, the lesser root standing for both.
-pub fn unite(root: []u32, a: u32, b: u32) void {
-    const ra = componentOf(root, a);
-    const rb = componentOf(root, b);
-    if (ra != rb) root[@max(ra, rb)] = @min(ra, rb);
-}
-
-pub fn byRoot(root: []const u32, x: u32, y: u32) bool {
-    if (root[x] != root[y]) return root[x] < root[y];
-    return x < y;
 }
 
 /// By x, then y, then z.

@@ -45,6 +45,7 @@ const face_edges = @import("../query/face_edges.zig");
 const geometry = @import("../geometry/types.zig");
 const pave = @import("pave.zig");
 const imprint = @import("imprint.zig");
+const union_find = @import("../math/union_find.zig");
 const Body = @import("../topology/body.zig").Body;
 const Paves = pave.Paves;
 const Fragments = imprint.Fragments;
@@ -187,7 +188,7 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const 
     // their ends
     const parent = try allocator.alloc(u32, n);
     defer allocator.free(parent);
-    for (parent, 0..) |*p, i| p.* = @intCast(i);
+    union_find.alone(parent);
     const on = try operandsOn(allocator, paves);
     defer allocator.free(on);
     if (contagion) try joinComponents(allocator, paves, fragments, on, decided, parent);
@@ -212,7 +213,7 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const 
         try options.checkCancel();
         const class = (try bySeam(allocator, paves, &seams, fragments, i, true, diag)) orelse continue;
         seam_of[i] = @backingInt(class);
-        const root = find(parent, @intCast(i));
+        const root = union_find.rootOf(parent, @intCast(i));
         if (class_of[root] == NO_CLASS) {
             class_of[root] = @backingInt(class);
             seamed[root] = true;
@@ -235,7 +236,7 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const 
     for (fragments.items.items, 0..) |fragment, i| {
         if (decided[i]) continue;
         try options.checkCancel();
-        const root = find(parent, @intCast(i));
+        const root = union_find.rootOf(parent, @intCast(i));
         if (seam_of[i] != NO_CLASS) {
             classes[i].class = @fromBackingInt(@intCast(seam_of[i]));
             stats.by_seam += 1;
@@ -276,7 +277,7 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const 
     }
     for (unread.items) |i| {
         const fragment = fragments.items.items[i];
-        const root = find(parent, i);
+        const root = union_find.rootOf(parent, i);
         if (class_of[root] == NO_CLASS) return diag.fail(error.IntersectionFailed, .{ .code = .unclassified, .entity = .of(.face, fragment.face), .label = if (fragment.operand == 0) "a face of the first operand, classified against the second" else "a face of the second operand, classified against the first" });
         classes[i].class = @fromBackingInt(@intCast(class_of[root]));
         stats.by_contagion += 1;
@@ -960,9 +961,7 @@ fn joinComponents(allocator: std.mem.Allocator, paves: *const Paves, fragments: 
                 const j = entry.value_ptr.*;
                 if (decided[j]) continue;
                 // The smaller root wins: components are named by their first fragment
-                const a = find(parent, @intCast(i));
-                const b = find(parent, j);
-                if (a != b) parent[@max(a, b)] = @min(a, b);
+                union_find.unite(parent, @intCast(i), j);
             }
         }
     }
@@ -1018,19 +1017,6 @@ const VertexFaces = struct {
         return false;
     }
 };
-
-fn find(parent: []u32, i: u32) u32 {
-    var r = i;
-    while (parent[r] != r) r = parent[r];
-    // Path halving keeps later finds short
-    var x = i;
-    while (parent[x] != r) {
-        const next = parent[x];
-        parent[x] = r;
-        x = next;
-    }
-    return r;
-}
 
 /// Each fragment's class by its shell, one point per shell classified against the other
 /// operand (the containment table, §7.4 step 0: operands the paves found apart, each shell
@@ -1204,12 +1190,7 @@ pub fn piecesOf(allocator: std.mem.Allocator, fragments: *const Fragments, i: us
             try out.append(allocator, .{ @min(v, w), @max(v, w) });
         }
     }
-    const Less = struct {
-        fn lessThan(_: void, x: [2]u32, y: [2]u32) bool {
-            return x[0] < y[0] or (x[0] == y[0] and x[1] < y[1]);
-        }
-    };
-    std.mem.sort([2]u32, out.items[start..], {}, Less.lessThan);
+    std.mem.sort([2]u32, out.items[start..], {}, vec.pairBefore);
 }
 
 /// Whether some sample of a fragment lies inside one of `partners` (the old decision by

@@ -119,11 +119,7 @@ pub const Neighbours = struct {
         try self.between(allocator, axes.items.len, &gather);
         if (gather.failed) return error.OutOfMemory;
         for (self.view.sheets, 0..) |s, i| if (nearItself(self.view.body, s)) try out.append(allocator, .{ @intCast(i), @intCast(i) });
-        std.mem.sort([2]u32, out.items, {}, struct {
-            fn less(_: void, a: [2]u32, b: [2]u32) bool {
-                return a[0] < b[0] or (a[0] == b[0] and a[1] < b[1]);
-            }
-        }.less);
+        std.mem.sort([2]u32, out.items, {}, vec.pairBefore);
     }
 
     /// How far apart two sheets may be and their chords still matter: past it, the most the two may
