@@ -3988,6 +3988,11 @@ and neither face covers it. It is no wider than two zones, so what lies in it is
 its one side or its other, and a ray and a point ask both, by one reading: a point's place
 (`point_in_body.onBoundary`), a ray's meetings with faces and its passes by edges
 (`raycast.edgePass`), and the places a segment comes onto the boundary or off it (`boundaryEnds`).
+A ray's nearest place on a circle's edge is in closed form (`distance.segmentArc`, which
+`overlap.nearest` measures arcs by too), on an ellipse's by halving, the nearer half first. Until
+2026-12-31 both were halved from one end on: the pieces from where the ray comes within the zone
+to the nearest were each a little nearer than the one before, so all were asked, down to a bow of
+the coordinates' rounding, millions of them on a ring of 1e-4 to 0.04 (one cast up to 2.4 s, find ov).
 Wider by the vertices' gaps, both are read half its width off (`Side.reach`).
 The face across such an edge runs on past the first one's plane as far as the edge, and a point's
 ray that meets that piece from behind stands beside the strip, not in the solid: the meeting says

@@ -87,10 +87,10 @@ const POLISH_STEPS: usize = 4;
 const PARAMETER_SLACK: f64 = 1e-9;
 /// Alternating projections between a segment and a free-form edge, at most (`edgePass`).
 const EDGE_ROUNDS: usize = 16;
-/// Halvings of a curved edge's parameter range, at most, bounding its distance from a
-/// segment (`edgePass`): past them the piece's chord decides.
+/// Halvings of an ellipse's parameter range, at most, bounding its distance from a
+/// segment (`ellipsePass`): past them the piece's chord decides.
 const MAX_BOW_DEPTH: u8 = 52;
-/// Pieces of a curved edge a bound asks at most (`edgePass`): its stack's size.
+/// Pieces of an ellipse waiting at most (`ellipsePass`): its stack's size.
 const MAX_BOW_PIECES: usize = MAX_BOW_DEPTH + 2;
 
 pub const Hit = struct {
@@ -605,13 +605,14 @@ fn appendPass(allocator: std.mem.Allocator, body: *const Body, f: types.FaceInde
 
 /// The point of the segment from `a` to `b` nearest edge `e` when it comes within `zone` of the edge,
 /// or nearest the side face `f` is drawn with along it when it comes within that of the side alone
-/// (`in_face.drawnSide`, as `in_face.atEdge` has a point there), else null. Exact for a line (`distance.segmentSegment`). For a circle or an
-/// ellipse, bounded: a piece of the edge over a parameter range `Δt` lies within `bow =
-/// Δt²/8 · M` of its chord, `M` the largest |C''| (the radius; the larger semi-axis), so
+/// (`in_face.drawnSide`, as `in_face.atEdge` has a point there), else null. Exact for a line
+/// (`distance.segmentSegment`) and in closed form for a circle, and an ellipse that is one to rounding
+/// (`distance.segmentArc`). For another ellipse, bounded: a piece of the edge over a parameter range
+/// `Δt` lies within `bow = Δt²/8 · M` of its chord, `M` the largest |C''| (the larger semi-axis), so
 /// the segment's distance from the piece is its distance from the chord to within `bow`
 /// (the interpolation error bound). The nearest piece is found by halving, a piece
 /// dropped when even its nearest could not be nearer than the zone or the nearest found,
-/// down to a bow of D27's band at the coordinates' size, where the chord decides. Not by
+/// down to a bow of D27's band at the coordinates' size, where the chord decides (`ellipsePass`). Not by
 /// alternating projection from one seed, which stops at a local nearest (a segment
 /// passing an arc near both its ends) and so can say a segment keeps clear that does not.
 /// A free-form edge (M5) is still by alternating projection from the segment's point
@@ -632,27 +633,54 @@ fn curvePass(body: *const Body, e: types.EdgeIndex, a: Vec3, b: Vec3, zone: f64)
     const start = curve.eval(edge.t0);
     const chord = distance.segmentSegment(a, b, start, curve.eval(edge.t1));
     if (curve == .line or edge.flags.degenerate) return if (chord.distance <= zone) chord.p else null;
-    const bend: f64 = switch (curve) {
-        .circle => |c| c.r,
-        .ellipse => |c| @max(c.a, c.b),
+    switch (curve) {
         .line => unreachable,
+        .circle => |c| return arcPass(c, edge, chord, a, b, zone),
+        .ellipse => |c| {
+            const band = canonical.roundingAt(canonical.magnitude(&.{ a, b, start }));
+            if (@abs(c.a - c.b) <= band) return arcPass(.{ .c = c.c, .x = c.x, .y = c.y, .r = c.a }, edge, chord, a, b, zone);
+            return ellipsePass(c, edge.t0, edge.t1, a, b, zone, band);
+        },
         .nurbs => return freeFormPass(body, e, a, b, zone, chord.p),
-    };
-    return bowedPass(curve, bend, edge.t0, edge.t1, a, b, zone, canonical.roundingAt(canonical.magnitude(&.{ a, b, start })));
+    }
 }
 
-/// `edgePass` of a circle's or an ellipse's piece from `t0` to `t1`, `bend` the largest
-/// |C''|, by halving down to a bow of `band`.
-fn bowedPass(curve: curves.Curve, bend: f64, t0: f64, t1: f64, a: Vec3, b: Vec3, zone: f64, band: f64) ?Vec3 {
-    const Piece = struct { u: f64, w: f64, depth: u8 };
+/// `edgePass` of the arc of `circle` that `edge` is, `chord` the segment's nearest to its chord: no
+/// point of the arc is farther from its chord than its middle is, so a segment past that and the zone
+/// from the chord is passed over unmeasured (a second zone for the rounding).
+fn arcPass(circle: curves.Circle, edge: *const types.Edge, chord: distance.Near, a: Vec3, b: Vec3, zone: f64) ?Vec3 {
+    if (chord.distance > circle.r * (1 - @cos((edge.t1 - edge.t0) / 2)) + 2 * zone) return null;
+    work.add(.ray_bows, 1);
+    const near = distance.segmentArc(a, b, .{ .circle = circle, .from = edge.t0, .to = edge.t1 });
+    return if (near.distance <= zone) near.p else null;
+}
+
+/// `edgePass` of an ellipse's piece from `t0` to `t1`, by halving down to a bow of `band`, the half
+/// nearer the segment first: what is found there leaves out the rest of the piece the segment runs
+/// along within the zone. From one end on instead, each piece from where the segment comes within the
+/// zone to the nearest was a little nearer than the one before, so all were asked: ten million of them
+/// near the origin, where the band is small, 0.5 s for one circle (find ov).
+fn ellipsePass(ellipse: curves.Ellipse, t0: f64, t1: f64, a: Vec3, b: Vec3, zone: f64, band: f64) ?Vec3 {
+    const Piece = struct {
+        u: f64,
+        w: f64,
+        depth: u8,
+        near: distance.Near,
+
+        fn of(oval: curves.Ellipse, u: f64, w: f64, depth: u8, p: Vec3, q: Vec3) @This() {
+            work.add(.ray_bows, 1);
+            return .{ .u = u, .w = w, .depth = depth, .near = distance.segmentSegment(p, q, oval.eval(u), oval.eval(w)) };
+        }
+    };
+    const bend = @max(ellipse.a, ellipse.b);
     var stack: [MAX_BOW_PIECES]Piece = undefined;
     var n: usize = 1;
-    stack[0] = .{ .u = t0, .w = t1, .depth = 0 };
+    stack[0] = .of(ellipse, t0, t1, 0, a, b);
     var best: ?distance.Near = null;
     while (n > 0) {
         n -= 1;
         const piece = stack[n];
-        const near = distance.segmentSegment(a, b, curve.eval(piece.u), curve.eval(piece.w));
+        const near = piece.near;
         const span = piece.w - piece.u;
         const bow = span * span / 8 * bend;
         const reach = if (best) |found| @min(zone, found.distance) else zone;
@@ -662,8 +690,11 @@ fn bowedPass(curve: curves.Curve, bend: f64, t0: f64, t1: f64, a: Vec3, b: Vec3,
             continue;
         }
         const mid = piece.u + span / 2;
-        stack[n] = .{ .u = mid, .w = piece.w, .depth = piece.depth + 1 };
-        stack[n + 1] = .{ .u = piece.u, .w = mid, .depth = piece.depth + 1 };
+        const first: Piece = .of(ellipse, piece.u, mid, piece.depth + 1, a, b);
+        const second: Piece = .of(ellipse, mid, piece.w, piece.depth + 1, a, b);
+        const ahead = first.near.distance <= second.near.distance;
+        stack[n] = if (ahead) second else first;
+        stack[n + 1] = if (ahead) first else second;
         n += 2;
     }
     return if (best) |found| found.p else null;

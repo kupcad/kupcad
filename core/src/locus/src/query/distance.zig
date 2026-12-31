@@ -271,7 +271,20 @@ fn boxDistance(a: Box3, b: Box3) f64 {
 
 /// The nearest points of two triangles and their distance; 0 (at a common point) when
 /// they meet.
-pub const Near = struct { p: Vec3, q: Vec3, distance: f64 };
+pub const Near = struct {
+    p: Vec3,
+    q: Vec3,
+    distance: f64,
+
+    fn of(p: Vec3, q: Vec3) Near {
+        return .{ .p = p, .q = q, .distance = vec.distance(p, q) };
+    }
+
+    /// The nearer pair of the two, this one where they are as near.
+    fn nearer(self: Near, other: Near) Near {
+        return if (other.distance < self.distance) other else self;
+    }
+};
 
 pub fn triangleTriangle(a: [3]Vec3, b: [3]Vec3) Near {
     // Crossing: an edge of one through the other
@@ -543,32 +556,38 @@ const Stationary = struct {
     }
 };
 
-/// The least distance between arc `a` and the segment `p q`. In a plane parallel to the
-/// arc's (its ends' heights over the arc's plane the same to rounding at the coordinates'
-/// size) it is the plane's height and the distance of the two in the arc's plane, least at
+/// The nearest points of the segment `p q` and arc `a`, the segment's first, and their distance. In a
+/// plane parallel to the arc's (its ends' heights over the arc's plane the same to rounding at the
+/// coordinates' size) it is the plane's height and the distance of the two in the arc's plane, least at
 /// an end of either, at the arc's point nearest the segment's line where it misses the circle
 /// (its radius square to the line), or where the line crosses the circle; askew to it, at an
 /// end of either or where the distance to the circle is stationary along the segment
-/// (`Stationary`).
+/// (`Stationary`). The first found of places as near.
 ///
 /// The segment is read from its end nearer the circle's centre, and from both, the lesser
 /// taken, where the two are as near (`incidence.segmentFoot`'s reference): the same to the
 /// last bit whichever way round it is given.
-pub fn arcSegment(a: Arc, p: Vec3, q: Vec3) f64 {
+pub fn segmentArc(p: Vec3, q: Vec3, a: Arc) Near {
     const to_p = vec.distanceSq(p, a.circle.c);
     const to_q = vec.distanceSq(q, a.circle.c);
-    if (to_p < to_q) return arcSegmentFrom(a, p, q);
-    if (to_q < to_p) return arcSegmentFrom(a, q, p);
-    return @min(arcSegmentFrom(a, p, q), arcSegmentFrom(a, q, p));
+    if (to_p < to_q) return segmentArcFrom(a, p, q);
+    if (to_q < to_p) return segmentArcFrom(a, q, p);
+    return segmentArcFrom(a, p, q).nearer(segmentArcFrom(a, q, p));
 }
 
-/// `arcSegment`, the segment read from its end `p`.
-fn arcSegmentFrom(a: Arc, p: Vec3, q: Vec3) f64 {
+/// The least distance between arc `a` and the segment `p q` (`segmentArc`).
+pub fn arcSegment(a: Arc, p: Vec3, q: Vec3) f64 {
+    return segmentArc(p, q, a).distance;
+}
+
+/// `segmentArc`, the segment read from its end `p`.
+fn segmentArcFrom(a: Arc, p: Vec3, q: Vec3) Near {
     const c = a.circle.c;
     const n = a.circle.normal();
-    var least = std.math.inf(f64);
-    for (a.ends()) |e| least = @min(least, vec.distance(e, incidence.segmentFoot(p, q, e)));
-    for ([_]Vec3{ p, q }) |e| least = @min(least, vec.distance(e, a.nearest(e)));
+    const e = a.ends();
+    var least = Near.of(incidence.segmentFoot(p, q, e[0]), e[0]);
+    least = least.nearer(.of(incidence.segmentFoot(p, q, e[1]), e[1]));
+    for ([_]Vec3{ p, q }) |x| least = least.nearer(.of(x, a.nearest(x)));
     const d = vec.sub(q, p);
     const length2 = vec.dot(d, d);
     if (!(length2 > 0)) return least;
@@ -581,26 +600,37 @@ fn arcSegmentFrom(a: Arc, p: Vec3, q: Vec3) f64 {
         const at = Stationary.ofSegment(a.circle, foot, d).params(-s, 1 - s);
         for (at.slice()) |u| {
             const x = vec.addScaled(foot, d, u);
-            if (a.at(x)) |on| least = @min(least, vec.distance(on, x));
+            if (a.at(x)) |on| least = least.nearer(.of(x, on));
         }
         return least;
     }
+    // Seen along the normal: a segment of a few zones level to rounding leans 1e-3 and more, and its
+    // line's crossing a radius of 1e6 along was a unit away where the lean was left in its length
+    const from = seen(vec.sub(p, c), n);
+    const run = seen(d, n);
+    const run2 = vec.dot(run, run);
+    const sf = -vec.dot(from, run) / run2;
     // How far from the centre the foot lies across
-    const off = vec.sub(vec.sub(foot, c), vec.scale(n, vec.dot(n, vec.sub(foot, c))));
+    const off = vec.addScaled(from, run, sf);
     const across = vec.length(off);
     if (across > a.circle.r) {
-        if (s >= 0 and s <= 1) if (a.at(vec.add(c, off))) |on| {
-            least = @min(least, vec.distance(on, foot));
+        if (sf >= 0 and sf <= 1) if (a.at(vec.add(c, off))) |on| {
+            least = least.nearer(.of(vec.addScaled(p, d, sf), on));
         };
         return least;
     }
-    const half = meeting.halfChord(a.circle.r, across) / @sqrt(length2);
-    for ([_]f64{ s - half, s + half }) |sx| {
+    const half = meeting.halfChord(a.circle.r, across) / @sqrt(run2);
+    for ([_]f64{ sf - half, sf + half }) |sx| {
         if (!(sx >= 0 and sx <= 1)) continue;
         const x = vec.addScaled(p, d, sx);
-        if (a.at(x)) |on| least = @min(least, vec.distance(on, x));
+        if (a.at(x)) |on| least = least.nearer(.of(x, on));
     }
     return least;
+}
+
+/// `v` as seen along the unit `n`: less its part along it.
+fn seen(v: Vec3, n: Vec3) Vec3 {
+    return vec.sub(v, vec.scale(n, vec.dot(n, v)));
 }
 
 /// The least distance between arcs `a` and `b`. Where their circles lie in parallel planes

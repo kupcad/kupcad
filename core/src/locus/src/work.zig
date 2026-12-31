@@ -50,6 +50,8 @@ pub const Counter = enum {
     rays,
     /// Faces a ray's segment query handed out (query/raycast.zig).
     ray_faces,
+    /// Pieces of a circle's or an ellipse's edge a ray is measured from (`raycast.edgePass`).
+    ray_bows,
     /// The triangulator (mesh/triangulate.zig): sweep events, status probes and moves,
     /// stack steps, crossing tests and flips.
     mesh_steps,

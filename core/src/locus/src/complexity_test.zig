@@ -21,6 +21,7 @@ const check = @import("topology/check.zig");
 const primitives = @import("construct/primitives.zig");
 const sweep = @import("construct/sweep.zig");
 const transform = @import("construct/transform.zig");
+const test_bodies = @import("construct/test_bodies.zig");
 const hull = @import("construct/hull.zig");
 const pipeline = @import("boolean/pipeline.zig");
 const pipeline_test = @import("boolean/pipeline_test.zig");
@@ -81,6 +82,10 @@ const DRUM_UNEVEN = 0.02;
 /// The points of a flat drum's hull (`flatDrumOf`), and how far off its rim a third lie.
 const FLAT_DRUM_POINTS = 480;
 const FLAT_DRUM_OFF = 0.9;
+/// Rims a ray passes beside, by their larger semi-axis, and the pieces of one asked at most: some
+/// thirty halvings, each keeping a few pieces, where the ray lies along the rim to the rounding.
+const RIM_SIZES = [_]f64{ 1e-4, 1e-3, 0.04, 1, 1e3 };
+const RIM_PIECES: u64 = 2000;
 /// Slots of a comb asked along its length.
 const COMB_SLOTS = 25;
 const POLYGON_POINTS = 500;
@@ -1083,6 +1088,26 @@ test "Complexity: a point's rays at a plate of many holes" {
     talloc.begin();
     defer talloc.end();
     try expectGrowth(holedPlateRays, GRID_SIDE, 2 * GRID_SIDE, &.{ .rays, .ray_faces, .bvh_visits, .walk_steps }, &.{});
+}
+
+test "Complexity: a ray beside a rim asks as few of its pieces however small the rim is (find ov)" {
+    // Halved from one end on, a circle of 1e-3 was asked in millions of pieces, one cast up to 2.4 s
+    talloc.begin();
+    defer talloc.end();
+    for ([_]f64{ 1, 0.5 }) |share| for (RIM_SIZES) |r| for ([_]f64{ 0, 0.5, 0.9 }) |zones| {
+        errdefer std.debug.print("semi-axes {d} and {d}, {d} zones off\n", .{ r, r * share, zones });
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var disc = try test_bodies.ellipseDisc(talloc.allocator(), tol, vec.X3, vec.Y3, r, r * share, 0.7, std.math.pi, &diag);
+        defer disc.deinit();
+        const y = r * share + zones * tol.zone;
+        work.reset();
+        var passes: usize = 0;
+        for (0..disc.edges.items.len) |e| passes += @intFromBool(raycast.edgePass(&disc, .of(0), .of(@intCast(e)), .{ -2, y, 0 }, .{ 3, y, 0 }, tol.zone) != null);
+        try testing.expectEqual(1, passes);
+        const asked = work.read(.ray_bows);
+        try testing.expect(asked > 0 and asked < RIM_PIECES);
+    };
 }
 
 test "Complexity: rays along a comb's flat end and its tips, and points between its teeth, grow near linearly in its slots" {

@@ -23,6 +23,7 @@ const FaceIndex = @import("index.zig").FaceIndex;
 const in_face = @import("in_face.zig");
 const point_in_body = @import("point_in_body.zig");
 const raycast = @import("raycast.zig");
+const curves = @import("../geometry/curves.zig");
 const test_moves = @import("../test_moves.zig");
 const pipeline = @import("../boolean/pipeline.zig");
 const Vec2 = vec.Vec2;
@@ -583,6 +584,47 @@ test "edge pass: a segment within the zone of a cylinder's rim, parallel to the 
             if (found) |p| try testing.expectApproxEqAbs(@as(f64, 0), vec.distance(p, .{ r * c, r * s, 5 + case.off }), 1e-6);
         }
     }
+}
+
+test "edge pass: a circle or an ellipse is passed within the zone and not beyond it, at its nearest place, however small it is (find ov)" {
+    // Tangent beside the rim, square to its plane beside it, and along its axis asked at a zone
+    // over its radius: there every piece of the rim is as near, and halving asked them all
+    for ([_]f64{ 1.1e-5, 4e-5, 1e-3, 1, 1e3 }) |r| for ([_]f64{ 1, 0.6 }) |share| for ([_]f64{ 0.3, PI, 5 }) |t| {
+        // A place of the rim, and the ways from it in its plane: out, square to the curve, and along
+        const curve: curves.Ellipse = .{ .c = vec.ZERO3, .x = vec.X3, .y = vec.Y3, .a = r, .b = r * share };
+        const on = curve.eval(t);
+        const along = vec.normalized(curve.sample(t).d1).?;
+        const out = vec.cross(along, vec.Z3);
+        if (r * share < 3 * tol.zone and share < 1) continue;
+        errdefer std.debug.print("semi-axes {d} and {d}, at {d}\n", .{ r, r * share, t });
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var disc = try test_bodies.ellipseDisc(testing.allocator, tol, vec.X3, vec.Y3, r, r * share, 0.7, PI, &diag);
+        defer disc.deinit();
+        for ([_]f64{ 0, 0.5, 0.999, 1.001, 1.5 }) |zones| for ([_]Vec3{ along, vec.Z3 }) |way| {
+            errdefer std.debug.print("{d} zones off, along {any}\n", .{ zones, way });
+            const at = vec.addScaled(on, out, zones * tol.zone);
+            const found = passOf(&disc, vec.addScaled(at, way, -2), vec.addScaled(at, way, 3), tol.zone);
+            try testing.expectEqual(zones <= 1, found != null);
+            // Where it runs beside the rim, the place is good to where the distance is told apart
+            if (found) |p| try testing.expectApproxEqAbs(@as(f64, 0), vec.distance(p, at), if (way[2] == 1) 1e-12 * (1 + r) else 1e-3 * @max(r, tol.zone));
+        };
+        if (share < 1) continue;
+        try testing.expectEqual(null, passOf(&disc, .{ 0, 0, -2 }, .{ 0, 0, 3 }, r * (1 - 1e-6)));
+        const axis = passOf(&disc, .{ 0, 0, -2 }, .{ 0, 0, 3 }, r * (1 + 1e-6)).?;
+        try testing.expectApproxEqAbs(@as(f64, 0), vec.length(axis), 1e-12);
+    };
+}
+
+/// Where the segment from `a` to `b` passes the nearer of a sheet's edges it comes within `zone` of, if any.
+fn passOf(body: *const Body, a: Vec3, b: Vec3, zone: f64) ?Vec3 {
+    var best: ?Vec3 = null;
+    for (body.edges.items, 0..) |_, e| {
+        const p = raycast.edgePass(body, types.FaceIndex.of(0), types.EdgeIndex.of(@intCast(e)), a, b, zone) orelse continue;
+        const middle = vec.lerp(a, b, 0.4);
+        if (best == null or vec.distance(p, middle) < vec.distance(best.?, middle)) best = p;
+    }
+    return best;
 }
 
 test "ray cast: a curved face touched inside it, another place beside, is a touch: its sides are halfway to the neighbours and the segment's ends" {

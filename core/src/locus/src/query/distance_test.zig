@@ -36,6 +36,12 @@ const IM_LEAST: f64 = 4.000099988665795e-5;
 /// Segments drawn against brute force, and the samples along each.
 const SEGMENT_PAIRS: usize = 300;
 const SEGMENT_SAMPLES: usize = 200;
+/// Large circles a short segment lies over, its lengths in zones, and the segments asked of each.
+const OVER_RADII = [_]f64{ 1e3, 5e4, 1e6 };
+const OVER_LONG = [_]f64{ 2, 10, 100 };
+const OVER_PAIRS = 200;
+/// Circles a segment is asked along the axis of: a hole of 1.9 zones across, and larger.
+const AXIS_RADII = [_]f64{ 0.95e-5, 1e-3, 1, 250 };
 /// How far a parallel pair's second segment starts from the first's start, at most along
 /// each axis, and how far its end is tilted off parallel for a nearly parallel pair.
 const SEGMENT_OFFSET: f64 = 1e-4;
@@ -396,6 +402,47 @@ test "distance: an arc and a segment or another arc in planes at any angle, agai
         try testing.expectApproxEqAbs(near, distance.arcArc(b, a), close);
         try testing.expectApproxEqAbs(sampledLeast(a, ends, Along.segment, 0, 1), distance.arcSegment(a, ends[0], ends[1]), close);
     }
+}
+
+test "distance: a segment along a circle's axis is the radius from it, or from its arc, at the centre, wherever its ends are" {
+    // Every point of the circle is as near then, and `Stationary`'s sum is 0 all along
+    for (AXIS_RADII) |r| for ([_]Vec3{ vec.Z3, vec.X3, .{ 0.6, 0, 0.8 }, .{ 0.36, 0.48, 0.8 } }) |n| for ([_]f64{ 2 * std.math.pi, std.math.pi, 0.3 }) |span| for ([_]Vec3{ vec.ZERO3, .{ 3, -2, 1 } }) |c| {
+        errdefer std.debug.print("radius {d}, normal {any}, arc of {d}, about {any}\n", .{ r, n, span, c });
+        const a: distance.Arc = .{ .circle = .inPlane(c, n, r), .from = 1, .to = 1 + span };
+        const ends = [2]Vec3{ vec.addScaled(c, n, -7), vec.addScaled(c, n, 4) };
+        for ([_][2]Vec3{ ends, .{ ends[1], ends[0] } }) |way| {
+            const near = distance.segmentArc(way[0], way[1], a);
+            try testing.expectApproxEqAbs(r, near.distance, SEGMENT_CLOSE * (1 + r));
+            try testing.expectEqual(near.distance, vec.distance(near.p, near.q));
+            try testing.expectApproxEqAbs(@as(f64, 0), vec.distance(near.p, c), 1e-7 * (1 + r));
+        }
+        // An end past the centre is the nearest place
+        const beside = distance.arcSegment(a, vec.addScaled(c, n, r), vec.addScaled(c, n, 3 * r));
+        try testing.expectApproxEqAbs(@sqrt(2.0) * r, beside, SEGMENT_CLOSE * (1 + r));
+    };
+}
+
+test "distance: a segment of a few zones over a large circle, level to rounding, is as near it as a search finds, to rounding" {
+    var prng = std.Random.DefaultPrng.init(0x746f);
+    const random = prng.random();
+    const Along = struct {
+        fn segment(ends: [2]Vec3, s: f64) Vec3 {
+            return vec.lerp(ends[0], ends[1], s);
+        }
+    };
+    for (OVER_RADII) |r| for (OVER_LONG) |zones| for (0..OVER_PAIRS) |k| {
+        const n = vec.normalized(.{ random.floatNorm(f64), random.floatNorm(f64), random.floatNorm(f64) }).?;
+        const a: distance.Arc = .{ .circle = .inPlane(.{ r * random.float(f64), -r * random.float(f64), 0 }, n, r), .from = 0, .to = std.math.pi };
+        // Through a place over the circle, any way in its plane but for less than the rounding
+        const at = vec.addScaled(a.circle.eval(3 * random.float(f64)), n, tol.zone * random.float(f64));
+        const turn = 2 * std.math.pi * random.float(f64);
+        const lean = canonical.roundingAt(r) * (random.float(f64) - 0.5);
+        const way = vec.scale(vec.add(vec.scale(a.circle.x, @cos(turn)), vec.scale(a.circle.y, @sin(turn))), zones * tol.zone);
+        const ends = [2]Vec3{ vec.addScaled(vec.addScaled(at, way, -random.float(f64)), n, lean), vec.addScaled(at, way, random.float(f64)) };
+        errdefer std.debug.print("radius {d}, {d} zones long, pair {d}: {any} {any}\n", .{ r, zones, k, a, ends });
+        const near = distance.arcSegment(a, ends[0], ends[1]);
+        try testing.expectApproxEqAbs(sampledLeast(a, ends, Along.segment, 0, 1), near, canonical.roundingAt(r));
+    };
 }
 
 test "distance: a segment far longer than the circle it passes is as near it as a search about the circle finds, whichever way round and mirrored to the last bit (find nz: read from its first end, up to thousands of zones too far)" {
