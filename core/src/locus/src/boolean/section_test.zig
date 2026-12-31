@@ -3523,8 +3523,6 @@ test "slice: a solid turned whole from an arc that ends on the axis, its centre 
     for (POLE_RADII) |r| for (POLE_OFFS) |share| for (POLE_SPLITS) |split| {
         // A hair off the axis is one, whatever the size
         const off = if (@abs(share) < 1e-3) share else share * r;
-        // A half disc of one arc about the axis is no solid of `revolve`'s yet (find mh)
-        if (split == null and @abs(share) < 1e-3) continue;
         errdefer std.debug.print("radius {d}, the centre {e} off the axis, split at {any}\n", .{ r, off, split });
         const end = @sqrt((r - off) * (r + off));
         const arc: primitives.OutlineArc = .{ .c = .{ off, 0 }, .r = r, .ccw = true };

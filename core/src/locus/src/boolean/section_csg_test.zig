@@ -450,13 +450,11 @@ fn oracle(kind: Kind, seed: u64) !usize {
         };
         volume.* = (try mass.mass(&solid.*.?, .{}, &diag)).volume;
     }
-    // A ball turned from a half disc of one arc is made short, its seam behind the axis (find mh):
-    // no section's to answer for
+    // Wherever its circles' seams come, the solid is as large
     const most = std.mem.max(f64, &volumes);
-    for (&solids, volumes) |*solid, volume| {
-        if (solid.* == null or volume >= most * (1 - VOLUME_SLACK)) continue;
-        solid.*.?.deinit();
-        solid.* = null;
+    for (&solids, volumes, 0..) |*solid, volume, i| {
+        errdefer std.debug.print("place {d}\n", .{i});
+        if (solid.* != null) try testing.expectApproxEqRel(most, volume, VOLUME_SLACK);
     }
     const first = for (&solids) |*solid| {
         if (solid.*) |*s| break s;
