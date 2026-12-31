@@ -658,6 +658,22 @@ const LONG_LINKED = [_][]const overlay.InputEdge{
         .{ .a = .{ 0.007202343410800893, -0.0037792099340087375 }, .b = .{ 0.007838164307428938, -0.000004358809342820866 }, .arc = .{ .c = .{ 0.003577220371393081, -0.001227635507309748 }, .r = 0.004433063174130232, .ccw = true } },
     },
 };
+/// Two chords drawn there and back and an arc's sliver, their ends 1.1 to 1.4 zones apart about one
+/// place: each cut moves a piece onto another's end (find md).
+const CUT_ROUND = [_][]const overlay.InputEdge{
+    &.{
+        .{ .a = .{ -0.001634519695478564, 0.0014637201905884926 }, .b = .{ -0.001719095173419211, -0.0004233354843527884 } },
+        .{ .a = .{ -0.001719095173419211, -0.0004233354843527884 }, .b = .{ -0.001634519695478564, 0.0014637201905884926 } },
+    },
+    &.{
+        .{ .a = .{ -0.00045252851572282935, 0.0011943040352052196 }, .b = .{ -0.0016474655024925377, 0.0014486357527540609 }, .arc = .{ .c = .{ -0.0017294800110043262, -0.0018709725535168546 }, .r = 0.0033206212802229175, .ccw = true } },
+        .{ .a = .{ -0.0016474655024925377, 0.0014486357527540609 }, .b = .{ -0.00045252851572282935, 0.0011943040352052196 } },
+    },
+    &.{
+        .{ .a = .{ -0.0016444614420156962, 0.0014620577767974073 }, .b = .{ 0.0002261068284088994, -0.0017871722920250485 } },
+        .{ .a = .{ 0.0002261068284088994, -0.0017871722920250485 }, .b = .{ -0.0016444614420156962, 0.0014620577767974073 } },
+    },
+};
 /// The first piece's start round the disc, no axis's.
 const FINE_AT: f64 = 0.3;
 /// How far a third copy's seams stand from the first's: a rounding.
@@ -1819,6 +1835,25 @@ test "planar: three outlines whose corners and circles are each within the zone 
             continue;
         };
         try expectNoCrossing(&o);
+    };
+}
+
+test "planar: edges that cut each other without end are refused as nearer than the minimum feature size, in every frame (find md)" {
+    talloc.begin();
+    defer talloc.end();
+    for (0..Frame.COUNT) |f| for ([_]bool{ false, true }) |reversed| {
+        errdefer std.debug.print("frame {d}, reversed {}\n", .{ f, reversed });
+        const frame = Frame.of(f);
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        for (0..CUT_ROUND.len) |i| {
+            _ = try o.addInput();
+            for (CUT_ROUND[if (reversed) CUT_ROUND.len - 1 - i else i]) |e| {
+                const placed = frame.edge(e);
+                try o.addEdge(if (reversed) test_reorder.flipped(placed) else placed);
+            }
+        }
+        if (o.run()) return error.TestUnexpectedResult else |e| try testing.expectEqual(diagnostics.Code.below_feature_size, overlay.codeOf(e));
     };
 }
 

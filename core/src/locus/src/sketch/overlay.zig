@@ -51,7 +51,8 @@ pub const MAX_INPUTS: usize = 1 << 16;
 /// Edges meeting at one vertex at most.
 const MAX_DEGREE: usize = 1 << 16;
 /// Passes of cutting at most (`cutAll`): two in practice, the second finding what the
-/// first pass's cuts moved.
+/// first pass's cuts moved. Edges that still move each other after so many have their ends one
+/// to two zones apart, each cut at a vertex moving a piece onto the next.
 const MAX_CUT_PASSES: usize = 8;
 /// The most given edges (or a nesting's segments) asked by a scan rather than an index
 /// (`boxPairs`, `vertexPairs`, `NestSearch`): both ask the same pairs in the same order
@@ -87,7 +88,7 @@ const ORDER_REACH: f64 = 100;
 /// `NotOnePoint`: points within the zone of each other, ends, crossings or circles' centres
 /// and radii, that are not all within the zone of one (`weld_set`).
 /// `NotPlanar`: edges crossing within the zone of their ends at no vertex both can take
-/// (`settle`).
+/// (`settle`), or cutting each other there without end (`cutAll`).
 /// `NotConsistent`: a map whose windings two of its edges tell apart (`consistent`).
 pub const Error = error{ OutOfMemory, TooMany, NotFinite, OutOfRange, AtTolerance, NotTransitive, NotOnePoint, NotPlanar, NotConsistent };
 
@@ -1746,7 +1747,7 @@ pub const Overlay = struct {
             const cut = try self.cutPass();
             if (cut == 0) {
                 if (!try self.mergeSmooth()) break;
-            } else if (pass >= MAX_CUT_PASSES) return error.TooMany;
+            } else if (pass >= MAX_CUT_PASSES) return error.NotPlanar;
             try self.piecesAsGiven();
         }
     }

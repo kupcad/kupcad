@@ -504,9 +504,10 @@ test "offset: a sheet whose offset's vertices lie closer than the zone, cut roun
     var limited: std.heap.DebugAllocator(.{ .enable_memory_limit = true }) = .init;
     defer _ = limited.deinit();
     limited.requested_memory_limit = COPIES_MEMORY_LIMIT;
-    // Refused as it was, the passes never settling (`MAX_CUT_PASSES`), within the limit
-    try testing.expectError(error.LimitExceeded, offset.offset(limited.allocator(), &sheet, 2 * tol.zone, .bevel, -1e15, .{}, &diag));
-    try testing.expectEqual(diagnostics.Code.limit_exceeded, diag.first().?.code);
+    // Refused within the limit: the passes never settle (`MAX_CUT_PASSES`), its features too near
+    // each other, no work too large (find md)
+    try testing.expectError(error.Degenerate, offset.offset(limited.allocator(), &sheet, 2 * tol.zone, .bevel, -1e15, .{}, &diag));
+    try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
 }
 
 test "overlay: copies of one edge, given either way, lines and arcs, cut by a bar across them take the pieces of one edge: a union, an intersection and a difference alike with the copies and without, at every turn, mirrored or not (find hk)" {
