@@ -824,19 +824,16 @@ pub fn refuseInvalid(allocator: std.mem.Allocator, body: *const Body, level: che
 /// `NotImplemented` naming the first face of `body` that is not planar or has an edge that
 /// is not a line.
 fn planarOnly(body: *const Body, diag: *Diagnostics) Error!void {
-    var shells = traverse.Shells.init(body);
-    while (shells.next() catch return corrupt(diag)) |s| {
-        var faces = traverse.Faces.init(body, s);
-        while (faces.next() catch return corrupt(diag)) |f| {
-            var straight = body.face(f).surface.kind == .plane;
-            var loops = traverse.Loops.init(body, f);
-            while (straight) {
-                const l = (loops.next() catch return corrupt(diag)) orelse break;
-                var it = traverse.Coedges.init(body, l);
-                while (it.next() catch return corrupt(diag)) |c| straight = straight and body.edge(body.coedge(c).edge).curve.kind == .line;
-            }
-            if (!straight) return diag.fail(error.NotImplemented, .{ .code = .not_implemented, .entity = .of(.face, @backingInt(f)), .label = "a boolean of an operand with a curved face or edge", .threshold = CURVED_MILESTONE });
+    var faces = traverse.BodyFaces.init(body);
+    while (faces.next() catch return corrupt(diag)) |f| {
+        var straight = body.face(f).surface.kind == .plane;
+        var loops = traverse.Loops.init(body, f);
+        while (straight) {
+            const l = (loops.next() catch return corrupt(diag)) orelse break;
+            var it = traverse.Coedges.init(body, l);
+            while (it.next() catch return corrupt(diag)) |c| straight = straight and body.edge(body.coedge(c).edge).curve.kind == .line;
         }
+        if (!straight) return diag.fail(error.NotImplemented, .{ .code = .not_implemented, .entity = .of(.face, @backingInt(f)), .label = "a boolean of an operand with a curved face or edge", .threshold = CURVED_MILESTONE });
     }
 }
 

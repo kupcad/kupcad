@@ -2361,16 +2361,13 @@ fn edgesOf(body: *const Body, diag: *Diagnostics) !Edges {
     errdefer out.deinit(talloc.allocator());
     var starts: std.ArrayList(usize) = .empty;
     errdefer starts.deinit(talloc.allocator());
-    var shells = traverse.Shells.init(body);
-    while (try shells.next()) |s| {
-        var faces = traverse.Faces.init(body, s);
-        while (try faces.next()) |f| {
-            var loops = traverse.Loops.init(body, f);
-            while (try loops.next()) |l| {
-                try starts.append(talloc.allocator(), out.items.len);
-                var it = traverse.Coedges.init(body, l);
-                while (try it.next()) |c| try out.append(talloc.allocator(), try boolean.inputEdge(body, c, diag));
-            }
+    var faces = traverse.BodyFaces.init(body);
+    while (try faces.next()) |f| {
+        var loops = traverse.Loops.init(body, f);
+        while (try loops.next()) |l| {
+            try starts.append(talloc.allocator(), out.items.len);
+            var it = traverse.Coedges.init(body, l);
+            while (try it.next()) |c| try out.append(talloc.allocator(), try boolean.inputEdge(body, c, diag));
         }
     }
     const owned = try out.toOwnedSlice(talloc.allocator());
@@ -2425,20 +2422,17 @@ fn nearestOn(edge: overlay_mod.InputEdge, v: Vec2) Vec2 {
 fn expectConvex(hull_sheet: *const Body, diag: *Diagnostics) !void {
     if (try query.isConvex(hull_sheet, diag)) return;
     std.debug.print("the hull is not convex, its loops:\n", .{});
-    var shells = traverse.Shells.init(hull_sheet);
-    while (try shells.next()) |s| {
-        var faces = traverse.Faces.init(hull_sheet, s);
-        while (try faces.next()) |f| {
-            var loops = traverse.Loops.init(hull_sheet, f);
-            while (try loops.next()) |l| {
-                std.debug.print("  loop\n", .{});
-                var it = traverse.Coedges.init(hull_sheet, l);
-                while (try it.next()) |c| {
-                    const e = try boolean.inputEdge(hull_sheet, c, diag);
-                    std.debug.print("    ({e}, {e}) to ({e}, {e})", .{ e.a[0], e.a[1], e.b[0], e.b[1] });
-                    if (e.arc) |arc| std.debug.print(" on the circle ({e}, {e}) r {e}, ccw {}", .{ arc.c[0], arc.c[1], arc.r, arc.ccw });
-                    std.debug.print("\n", .{});
-                }
+    var faces = traverse.BodyFaces.init(hull_sheet);
+    while (try faces.next()) |f| {
+        var loops = traverse.Loops.init(hull_sheet, f);
+        while (try loops.next()) |l| {
+            std.debug.print("  loop\n", .{});
+            var it = traverse.Coedges.init(hull_sheet, l);
+            while (try it.next()) |c| {
+                const e = try boolean.inputEdge(hull_sheet, c, diag);
+                std.debug.print("    ({e}, {e}) to ({e}, {e})", .{ e.a[0], e.a[1], e.b[0], e.b[1] });
+                if (e.arc) |arc| std.debug.print(" on the circle ({e}, {e}) r {e}, ccw {}", .{ arc.c[0], arc.c[1], arc.r, arc.ccw });
+                std.debug.print("\n", .{});
             }
         }
     }

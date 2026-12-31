@@ -121,10 +121,7 @@ pub const Held = struct {
 /// The box of every face of the body; empty for the empty body.
 pub fn bodyBounds(body: *const Body) Error!Box3 {
     var box = Box3.empty;
-    var shells = traverse.Shells.init(body);
-    while (try shells.next()) |s| {
-        var faces = traverse.Faces.init(body, s);
-        while (try faces.next()) |f| box = Box3.merge(box, try faceBounds(body, f));
-    }
+    var faces = traverse.BodyFaces.init(body);
+    while (try faces.next()) |f| box = Box3.merge(box, try faceBounds(body, f));
     return box;
 }

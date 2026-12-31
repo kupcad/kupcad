@@ -141,16 +141,13 @@ fn evenOddFill(allocator: std.mem.Allocator, tol: Tolerance, o: *Overlay, diag: 
 /// The sheet's loops as the overlay's current input: each coedge an edge from its start to
 /// its end, a circle's as an arc running the way the coedge does.
 pub fn addSheet(o: *Overlay, sheet: *const Body, diag: *Diagnostics) Error!void {
-    var shells = traverse.Shells.init(sheet);
-    while (shells.next() catch return corrupt(diag)) |s| {
-        var faces = traverse.Faces.init(sheet, s);
-        while (faces.next() catch return corrupt(diag)) |f| {
-            var loops = traverse.Loops.init(sheet, f);
-            while (loops.next() catch return corrupt(diag)) |l| {
-                var it = traverse.Coedges.init(sheet, l);
-                while (it.next() catch return corrupt(diag)) |c| {
-                    o.addEdge(try inputEdge(sheet, c, diag)) catch |err| return mapError(diag, err);
-                }
+    var faces = traverse.BodyFaces.init(sheet);
+    while (faces.next() catch return corrupt(diag)) |f| {
+        var loops = traverse.Loops.init(sheet, f);
+        while (loops.next() catch return corrupt(diag)) |l| {
+            var it = traverse.Coedges.init(sheet, l);
+            while (it.next() catch return corrupt(diag)) |c| {
+                o.addEdge(try inputEdge(sheet, c, diag)) catch |err| return mapError(diag, err);
             }
         }
     }
@@ -159,11 +156,8 @@ pub fn addSheet(o: *Overlay, sheet: *const Body, diag: *Diagnostics) Error!void 
 /// Refuses a sheet with a tilted face (`facesDown`): an operation makes its result in the
 /// sketch's plane. The sheet's own check (`overlap.check`) reads a tilted one by its shadow.
 fn refuseTilted(sheet: *const Body, diag: *Diagnostics) Error!void {
-    var shells = traverse.Shells.init(sheet);
-    while (shells.next() catch return corrupt(diag)) |s| {
-        var faces = traverse.Faces.init(sheet, s);
-        while (faces.next() catch return corrupt(diag)) |f| _ = try facesDown(sheet, f, diag);
-    }
+    var faces = traverse.BodyFaces.init(sheet);
+    while (faces.next() catch return corrupt(diag)) |f| _ = try facesDown(sheet, f, diag);
 }
 
 /// Whether face `f` of `sheet` faces down, its loops running counter-clockwise about −z: a
@@ -351,6 +345,12 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
     defer allocator.free(face_specs);
     // The sketch's one plane
     const plane = try b.plane(geometry.Frame.world, &.{});
+    // The holes by their outer cycles, each cycle's in their order
+    var holes: std.ArrayList([2]u32) = .empty;
+    defer holes.deinit(allocator);
+    for (owner, areas, 0..) |outer, area, hi| if (area <= 0) try holes.append(allocator, .{ outer, @intCast(hi) });
+    std.mem.sort([2]u32, holes.items, {}, vec.pairBefore);
+    var hole: usize = 0;
     var li: usize = 0;
     var fi: usize = 0;
     for (0..n_cycles) |oi| {
@@ -360,8 +360,8 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
         li += 1;
         var box = geometry.Box2.empty;
         growBox(&box, &pts, pieces[piece_starts[oi]..piece_starts[oi + 1]]);
-        for (0..n_cycles) |hi| {
-            if (owner[hi] != oi) continue;
+        while (hole < holes.items.len and holes.items[hole][0] == oi) : (hole += 1) {
+            const hi = holes.items[hole][1];
             loops[li] = .{ .edges = specs[spec_starts[hi]..spec_starts[hi + 1]] };
             li += 1;
         }

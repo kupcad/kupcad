@@ -307,37 +307,34 @@ const Walk = struct {
             for (runs.values()) |*list| list.deinit(allocator);
             runs.deinit(allocator);
         }
-        var shells = traverse.Shells.init(sheet);
-        while (shells.next() catch return corrupt(self.diag)) |s| {
-            var faces = traverse.Faces.init(sheet, s);
-            while (faces.next() catch return corrupt(self.diag)) |f| {
-                const down = try sketch_boolean.facesDown(sheet, f, self.diag);
-                var it = traverse.Coedges.init(sheet, sheet.face(f).first_loop);
-                while (it.next() catch return corrupt(self.diag)) |ci| {
-                    const e = sheet.edge(sheet.coedge(ci).edge);
-                    switch (sheet.geometry.curve(e.curve)) {
-                        .line => {},
-                        .circle => {
-                            if (e.start == e.end) return self.diag.fail(error.NotRepresentable, .{ .code = .not_implemented, .label = "a sketch arc that is a whole circle on one vertex" });
-                            // The way that has the face on its left
-                            const given = try sketch_boolean.inputEdge(sheet, ci, self.diag);
-                            const input = if (down) given.reversed() else given;
-                            if (!input.arc.?.ccw) continue;
-                            const from = if (down) sheet.coedgeEnd(ci) else sheet.coedgeStart(ci);
-                            const to = if (down) sheet.coedgeStart(ci) else sheet.coedgeEnd(ci);
-                            const gop = try runs.getOrPut(allocator, @bitCast(e.curve));
-                            if (!gop.found_existing) gop.value_ptr.* = .empty;
-                            try gop.value_ptr.append(allocator, .{
-                                .from = @backingInt(from),
-                                .to = @backingInt(to),
-                                .a = input.a,
-                                .b = input.b,
-                                .elem_a = at[@backingInt(from)],
-                                .elem_b = at[@backingInt(to)],
-                            });
-                        },
-                        .ellipse, .nurbs => return self.diag.fail(error.NotRepresentable, .{ .code = .not_implemented, .label = "a sketch edge that is neither a line nor an arc" }),
-                    }
+        var faces = traverse.BodyFaces.init(sheet);
+        while (faces.next() catch return corrupt(self.diag)) |f| {
+            const down = try sketch_boolean.facesDown(sheet, f, self.diag);
+            var it = traverse.Coedges.init(sheet, sheet.face(f).first_loop);
+            while (it.next() catch return corrupt(self.diag)) |ci| {
+                const e = sheet.edge(sheet.coedge(ci).edge);
+                switch (sheet.geometry.curve(e.curve)) {
+                    .line => {},
+                    .circle => {
+                        if (e.start == e.end) return self.diag.fail(error.NotRepresentable, .{ .code = .not_implemented, .label = "a sketch arc that is a whole circle on one vertex" });
+                        // The way that has the face on its left
+                        const given = try sketch_boolean.inputEdge(sheet, ci, self.diag);
+                        const input = if (down) given.reversed() else given;
+                        if (!input.arc.?.ccw) continue;
+                        const from = if (down) sheet.coedgeEnd(ci) else sheet.coedgeStart(ci);
+                        const to = if (down) sheet.coedgeStart(ci) else sheet.coedgeEnd(ci);
+                        const gop = try runs.getOrPut(allocator, @bitCast(e.curve));
+                        if (!gop.found_existing) gop.value_ptr.* = .empty;
+                        try gop.value_ptr.append(allocator, .{
+                            .from = @backingInt(from),
+                            .to = @backingInt(to),
+                            .a = input.a,
+                            .b = input.b,
+                            .elem_a = at[@backingInt(from)],
+                            .elem_b = at[@backingInt(to)],
+                        });
+                    },
+                    .ellipse, .nurbs => return self.diag.fail(error.NotRepresentable, .{ .code = .not_implemented, .label = "a sketch edge that is neither a line nor an arc" }),
                 }
             }
         }
