@@ -262,7 +262,7 @@ pub const Sphere = struct {
         for ([_]Vec3{ vec.X3, vec.Y3, vec.Z3 }) |axis| {
             for ([_]f64{ 1, -1 }) |sign| {
                 const d = self.frame.toLocalDir(vec.scale(axis, sign));
-                const uv = Vec2{ types.angleOf(d[0], d[1]), trig.atan2(d[2], @sqrt(d[0] * d[0] + d[1] * d[1])) };
+                const uv = Vec2{ types.atOrAfter(types.angleOf(d[0], d[1]), box.min[0]), trig.atan2(d[2], @sqrt(d[0] * d[0] + d[1] * d[1])) };
                 if (box.contains(uv)) out.grow(self.eval(uv[0], uv[1]));
             }
         }
@@ -338,7 +338,8 @@ pub const Torus = struct {
                 const u = types.angleOf(d[0], d[1]);
                 const rho = d[0] * @cos(u) + d[1] * @sin(u);
                 const v = types.angleOf(rho, d[2]);
-                if (box.contains(.{ u, v })) out.grow(self.eval(u, v));
+                // In the turn the box has them in: a box may start anywhere (`atOrAfter`)
+                if (box.contains(.{ types.atOrAfter(u, box.min[0]), types.atOrAfter(v, box.min[1]) })) out.grow(self.eval(u, v));
             }
         }
         return out;

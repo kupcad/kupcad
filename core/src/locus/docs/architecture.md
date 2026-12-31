@@ -2229,8 +2229,9 @@ the face. A trace is asked for only of a patch that crosses the plane, so a cone
 across its axis is none to refuse. The traces come in closed form from
 `surface_surface.planeSurface` (a cylinder in a
 circle, two lines or an ellipse, a cone along its axis, a sphere and a torus along its axis in
-circles, a torus's inner one however small, C10), which says what is parallel at the face's
-size in its surface's own frame (`ownExtent`, the same however the body is turned) and leaves
+circles, a torus's inner one however small, C10), which says what is parallel at the size
+of the patch, its faces joined across their seams: how far apart two of its points can be
+(`ownExtent`, the same however the body is turned and wherever its seams are, find ms). It leaves
 crossing or touching to the section. The face itself is not split, since a section needs only
 the pieces (M4's `trim_by_plane` splits it with the same pieces). The pieces are one input of
 the overlay, whose faces wound once are the section, a sheet on `z = 0`; `closedOutline`

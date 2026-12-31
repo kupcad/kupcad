@@ -94,14 +94,14 @@ pub fn planeSurface(plane: Plane, surface: Surface, region: Region, tol: Toleran
     };
 }
 
-/// The size of a face of `surface` whose UV box is `uv`, the diagonal of its box in the
-/// surface's own frame: the region the judgements of what is parallel take (`alongNormal`,
-/// `inPlane`), the same however the body is turned. The face's box in the world's axes
-/// grows as the body is turned about them: a lying cylinder tilted 8e-7 over its length
-/// of 10 lay in the plane in place and, turned 0.3 about z, was refused as an ellipse
-/// (the audit of 2026-12-06, batch 4's open item). Null for a face with no UV box, a
-/// plane (whose UV box is a rectangle about a face of any outline, `topology/bbox.zig`)
-/// or a surface with no frame.
+/// The size of a patch of `surface` whose UV box is `uv`: how far apart two points of it can be,
+/// the region the judgements of what is parallel take (`alongNormal`, `inPlane`), the same
+/// however the body is turned and at whatever angle the patch starts. The diagonal of its box
+/// is neither: in the world's axes it grows as the body is turned about them (a lying cylinder
+/// tilted 8e-7 over its length of 10 lay in the plane in place and, turned 0.3 about z, was
+/// refused as an ellipse: the audit of 2026-12-06, batch 4's open item), and in the surface's own
+/// by where its seams are (find ms). Null for a patch with no UV box, a plane (whose UV box is a
+/// rectangle about a face of any outline, `topology/bbox.zig`) or a surface with no frame.
 pub fn ownExtent(surface: Surface, uv: Box2) ?f64 {
     if (uv.isEmpty()) return null;
     var own = surface;
@@ -109,8 +109,15 @@ pub fn ownExtent(surface: Surface, uv: Box2) ?f64 {
         inline .cylinder, .cone, .sphere, .torus => |*s| s.frame = geometry.Frame.world,
         .plane, .extrusion, .revolution, .nurbs => return null,
     }
-    const box = own.bounds(uv);
-    return vec.distance(box.min, box.max);
+    // What is turned about the axis, in the half plane it starts from: from `in` to `out` off it
+    const turned = own.bounds(.{ .min = .{ 0, uv.min[1] }, .max = .{ 0, uv.max[1] } });
+    const in = turned.min[0];
+    const out = turned.max[0];
+    // The farthest apart across the axis are the turn's two ends, or, of more than half a turn,
+    // points across from each other; both on the outer circle, or one of a thin turn on the inner
+    const angle = @min(uv.max[0] - uv.min[0], std.math.pi);
+    const across = @max(2 * out * @sin(angle / 2), @sqrt(@max(0, out * out + in * in - 2 * out * in * @cos(angle))));
+    return std.math.hypot(across, turned.max[2] - turned.min[2]);
 }
 
 /// Whether tilting `axis` onto the plane's normal moves no point of the region by more than

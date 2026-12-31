@@ -16,6 +16,8 @@ const Box2 = types.Box2;
 const H: f64 = 1e-6;
 const H2: f64 = 1e-4;
 const PI = std.math.pi;
+/// Angles a patch's box may start at, before the turn, in it and past it.
+const BOX_STARTS = [_]f64{ -5, -PI, -0.3, 0, 2.6, 5.9, 9 };
 /// Directions a planar curve in z = const is swept along askew, leaning every way, steep
 /// and shallow.
 /// The thin triangles of the frame test: random ones this many, their third corner this far
@@ -135,6 +137,8 @@ test "Sphere: the contract, the poles, the box of an octant" {
     // A patch straddling the x extreme: the interior extreme is found
     const c = unit.bounds(.{ .min = .{ -0.0, -0.5 }, .max = .{ 0.5, 0.5 } });
     try testing.expectApproxEqAbs(@as(f64, 1), c.max[0], 1e-12);
+    // Wherever the turn is started (find ms): only the first turn's extremes were found
+    for (BOX_STARTS) |from| try expectBounds(s, .{ .min = .{ from, -0.5 }, .max = .{ from + 4, 1.2 } });
     try testing.expect(!s.isPeriodicV());
 }
 
@@ -150,6 +154,13 @@ test "Torus: the contract and the box of a patch" {
     const b = flat.bounds(.{ .min = .{ 0, 0 }, .max = .{ types.TWO_PI, types.TWO_PI } });
     try expectVec(.{ -6, -6, -1 }, b.min, 1e-12);
     try expectVec(.{ 6, 6, 1 }, b.max, 1e-12);
+    // Wherever its turns are started
+    for (BOX_STARTS) |from| {
+        const c = flat.bounds(.{ .min = .{ from, -from }, .max = .{ from + types.TWO_PI, types.TWO_PI - from } });
+        try expectVec(.{ -6, -6, -1 }, c.min, 1e-12);
+        try expectVec(.{ 6, 6, 1 }, c.max, 1e-12);
+        try expectBounds(s, .{ .min = .{ from, from - 1 }, .max = .{ from + 2, from + 3 } });
+    }
     try testing.expect(s.isPeriodicU() and s.isPeriodicV());
 }
 

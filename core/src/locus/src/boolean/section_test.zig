@@ -378,6 +378,15 @@ const CIRCLE_MOVES = [_]Affine{
 /// The turns about z the lying cylinder's outcome is the same under (`ownExtent`): its box
 /// in the world's axes wider each time, its box in its own frame the same.
 const TILT_TURNS = [_]f64{ 0.3, 1, 2.5, -0.7 };
+/// How far apart two points of the family's cylinder and cone can be, and of its ring of radii
+/// `TILT_LENGTH` and `TILT_RADIUS`.
+const TILT_ROUND_SIZE: f64 = @sqrt(4 * TILT_RADIUS * TILT_RADIUS + TILT_LENGTH * TILT_LENGTH);
+const TILT_RING_SIZE: f64 = 2 * @sqrt((TILT_LENGTH + TILT_RADIUS) * (TILT_LENGTH + TILT_RADIUS) + TILT_RADIUS * TILT_RADIUS);
+/// The ring's tube drawn in so many arcs, from such angles, and leaning by such shares of the
+/// zone from end to end (find ms).
+const RING_PARTS = [_]usize{ 2, 3, 5 };
+const RING_STARTS = [_]f64{ 0, 0.7, 2.6 };
+const RING_LEANS = [_]f64{ 0.95, 1.05 };
 
 /// The apex family (the audit of 2026-12-06's C4): a flat cone of radius `APEX_RADIUS`
 /// under an apex `APEX_HEIGHT` up, sliced `APEX_DEPTHS` under the apex (within the zone,
@@ -1908,18 +1917,15 @@ test "slice: a face's axis tilted by the zone over the face, from the plane or i
     defer cone.deinit();
     var torus = try primitives.torus(talloc.allocator(), tol, TILT_LENGTH, TILT_RADIUS, &diag);
     defer torus.deinit();
-    const Case = struct { solid: *const Body, z: f64, lying: bool = false };
+    const Case = struct { solid: *const Body, z: f64, size: f64, lying: bool = false };
     for ([_]Case{
-        .{ .solid = &cylinder, .z = 0.5 * TILT_LENGTH },
-        .{ .solid = &cylinder, .z = 0.5 * TILT_RADIUS, .lying = true },
-        .{ .solid = &cone, .z = 0.5 * TILT_LENGTH },
-        .{ .solid = &torus, .z = 0.5 * TILT_RADIUS },
+        .{ .solid = &cylinder, .z = 0.5 * TILT_LENGTH, .size = TILT_ROUND_SIZE },
+        .{ .solid = &cylinder, .z = 0.5 * TILT_RADIUS, .size = TILT_ROUND_SIZE, .lying = true },
+        .{ .solid = &cone, .z = 0.5 * TILT_LENGTH, .size = TILT_ROUND_SIZE },
+        .{ .solid = &torus, .z = 0.5 * TILT_RADIUS, .size = TILT_RING_SIZE },
     }, 0..) |case, which| for ([_]f64{ -3, 0, 3 }) |share| for (TILT_TURNS) |turn| for ([_]bool{ false, true }) |mirror| {
         errdefer std.debug.print("case {d}, {d} bands past the zone, turned {d}, mirrored {}\n", .{ which, share, turn, mirror });
-        // The round faces are halves alike, one size in their surface's own frame
-        var extent: f64 = 0;
-        for (case.solid.faces.items) |f| extent = @max(extent, surface_surface.ownExtent(case.solid.geometry.surface(f.surface), f.uv_box) orelse 0);
-        const angle = (tol.zone + share * canonical.roundingAt(extent)) / extent;
+        const angle = (tol.zone + share * canonical.roundingAt(case.size)) / case.size;
         const stand = Affine.rotate(vec.X3, if (case.lying) angle + PI / 2.0 else angle);
         const move = if (mirror) Affine.rotate(vec.Z3, turn).compose(&Affine.mirror(vec.Y3)) else Affine.rotate(vec.Z3, turn);
         var moved = try turned(case.solid, move.compose(&stand));
@@ -1927,6 +1933,38 @@ test "slice: a face's axis tilted by the zone over the face, from the plane or i
         const got = try tiltOutcome(&moved, case.z);
         const want: ?diagnostics.Code = if (share < 0) null else if (share > 0) .not_implemented else .at_tolerance;
         try testing.expectEqual(want, got.code);
+    };
+}
+
+test "slice: a leaning ring is cut or not by how far apart its points are, wherever its seams are (find ms)" {
+    // Read over the largest of its faces, a ring in halves was cut where the same ring in thirds
+    // was refused, and the other way about by the angle its tube was drawn from
+    talloc.begin();
+    defer talloc.end();
+    for (RING_PARTS) |parts| for (RING_STARTS) |start| {
+        var outline: [RING_PARTS[RING_PARTS.len - 1]]primitives.OutlineEdge = undefined;
+        const center: Vec2 = .{ TILT_LENGTH, 0 };
+        for (outline[0..parts], 0..) |*e, i| {
+            var ends: [2]Vec2 = undefined;
+            for (&ends, 0..) |*end, k| {
+                const angle = start + 2 * PI * @as(f64, @floatFromInt((i + k) % parts)) / @as(f64, @floatFromInt(parts));
+                end.* = .{ center[0] + TILT_RADIUS * @cos(angle), TILT_RADIUS * @sin(angle) };
+            }
+            e.* = .{ .a = ends[0], .b = ends[1], .arc = .{ .c = center, .r = TILT_RADIUS, .ccw = true } };
+        }
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var sheet = try primitives.outlines(talloc.allocator(), tol, &.{outline[0..parts]}, &diag);
+        defer sheet.deinit();
+        var ring = try sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, 2 * PI, .{}, &diag);
+        defer ring.deinit();
+        for (RING_LEANS) |lean| {
+            errdefer std.debug.print("{d} parts from {d}, leaning {d} of the zone\n", .{ parts, start, lean });
+            var leaning = try turned(&ring, Affine.rotate(vec.X3, PI / 2.0 + lean * tol.zone / TILT_RING_SIZE));
+            defer leaning.deinit();
+            const got = try tiltOutcome(&leaning, 0.5 * TILT_RADIUS);
+            try testing.expectEqual(@as(?diagnostics.Code, if (lean < 1) null else .not_implemented), got.code);
+        }
     };
 }
 

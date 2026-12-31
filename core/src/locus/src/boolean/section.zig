@@ -641,11 +641,9 @@ const Section = struct {
         if (box.max[2] < self.plane.d - prune or box.min[2] > self.plane.d + prune) return;
         var sides = try self.boundarySides();
         const surface = body.geometry.surface(body.face(f).surface);
-        // The size of the patch's largest face in its surface's own frame, the same however the
-        // body is turned (`surface_surface.ownExtent`), else its box's in the world's axes. Not
-        // the same wherever its seams are, which say how large its faces are (find ms)
-        var extent: f64 = 0;
-        for (self.faces.items) |g| extent = @max(extent, surface_surface.ownExtent(surface, body.face(g).uv_box) orelse vec.distance(box.min, box.max));
+        // The size of the patch in its surface's own frame, the same however the body is turned
+        // and wherever its seams are (`joinedBox`), else its box's in the world's axes
+        const extent = surface_surface.ownExtent(surface, self.joinedBox(surface)) orelse vec.distance(box.min, box.max);
         const region: surface_surface.Region = .{ .near = vec.scale(vec.add(box.min, box.max), 0.5), .extent = extent, .scale = self.scale, .round = self.roundOf(surface) };
         var traced: ?surface_surface.Trace = null;
         switch (surface) {
@@ -661,22 +659,38 @@ const Section = struct {
         return self.crossing(f, if (traced) |*t| t else null, surface);
     }
 
-    /// The angles about its axis the patch, of `surface`, goes from and to, its faces' joined
-    /// across the seams between them; null where it goes all the way, or has no axis.
+    /// The angles about its axis the patch, of `surface`, goes from and to; null where it
+    /// goes all the way, or has no axis.
     fn roundOf(self: *const Section, surface: surfaces.Surface) ?[2]f64 {
         if (surface != .cone and surface != .torus) return null;
-        var out: ?[2]f64 = null;
+        const joined = self.joinedBox(surface);
+        if (joined.isEmpty()) return null;
+        const span = joined.max[0] - joined.min[0];
+        return if (span >= TWO_PI or canonical.tieToRounding(self.tol, span * self.scale, TWO_PI * self.scale)) null else .{ joined.min[0], joined.max[0] };
+    }
+
+    /// The UV box of the patch, of `surface`: its faces' boxes joined across the seams between
+    /// them, each turned to lie beside those so far. Each face is a neighbour of one before it
+    /// (`gather`), so the turn is told.
+    fn joinedBox(self: *const Section, surface: surfaces.Surface) geometry.Box2 {
+        const periodic: [2]bool = switch (surface) {
+            .cylinder, .cone, .sphere => .{ true, false },
+            .torus => .{ true, true },
+            .plane, .extrusion, .revolution, .nurbs => .{ false, false },
+        };
+        var out = geometry.Box2.empty;
         for (self.faces.items) |f| {
-            const box = self.body.face(f).uv_box;
-            const middle = (box.min[0] + box.max[0]) / 2;
-            const u = out orelse .{ middle, middle };
-            // The turn of the face's angles beside those so far
-            const by = @round(((u[0] + u[1]) / 2 - middle) / TWO_PI) * TWO_PI;
-            out = .{ @min(u[0], box.min[0] + by), @max(u[1], box.max[0] + by) };
+            var box = self.body.face(f).uv_box;
+            if (box.isEmpty()) return .empty;
+            if (!out.isEmpty()) for (periodic, 0..) |turns, k| {
+                if (!turns) continue;
+                const by = @round((out.min[k] + out.max[k] - box.min[k] - box.max[k]) / (2 * TWO_PI)) * TWO_PI;
+                box.min[k] += by;
+                box.max[k] += by;
+            };
+            out = out.merge(box);
         }
-        const both = out orelse return null;
-        const span = both[1] - both[0];
-        return if (span >= TWO_PI or canonical.tieToRounding(self.tol, span * self.scale, TWO_PI * self.scale)) null else both;
+        return out;
     }
 
     /// The sides of the plane the patch's boundary has stations on.
