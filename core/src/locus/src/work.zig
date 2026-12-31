@@ -92,6 +92,9 @@ pub const Counter = enum {
     pair_rules,
     /// The near features' search (query/overlap.zig, `nearestOf`): the pairs of edges it measures.
     near_pairs,
+    /// The pieces a boolean keeps of one operand that may lie on each other (boolean/pipeline.zig,
+    /// `refuseLyingOnOwn`): the pairs it measures.
+    lying_pairs,
     /// The paves' canary (boolean/pave.zig, `Paves.misread`): the straight edges it asks of and
     /// the vertices it reads against each.
     canary_pairs,

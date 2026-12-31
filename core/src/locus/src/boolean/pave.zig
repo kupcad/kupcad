@@ -61,7 +61,6 @@ const bbox = @import("../topology/bbox.zig");
 const in_face = @import("../query/in_face.zig");
 const face_edges = @import("../query/face_edges.zig");
 const planar_faces = @import("../intersect/planar_faces.zig");
-const pointBefore = planar_faces.pointBefore;
 const overlap = @import("../query/overlap.zig");
 const incidence = @import("../geometry/incidence.zig");
 const curve_surface = @import("../intersect/curve_surface.zig");
@@ -3588,7 +3587,7 @@ const Filler = struct {
         var verdict: Verdict = .same;
         for (vertices, 0..) |x, i| for (vertices[i + 1 ..]) |y| {
             if (vec.distance(p.point(x), p.point(y)) < least) continue;
-            const pair: [2]u32 = if (pointBefore(p.point(y), p.point(x))) .{ y, x } else .{ x, y };
+            const pair: [2]u32 = if (vec.pointBefore(p.point(y), p.point(x))) .{ y, x } else .{ x, y };
             const u = p.point(pair[0]);
             const d = vec.normalized(vec.sub(p.point(pair[1]), u)).?;
             try ways.append(self.allocator, d);

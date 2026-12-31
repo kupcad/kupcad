@@ -60,6 +60,7 @@ const cover = @import("../topology/cover.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const trace = @import("../io/trace.zig");
 const work = @import("../work.zig");
+const curve_surface = @import("../intersect/curve_surface.zig");
 const primitives = @import("../construct/primitives.zig");
 const sew = @import("../construct/sew.zig");
 const in_face = @import("../query/in_face.zig");
@@ -1477,11 +1478,51 @@ fn refuseLyingOnOwn(allocator: std.mem.Allocator, paves: *const pave.Paves, frag
     }
     var tree = try bvh_mod.Bvh.build(allocator, boxes.items);
     defer tree.deinit(allocator);
+    // Each kept fragment's outward normal, its face's plane and one of its corners
+    const Side = struct { normal: Vec3, plane: curve_surface.Plane, corner: u32 };
+    const sides = try allocator.alloc(Side, kept.items.len);
+    defer allocator.free(sides);
+    for (sides, kept.items) |*side, i| {
+        const f = fragments.items.items[i];
+        const body = paves.operands[f.operand];
+        side.* = .{
+            .normal = in_face.outwardNormal(body, types.FaceIndex.of(f.face), .{ 0, 0 }),
+            .plane = planar_faces.planeOf(planar_faces.frameOf(body, types.FaceIndex.of(f.face)).?),
+            .corner = fragments.loopVertices(fragments.loopsOf(i)[0])[0],
+        };
+    }
     const Pairs = struct {
         allocator: std.mem.Allocator,
+        paves: *const pave.Paves,
+        fragments: *const imprint.Fragments,
+        kept: []const u32,
+        sides: []const Side,
+        pieces: []const [2]u32,
+        ranges: []const [2]u32,
         out: std.ArrayList([2]u32) = .empty,
         failed: bool = false,
+
+        fn same(self: *const @This(), x: u32, y: u32) bool {
+            const a = self.ranges[x];
+            const b = self.ranges[y];
+            return classify.comparePieces(self.pieces[a[0]..a[1]], self.pieces[b[0]..b[1]]) == .eq;
+        }
+
+        /// Whether fragment `x`'s first corner is not clearly off `y`'s plane, which `lyingOn` asks
+        /// of them all.
+        fn mayLieOn(self: *const @This(), x: u32, y: u32) bool {
+            return self.paves.onPlane(self.sides[y].plane, self.sides[x].corner) != .apart;
+        }
+
+        /// Of the pairs whose boxes meet, those that may be refused: a star's slanted sides lie in
+        /// the boxes of hundreds of the other teeth's, and each pair was kept, sorted and measured
         fn visit(self: *@This(), x: u32, y: u32) bool {
+            const fi = self.fragments.items.items[self.kept[x]];
+            const fj = self.fragments.items.items[self.kept[y]];
+            if (fi.operand != fj.operand or fi.face == fj.face) return true;
+            const apart = vec.dot(self.sides[x].normal, self.sides[y].normal) < 0;
+            if (!(apart and (self.mayLieOn(x, y) or self.mayLieOn(y, x))) and !self.same(x, y)) return true;
+            work.add(.lying_pairs, 1);
             self.out.append(self.allocator, .{ x, y }) catch {
                 self.failed = true;
                 return false;
@@ -1489,7 +1530,7 @@ fn refuseLyingOnOwn(allocator: std.mem.Allocator, paves: *const pave.Paves, frag
             return true;
         }
     };
-    var pairs: Pairs = .{ .allocator = allocator };
+    var pairs: Pairs = .{ .allocator = allocator, .paves = paves, .fragments = fragments, .kept = kept.items, .sides = sides, .pieces = pieces.items, .ranges = ranges.items };
     defer pairs.out.deinit(allocator);
     tree.selfPairs(&pairs, Pairs.visit);
     if (pairs.failed) return error.OutOfMemory;
@@ -1503,15 +1544,8 @@ fn refuseLyingOnOwn(allocator: std.mem.Allocator, paves: *const pave.Paves, frag
         const i = kept.items[pair[0]];
         const j = kept.items[pair[1]];
         const fi = fragments.items.items[i];
-        const fj = fragments.items.items[j];
-        if (fi.operand != fj.operand or fi.face == fj.face) continue;
-        const pi = pieces.items[ranges.items[pair[0]][0]..ranges.items[pair[0]][1]];
-        const pj = pieces.items[ranges.items[pair[1]][0]..ranges.items[pair[1]][1]];
-        if (classify.comparePieces(pi, pj) == .eq) return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, fi.face), .label = if (fi.operand == 0) "two pieces of faces of the first operand over the same edges, a feature of it the cut closed below the tolerance," else "two pieces of faces of the second operand over the same edges, a feature of it the cut closed below the tolerance,", .threshold = paves.tol.xsect });
-        const body = paves.operands[fi.operand];
-        const n_i = in_face.outwardNormal(body, types.FaceIndex.of(fi.face), .{ 0, 0 });
-        const n_j = in_face.outwardNormal(body, types.FaceIndex.of(fj.face), .{ 0, 0 });
-        if (vec.dot(n_i, n_j) >= 0) continue;
+        if (pairs.same(pair[0], pair[1])) return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, fi.face), .label = if (fi.operand == 0) "two pieces of faces of the first operand over the same edges, a feature of it the cut closed below the tolerance," else "two pieces of faces of the second operand over the same edges, a feature of it the cut closed below the tolerance,", .threshold = paves.tol.xsect });
+        if (vec.dot(sides[pair[0]].normal, sides[pair[1]].normal) >= 0) continue;
         // Either lying on the other decides it, whichever is asked first (`canonical.either`)
         const orders = [2][2]u32{ .{ i, j }, .{ j, i } };
         var lies: [2]canonical.Verdict = undefined;

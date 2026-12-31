@@ -207,13 +207,12 @@ fn footFrom2(from: Vec2, to: Vec2, q: Vec2) Vec2 {
     return vec.addScaled2(from, d, s);
 }
 
-/// `a` and `b`, the lesser first by x, then y, then z (`planar_faces.pointBefore`'s
+/// `a` and `b`, the lesser first by x, then y, then z (`vec.pointBefore`'s
 /// order): the same pair whichever is given first. An order of coordinates, which a mirror
 /// or a turn reverses: a measure that decides takes its reference from the geometry
 /// instead (`segmentFoot`'s and `segmentsNearest`'s, the end nearer the point).
 pub fn lesserFirst(a: Vec3, b: Vec3) [2]Vec3 {
-    for (0..3) |i| if (a[i] != b[i]) return if (b[i] < a[i]) .{ b, a } else .{ a, b };
-    return .{ a, b };
+    return if (vec.pointBefore(b, a)) .{ b, a } else .{ a, b };
 }
 
 /// How far `q` lies from `line`, an edge's, between the feet on it of `p0` and `p1`, the

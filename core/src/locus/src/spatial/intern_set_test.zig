@@ -510,6 +510,38 @@ test "intern_set: a comb's tips and floors, in turn on two lines, take the recor
     try testing.expect(shared > 0 and apart > 0);
 }
 
+test "intern_set: a star's sides, doubled on the far side of it, take the records the reference scan finds, in place, turned and far out" {
+    // Its sides on both sides of the middle point one way, so the tree parts them by where they lie
+    // (`bvh.Split`), and the scan asks each line of every side
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    const TIPS = 900;
+    var pieces: [2 * TIPS + 1]intern_set.Piece = undefined;
+    for ([_]Vec3{ vec.ZERO3, FAR }) |at| for ([_]f64{ 0, 0.7 }) |turn| {
+        const frame = Frame.fromAxis(at, .{ @sin(turn) * 0.8, @sin(turn) * 0.6, @cos(turn) });
+        const y = vec.cross(frame.z, frame.x);
+        for (pieces[0 .. 2 * TIPS], 0..) |*piece, i| for (piece, 0..) |*p, end| {
+            const a = std.math.pi * @as(f64, @floatFromInt(i + end)) / TIPS;
+            const radius: f64 = if ((i + end) % 2 == 0) 10 else 6;
+            p.* = vec.addScaled(vec.addScaled(at, frame.x, radius * @cos(a)), y, radius * @sin(a));
+        };
+        // One more on the first side's line, past the star's far side: the two are one record
+        const d = vec.sub(pieces[0][1], pieces[0][0]);
+        pieces[2 * TIPS] = .{ vec.addScaled(pieces[0][0], d, 5), vec.addScaled(pieces[0][0], d, 6) };
+        var got: [2]intern_set.Decided(curves.Line) = .{ .{}, .{} };
+        defer for (&got) |*g| g.deinit(allocator);
+        for (&got, [_]bool{ false, true }) |*g, scanning| {
+            scan.reference = scanning;
+            defer scan.reference = false;
+            try intern_set.lines(allocator, tol, &pieces, g);
+        }
+        try testing.expectEqualSlices(u32, got[1].of.items, got[0].of.items);
+        for (got[1].records.items, got[0].records.items) |x, z| try testing.expect(std.meta.eql(x, z));
+        try testing.expectEqual(got[0].of.items[0], got[0].of.items[2 * TIPS]);
+    };
+}
+
 test "intern_set: a flat side with corners lifted within the zone to both sides keeps the plane its flat faces share, in any order, mirrored, turned and far out" {
     // Through its corners' centroid the plane lay 0.4 zones off that of the flat faces, and past
     // the zone from the corner on the other side: a solid was refused for it

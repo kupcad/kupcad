@@ -76,13 +76,13 @@ fn cornerVertex(allocator: std.mem.Allocator, b: *primitives.Builder, records: *
 /// Whether point `i` of `pts` goes before point `j` where a measure of the initial
 /// tetrahedron ties them exactly: the one farther from `centre` (the points' box's), which
 /// a mirror, a turn or a shift moves with the points, then the lesser by x, y, z
-/// (`planar_faces.pointBefore`) where they are as far; the same whatever order the points
+/// (`vec.pointBefore`) where they are as far; the same whatever order the points
 /// are listed in.
 fn tieBefore(pts: []const Vec3, centre: Vec3, i: u32, j: u32) bool {
     const di = vec.lengthSq(vec.sub(pts[i], centre));
     const dj = vec.lengthSq(vec.sub(pts[j], centre));
     if (di != dj) return di > dj;
-    return planar_faces.pointBefore(pts[i], pts[j]);
+    return vec.pointBefore(pts[i], pts[j]);
 }
 
 /// A triangle of the hull: its corners counter-clockwise seen from outside, its face of the
