@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const kernel = @import("../../kernel.zig");
+const interrupt = @import("../../interrupt.zig");
 const geom = @import("../../../core/geometry_handle.zig");
 const engine_config = @import("../../../core/engine_config.zig");
 const path_mod = @import("../../../core/path.zig");
@@ -120,7 +121,10 @@ pub const BrepSolid = struct {
     }
 
     fn options(self: *const BrepSolid) locus.Options {
-        return .{ .limits = self.settings.limits, .parallel = parallel, .trace = trace_sink };
+        // Locus stops between its phases, and every few hundred inner steps, once the run's
+        // interrupt is asked to (interrupt.zig)
+        const cancel = if (interrupt.current) |run| &run.stop else null;
+        return .{ .limits = self.settings.limits, .cancel = cancel, .parallel = parallel, .trace = trace_sink };
     }
 };
 

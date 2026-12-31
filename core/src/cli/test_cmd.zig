@@ -19,6 +19,7 @@ const TestResult = @import("../vm/run_report.zig").TestResult;
 const Args = @import("args.zig").Args;
 pub const Outcome = @import("outcome.zig").Outcome;
 const Reporter = @import("reporter.zig").Reporter;
+const HardStop = @import("hard_stop.zig").HardStop;
 const plural = @import("reporter.zig").plural;
 const progress = @import("progress.zig");
 const POLL_INTERVAL_MS = @import("../session/watcher.zig").POLL_INTERVAL_MS;
@@ -449,6 +450,9 @@ fn runFile(allocator: std.mem.Allocator, path: []const u8, options: *const Optio
     progress.start(reporter, "Testing {s}", .{std.fs.path.basename(path)});
     defer progress.stop();
     session.vm.progress = progress.core();
+    // A watched run's process goes on to the next change: only its kernels are asked to stop
+    var hard_stop: HardStop = .{ .reporter = reporter, .input = path };
+    if (watched == null) hard_stop.arm(&session.vm, options.timeout_ms);
     const ran = try build_cmd.runScript(allocator, &session, &root, &script_options, null, reporter);
     progress.stop();
     if (watched) |w| try w.noteRun(&session, &root);

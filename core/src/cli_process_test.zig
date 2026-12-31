@@ -426,6 +426,43 @@ test "kupcad: --timeout, else KUPCAD_TIMEOUT, ends a script that never does, and
     try testing.expect(std.mem.find(u8, from_env.stderr, "Time limit: the run took longer than 100 ms") != null);
 }
 
+test "kupcad: --timeout ends a run inside one operation that never hears it, and a host is told" {
+    var sb = try Sandbox.init();
+    defer sb.deinit();
+    // A sketch's offset is Clipper2's, which nothing can ask to stop: a minute and more in a
+    // release build. The run was waited for, and failed past its limit only then.
+    try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "deaf.kup", .data = "row = circle(1, segments: 2048).repeat_linear(2000, 0.5, 0)\nputs row.offset(0.3).area\n" });
+
+    const began = std.Io.Clock.now(.awake, testing.io);
+    const run = try kupcad(sb.path, &.{ "build", "deaf.kup", "-o", "deaf.svg", "--timeout", "300ms", "--errors", "json" });
+    defer run.deinit();
+    const took = began.durationTo(std.Io.Clock.now(.awake, testing.io));
+    errdefer std.debug.print("took {d} ms\nstdout:\n{s}\nstderr:\n{s}\n", .{ took.toMilliseconds(), run.stdout, run.stderr });
+
+    try testing.expectEqual(@as(u8, 1), run.code);
+    try testing.expect(took.toMilliseconds() < 30_000);
+    try testing.expect(std.mem.find(u8, run.stderr, "error(vm): Time limit: the run took longer than 300 ms") != null);
+    try testing.expect(std.mem.find(u8, run.stderr, "{\"error\":{\"kind\":\"runtime\",\"message\":\"Time limit: the run took longer than 300 ms") != null);
+    try testing.expect(std.mem.find(u8, run.stderr, "\"file\":\"deaf.kup\"") != null);
+    // Nothing was built
+    try testing.expectError(error.FileNotFound, sb.tmp.dir.access(testing.io, "deaf.svg", .{}));
+}
+
+test "kupcad: a run past its time limit inside a kernel operation says so once, not as the operation's failure" {
+    var sb = try Sandbox.init();
+    defer sb.deinit();
+    try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "sum.kup", .data = "a = sphere(3, segments: 48) - cube(3)\nb = sphere(1, segments: 24) - cube(1)\nputs a.minkowski(b).volume\n" });
+
+    const run = try kupcad(sb.path, &.{ "run", "sum.kup", "--timeout", "300ms" });
+    defer run.deinit();
+    errdefer std.debug.print("stdout:\n{s}\nstderr:\n{s}\n", .{ run.stdout, run.stderr });
+    try testing.expectEqual(@as(u8, 1), run.code);
+    try testing.expect(std.mem.find(u8, run.stderr, "Time limit: the run took longer than 300 ms") != null);
+    // The run's end was raised again as "volume failed (Canceled)", with a backtrace
+    try testing.expect(std.mem.find(u8, run.stderr, "Canceled") == null);
+    try testing.expect(std.mem.find(u8, run.stderr, "from script") == null);
+}
+
 test "kupcad: -p gives an Array or a Map parameter JSON, -P arrays, objects and null, and an unset one is nil" {
     var sb = try Sandbox.init();
     defer sb.deinit();

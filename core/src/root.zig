@@ -136,6 +136,7 @@ test {
     // Kernels
     _ = @import("kernel/engines/manifold/driver_test.zig");
     _ = @import("kernel/engines/brep/driver_test.zig");
+    _ = @import("kernel/interrupt_test.zig");
 
     // CLI & Config Tests
     _ = @import("cli/build_cmd_test.zig");
@@ -229,6 +230,8 @@ test {
     _ = @import("vm/chunk_test.zig");
     _ = @import("vm/dag_test.zig");
     _ = @import("vm/dag_evaluator_test.zig");
+    _ = @import("vm/run_watch_test.zig");
+    _ = @import("vm/kernel_stop_test.zig");
     _ = @import("vm/memory_test.zig");
     _ = @import("vm/import_test.zig");
     _ = @import("vm/language_test.zig");

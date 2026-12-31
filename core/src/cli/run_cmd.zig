@@ -18,6 +18,7 @@ const ScriptOptions = script_options.ScriptOptions;
 const Args = @import("args.zig").Args;
 pub const Outcome = @import("outcome.zig").Outcome;
 const Reporter = @import("reporter.zig").Reporter;
+const HardStop = @import("hard_stop.zig").HardStop;
 const progress = @import("progress.zig");
 
 pub const USAGE =
@@ -56,5 +57,7 @@ pub fn run(allocator: std.mem.Allocator, args: anytype, environ: *const std.proc
     defer progress.stop();
     session.vm.progress = progress.core();
     reporter.takeScriptOutput(&session.vm);
+    var hard_stop: HardStop = .{ .reporter = reporter, .input = input_path };
+    hard_stop.arm(&session.vm, options.timeout_ms);
     return if (try build_cmd.runScript(allocator, &session, &root, &options, null, reporter)) .success else .failure;
 }

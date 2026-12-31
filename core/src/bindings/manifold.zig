@@ -231,6 +231,34 @@ pub const Status = enum(c_int) {
 pub fn status(m: ?*ManifoldObj) Status {
     return manifold_status(m);
 }
+
+/// Manifold's ExecutionContext: what an evaluation observes to be canceled from another
+/// thread. Canceled once, it stays so, and so does every evaluation that observes it.
+pub const ExecutionContext = opaque {};
+
+extern fn manifold_alloc_execution_context() ?*ExecutionContext;
+extern fn manifold_execution_context(mem: ?*ExecutionContext) ?*ExecutionContext;
+extern fn manifold_execution_context_cancel(ctx: ?*ExecutionContext) void;
+extern fn manifold_delete_execution_context(ctx: ?*ExecutionContext) void;
+extern fn manifold_with_context(mem: ?*ManifoldObj, m: ?*ManifoldObj, ctx: ?*ExecutionContext) ?*ManifoldObj;
+
+pub fn executionContext() ?*ExecutionContext {
+    return manifold_execution_context(manifold_alloc_execution_context() orelse return null);
+}
+
+pub fn cancel(ctx: *ExecutionContext) void {
+    manifold_execution_context_cancel(ctx);
+}
+
+pub fn destructExecutionContext(ctx: *ExecutionContext) void {
+    manifold_delete_execution_context(ctx);
+}
+
+/// A copy of `m` that `ctx` is attached to: its evaluation (its status asked, a Minkowski
+/// sum or a hull of it) observes `ctx`. An operation on it gives a result with none.
+pub fn withContext(m: ?*ManifoldObj, ctx: *ExecutionContext) ?*ManifoldObj {
+    return manifold_with_context(manifold_alloc_manifold(), m, ctx);
+}
 extern fn manifold_num_tri(m: ?*ManifoldObj) usize;
 
 // ==========================================

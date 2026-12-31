@@ -15,6 +15,22 @@ test "ScriptSession: init and deinit manage memory cleanly" {
     try testing.expectEqual(@as(usize, 0), session.nodes.items.len);
 }
 
+test "ScriptSession: cancel stops the run and the kernel operation it is in, and the next evaluation starts clear" {
+    var session = try ScriptSession.init(testing.allocator, testing.io, .none);
+    defer session.deinit();
+
+    session.cancel();
+    try testing.expect(session.vm.cancel_token.load(.acquire));
+    try testing.expect(session.vm.interrupt.requested());
+
+    _ = try session.workspace.addModule("main.kup", "result = (cube(2) - cube(1)).volume\n");
+    try session.workspace.linkDependencies();
+    try session.buildReverseGraph();
+    try session.evaluateWorkspace();
+    try testing.expect(!session.vm.interrupt.requested());
+    try testing.expectEqual(@as(f64, 7), session.vm.globals.get("result").?.asNumber());
+}
+
 test "ScriptSession: buildReverseGraph inverts workspace module dependency edges" {
     var session = try ScriptSession.init(testing.allocator, testing.io, .none);
     defer session.deinit();
