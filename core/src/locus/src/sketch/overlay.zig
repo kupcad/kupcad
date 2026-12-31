@@ -4549,7 +4549,7 @@ pub const Reading = struct {
 /// stray that leave one way at their own distance are told there.
 fn readingOf(v: Vec2, x: Leaving, y: Leaving, star: ?f64) Reading {
     if (sharedCircleReading(v, x, y)) |reading| return reading;
-    const near = @min(x.reach, y.reach, x.turned(), y.turned());
+    const near = readFrom(x, y);
     const common = star orelse near;
     var way = wayAt(v, x, y, common);
     if (way == .across) {
@@ -4595,6 +4595,11 @@ fn readingOf(v: Vec2, x: Leaving, y: Leaving, star: ?f64) Reading {
         const tangent = tangentOrder(v, x, y);
         return .{ .turn = if (tangent == 0) .along_same else turnOf(tangent) };
     }
+}
+
+/// The distance from their vertex two curves alone are first read at (`readingOf`).
+fn readFrom(x: Leaving, y: Leaving) f64 {
+    return @min(x.reach, y.reach, x.turned(), y.turned());
 }
 
 /// Which way round `y` leaves `v` from `x` where the two are pieces of one stored circle
@@ -6076,8 +6081,14 @@ fn orderAtSharedVertex(p: Hit, q: Hit, y: f64, zone: f64, source_size: f64) ?boo
     const lq = q.leavingFrom(at.at, zone, source_size);
     const reading = readingOf(at.at, lq, lp, null);
     // Both going up or both down and near a half turn apart: one leaves east of the vertex
-    // and the other west, whichever side of a straight line they are told on
-    if (reading.way == .opposite) return lp.sample[0] > lq.sample[0];
+    // and the other west, whichever side of a straight line they are told on. Where they are
+    // read (`readFrom`), not each at its own far sample: a small arc's is the far side of its
+    // circle, back over its vertex to the west, and by it a lens beside a disc of 5.7 zones was
+    // nested inside the disc in one frame of eight, its winding wrong (find tk)
+    if (reading.way == .opposite) {
+        const d = readFrom(lp, lq);
+        return lp.at(d)[0] > lq.at(d)[0];
+    }
     return switch (reading.turn) {
         .ccw => down,
         .cw => !down,

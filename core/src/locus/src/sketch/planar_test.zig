@@ -674,6 +674,29 @@ const CUT_ROUND = [_][]const overlay.InputEdge{
         .{ .a = .{ 0.0002261068284088994, -0.0017871722920250485 }, .b = .{ -0.0016444614420156962, 0.0014620577767974073 } },
     },
 };
+/// A lens a unit long whose tip lies 1.8 zones off a disc of 5.7 zones, a line drawn there and back
+/// and a cusp ending a zone or two from it inside the disc (find tk). The lens's far corner.
+const LENS_BESIDE = [_][]const overlay.InputEdge{
+    &.{
+        .{ .a = .{ -0.000020009254307361517, -0.00001568216409041046 }, .b = .{ 0.000017271153062683402, 0.00007529023885181297 }, .arc = .{ .c = .{ -0.000027630521286098944, 0.000040565963995998426 }, .r = 0.0000567620967159094, .ccw = true } },
+        .{ .a = .{ 0.000017271153062683402, 0.00007529023885181297 }, .b = .{ -0.00008015346261361873, 0.00006208981722659279 }, .arc = .{ .c = .{ -0.000027630521286098944, 0.000040565963995998426 }, .r = 0.0000567620967159094, .ccw = true } },
+        .{ .a = .{ -0.00008015346261361873, 0.00006208981722659279 }, .b = .{ -0.000020009254307361517, -0.00001568216409041046 }, .arc = .{ .c = .{ -0.000027630521286098944, 0.000040565963995998426 }, .r = 0.0000567620967159094, .ccw = true } },
+    },
+    &.{
+        .{ .a = .{ -0.000016827131153397574, -0.000019942196463860056 }, .b = .{ -0.001249211313350375, 0.0011075862122667673 } },
+        .{ .a = .{ -0.001249211313350375, 0.0011075862122667673 }, .b = .{ -0.000016827131153397574, -0.000019942196463860056 } },
+    },
+    &.{
+        .{ .a = .{ 0.00003494411760468219, 0.00000014465350169515513 }, .b = .{ 0.9163617249360165, -0.400310695177603 }, .arc = .{ .c = .{ -0.7696119144879133, -3.0106597657479828 }, .r = 3.1074795869096254, .ccw = false } },
+        .{ .a = .{ 0.9163617249360165, -0.400310695177603 }, .b = .{ 0.00003494411760468219, 0.00000014465350169515513 } },
+    },
+    &.{
+        .{ .a = .{ -0.000009720927965195725, -0.0000059855428235256506 }, .b = .{ -0.4816445286130248, 0.8487904852955914 }, .arc = .{ .c = .{ 0.19543414057193592, 0.6719411239027967 }, .r = 0.6997936988072391, .ccw = false } },
+        .{ .a = .{ -0.4816445286130248, 0.8487904852955914 }, .b = .{ -0.014645699840118499, -0.008115529461994009 } },
+        .{ .a = .{ -0.014645699840118499, -0.008115529461994009 }, .b = .{ -0.000009720927965195725, -0.0000059855428235256506 } },
+    },
+};
+const LENS_FAR = Vec2{ 0.9163617249360165, -0.400310695177603 };
 /// The first piece's start round the disc, no axis's.
 const FINE_AT: f64 = 0.3;
 /// How far a third copy's seams stand from the first's: a rounding.
@@ -1855,6 +1878,30 @@ test "planar: edges that cut each other without end are refused as nearer than t
         }
         if (o.run()) return error.TestUnexpectedResult else |e| try testing.expectEqual(diagnostics.Code.below_feature_size, overlay.codeOf(e));
     };
+}
+
+test "planar: a lens beside a small disc is outside it, whichever way its nesting ray meets the corner two of the disc's edges leave (find tk)" {
+    talloc.begin();
+    defer talloc.end();
+    for (0..Frame.COUNT) |f| {
+        errdefer std.debug.print("frame {d}\n", .{f});
+        const frame = Frame.of(f);
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        _ = try o.addInput();
+        for (LENS_BESIDE) |loop| for (loop) |e| try o.addEdge(frame.edge(e));
+        try o.run();
+        // The lens's two edges, each with the plane outside it
+        const far = frame.edge(.{ .a = LENS_FAR, .b = .{ 0, 0 } }).a;
+        var sides: usize = 0;
+        for (o.edges.items, 0..) |e, i| {
+            if (@min(vec.distance2(o.point(e.a), far), vec.distance2(o.point(e.b), far)) > tol.zone) continue;
+            sides += 1;
+            const faces = [2]u32{ o.leftOf(@intCast(2 * i)), o.leftOf(@intCast(2 * i + 1)) };
+            try testing.expect((faces[0] == overlay.UNBOUNDED) != (faces[1] == overlay.UNBOUNDED));
+        }
+        try testing.expectEqual(2, sides);
+    }
 }
 
 test "planar: an arc whose two seams give way to one crossing is a point, never the circle round" {
