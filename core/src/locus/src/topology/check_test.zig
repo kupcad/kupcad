@@ -1042,6 +1042,27 @@ test "global rules: the pcurves of every curved primitive and of a rounded extru
     }
 }
 
+test "geometric rules: a loop that starts at an edge with no pcurve has no joint there to measure, wherever it starts (find qo)" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const primitives = @import("../construct/primitives.zig");
+    // The last pcurve was measured against the second edge's, the first with one: an edge apart
+    for (0..4) |k| {
+        errdefer std.debug.print("edge {d}\n", .{k});
+        var body = try primitives.cylinder(testing.allocator, tol, 3, 5, false, &diag);
+        defer body.deinit();
+        const side = for (body.faces.items) |face| {
+            if (face.surface.kind == .cylinder) break face;
+        } else return error.NoSide;
+        const loop = body.loop(side.first_loop);
+        for (0..k) |_| loop.first = body.coedge(loop.first).next;
+        body.coedge(loop.first).pcurve = .none;
+        var report = try check.run(testing.allocator, &body, .geometric);
+        defer report.deinit(testing.allocator);
+        for (report.findings.items) |f| try testing.expect(f.code != .pcurves_disjoint);
+    }
+}
+
 test "geometric rules: pcurves a turn past their face's box, which lift onto their edges and join, are named, and no producer passes the body on (find nd: a leaning disc so made measured 4.18879 for 3.14159)" {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();

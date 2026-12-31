@@ -4078,6 +4078,48 @@ test "revolve: a spline ending part of the zone short of the axis or past it, on
     };
 }
 
+test "extrude and revolve: a spline with a cusp at the middle of its parameter is swept, whichever way it runs and is swept (find qo: refused edge_too_short)" {
+    const knots = [_]f64{ 0, 0, 0, 0, 1, 1, 1, 1 };
+    var volumes: [2]?f64 = .{ null, null };
+    for ([_]f64{ 0.5, 0.45 }) |at| for ([_]bool{ false, true }) |back| for ([_]bool{ false, true }) |turned| for ([_]f64{ 1, -1 }) |way| {
+        // A turn goes one way: the axis has the profile on its positive side
+        if (turned and way < 0) continue;
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("cusp at {d}, back {}, turned {}, way {d}: {f}\n", .{ at, back, turned, way, diag });
+        // x = 1 + 4 (t - at)^2, y = 8 (t - at)^3, whose tangent is nothing at `at`, by its Bernstein
+        // coefficients
+        var points: [4]vec.Vec4 = undefined;
+        for (&points, [_]f64{ 0, 1.0 / 3.0, 2.0 / 3.0, 1 }, [_]f64{ 0, 0, 1.0 / 3.0, 1 }, [_]f64{ 0, 0, 0, 1 }) |*q, first, second, third| {
+            q.* = .{ 1 + 4 * (second - 2 * at * first + at * at), 8 * (third - 3 * at * second + 3 * at * at * first - at * at * at), 0, 1 };
+        }
+        const low = vec.project4(points[0]);
+        const high = vec.project4(points[3]);
+        if (back) std.mem.reverse(vec.Vec4, &points);
+        var b = try primitives.Builder.init(talloc.allocator(), tol, .sheet, &diag);
+        defer b.deinit();
+        const v = [2]types.VertexIndex{ try b.vertex(low), try b.vertex(high) };
+        const spline = try b.body.geometry.addNurbsCurve(talloc.allocator(), .{ .degree = 3, .knots = &knots, .points = &points });
+        const chord = try b.line(low, high);
+        // Up the chord, and back down the spline, its cusp toward the axis
+        const edges = [_]sew.EdgeSpec{
+            lineEdge(b.body.geometry.curve(chord).line, chord, v[0], v[1], low, high),
+            .{ .start = v[1], .end = v[0], .curve = spline, .t0 = 0, .t1 = 1, .forward = back },
+        };
+        const plane = try b.plane(geometry.Frame.world, &.{});
+        var profile = try b.finish(&.{.{ .surface = plane, .loops = &.{.{ .edges = &edges }}, .uv_box = .{ .min = .{ -3, -3 }, .max = .{ 3, 3 } } }}, .sheet);
+        defer profile.deinit();
+        var solid = if (turned) try sweep.revolve(talloc.allocator(), &profile, vec.ZERO3, vec.Y3, 1, .{}, &diag) else try sweep.extrude(talloc.allocator(), &profile, .{ 0, 0, 2 * way }, .{}, &diag);
+        defer solid.deinit();
+        try expectValid(&solid);
+        const volume = (try mass.mass(&solid, .{}, &diag)).volume;
+        try testing.expect(volume > 0);
+        if (at != 0.5) continue;
+        const kept = &volumes[@intFromBool(turned)];
+        if (kept.*) |other| try testing.expectApproxEqRel(other, volume, 1e-9) else kept.* = volume;
+    };
+}
+
 fn lineEdge(line: curves.Line, ref: geometry.CurveRef, start: types.VertexIndex, end: types.VertexIndex, p: Vec3, q: Vec3) sew.EdgeSpec {
     const t = line.project(p);
     const u = line.project(q);

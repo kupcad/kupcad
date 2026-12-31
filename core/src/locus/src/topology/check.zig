@@ -1400,7 +1400,9 @@ const Checker = struct {
             var loops = traverse.Loops.init(b, FaceIndex.of(fi));
             while (loops.next() catch return) |l| {
                 var previous_end: ?Vec2 = null;
+                // The loop's first coedge, whose pcurve the last one's joins, where it has one
                 var first: ?struct { coedge: CoedgeIndex, uv: Vec2 } = null;
+                const start_of_loop = b.loop(l).first;
                 var it = traverse.Coedges.init(b, l);
                 while (it.next() catch return) |c| {
                     const coedge = b.coedge(c);
@@ -1425,7 +1427,7 @@ const Checker = struct {
                         }
                     }
                     if (previous_end) |prev| try self.joined(surface, face.uv_box, prev, start_uv, periods, c);
-                    if (first == null) first = .{ .coedge = c, .uv = start_uv };
+                    if (c == start_of_loop) first = .{ .coedge = c, .uv = start_uv };
                     previous_end = end_uv;
                 }
                 // Round the loop: the last pcurve's end to the first's start

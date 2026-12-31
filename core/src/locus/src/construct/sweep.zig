@@ -231,12 +231,7 @@ pub fn extrude(allocator: std.mem.Allocator, input: *const Body, direction: Vec3
                     cap_edges[counts.coedges + ci] = .{ .start = ends.top_a, .end = ends.top_b, .curve = high.curve, .t0 = high.t0, .t1 = high.t1, .forward = high.forward, .off = edge.off_face + high.own() };
                     growByCurve(&bottom_box, b.body.geometry.surface(bottom_plane).plane, b.body.geometry.curve(low.curve), low.t0, low.t1);
                     growByCurve(&top_box, b.body.geometry.surface(top_plane).plane, b.body.geometry.curve(high.curve), high.t0, high.t1);
-                    // The side: its outward normal is the traversal's tangent turned about
-                    // the sheet's normal
-                    const t_mid = (edge.t0 + edge.t1) / 2.0;
-                    const tangent = vec.scale(curve.d1(t_mid), if (coedge.same_sense) @as(f64, 1) else -1);
-                    const outward = vec.normalized(vec.cross(tangent, n_sheet)) orelse return diag.fail(error.Degenerate, .{ .code = .edge_too_short, .entity = .of(.edge, @backingInt(coedge.edge)) });
-                    specs[fi] = try sideFace(&b, &kept_sides, edge.curve, curve, low, high, ends, pa, pb, direction, d_hat, outward, &side_edges[ci]);
+                    specs[fi] = try sideFace(&b, &kept_sides, edge.curve, curve, low, high, ends, pa, pb, direction, d_hat, n_sheet, &side_edges[ci]);
                     side_loops[ci] = .{.{ .edges = &side_edges[ci] }};
                     specs[fi].loops = &side_loops[ci];
                     specs[fi].attribute = face.attribute;
@@ -329,10 +324,7 @@ fn decideExtruded(b: *Builder, sheet: *const Body, smooth: *const Smooth, direct
                         try uprights.append(allocator, .{ p, vec.add(p, direction) });
                     }
                     if (curve != .line) continue;
-                    const t_mid = (edge.t0 + edge.t1) / 2.0;
-                    const tangent = vec.scale(curve.d1(t_mid), if (coedge.same_sense) @as(f64, 1) else -1);
-                    const outward = vec.normalized(vec.cross(tangent, n_sheet)) orelse continue;
-                    try frames.append(allocator, sideFrame(pa, pb, d_hat, outward) orelse continue);
+                    try frames.append(allocator, sideFrame(pa, pb, d_hat, n_sheet) orelse continue);
                     try corners.append(allocator, sideCorners(pa, pb, direction));
                 }
             }
@@ -596,11 +588,7 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, axis_origin: Ve
                         growByCurve(&cap.end_box, g.surface(cap.end).plane, g.curve(g_end.curve), g_end.t0, g_end.t1);
                     }
                     if (on_axis) continue;
-                    // A side per span: the outward normal is the traversal's tangent turned
-                    // about the sheet's normal, as for an extrusion
-                    const t_mid = (edge.t0 + edge.t1) / 2.0;
-                    const tangent = vec.scale(curve.d1(t_mid), if (coedge.same_sense) @as(f64, 1) else -1);
-                    const outward = vec.normalized(vec.cross(tangent, frame.normal)) orelse return diag.fail(error.Degenerate, .{ .code = .edge_too_short, .entity = .of(.edge, @backingInt(coedge.edge)) });
+                    // A side per span
                     const first_side = si;
                     const first_spec = fi;
                     // Each span's edges kept: a full turn has exactly two spans, [0, π] and
@@ -621,7 +609,7 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, axis_origin: Ve
                             .ends = .{ .bottom_a = verts[k * n_vertices + ia], .bottom_b = verts[k * n_vertices + ib], .top_a = verts[k_end * n_vertices + ia], .top_b = verts[k_end * n_vertices + ib], .passage_a = passageAt(c), .passage_b = passageAt(coedge.next) },
                             .place_a = places[ia],
                             .place_b = places[ib],
-                        }, outward, side_edges[SIDE_EDGES * si ..][0..SIDE_EDGES]);
+                        }, side_edges[SIDE_EDGES * si ..][0..SIDE_EDGES]);
                         side_loops[si] = .{ .edges = side_edges[SIDE_EDGES * si ..][0..side.edge_count] };
                         specs[fi] = side.spec;
                         specs[fi].loops = side_loops[si..][0..1];
@@ -773,7 +761,8 @@ const Place = struct {
 };
 
 /// The plane through the axis the profile is turned in: the axis's direction, the radial
-/// direction (the side the profile lies on) and the plane's outward normal.
+/// direction (the side the profile lies on) and the plane's outward normal, the radial direction
+/// across the axis: the turn takes the plane away from its normal, always.
 const ProfileFrame = struct {
     origin: Vec3,
     z: Vec3,
@@ -1265,11 +1254,11 @@ const SideFace = struct { spec: sew.FaceSpec, edge_count: usize };
 
 /// The face swept by one edge over one angular span: a cylinder, plane, cone, sphere,
 /// torus or surface of revolution by the edge's kind and place, its loop counter-clockwise
-/// about `outward`. The edges go to `edges` in the natural order (the generator at `u0`,
+/// about the way out. The edges go to `edges` in the natural order (the generator at `u0`,
 /// the director arc at `b`, the generator at `u1` back, the director arc at `a` back),
 /// reversed when the surface's own orientation asks; a director arc of a point on the
 /// axis is a degenerate edge, left out on a plane (which has no singularity there).
-fn revolvedFace(b: *Builder, sides: *Sides, curve: curves.Curve, r: RevolvedEdge, outward: Vec3, edges: []sew.EdgeSpec) Error!SideFace {
+fn revolvedFace(b: *Builder, sides: *Sides, curve: curves.Curve, r: RevolvedEdge, edges: []sew.EdgeSpec) Error!SideFace {
     const g = &b.body.geometry;
     const tol = b.body.tol;
     const frame = r.frame;
@@ -1281,7 +1270,7 @@ fn revolvedFace(b: *Builder, sides: *Sides, curve: curves.Curve, r: RevolvedEdge
 
     const d_axial = r.place_b.axial - r.place_a.axial;
     const d_radial = r.place_b.swept() - r.place_a.swept();
-    if (curve == .line and canonical.tieToRounding(tol, d_axial, 0)) return planeSector(b, sides, r, outward, edges);
+    if (curve == .line and canonical.tieToRounding(tol, d_axial, 0)) return planeSector(b, sides, r, edges);
 
     // The parametric surfaces: u the angle, v along the generator as each kind has it,
     // read at both ends, and the generator's parameter mapped to v linearly
@@ -1362,11 +1351,13 @@ fn revolvedFace(b: *Builder, sides: *Sides, curve: curves.Curve, r: RevolvedEdge
     edges[1].pcurve = try b.pcurveLine(.{ 0, v_b }, .{ 1, 0 });
     edges[3].pcurve = try b.pcurveLine(.{ 0, v_a }, .{ 1, 0 });
     const box = geometry.Box2{ .min = .{ r.u0, @min(v_a, v_b) }, .max = .{ r.u1, @max(v_a, v_b) } };
-    // The surface's normal against the outward one at the middle of the span; the natural
-    // order climbs v first at u0, so it is counter-clockwise in UV when v falls from a to b
-    const u_mid = (r.u0 + r.u1) / 2.0;
-    const same_sense = vec.dot(g.surface(surface).normal(u_mid, (v_a + v_b) / 2.0), Affine.rotate(frame.z, u_mid).vector(outward)) > 0;
-    if ((v_b < v_a) != same_sense) reverseLoop(edges[0..SIDE_EDGES]);
+    // The surface's normal is the way it turns across its generator, v growing, and the way out the
+    // traversal's across the sheet's normal: as in `sideFace`, no point of the generator is asked.
+    // The turn goes away from that normal, so they agree where v grows from a to b. The natural
+    // order, which climbs v first at u0, is counter-clockwise in UV where v falls, so against the
+    // way out in both
+    const same_sense = v_b > v_a;
+    reverseLoop(edges[0..SIDE_EDGES]);
     return .{ .spec = .{ .surface = surface, .same_sense = same_sense, .loops = &.{}, .uv_box = box }, .edge_count = SIDE_EDGES };
 }
 
@@ -1920,12 +1911,12 @@ fn generatorPcurve(b: *Builder, gen: Copied, u: f64, v_a: f64, v_b: f64) Error!g
 }
 
 /// A line across the axis sweeps an annulus sector (a disc sector when one end is on the
-/// axis): a planar face facing `outward`, no pcurves, its loop laid by its winding in the
+/// axis): a planar face facing out (as `revolvedFace`), no pcurves, its loop laid by its winding in the
 /// plane, a degenerate inner arc left out.
-fn planeSector(b: *Builder, sides: *Sides, r: RevolvedEdge, outward: Vec3, edges: []sew.EdgeSpec) Error!SideFace {
+fn planeSector(b: *Builder, sides: *Sides, r: RevolvedEdge, edges: []sew.EdgeSpec) Error!SideFace {
     const g = &b.body.geometry;
     const frame = r.frame;
-    const normal = if (vec.dot(outward, frame.z) > 0) frame.z else vec.neg(frame.z);
+    const normal = if (r.place_b.swept() > r.place_a.swept()) vec.neg(frame.z) else frame.z;
     // Across the axis exactly, its ends at one place along it (`levelProfile`); the record
     // may face the other way, as `Builder.facingPlane` says
     const surface = try sides.of(b, r, .{ .plane = .{ .frame = Frame.init(frame.onAxis(middle(r.place_a.axial, r.place_b.axial)), frame.r_dir, normal) } });
@@ -2511,8 +2502,9 @@ fn leanOf(z: Vec3, direction: Vec3, d_hat: Vec3, tol: Tolerance, diag: *Diagnost
 
 /// The face swept by one edge: a plane for a line, a cylinder for an arc swept along its
 /// normal (`leanOf`), a linear-extrusion surface for any other curve; its loop counter-clockwise
-/// about `outward`. The four edges go to `edges`.
-fn sideFace(b: *Builder, sides: *Sides, record: geometry.CurveRef, curve: curves.Curve, low: Copied, high: Copied, ends: Ends, pa: Vec3, pb: Vec3, direction: Vec3, d_hat: Vec3, outward: Vec3, edges: *[4]sew.EdgeSpec) Error!sew.FaceSpec {
+/// about the way out, the traversal's tangent turned about the sheet's normal `n_sheet`. The four
+/// edges go to `edges`.
+fn sideFace(b: *Builder, sides: *Sides, record: geometry.CurveRef, curve: curves.Curve, low: Copied, high: Copied, ends: Ends, pa: Vec3, pb: Vec3, direction: Vec3, d_hat: Vec3, n_sheet: Vec3, edges: *[4]sew.EdgeSpec) Error!sew.FaceSpec {
     const g = &b.body.geometry;
     const up_a = try copyLine(b, pa, vec.add(pa, direction));
     const up_b = try copyLine(b, pb, vec.add(pb, direction));
@@ -2528,12 +2520,12 @@ fn sideFace(b: *Builder, sides: *Sides, record: geometry.CurveRef, curve: curves
     switch (curve) {
         .line => {
             // The plane through the edge and the direction, which holds the edge and its
-            // swept copy, facing out (its normal on `outward`'s side: the plane through
+            // swept copy, facing out (`sideFrame`: the plane through
             // the edge and the sheet's normal held the copy only when the sweep ran along
             // that normal, and a square swept along (0, 3, 3) had its sides 3 off their
             // top edges): v runs along the direction's part across the edge, so the loop
             // is counter-clockwise when the sweep rises
-            const frame = sideFrame(pa, pb, d_hat, outward) orelse return b.diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "a side swept along its own edge" });
+            const frame = sideFrame(pa, pb, d_hat, n_sheet) orelse return b.diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "a side swept along its own edge" });
             const corners = sideCorners(pa, pb, direction);
             const facing = try b.facingPlane(frame, &corners);
             const plane = g.surface(facing.surface).plane;
@@ -2566,10 +2558,11 @@ fn sideFace(b: *Builder, sides: *Sides, record: geometry.CurveRef, curve: curves
     edges[2].pcurve = try b.pcurveLine(.{ 0, v_top }, .{ 1, 0 });
     edges[3].pcurve = try verticalPcurve(b, la, pa, u_a, z);
     const box = geometry.Box2{ .min = .{ low.t0, @min(0, v_top) }, .max = .{ low.t1, @max(0, v_top) } };
-    // The surface's normal against the outward one, at the middle; the loop is
-    // counter-clockwise in UV when it goes the surface's way
-    const s = g.surface(surface);
-    const same_sense = vec.dot(s.normal((low.t0 + low.t1) / 2.0, v_top / 2.0), outward) > 0;
+    // The surface's normal is the curve's tangent across `z`, and the way out the traversal's
+    // across the sheet's normal: on one side of each other wherever they are read, so read nowhere
+    // (at the middle, a spline with a cusp there had no tangent, and was refused, find qo). The
+    // loop is counter-clockwise in UV when it goes the surface's way
+    const same_sense = low.forward == (vec.dot(z, n_sheet) > 0);
     const ccw_in_uv = (u_b > u_a) == (v_top > 0);
     if (ccw_in_uv != same_sense) reverseLoop(edges);
     return .{ .surface = surface, .same_sense = same_sense, .loops = &.{}, .uv_box = box };
@@ -2578,12 +2571,12 @@ fn sideFace(b: *Builder, sides: *Sides, record: geometry.CurveRef, curve: curves
 /// The pcurve of a vertical edge on a surface whose v is the distance along `z` from the
 /// sheet: `v(t) = (t − t_p)·(d · z)` for the line's parameter t, `t_p` at `p`.
 /// The frame of the plane a straight edge from `pa` to `pb` sweeps along `d_hat`: through
-/// the edge and the direction, facing `outward`'s side; null where the edge runs along the
-/// direction.
-fn sideFrame(pa: Vec3, pb: Vec3, d_hat: Vec3, outward: Vec3) ?Frame {
+/// the edge and the direction, facing out (the edge turned about the sheet's normal
+/// `n_sheet`); null where the edge runs along the direction.
+fn sideFrame(pa: Vec3, pb: Vec3, d_hat: Vec3, n_sheet: Vec3) ?Frame {
     const tangent = vec.normalized(vec.sub(pb, pa)).?;
     const across = vec.normalized(vec.cross(tangent, d_hat)) orelse return null;
-    const normal = if (vec.dot(across, outward) > 0) across else vec.neg(across);
+    const normal = if (vec.dot(across, vec.cross(tangent, n_sheet)) > 0) across else vec.neg(across);
     return Frame.init(pa, tangent, normal);
 }
 
