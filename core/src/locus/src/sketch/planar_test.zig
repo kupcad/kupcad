@@ -293,7 +293,8 @@ const PASSING_BY = [_]Case{
             .{ .a = .{ -0.18975515789725098, 0.7875577626459033 }, .b = .{ 0.6861396700817289, 0.5990504805204394 } },
         },
     } },
-    .{ .name = "an outline drawn twice, an arc of it cut in two", .area = 0.2922, .made = true, .outlines = &.{
+    // The first's radius is two zones from the others': their ends weld to an edge 1.09 zones long
+    .{ .name = "an outline drawn twice, an arc of it cut in two", .area = 0.2922, .made = false, .outlines = &.{
         &.{
             .{ .a = .{ -0.009913560010386095, 0.6477962272387697 }, .b = .{ -0.03453195982064105, 0.6461517254374889 }, .arc = .{ .c = .{ -0.02152353048184416, 0.636506423341979 }, .r = 0.016194168282938102, .ccw = true } },
             .{ .a = .{ -0.03453195982064105, 0.6461517254374889 }, .b = .{ -0.7454810386986106, -0.3114074457829425 } },

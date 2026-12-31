@@ -380,9 +380,14 @@ fn standing(allocator: std.mem.Allocator, points: []const Vec3, fixed: usize, gr
     if (group.len == 1) return points[group[0]];
     members.clearRetainingCapacity();
     try members.appendSlice(allocator, group);
-    std.mem.sort(u32, members.items, points, lesser);
-    const base = points[members.items[0]];
-    const centre = smallestCircle(points, members.items);
+    return middleOf(points, members.items);
+}
+
+/// The centre of the smallest circle holding the points `members`, which are left in order.
+pub fn middleOf(points: []const Vec3, members: []u32) Vec3 {
+    std.mem.sort(u32, members, points, lesser);
+    const base = points[members[0]];
+    const centre = smallestCircle(points, members);
     return .{ base[0] + centre[0], base[1] + centre[1], base[2] };
 }
 
@@ -494,20 +499,20 @@ fn within(allocator: std.mem.Allocator, cells: *const grid.Grid, p: Vec3, reach:
     std.mem.sort(u32, out.items, {}, std.sort.asc(u32));
 }
 
-fn componentOf(root: []u32, k: u32) u32 {
+pub fn componentOf(root: []u32, k: u32) u32 {
     var r = k;
     while (root[r] != r) : (work.add(.weld_near, 1)) r = root[r];
     return r;
 }
 
 /// Joins the components of `a` and `b`, the lesser root standing for both.
-fn unite(root: []u32, a: u32, b: u32) void {
+pub fn unite(root: []u32, a: u32, b: u32) void {
     const ra = componentOf(root, a);
     const rb = componentOf(root, b);
     if (ra != rb) root[@max(ra, rb)] = @min(ra, rb);
 }
 
-fn byRoot(root: []const u32, x: u32, y: u32) bool {
+pub fn byRoot(root: []const u32, x: u32, y: u32) bool {
     if (root[x] != root[y]) return root[x] < root[y];
     return x < y;
 }

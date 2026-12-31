@@ -36,8 +36,8 @@ const APART: f64 = 0.95;
 const MISREAD: f64 = 2;
 const MOST_WINDINGS: usize = 64;
 /// Two sectors of one circle over each other, in zones: its radius, each sector's arc from an
-/// angle to another, and a third sector beside them (its centre, radius and arc) whose centre
-/// is welded with theirs, the corners of all three at one vertex. Taken this many times as
+/// angle to another, and a third sector beside them (its centre, radius and arc), whose corner at
+/// its centre is welded with theirs. Taken this many times as
 /// large (`OVER_TIMES`) and as far (`BESIDE_TIMES`), that vertex comes within the zone of the
 /// circle or not.
 const Over = struct {
@@ -54,26 +54,26 @@ const BESIDE_TIMES = [_]f64{ 0.5, 0.7, 0.9, 1, 1.1 };
 /// nothing one way, 2.84 zones² the other), and the corners all at one vertex, the arcs one whole
 /// circle or two by which ends at which (2.3 zones² wound otherwise; refused one way alone).
 const OVER_APART = [_]Over{
-    .{ .arcs = .{ .{ 1.32, 3.8899 }, .{ 2.8898, 5.3899 } } },
-    .{ .r = 0.7410, .arcs = .{ .{ -0.7397, 4.4235 }, .{ 0.1721, 2.6841 } }, .beside = .{ .c = .{ -0.0709, 0.0712 }, .r = 0.9695, .arc = .{ -2.6807, -1.3120 } } },
+    .{ .r = 1.2143, .arcs = .{ .{ 0.2051, 5.117 }, .{ 1.4697, 2.7587 } }, .beside = .{ .c = .{ -0.5801, 0.6231 }, .r = 1.1802, .arc = .{ 4.7411, 8.4277 } } },
+    .{ .r = 0.7338, .arcs = .{ .{ 4.3937, 8.7883 }, .{ 5.6417, 8.7728 } }, .beside = .{ .c = .{ 0.0111, 0.7226 }, .r = 1.762, .arc = .{ 0.3931, 4.7152 } } },
 };
 /// Two whose arcs start or end at one vertex, one of them within the zone of its chord: the same
 /// two exchanged.
 const OVER_ALIKE = [_]Over{
-    .{ .r = 1.6495, .arcs = .{ .{ 2.8703, 4.3534 }, .{ 3.7360, 5.9123 } }, .beside = .{ .c = .{ -0.5282, 0.2650 }, .r = 0.7232, .arc = .{ 4.5792, 5.6072 } }, .far = 1.4 },
-    .{ .r = 1.6422, .arcs = .{ .{ 0.5629, 1.8772 }, .{ 0.8233, 1.9045 } }, .beside = .{ .c = .{ 0.6771, 0.2449 }, .r = 0.6065, .arc = .{ 2.7333, 4.6591 } } },
+    .{ .r = 1.6321, .arcs = .{ .{ 4.124, 5.2685 }, .{ 4.3436, 5.2027 } }, .beside = .{ .c = .{ 0.3637, -0.6633 }, .r = 1.5407, .arc = .{ 4.3414, 9.4101 } } },
+    .{ .r = 1.4001, .arcs = .{ .{ 5.7593, 9.4597 }, .{ 7.775, 9.6347 } }, .beside = .{ .c = .{ -0.4273, -0.1958 }, .r = 1.7471, .arc = .{ 1.0834, 4.198 } } },
 };
 /// Two sectors told apart by a rounding alone: a corner's vertex the zone off their circle, or
 /// an arc the zone from its chord, to a few of the last digits.
 const OVER_TIES = [_]Over{
-    .{ .r = 1.5, .far = 0.9843899857674052 + 32 * EPS },
-    .{ .r = 1.5, .far = 1.1167706720100357 + 32 * EPS },
-    .{ .far = 0.7, .r = 1.376739678311342 + 32 * EPS },
-    .{ .far = 0.7, .r = 1.9689104085455067 + 32 * EPS },
-    .{ .r = 1.5, .arcs = .{ .{ 1.3898, 4.242213255915726 + 32 * EPS }, .{ 2.8898, 5.3899 } } },
-    .{ .r = 1.5, .arcs = .{ .{ 1.3898, 3.8899 }, .{ 2.7740526890236152 + 32 * EPS, 5.3899 } } },
-    .{ .r = 1.5902130673635324, .arcs = .{ .{ 0.5150498624039067, 4.021913817668542 }, .{ 2.0377562997590766, 4.670121232638362 } }, .beside = .{ .c = .{ -0.0874793105380503, 0.39294965430661044 }, .r = 0.6259360172325573, .arc = .{ 2.1157690065882813, 5.670469987285914 } }, .far = 1.3310487580669648 },
-    .{ .r = 1.7355793813571503, .arcs = .{ .{ 3.5736633437117895, 7.398587888380209 }, .{ 5.029482053133016, 8.746839321918316 } }, .beside = .{ .c = .{ 0.21011004040971334, 0.6086992713419493 }, .r = 0.6550627237679022, .arc = .{ 5.379027098034813, 7.004012524508014 } }, .far = 0.6357513627281461 },
+    .{ .r = 1.5662, .arcs = .{ .{ 4.5645, 7.9215 }, .{ 6.121, 8.8975 } }, .beside = .{ .c = .{ 0.2074, 1.0092 }, .r = 1.6147, .arc = .{ 0.4348, 2.583 } }, .far = 0.8423932243555524 },
+    .{ .r = 1.4088, .arcs = .{ .{ 5.8212, 9.3818 }, .{ 6.814, 8.5465 } }, .beside = .{ .c = .{ 0.4561, 0.7363 }, .r = 1.6125, .arc = .{ 5.3696, 7.6618 } }, .far = 0.8758119810244173 },
+    .{ .r = 1.4206, .arcs = .{ .{ 2.1333, 6.9322 }, .{ 3.3572, 5.578 } }, .beside = .{ .c = .{ -0.4923, -0.1438 }, .r = 1.7333, .arc = .{ 1.6675, 3.8472 } }, .far = 0.9815206982792156 },
+    .{ .r = 1.1417, .arcs = .{ .{ 0.4486, 4.0035646583704185 }, .{ 1.7047, 6.2409 } }, .beside = .{ .c = .{ -0.1298, -0.1142 }, .r = 1.8652, .arc = .{ 2.8118, 7.7706 } } },
+    .{ .r = 1.6974, .arcs = .{ .{ 5.9755, 8.732857246761668 }, .{ 6.6082, 11.1385 } }, .beside = .{ .c = .{ 0.8953, 0.2786 }, .r = 1.7259, .arc = .{ 2.8228, 7.3822 } } },
+    .{ .r = 1.4946, .arcs = .{ .{ 0.5289, 3.2009509804973577 }, .{ 1.3092, 5.7744 } }, .beside = .{ .c = .{ -0.5651, 0.2044 }, .r = 1.7857, .arc = .{ 5.5113, 7.9006 } } },
+    .{ .r = 1.1882, .arcs = .{ .{ 4.6814, 9.3297 }, .{ 5.846148782129433, 8.2094 } }, .beside = .{ .c = .{ 0.2439, -0.1286 }, .r = 1.9035, .arc = .{ 1.0393, 2.6458 } } },
+    .{ .r = 1.618, .arcs = .{ .{ 1.3652, 5.2167 }, .{ 2.4967252273954013, 4.3762 } }, .beside = .{ .c = .{ -0.4535, -0.6421 }, .r = 1.5273, .arc = .{ 1.9383, 3.439 } } },
 };
 const EPS: f64 = std.math.floatEps(f64);
 /// Where the second of two such sheets is put beside the first, in zones.

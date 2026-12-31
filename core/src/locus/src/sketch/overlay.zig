@@ -29,6 +29,7 @@ const LineCircle = meeting_mod.LineCircle;
 const CommonChord = meeting_mod.CommonChord;
 const curves = @import("../geometry/curves.zig");
 const weld_set = @import("../spatial/weld_set.zig");
+const weld_circles = @import("weld_circles.zig");
 const bvh_mod = @import("../spatial/bvh.zig");
 const treap = @import("../spatial/treap.zig");
 const scan = @import("../spatial/scan.zig");
@@ -1345,146 +1346,35 @@ pub const Overlay = struct {
         return best;
     }
 
-    /// Each added edge's circle, welded as a set (null for a line). The centres within the
-    /// zone of each other are one centre, at their smallest circle's centre (`weld_set`), so concentric
-    /// circles share it; about it, circles the same (`canonical.sameCircle`: their own
-    /// rims within the zone all round) joined into components, each one circle of the
-    /// middle of their radii, the least and the greatest. Cocircular arcs that reach the overlay by different arithmetic (a round
-    /// join at a vertex three faces share, each face's own) are one circle here, so their
-    /// pieces merge into one arrangement edge instead of lying on each other. A member not
-    /// the same as its component's circle is refused (`NotOnePoint`), at it to rounding
-    /// refused (D27), as two circles the same to rounding are; a circle with no other the
-    /// same as it keeps its own where the welded centre moves its rim past the zone: the
-    /// centre and the radius welded apart, each within the zone, let a rim move twice the
-    /// zone, and an arc of the unit circle took a circle 0.9 zones off in centre and
-    /// radius, its ends 1.8 zones off it, and crossed a side it kept 1.4 zones clear of
-    /// with no cut there (audit 2026-12-04, B2). The first circle seen kept, two discs'
-    /// rims 0.5 zones apart welded onto whichever disc came first, and a box's top between
-    /// the rims touched the one circle at a point and crossed the other, the union two
-    /// faces one way round and one the other (the audit of 2026-12-07, W3).
+    /// Each added edge's circle, welded as a set (`weld_circles`; null for a line). Cocircular arcs
+    /// that reach the overlay by different arithmetic (a round join at a vertex three faces share,
+    /// each face's own) are one circle here, so their pieces merge into one arrangement edge instead
+    /// of lying on each other.
     fn weldCircles(self: *Overlay) Error![]?Arc {
         const allocator = self.allocator;
         const added = self.added.items;
         const circles = try allocator.alloc(?Arc, added.len);
         errdefer allocator.free(circles);
-        @memset(circles, null);
+        // The distinct circles, each once by its bits
+        var given: std.ArrayList(weld_circles.Round) = .empty;
+        defer given.deinit(allocator);
+        var seen = std.AutoHashMapUnmanaged([3]u64, u32).empty;
+        defer seen.deinit(allocator);
         for (added) |a| {
-            if (a.edge.arc != null) break;
-        } else return circles;
-        // The distinct circles and their distinct centres, each once by its bits
-        const Own = struct { c: Vec2, r: f64, centre: u32 = 0 };
-        var owns: std.ArrayList(Own) = .empty;
-        defer owns.deinit(allocator);
-        var own_seen = std.AutoHashMapUnmanaged([3]u64, u32).empty;
-        defer own_seen.deinit(allocator);
-        var centres: std.ArrayList(Vec3) = .empty;
-        defer centres.deinit(allocator);
-        var centre_seen = std.AutoHashMapUnmanaged([2]u64, u32).empty;
-        defer centre_seen.deinit(allocator);
-        const own_of = try allocator.alloc(u32, added.len);
-        defer allocator.free(own_of);
-        for (added, own_of) |a, *o| {
             const arc = a.edge.arc orelse continue;
-            const c = arc.c;
-            const entry = try own_seen.getOrPut(allocator, circleBits(arc));
-            if (!entry.found_existing) {
-                const centre = try centre_seen.getOrPut(allocator, .{ @bitCast(c[0]), @bitCast(c[1]) });
-                if (!centre.found_existing) {
-                    centre.value_ptr.* = @intCast(centres.items.len);
-                    try centres.append(allocator, .{ c[0], c[1], 0 });
-                }
-                entry.value_ptr.* = @intCast(owns.items.len);
-                try owns.append(allocator, .{ .c = c, .r = arc.r, .centre = centre.value_ptr.* });
-            }
-            o.* = entry.value_ptr.*;
+            const entry = try seen.getOrPut(allocator, circleBits(arc));
+            if (entry.found_existing) continue;
+            entry.value_ptr.* = @intCast(given.items.len);
+            try given.append(allocator, .{ arc.c[0], arc.c[1], arc.r });
         }
-        const welded_of = try allocator.alloc(u32, centres.items.len);
-        defer allocator.free(welded_of);
-        var welded: std.ArrayList(Vec3) = .empty;
-        defer welded.deinit(allocator);
-        try weldError(self.welder.weld(allocator, centres.items, 0, 0, welded_of, &welded));
-        for (owns.items) |*own| own.centre = welded_of[own.centre];
-        // About each welded centre, the circles by radius; the same ones joined
-        const m = owns.items.len;
-        const by_radius = try allocator.alloc(u32, m);
-        defer allocator.free(by_radius);
-        for (by_radius, 0..) |*b, i| b.* = @intCast(i);
-        const ByRadius = struct {
-            fn lessThan(list: []const Own, x: u32, y: u32) bool {
-                if (list[x].centre != list[y].centre) return list[x].centre < list[y].centre;
-                if (list[x].r != list[y].r) return list[x].r < list[y].r;
-                return x < y;
-            }
-        };
-        std.mem.sort(u32, by_radius, owns.items, ByRadius.lessThan);
-        const root = try allocator.alloc(u32, m);
-        defer allocator.free(root);
-        for (root, 0..) |*r, i| r.* = @intCast(i);
-        var at_band: std.ArrayList([2]u32) = .empty;
-        defer at_band.deinit(allocator);
-        for (by_radius, 0..) |x, k| {
-            const ox = owns.items[x];
-            for (by_radius[k + 1 ..]) |y| {
-                const oy = owns.items[y];
-                // Radii past twice the zone apart are apart by any band the zone allows
-                if (oy.centre != ox.centre or oy.r - ox.r > 2 * self.tol.zone) break;
-                switch (canonical.verdict(&canonical.sameCircle(flatCircle(ox.c, ox.r), flatCircle(oy.c, oy.r), self.tol))) {
-                    .same => {
-                        const rx = componentOf(root, x);
-                        const ry = componentOf(root, y);
-                        if (rx != ry) root[@max(rx, ry)] = @min(rx, ry);
-                    },
-                    .at_tolerance => try at_band.append(allocator, .{ x, y }),
-                    .apart => {},
-                }
-            }
-        }
-        for (root, 0..) |_, i| root[i] = componentOf(root, @intCast(i));
-        for (at_band.items) |pair| if (root[pair[0]] != root[pair[1]]) return error.AtTolerance;
-        // Each component's middle radius, between its least and its greatest (in
-        // `by_radius`'s order): the smallest interval holding its radii, as a weld of points
-        // stands at its smallest circle's centre (`weld_set`), so a radius two arcs reach by
-        // different arithmetic, one to rounding, counts as one and not twice (find ij's rule)
-        const least = try allocator.alloc(f64, m);
-        defer allocator.free(least);
-        const greatest = try allocator.alloc(f64, m);
-        defer allocator.free(greatest);
-        const count = try allocator.alloc(u32, m);
-        defer allocator.free(count);
-        @memset(count, 0);
-        for (by_radius) |x| {
-            const r = root[x];
-            if (count[r] == 0) least[r] = owns.items[x].r;
-            greatest[r] = owns.items[x].r;
-            count[r] += 1;
-        }
-        const welded_circle = try allocator.alloc(?Arc, m);
-        defer allocator.free(welded_circle);
-        // Each circle decided on its own, in the order the circles were given: their
-        // refusals gathered, the first by `Code.outranks` reported (`Refused`)
-        var refused: Refused = .{};
-        for (owns.items, root, welded_circle) |own, r, *out| {
-            const centre = welded.items[own.centre];
-            const at = Vec2{ centre[0], centre[1] };
-            const radius = if (count[r] == 1) own.r else (least[r] + greatest[r]) / 2;
+        const welded = try allocator.alloc(weld_circles.Round, given.items.len);
+        defer allocator.free(welded);
+        try weldError(weld_circles.weld(allocator, given.items, self.tol, welded));
+        for (added, circles) |a, *out| {
             out.* = null;
-            switch (canonical.verdict(&canonical.sameCircle(flatCircle(own.c, own.r), flatCircle(at, radius), self.tol))) {
-                .same => out.* = .{ .c = at, .r = radius, .ccw = true },
-                .at_tolerance => try refused.caught(error.AtTolerance),
-                .apart => if (count[r] != 1) try refused.caught(error.NotOnePoint),
-            }
-        }
-        try refused.settle();
-        for (added, own_of, circles) |a, o, *out| {
-            const arc = a.edge.arc orelse {
-                out.* = null;
-                continue;
-            };
-            const w = welded_circle[o] orelse {
-                out.* = arc;
-                continue;
-            };
-            out.* = .{ .c = w.c, .r = w.r, .ccw = arc.ccw };
+            const arc = a.edge.arc orelse continue;
+            const w = welded[seen.get(circleBits(arc)).?];
+            out.* = .{ .c = .{ w[0], w[1] }, .r = w[2], .ccw = arc.ccw };
         }
         return circles;
     }

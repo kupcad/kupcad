@@ -314,7 +314,7 @@ rounding and one in its end strip, were refused `at_tolerance` as stored and
 `below_feature_size` and `at_tolerance`. The 2D overlay's errors carry no finding until
 their caller names them (`overlay.refusal`), so its sets keep the error whose code
 (`overlay.codeOf`, `weld_set.codeOf`) outranks (`diagnostics.Outranking`): the welder's
-components (`weld_set`), the welded circles (`weldCircles`), the lens groups and a
+components (`weld_set`), the welded circles (`weld_circles`), the lens groups and a
 lens's members (`mergeLenses`, `lensKeeper`); and a sketch boolean's build and its
 features of two sheets nearer than the minimum feature size are one set, no longer the
 build's band first.
@@ -2225,12 +2225,15 @@ checks what the chains promise.
 Three of the overlay's decisions are made once, by geometry, not by the order its inputs
 came in (audit 2026-12-04). Two circles are the same when their rims lie within the zone of
 each other all round, the centres' distance plus the radii's difference (`canonical.sameCircle`,
-which the body's interner reads too). The circles are welded as a set (`weldCircles`, the
-audit of 2026-12-07, W3): the centres as points (`weld_set`), so concentric circles share
-theirs, and about each centre the circles the same as each other one circle of the middle
-of their radii, the least and the greatest (a radius reached twice to rounding counts once,
-as a weld of points stands at its smallest circle's centre: find ij), a member not the same as it refused `below_feature_size`; a circle with no other the
-same keeps its own where the welded centre would move its rim past the zone. The first
+which the body's interner reads too). The circles are welded as a set, centre and radius
+together (`sketch/weld_circles.zig`): those the same as each other, through any two, are one
+circle, at the centre of the smallest circle holding their centres (`weld_set.middleOf`) and of
+the middle of their radii, the least and the greatest (a radius reached twice to rounding counts
+once: find ij); a member not the same as it is refused `below_feature_size`, and sets standing
+the same as each other are joined in turn, so no two circles of the outcome lie within the zone
+of each other. A circle alike to none keeps its bits. With the centres welded first and the
+radii about each after, a circle took a centre a zone from its own for another's sake, and two
+within the zone of each other stayed two (find 748 and its kin, 2026-12-31). The first
 circle seen kept, two discs' rims 0.5 zones apart took whichever came first, and a box's
 top between them touched the one and crossed the other, two faces against one by the
 operands' order. An arc's box, which finds the pairs to cut, is grown by how far its ends
