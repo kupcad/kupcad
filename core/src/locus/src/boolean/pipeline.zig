@@ -1668,15 +1668,15 @@ fn faceMap(allocator: std.mem.Allocator, result: *Body, made: *const Made, log: 
     }
 }
 
-/// The builder's vertex for merged vertex `m`, made on its first use with the merged
-/// vertex's gap.
-/// Merged vertex `m` as a vertex of the result, its point its own record (the paves keep
+/// Merged vertex `m` as a vertex of the result, made on its first use with the merged vertex's
+/// gap and what it was computed at, its point its own record (the paves keep
 /// merged vertices further apart than the intersection tolerance: none is welded again).
 fn builderVertex(b: *primitives.Builder, paves: *const pave.Paves, vertex_of: []types.VertexIndex, m: u32) Error!types.VertexIndex {
     if (vertex_of[m] == .none) {
         const at = b.body.geometry.addPoint(b.allocator, paves.point(m)) catch |e| return b.fail(e);
         vertex_of[m] = try b.vertexAt(at);
         b.body.vertex(vertex_of[m]).gap = paves.gaps.items[m];
+        b.body.vertex(vertex_of[m]).computed_at = paves.computed.items[m];
     }
     return vertex_of[m];
 }

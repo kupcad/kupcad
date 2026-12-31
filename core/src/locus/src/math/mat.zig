@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const vec = @import("vec.zig");
+const trig = @import("trig.zig");
 const Vec3 = vec.Vec3;
 
 /// Row-major 3×3: `m[row * 3 + col]`.
@@ -223,6 +224,27 @@ pub const Affine = struct {
             @sqrt(m[1] * m[1] + m[4] * m[4] + m[7] * m[7]),
             @sqrt(m[2] * m[2] + m[5] * m[5] + m[8] * m[8]),
         };
+    }
+
+    /// The most the map stretches any length: the square root of the largest eigenvalue of the
+    /// columns' products, the largest column's length where the axes stay orthogonal. The
+    /// symmetric matrix's eigenvalues by the cosines of a third of an angle, the largest at the
+    /// least of them.
+    pub fn largestStretch(self: *const Affine) f64 {
+        const lengths = self.columnLengths();
+        const dots = self.columnDots();
+        const longest = @max(lengths[0], lengths[1], lengths[2]);
+        const off = vec.dot(dots, dots);
+        if (off == 0) return longest;
+        const squares: Vec3 = .{ lengths[0] * lengths[0], lengths[1] * lengths[1], lengths[2] * lengths[2] };
+        const mean = (squares[0] + squares[1] + squares[2]) / 3;
+        const from_mean = vec.sub(squares, @splat(mean));
+        const spread = @sqrt((vec.dot(from_mean, from_mean) + 2 * off) / 6);
+        const p = vec.scale(from_mean, 1 / spread);
+        const q = vec.scale(dots, 1 / spread);
+        const half = std.math.clamp(det3(&.{ p[0], q[0], q[2], q[0], p[1], q[1], q[2], q[1], p[2] }) / 2, -1, 1);
+        const angle = trig.atan2(@sqrt((1 - half) * (1 + half)), half) / 3;
+        return @max(longest, @sqrt(mean + 2 * spread * @cos(angle)));
     }
 
     /// The dot products of the columns pairwise: zero when the axes stay orthogonal.

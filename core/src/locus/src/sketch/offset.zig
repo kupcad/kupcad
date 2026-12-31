@@ -205,9 +205,19 @@ const Piece = struct {
     arc: ?Arc,
     to: VertexIndex,
     after: u32,
+    /// What `a` and `b` were computed at (`InputEdge.computed_at`).
+    computed_at: [2]f64,
 
     fn edge(self: Piece) overlay_mod.InputEdge {
-        return .{ .a = self.a, .b = self.b, .arc = self.arc };
+        return .{ .a = self.a, .b = self.b, .arc = self.arc, .computed_at = self.computed_at };
+    }
+
+    /// What a point moved off the piece's end `i` (0 `a`, 1 `b`) is computed at
+    /// (`types.Vertex.computed_at`): along an arc's ray or its tangent, its circle's reach, along
+    /// a line's normal what both its ends were.
+    fn movedAt(self: Piece, i: usize) f64 {
+        if (self.arc) |arc| return @max(self.computed_at[i], overlay_mod.circleReach(arc));
+        return @max(self.computed_at[0], self.computed_at[1]);
     }
 
     /// The unit tangent at the start and at the end, the way the piece runs.
@@ -233,6 +243,7 @@ fn turnAround(pieces: []Piece, first: u32) void {
     const last_to = pieces[0].to;
     for (pieces, 0..) |*piece, i| {
         std.mem.swap(Vec2, &piece.a, &piece.b);
+        std.mem.swap(f64, &piece.computed_at[0], &piece.computed_at[1]);
         if (piece.arc) |*arc| arc.ccw = !arc.ccw;
         const next = (i + 1) % pieces.len;
         piece.to = if (next == 0) last_to else pieces[next].to;
@@ -278,13 +289,14 @@ fn loopPieces(allocator: std.mem.Allocator, sheet: *const Body, smooth: *const s
             // The run goes on along its circle (one curve record, run the same way)
             const run = &pieces.items[pieces.items.len - 1];
             run.b = edge.b;
+            run.computed_at[1] = edge.computed_at[1];
             run.to = end;
             if (through == null) through = sheet.coedgeStart(c);
         } else {
             try closeRun(allocator, pieces, first, from, through);
             from = sheet.coedgeStart(c);
             through = null;
-            try pieces.append(allocator, .{ .a = edge.a, .b = edge.b, .arc = edge.arc, .to = end, .after = @intCast(pieces.items.len + 1) });
+            try pieces.append(allocator, .{ .a = edge.a, .b = edge.b, .arc = edge.arc, .to = end, .after = @intCast(pieces.items.len + 1), .computed_at = edge.computed_at });
         }
         c = sheet.coedge(c).next;
         if (c == start) break;
@@ -309,8 +321,10 @@ fn closeRun(allocator: std.mem.Allocator, pieces: *std.ArrayList(Piece), first: 
     if (run.to != from) return;
     const arc = run.arc orelse return;
     const opposite = vec.sub2(vec.scale2(arc.c, 2), run.a);
-    const second: Piece = .{ .a = opposite, .b = run.b, .arc = arc, .to = run.to, .after = @intCast(pieces.items.len + 1) };
+    const reach = overlay_mod.circleReach(arc);
+    const second: Piece = .{ .a = opposite, .b = run.b, .arc = arc, .to = run.to, .after = @intCast(pieces.items.len + 1), .computed_at = .{ reach, run.computed_at[1] } };
     run.b = opposite;
+    run.computed_at[1] = reach;
     run.to = middle_vertex;
     try pieces.append(allocator, second);
 }
@@ -466,6 +480,10 @@ const Band = struct {
         // Each loop below runs the piece its own way with the sweep on its left: that is
         // counter-clockwise when the sweep is on the left, else it is turned around
         const forward = delta < 0;
+        // What the piece's ends, and the points they move to, were computed at
+        const at_a, const at_b = piece.computed_at;
+        const moved_a = piece.movedAt(0);
+        const moved_b = piece.movedAt(1);
         if (piece.arc) |arc| {
             // The region is inside a counter-clockwise arc's circle, outside a clockwise
             // one's; the moved radius is signed, negative past the centre
@@ -478,23 +496,23 @@ const Band = struct {
             const b_moved = vec.addScaled2(arc.c, vec.sub2(piece.b, arc.c), radius / vec.distance2(piece.b, arc.c));
             if (radius > self.zone) {
                 const annulus = [_]InputEdge{
-                    .{ .a = piece.a, .b = piece.b, .arc = arc },
-                    .{ .a = piece.b, .b = b_moved },
-                    .{ .a = b_moved, .b = a_moved, .arc = .{ .c = arc.c, .r = radius, .ccw = !arc.ccw } },
-                    .{ .a = a_moved, .b = piece.a },
+                    .{ .a = piece.a, .b = piece.b, .arc = arc, .computed_at = .{ at_a, at_b } },
+                    .{ .a = piece.b, .b = b_moved, .computed_at = .{ at_b, moved_b } },
+                    .{ .a = b_moved, .b = a_moved, .arc = .{ .c = arc.c, .r = radius, .ccw = !arc.ccw }, .computed_at = .{ moved_b, moved_a } },
+                    .{ .a = a_moved, .b = piece.a, .computed_at = .{ moved_a, at_a } },
                 };
                 return self.region(.sweep, if (radius > arc.r) .{ .outside = arc } else null, .{ piece.a, piece.b }, &annulus, 3, 1, forward);
             }
             try self.region(.sweep, null, .{ piece.a, piece.b }, &.{
-                .{ .a = piece.a, .b = piece.b, .arc = arc },
-                .{ .a = piece.b, .b = arc.c },
-                .{ .a = arc.c, .b = piece.a },
+                .{ .a = piece.a, .b = piece.b, .arc = arc, .computed_at = .{ at_a, at_b } },
+                .{ .a = piece.b, .b = arc.c, .computed_at = .{ at_b, 0 } },
+                .{ .a = arc.c, .b = piece.a, .computed_at = .{ 0, at_a } },
             }, 2, 1, forward);
             if (-radius > self.zone and self.join == .bevel) {
                 try self.region(.past_centre, null, .{ arc.c, arc.c }, &.{
-                    .{ .a = arc.c, .b = a_moved },
-                    .{ .a = a_moved, .b = b_moved, .arc = .{ .c = arc.c, .r = -radius, .ccw = arc.ccw } },
-                    .{ .a = b_moved, .b = arc.c },
+                    .{ .a = arc.c, .b = a_moved, .computed_at = .{ 0, moved_a } },
+                    .{ .a = a_moved, .b = b_moved, .arc = .{ .c = arc.c, .r = -radius, .ccw = arc.ccw }, .computed_at = .{ moved_a, moved_b } },
+                    .{ .a = b_moved, .b = arc.c, .computed_at = .{ moved_b, 0 } },
                 }, 0, 2, forward);
             }
             return;
@@ -503,10 +521,10 @@ const Band = struct {
         const a_moved = vec.addScaled2(piece.a, right, delta);
         const b_moved = vec.addScaled2(piece.b, right, delta);
         try self.region(.sweep, .{ .line = .{ .at = piece.a, .normal = if (forward) vec.scale2(right, -1) else right } }, .{ piece.a, piece.b }, &.{
-            .{ .a = piece.a, .b = piece.b },
-            .{ .a = piece.b, .b = b_moved },
-            .{ .a = b_moved, .b = a_moved },
-            .{ .a = a_moved, .b = piece.a },
+            .{ .a = piece.a, .b = piece.b, .computed_at = .{ at_a, at_b } },
+            .{ .a = piece.b, .b = b_moved, .computed_at = .{ at_b, moved_b } },
+            .{ .a = b_moved, .b = a_moved, .computed_at = .{ moved_b, moved_a } },
+            .{ .a = a_moved, .b = piece.a, .computed_at = .{ moved_a, at_a } },
         }, 3, 1, forward);
     }
 
@@ -531,13 +549,21 @@ const Band = struct {
         // to the start of the next and back: counter-clockwise when the gap is on the
         // region's right, else turned around
         const forward = delta > 0;
+        // What the corner and the two sweeps' ends there were computed at; a miter's tip and a
+        // cap's ends are made of both sweeps
+        const at_v = piece.computed_at[1];
+        const at_1 = piece.movedAt(1);
+        const at_2 = next.movedAt(0);
+        const at_both = @max(at_1, at_2);
+        const out: InputEdge = .{ .a = v, .b = end1, .computed_at = .{ at_v, at_1 } };
+        const back: InputEdge = .{ .a = start2, .b = v, .computed_at = .{ at_2, at_v } };
         switch (self.join) {
             .round => try self.atCorner(v, &.{
-                .{ .a = v, .b = end1 },
-                .{ .a = end1, .b = start2, .arc = .{ .c = v, .r = @abs(delta), .ccw = turn > 0 } },
-                .{ .a = start2, .b = v },
+                out,
+                .{ .a = end1, .b = start2, .arc = .{ .c = v, .r = @abs(delta), .ccw = turn > 0 }, .computed_at = .{ at_1, at_2 } },
+                back,
             }, forward),
-            .bevel => try self.atCorner(v, &.{ .{ .a = v, .b = end1 }, .{ .a = end1, .b = start2 }, .{ .a = start2, .b = v } }, forward),
+            .bevel => try self.atCorner(v, &.{ out, .{ .a = end1, .b = start2, .computed_at = .{ at_1, at_2 } }, back }, forward),
             .miter => {
                 // The offset lines' meeting point, when within the limit; a cap otherwise. A
                 // reach within the zone of the limit is within it, as any two lengths that
@@ -572,13 +598,18 @@ const Band = struct {
                     const reach = @abs(delta) / @sqrt(across / 2);
                     if (try self.decide(.distance(reach, self.miter_limit * @abs(delta) + self.zone, scale), piece, "a miter whose reach is the limit and the zone") == .same) {
                         const meet = miterPoint(v, t1, t2, delta, across);
-                        try self.atCorner(v, &.{ .{ .a = v, .b = end1 }, .{ .a = end1, .b = meet }, .{ .a = meet, .b = start2 }, .{ .a = start2, .b = v } }, forward);
+                        try self.atCorner(v, &.{
+                            out,
+                            .{ .a = end1, .b = meet, .computed_at = .{ at_1, at_both } },
+                            .{ .a = meet, .b = start2, .computed_at = .{ at_both, at_2 } },
+                            back,
+                        }, forward);
                         return;
                     }
                 }
-                try self.squareCap(piece, scale, end1, t1, start2, t2, turn > 0, forward);
+                try self.squareCap(piece, scale, out, t1, back, t2, turn > 0, forward);
             },
-            .square => try self.squareCap(piece, scale, end1, t1, start2, t2, turn > 0, forward),
+            .square => try self.squareCap(piece, scale, out, t1, back, t2, turn > 0, forward),
         }
     }
 
@@ -611,8 +642,12 @@ const Band = struct {
     /// sweep came after it and the offset's where it came before, as the loop's first
     /// vertex fell; the edge between, 3 zones long, turned 16° by that, and a bevel 1.5
     /// out took 0.07 of area apart moved (the 2D chain fuzzer's find if, 2026-12-07).
-    fn squareCap(self: *Band, piece: Piece, scale: f64, end1: Vec2, t1: Vec2, start2: Vec2, t2: Vec2, left: bool, forward: bool) Error!void {
+    ///
+    /// `out` runs from the corner to the first offset's end, `back` from the second's to it.
+    fn squareCap(self: *Band, piece: Piece, scale: f64, out: InputEdge, t1: Vec2, back: InputEdge, t2: Vec2, left: bool, forward: bool) Error!void {
         const v = piece.b;
+        const end1 = out.b;
+        const start2 = back.a;
         const across = vec.perp2(vec.sub2(start2, end1));
         // `corner` keeps the two ends more than the zone apart
         const bisector = vec.normalized2(if (left) vec.scale2(across, -1) else across) orelse return;
@@ -620,7 +655,16 @@ const Band = struct {
         const along_cap = vec.perp2(bisector);
         const c1 = try self.capEnd(piece, scale, end1, linesMeet(end1, t1, on_cap, along_cap));
         const c2 = try self.capEnd(piece, scale, start2, linesMeet(start2, t2, on_cap, along_cap));
-        try self.atCorner(v, &.{ .{ .a = v, .b = end1 }, .{ .a = end1, .b = c1 }, .{ .a = c1, .b = c2 }, .{ .a = c2, .b = start2 }, .{ .a = start2, .b = v } }, forward);
+        const at_1 = out.computed_at[1];
+        const at_2 = back.computed_at[0];
+        const at_both = @max(at_1, at_2);
+        try self.atCorner(v, &.{
+            out,
+            .{ .a = end1, .b = c1, .computed_at = .{ at_1, at_both } },
+            .{ .a = c1, .b = c2, .computed_at = .{ at_both, at_both } },
+            .{ .a = c2, .b = start2, .computed_at = .{ at_both, at_2 } },
+            back,
+        }, forward);
     }
 
     /// Where a cap meets the offset line through `end` (`meet`): `end` itself when parallel
@@ -829,7 +873,7 @@ const Band = struct {
     }
 
     fn reversed(e: InputEdge) InputEdge {
-        return .{ .a = e.b, .b = e.a, .arc = if (e.arc) |arc| .{ .c = arc.c, .r = arc.r, .ccw = !arc.ccw } else null };
+        return e.reversed();
     }
 
     fn edge(self: *Band, e: InputEdge) Error!void {

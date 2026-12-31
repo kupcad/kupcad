@@ -204,9 +204,10 @@ pub fn inputEdge(sheet: *const Body, c: types.CoedgeIndex, diag: *Diagnostics) E
     const e = sheet.edge(coedge.edge);
     const a = flat(sheet.point(sheet.coedgeStart(c)));
     const b = flat(sheet.point(sheet.coedgeEnd(c)));
+    const computed_at = [2]f64{ sheet.vertex(sheet.coedgeStart(c)).computed_at, sheet.vertex(sheet.coedgeEnd(c)).computed_at };
     return switch (sheet.geometry.curve(e.curve)) {
-        .line => .{ .a = a, .b = b },
-        .circle => |circle| .{ .a = a, .b = b, .arc = .{ .c = flat(circle.c), .r = circle.r, .ccw = circle.ccwAbout(vec.Z3, coedge.same_sense) } },
+        .line => .{ .a = a, .b = b, .computed_at = computed_at },
+        .circle => |circle| .{ .a = a, .b = b, .computed_at = computed_at, .arc = .{ .c = flat(circle.c), .r = circle.r, .ccw = circle.ccwAbout(vec.Z3, coedge.same_sense) } },
         else => diag.fail(error.NotRepresentable, .{ .code = .not_implemented, .entity = .of(.edge, @backingInt(coedge.edge)), .label = "a sketch edge that is neither a line nor an arc" }),
     };
 }
@@ -286,7 +287,10 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
             const made = if (piece.arc != null and piece.a == piece.b and uses[piece.a] == 1) try wholeCircle(&b, piece.arc.?, &circles, &seams, &two) else made: {
                 for ([2]u32{ piece.a, piece.b }) |v| {
                     const p = pts.at(v);
-                    if (vertex_of[v] == .none) vertex_of[v] = try b.vertex(.{ p[0], p[1], 0 });
+                    if (vertex_of[v] == .none) {
+                        vertex_of[v] = try b.vertex(.{ p[0], p[1], 0 });
+                        b.body.vertex(vertex_of[v]).computed_at = pts.computedAt(v);
+                    }
                 }
                 if (piece.arc == null) {
                     try straight.append(allocator, .{ .spec = si, .start = vertex_of[piece.a], .end = vertex_of[piece.b] });
@@ -401,13 +405,22 @@ const Piece = struct { a: u32, b: u32, arc: ?overlay_mod.Arc };
 /// vertices two ways of merging tied to rounding (`mergePieces`), numbered on from them.
 const Points = struct {
     o: *const Overlay,
-    middles: std.ArrayList(Vec2) = .empty,
+    middles: std.ArrayList(Middle) = .empty,
 
     fn at(self: *const Points, i: u32) Vec2 {
         const n = self.o.points.items.len;
-        return if (i < n) self.o.point(i) else self.middles.items[i - n];
+        return if (i < n) self.o.point(i) else self.middles.items[i - n].p;
+    }
+
+    /// What point `i` was computed at (`types.Vertex.computed_at`).
+    fn computedAt(self: *const Points, i: u32) f64 {
+        const n = self.o.points.items.len;
+        return if (i < n) self.o.computed.items[i] else self.middles.items[i - n].computed_at;
     }
 };
+
+/// The middle of two vertices, what it was computed at the larger of theirs.
+const Middle = struct { p: Vec2, computed_at: f64 };
 
 /// The cycle's half-edges as pieces (`mergePieces`), or each half-edge a piece of its own
 /// where merging them would change the cycle's sense, outer or hole (its area's sign, as
@@ -523,7 +536,8 @@ fn mergePieces(allocator: std.mem.Allocator, pts: *Points, out: []Piece, boundar
         const off = ctx.offPieces(m, span.first, span.last);
         if (canonical.verdict(&.{off}) != .same) return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "the middle of two ways of merging a sketch's pieces, off them by the zone or more,", .measured = off.measured, .threshold = off.limit });
         e.* = @intCast(o.points.items.len + pts.middles.items.len);
-        try pts.middles.append(allocator, m);
+        const computed_at = @max(o.computed.items[o.origin(ctx.half(span.first))], o.computed.items[o.origin(ctx.half(span.last))]);
+        try pts.middles.append(allocator, .{ .p = m, .computed_at = computed_at });
     }
     // Round the cycle to its first point again
     ends[ends.len - 1] = ends[0];

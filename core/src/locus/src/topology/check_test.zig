@@ -121,6 +121,7 @@ pub const MALFORMED = [_]Malformed{
     .{ .name = "tag_parent_itself", .what = "a tag row split from itself: every walk up the table round for ever", .edit = .{ "\"tags\": []", "\"tags\": [{ \"op\": 1, \"source\": \"split\", \"a\": 1, \"b\": 0 }]" }, .refused = true },
     .{ .name = "tag_parent_past_table", .what = "a tag row merged from row 7 of a table of one", .edit = .{ "\"tags\": []", "\"tags\": [{ \"op\": 1, \"source\": \"merged\", \"a\": 7, \"b\": 1 }]" }, .refused = true },
     .{ .name = "point_not_finite", .what = "a vertex's point not a number", .breaks = pointNotFinite, .level = .geometric, .rule = .not_finite, .refused = true },
+    .{ .name = "computed_at_negative", .what = "a vertex computed at a size below none", .breaks = computedBelowNone, .level = .geometric, .rule = .not_positive, .refused = true },
     .{ .name = "not_orthonormal", .what = "a face's plane with no normal: every point on it, the body of no volume", .breaks = planeNoNormal, .level = .geometric, .rule = .not_orthonormal, .refused = true },
     // Structural
     .{ .name = "next_prev_not_reciprocal", .what = "a coedge whose next's prev is another", .breaks = nextPrevNotReciprocal, .rule = .next_prev_not_reciprocal },
@@ -304,6 +305,10 @@ fn pointNotFinite(b: *Body) !void {
     // A NaN passed every rule written `measured > limit` and the reader took it (the
     // research review, 2026-11-14): the reader refuses it, the checker names it
     b.geometry.points.items[@backingInt(b.vertex(types.VertexIndex.of(0)).point)][0] = std.math.nan(f64);
+}
+
+fn computedBelowNone(b: *Body) !void {
+    b.vertex(types.VertexIndex.of(0)).computed_at = -1;
 }
 
 fn planeNoNormal(b: *Body) !void {

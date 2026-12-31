@@ -64,10 +64,12 @@ const Face = struct {
 /// corners are farther apart than the zone (each lies farther than it from the hull of the
 /// rest); one the interner welds to another's record is refused, as the checker refuses
 /// two vertices within the zone (`vertices_too_close`).
-fn cornerVertex(allocator: std.mem.Allocator, b: *primitives.Builder, records: *std.AutoHashMapUnmanaged(u32, void), p: Vec3) Error!types.VertexIndex {
+fn cornerVertex(allocator: std.mem.Allocator, b: *primitives.Builder, records: *std.AutoHashMapUnmanaged(u32, void), p: Vec3, computed_at: f64) Error!types.VertexIndex {
     const r = try b.point(p);
     if ((try records.getOrPut(allocator, @backingInt(r))).found_existing) return b.diag.fail(error.Degenerate, .{ .code = .vertices_too_close, .label = "two corners of the hull, within the zone of each other" });
-    return b.vertexAt(r);
+    const v = try b.vertexAt(r);
+    b.body.vertex(v).computed_at = computed_at;
+    return v;
 }
 
 /// Whether point `i` of `pts` goes before point `j` where a measure of the initial
@@ -880,6 +882,14 @@ pub const Quickhull = struct {
 /// 3 random runs in 3,000, 2026-12-09). Fewer than four points, or all of them within the
 /// zone of one plane, is `error.Degenerate`.
 pub fn hull(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, diag: *Diagnostics) Error!Body {
+    return hullOf(allocator, tol, points, &.{}, diag);
+}
+
+/// The hull of `points` as `hull` makes it, each corner keeping what its point was computed at,
+/// `computed_at` by point (`types.Vertex.computed_at`): the corners of bodies. Empty, every point
+/// is given.
+pub fn hullOf(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, computed_at: []const f64, diag: *Diagnostics) Error!Body {
+    std.debug.assert(computed_at.len == 0 or computed_at.len == points.len);
     try diagnostics.input.nonEmpty(diag, "points", points.len);
     for (points) |p| for (p) |c| try diagnostics.input.finite(diag, "a point", c);
     try diagnostics.input.scale(diag, canonical.largestCoordinate(points), tol);
@@ -898,13 +908,22 @@ pub fn hull(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, 
     // the hull of the rest, so apart from each other, and only they are interned
     var kept: std.ArrayList(Vec3) = .empty;
     defer kept.deinit(allocator);
-    var seen: std.AutoHashMapUnmanaged([3]u64, void) = .empty;
+    // What each kept point was computed at, of its copies the largest; empty where all are given
+    var kept_at: std.ArrayList(f64) = .empty;
+    defer kept_at.deinit(allocator);
+    var seen: std.AutoHashMapUnmanaged([3]u64, u32) = .empty;
     defer seen.deinit(allocator);
-    for (points) |p| {
+    for (points, 0..) |p, i| {
         // −0 and +0 one coordinate
         const at: Vec3 = .{ p[0] + 0.0, p[1] + 0.0, p[2] + 0.0 };
-        if ((try seen.getOrPut(allocator, @bitCast(at))).found_existing) continue;
+        const slot = try seen.getOrPut(allocator, @bitCast(at));
+        if (slot.found_existing) {
+            if (computed_at.len != 0) kept_at.items[slot.value_ptr.*] = @max(kept_at.items[slot.value_ptr.*], computed_at[i]);
+            continue;
+        }
+        slot.value_ptr.* = @intCast(kept.items.len);
         try kept.append(allocator, p);
+        if (computed_at.len != 0) try kept_at.append(allocator, computed_at[i]);
     }
     var qh = Quickhull.init(allocator, kept.items, tol);
     defer qh.deinit();
@@ -1099,7 +1118,7 @@ pub fn hull(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3, 
             for (ring, 0..) |a, i| {
                 const c = ring[(i + 1) % ring.len];
                 for ([_]u32{ a, c }) |q| {
-                    if (vertex_of[q] == .none) vertex_of[q] = try cornerVertex(allocator, &b, &corner_of, kept.items[q]);
+                    if (vertex_of[q] == .none) vertex_of[q] = try cornerVertex(allocator, &b, &corner_of, kept.items[q], if (kept_at.items.len == 0) 0 else kept_at.items[q]);
                 }
                 try edge_specs.append(allocator, try b.straight(vertex_of[a], vertex_of[c]));
             }

@@ -16,6 +16,7 @@ pub const NAMES = [_][]const u8{
     "tag_parent_itself",
     "tag_parent_past_table",
     "point_not_finite",
+    "computed_at_negative",
     "not_orthonormal",
     "next_prev_not_reciprocal",
     "partner_not_reciprocal",

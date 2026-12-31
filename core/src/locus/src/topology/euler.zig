@@ -174,7 +174,8 @@ pub const Split = struct { vertex: VertexIndex, edge: EdgeIndex, forward: Coedge
 /// along the edge following its half in its loop, the one against it coming before its
 /// half. An edge on a sheet's boundary has one coedge, which may run against it: the split
 /// is of the edge, not of a use of it. The new edge carries the old one's gap and the new
-/// vertex at least that (a vertex's gap at least its edges', check.zig `gap_order`).
+/// vertex at least that (a vertex's gap at least its edges', check.zig `gap_order`), and the new
+/// vertex's point was computed on the edge (`Body.computedOn`).
 pub fn mevSplitEdge(body: *Body, coedge: CoedgeIndex, t: f64, point: geometry.PointIndex) Error!Split {
     const c = body.coedge(coedge);
     const forward = if (c.same_sense) coedge else c.partner;
@@ -185,7 +186,7 @@ pub fn mevSplitEdge(body: *Body, coedge: CoedgeIndex, t: f64, point: geometry.Po
     if (!(body.edge(edge).t0 < t and t < body.edge(edge).t1)) return error.Invalid;
     try body.reserve(1);
     const e = body.edge(edge);
-    const vertex = body.addVertex(.{ .point = point, .gap = e.gap }) catch unreachable;
+    const vertex = body.addVertex(.{ .point = point, .gap = e.gap, .computed_at = body.computedOn(edge) }) catch unreachable;
     const far = e.end;
     const edge2 = body.addEdge(.{ .curve = e.curve, .t0 = t, .t1 = e.t1, .start = vertex, .end = e.end, .gap = e.gap, .off_face = e.off_face, .flags = e.flags, .regularity = e.regularity, .tag = e.tag }) catch unreachable;
     e.t1 = t;

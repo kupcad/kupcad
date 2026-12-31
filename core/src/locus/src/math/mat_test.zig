@@ -59,6 +59,17 @@ test "mat: affine maps compose, invert, and move normals by the inverse transpos
     try testing.expectEqual(vec.ZERO3, rows.columnDots());
 }
 
+test "mat: a map's largest stretch is a turn's 1, a scaling's largest, whatever turns it, and a shear's by its own form" {
+    const turn = mat.Affine.rotate(vec.normalized(.{ 1, 2, -1 }).?, 0.7);
+    try testing.expectApproxEqAbs(1, turn.largestStretch(), 1e-15);
+    const scaled = mat.Affine.scaleBy(.{ 2, -5, 3 });
+    try testing.expectApproxEqAbs(5, turn.compose(&scaled).compose(&mat.Affine.rotate(vec.X3, 1.9)).largestStretch(), 1e-14);
+    // x by y: the golden ratio
+    var shear = mat.Affine.identity;
+    shear.linear[1] = 1;
+    try testing.expectApproxEqAbs((1 + @sqrt(5.0)) / 2.0, shear.largestStretch(), 1e-15);
+}
+
 test "mat: rotateAbout turns about a point, which stays put" {
     const r = mat.Affine.rotateAbout(.{ 1, 2, 3 }, vec.Z3, std.math.pi / 2.0);
     const fixed = r.point(.{ 1, 2, 3 });

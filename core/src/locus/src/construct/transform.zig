@@ -97,7 +97,12 @@ pub fn transform(allocator: std.mem.Allocator, body: *const Body, input: *const 
         else => 1.0,
     };
     for (g.points.items) |*p| p.* = affine.point(p.*);
-    for (out.vertices.items) |*v| v.gap *= factor;
+    // What a point was computed at by the most the map stretches it, a similarity its factor
+    const most = if (shape == .similarity) factor else affine.largestStretch();
+    for (out.vertices.items) |*v| {
+        v.gap *= factor;
+        v.computed_at *= most;
+    }
     for (out.edges.items) |*e| {
         e.gap *= factor;
         e.off_face *= factor;

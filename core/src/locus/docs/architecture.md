@@ -629,7 +629,8 @@ Manifold B-Rep in the loop-edge-link ("half-edge") form that Stroud (S p.38, 44,
 and Hoffmann both expect, with an explicit edge record, and a body that owns its arenas.
 
 ```
-Vertex  { point: PointIndex, gap: f64, coedge: CoedgeIndex /* one leaving it */, tag }
+Vertex  { point: PointIndex, gap: f64, computed_at: f64 /* the size it was computed at, §6 */,
+          coedge: CoedgeIndex /* one leaving it */, tag }
 Edge    { curve: CurveRef, t0, t1: f64, start, end: VertexIndex, gap: f64,
           off_face: f64 /* how far its maker knows it lies off a face, §6 */,
           coedge: CoedgeIndex /* first of its two */, flags: {degenerate, seam, approx},
@@ -781,6 +782,27 @@ find qm: by the range before, an edge leaning on its face was off it by more tha
 for both (`BRepLib::SameParameter`, `CorrectCurveOnSurface` measure it, `BRepCheck` holds the
 edge to it), and every later operation reaches as far as it; two fields keep a boolean from
 reaching farther because a hull's face was a plane shared within the zone.
+
+A vertex keeps the size of the numbers its point was computed from, `Vertex.computed_at`, 0 where
+the point was given (find lp, 2026-12-31). A corner cut on a circle 1e4 off is off by 3e-12 and one
+given on the same circle by its own coordinates' rounding, 1e-16, and nothing else of the body
+tells them apart: read alike at the solid's size, a slice the zone under the first was made in 35
+turns of the drawing and empty in 5; read alike at the circle's, a sound slice at the second was
+refused (find le). The maker says it: a crossing takes the largest of its circles' reach, what its
+lines' ends were computed at (`Body.computedOn`) and in a solid boolean its faces' corners
+(`Filler.computedOn`); in a sketch and a section also how far its lines' ends reach
+(`Overlay.computedOn`; a section's edges only as they lean, `Strand.crossedAt`), since the sheet's
+lines are drawn anew between the ends they are cut to, where a solid boolean's keep the operand's
+records, which say it themselves (D28, find pb; `check.computedAt`). An offset's end takes its
+arc's reach or its corner's own. Whoever carries a corner on carries it: the welds, a vertex two
+ways of merging are taken between and the paves' merged vertices the largest of those that meet, a
+sweep and a hull as it was, a map times its factor or its largest stretch
+(`Affine.largestStretch`). A crossing welded onto a corner leaves the corner its own. A vertex that
+decides nothing (`topology/smooth.zig`) has 0. A slice reads each corner's height at it
+(`Section.sideOf`), and it is part of the size a body or a map is read at (`check.extentOf`,
+`Overlay.source_size`), since the circle may be gone: hulled, the arc's chord a zone or two from a
+box was one with it in some turns of the drawing and not in others. JSON writes it where it is not
+0. A body drawn far out and moved back still says nothing of it.
 
 Whoever makes the edge says how far when it takes the line or the surface. A line or a plane
 that one edge or face alone has was made as that one asked, and says so whatever the record
@@ -2109,7 +2131,8 @@ flowchart LR
   wide for 8.94e-3, and a ball lost 0.99 of its circle (find ma). Finds le, lk, lr and lm had
   each made one reading of a seam's vertex agree with the crown's beside it.
 - **A corner's side** (`sideOf`) is decided once, on the plane within the zone with D27's
-  band. The band's size is the solid's farthest point from the origin (`Section.farthest`: a
+  band. The band's size is what the corner was computed at (`Vertex.computed_at`, §6), and no less
+  than the solid's farthest point from the origin (`Section.farthest`: a
   vertex, a point of an arc, a sphere's or a torus's farthest inside its face), a length of
   the shape alone: a turn keeps it, and so do the seams' places, which a sheet's build puts at
   ±x of a circle however the sheet is turned. At the farthest vertex, a disc's extrusion was

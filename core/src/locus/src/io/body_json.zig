@@ -38,6 +38,19 @@ pub const Error = error{
 /// version is refused rather than misread.
 pub const VERSION: u32 = 1;
 
+/// A row as std.json writes it, its field `optional` left out where it is null.
+fn writeWithout(row: anytype, comptime optional: []const u8, jws: anytype) !void {
+    try jws.beginObject();
+    inline for (@typeInfo(@TypeOf(row)).@"struct".field_names) |name| {
+        const written = if (comptime std.mem.eql(u8, name, optional)) @field(row, name) != null else true;
+        if (written) {
+            try jws.objectField(name);
+            try jws.write(@field(row, name));
+        }
+    }
+    try jws.endObject();
+}
+
 /// The schema, as plain data std.json can write and read.
 pub const Schema = struct {
     version: u32,
@@ -54,7 +67,19 @@ pub const Schema = struct {
     tags: []const Tag,
 
     pub const Ref = struct { kind: []const u8, index: u32 };
-    pub const Vertex = struct { point: u32, gap: f64, coedge: ?u32, tag: u32 };
+    /// `computed_at` is `Vertex.computed_at`, written only where it is not 0: a body of given
+    /// points writes as before 2026-12-31, and a file without it reads as points given.
+    pub const Vertex = struct {
+        point: u32,
+        gap: f64,
+        computed_at: ?f64 = null,
+        coedge: ?u32,
+        tag: u32,
+
+        pub fn jsonStringify(self: Vertex, jws: anytype) !void {
+            try writeWithout(self, "computed_at", jws);
+        }
+    };
     /// `off_face` is `Edge.off_face`, written only where it is not 0. A file from before
     /// 2026-12-29 has none, which reads as edges put on their faces: where one lies part of the
     /// zone off, as a hull's or a boolean's may, the body reads as it was and a boolean takes it,
@@ -77,15 +102,7 @@ pub const Schema = struct {
         tag: u32,
 
         pub fn jsonStringify(self: Edge, jws: anytype) !void {
-            try jws.beginObject();
-            inline for (@typeInfo(Edge).@"struct".field_names) |name| {
-                const written = if (comptime std.mem.eql(u8, name, "off_face")) self.off_face != null else true;
-                if (written) {
-                    try jws.objectField(name);
-                    try jws.write(@field(self, name));
-                }
-            }
-            try jws.endObject();
+            try writeWithout(self, "off_face", jws);
         }
     };
     pub const Coedge = struct { edge: u32, same_sense: bool, partner: ?u32, next: ?u32, prev: ?u32, loop: u32, pcurve: ?Ref };
@@ -228,7 +245,7 @@ fn toSchema(allocator: std.mem.Allocator, body: *const Body) Error!Schema {
     var vertices: std.ArrayList(Schema.Vertex) = .empty;
     for (body.vertices.items) |v| {
         if (v.tombstone) continue;
-        try vertices.append(allocator, .{ .point = @backingInt(v.point), .gap = v.gap, .coedge = rc.get(v.coedge), .tag = @backingInt(v.tag) });
+        try vertices.append(allocator, .{ .point = @backingInt(v.point), .gap = v.gap, .computed_at = if (v.computed_at == 0) null else v.computed_at, .coedge = rc.get(v.coedge), .tag = @backingInt(v.tag) });
     }
     var edges: std.ArrayList(Schema.Edge) = .empty;
     for (body.edges.items) |e| {
@@ -448,8 +465,9 @@ pub fn load(allocator: std.mem.Allocator, text: []const u8) Error!Body {
     const ns = s.shells.len;
     for (s.vertices) |v| {
         if (v.point >= g.points.items.len or v.tag > tag_count) return error.Malformed;
-        try finite(.{v.gap});
-        _ = try body.addVertex(.{ .point = @fromBackingInt(@intCast(v.point)), .gap = v.gap, .coedge = try opt(topo.CoedgeIndex, v.coedge, nc), .tag = @fromBackingInt(@intCast(v.tag)) });
+        try finite(.{ v.gap, v.computed_at orelse 0 });
+        if (v.computed_at) |at| if (at < 0) return error.Malformed;
+        _ = try body.addVertex(.{ .point = @fromBackingInt(@intCast(v.point)), .gap = v.gap, .computed_at = v.computed_at orelse 0, .coedge = try opt(topo.CoedgeIndex, v.coedge, nc), .tag = @fromBackingInt(@intCast(v.tag)) });
     }
     for (s.edges) |e| {
         if (e.tag > tag_count) return error.Malformed;

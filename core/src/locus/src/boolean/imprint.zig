@@ -224,7 +224,7 @@ fn face(allocator: std.mem.Allocator, paves: *const Paves, k: u1, f: types.FaceI
             const b = planar_faces.flatInto(self.o, self.frame, self.paves.point(w));
             try self.lookup.put(self.allocator, keyOf(a), u);
             try self.lookup.put(self.allocator, keyOf(b), w);
-            self.o.addEdge(.{ .a = a, .b = b }) catch |e| return planar_faces.overlayError(self.diag, e);
+            self.o.addEdge(.{ .a = a, .b = b, .computed_at = .{ self.paves.computed.items[u], self.paves.computed.items[w] } }) catch |e| return planar_faces.overlayError(self.diag, e);
         }
     };
     const add: Add = .{ .o = &o, .lookup = &lookup, .allocator = allocator, .paves = paves, .frame = frame, .diag = diag };

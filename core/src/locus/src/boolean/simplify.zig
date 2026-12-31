@@ -1056,7 +1056,7 @@ const Cluster = struct {
 
 /// Where a cluster collapses (`settle`): into vertex `keep`, its own point (D28), or into
 /// `middle`, a point of its own, carrying the members' largest gap.
-const Settled = union(enum) { keep: types.VertexIndex, middle: struct { point: vec.Vec3, gap: f64 } };
+const Settled = union(enum) { keep: types.VertexIndex, middle: struct { point: vec.Vec3, gap: f64, computed_at: f64 } };
 
 /// The cluster collapsed into one vertex where `settle` puts it, its lines' ranges taken
 /// to it and its gap grown to hold them: that vertex; null where the cluster is left: an
@@ -1073,7 +1073,8 @@ fn collapseCluster(body: *Body, cluster: Cluster, settled: Settled, diag: *Diagn
         if (try mergeInto(body, cluster, keeper, diag)) break keeper;
     } else return null;
     // Into the middle: a point of its own, carrying the members' gaps (each the reach the
-    // paves accepted its vertex by, carried, not measured again)
+    // paves accepted its vertex by, carried, not measured again) and the largest size any of
+    // them was computed at
     switch (settled) {
         .keep => {},
         .middle => |m| {
@@ -1082,6 +1083,7 @@ fn collapseCluster(body: *Body, cluster: Cluster, settled: Settled, diag: *Diagn
                 error.TooMany => diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "entities" }),
             };
             body.vertex(keep).gap = m.gap;
+            body.vertex(keep).computed_at = m.computed_at;
         },
     }
     // The lines at the vertex kept: their ranges reach its point, its gap their lines
@@ -1353,7 +1355,11 @@ fn settle(body: *const Body, cluster: Cluster, diag: *Diagnostics) Error!Settled
         middle[axis] = predicates.roundedSum(values[0..tied], values[tied..]) / @as(f64, @floatFromInt(tied));
     }
     var gap: f64 = 0;
-    for (cluster.members) |v| gap = @max(gap, body.vertex(v).gap);
+    var computed_at: f64 = 0;
+    for (cluster.members) |v| {
+        gap = @max(gap, body.vertex(v).gap);
+        computed_at = @max(computed_at, body.vertex(v).computed_at);
+    }
     // Every line moved there, at any member
     var tally: canonical.Tally = .{};
     var farthest: ?canonical.Comparison = null;
@@ -1363,7 +1369,7 @@ fn settle(body: *const Body, cluster: Cluster, diag: *Diagnostics) Error!Settled
         tally.add(held);
         if (farthest == null or held.measured > farthest.?.measured) farthest = held;
     }
-    if (tally.verdict() == .same) return .{ .middle = .{ .point = middle, .gap = gap } };
+    if (tally.verdict() == .same) return .{ .middle = .{ .point = middle, .gap = gap, .computed_at = computed_at } };
     return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.vertex, @backingInt(cluster.members[0])), .label = "short edges whose ends lie as far from the lines moved to them to within rounding, collapsed into the centroid of those ends, off a line moved there past the tolerance and the zone by", .measured = farthest.?.measured, .threshold = farthest.?.limit });
 }
 

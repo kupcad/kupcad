@@ -49,6 +49,7 @@ Lengths are in model units; KupCAD's default zone is 1e-5. Every limit comes fro
 | `xsect` | 2 zones: nearer than this, two things meet; two points are distinct only past it. |
 | gap | How far a vertex or an edge was built off its place; recorded, never grown to pass a check. |
 | `off_face` | How far an edge's maker knows it lies off a face, within the tolerance too; the checker holds it to that, and nothing is decided by it. |
+| `computed_at` | The size of the numbers a vertex's point was computed from; 0 for a point that was given. Its rounding is read at it. |
 | band | The rounding of a comparison, read at the size of the numbers in it (`canonical.roundingAt`). |
 | seam | Where a round face or a circle is split, only because faces are never periodic. |
 | paves | The points where edges are cut, all decided before any face is split. |
@@ -91,6 +92,7 @@ exactly what it takes.
 | Where do a line and a circle, or two circles, cross? | `geometry/meeting.zig` |
 | Where does an edge end when its vertex is beside its curve's own point? | `topology/cover.zig`: `endsAtVertices`; `splineEndsAtVertices` for a spline whose control points may move |
 | How far does an edge lie off its face, and how far may it? | `topology/check.zig`: `offFace`, and `onFace` for what needs no record; `Edge.off_face`, said by its maker (`sew.EdgeSpec.off`, `sew.FaceSpec.off`, `Builder.Facing.off`) and set by `cover.coverEdge` |
+| How exact is a corner: was it given, or computed from larger numbers? | `Vertex.computed_at`, said by its maker: `topology/body.zig`: `computedOn`, `sketch/overlay.zig`: `computedOn`, `boolean/pave.zig`: `Filler.computedOn`; read by `Section.sideOf`, `check.extentOf` and `Overlay.source_size` |
 | Does a revolution's axis lie in the profile's plane? | `construct/sweep.zig`: `ontoAxis`, by the axis's height beside the profile, never by an angle |
 | Is a profile's line level with a revolution's axis, or across it? Which surface does a side lie on? | `construct/sweep.zig`: `levelProfile`, a run of lines at once, before anything is swept, and left oblique where level would bring its corners together (`keepApart`); `Sides`, one record per generator, taken where it holds the side's own rims; `Builder.sweptLines` for the generator; `centreArcs` for an arc about a centre beside the axis |
 | Does a surface of revolution's frame name its generator's half-plane, where a place on it is sought? | The sweep makes it so (`construct/sweep.zig`: the profile's `ProfileFrame`), a move keeps it, and `io/body_json.zig`'s `onFrameSide` asks it of a file, for the range a face uses (`surfaces.Revolution.offHalfPlane`) |

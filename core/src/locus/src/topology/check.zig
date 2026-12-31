@@ -1461,7 +1461,9 @@ const Checker = struct {
         const b = self.body;
         for (b.vertices.items, 0..) |v, i| {
             if (v.tombstone) continue;
-            if (!allFinite(.{ b.geometry.point(v.point), v.gap })) try self.add(.not_finite, .of(.vertex, i), 0, 0);
+            if (!allFinite(.{ b.geometry.point(v.point), v.gap, v.computed_at })) try self.add(.not_finite, .of(.vertex, i), 0, 0);
+            // A size: a vertex computed among smaller numbers than none widens no band
+            if (v.computed_at < 0) try self.add(.not_positive, .of(.vertex, i), v.computed_at, 0);
         }
         for (b.edges.items, 0..) |e, i| {
             if (e.flags.tombstone) continue;
@@ -1907,12 +1909,15 @@ pub fn lengthVerdict(len: f64, scale: f64, tol: Tolerance) canonical.Verdict {
 /// hair wide had its arc piece made or refused too short by the turn, and a box's side cut
 /// by that arc, as short, made or refused alike (the review of 86459232). The checker's,
 /// and the boolean's simplification's, which decides the short edges before it
-/// (`simplify.shortEdges`): one reading of an edge's length.
+/// (`simplify.shortEdges`): one reading of an edge's length. A vertex computed on a curve the
+/// body no longer has says so itself (`types.Vertex.computed_at`): of a cap of radius 1e4 hulled to
+/// its chord, a prism the zone under a box was joined to it as one shape in some turns of the
+/// drawing and as another in the rest (find lp).
 pub fn extentOf(b: *const Body) f64 {
     var extent: f64 = 0;
     for (b.vertices.items) |v| {
         if (v.tombstone) continue;
-        extent = @max(extent, vec.length(b.geometry.point(v.point)));
+        extent = @max(extent, vec.length(b.geometry.point(v.point)), v.computed_at);
     }
     for (b.edges.items) |e| {
         if (e.flags.tombstone) continue;

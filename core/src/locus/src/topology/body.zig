@@ -125,6 +125,15 @@ pub const Body = struct {
         return self.geometry.point(self.vertex(v).point);
     }
 
+    /// What a point made on edge `i` is computed at (`Vertex.computed_at`): on a line what the
+    /// two ends it is drawn through were, 0 where both were given (the line's own record says how
+    /// far off it was made, `record.Line`); on any other curve the curve's own reach.
+    pub fn computedOn(self: *const Body, i: EdgeIndex) f64 {
+        const e = self.edge(i);
+        if (e.curve.kind != .line) return self.geometry.curve(e.curve).computedAt();
+        return @max(self.vertex(e.start).computed_at, self.vertex(e.end).computed_at);
+    }
+
     // --- adding entities ---
 
     pub fn addVertex(self: *Body, v: types.Vertex) Error!VertexIndex {

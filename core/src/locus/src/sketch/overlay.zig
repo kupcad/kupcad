@@ -143,6 +143,9 @@ pub const InputEdge = struct {
     a: Vec2,
     b: Vec2,
     arc: ?Arc = null,
+    /// What `a` and `b` were computed at (`types.Vertex.computed_at`), 0 for a point given: said
+    /// by whoever computed them, never read from the arc, whose ends may be given.
+    computed_at: [2]f64 = .{ 0, 0 },
 
     /// The unit tangent at the start, the way the edge runs (`.{ 1, 0 }` where it has no
     /// direction: an edge of no length, an arc's end at its centre).
@@ -159,7 +162,7 @@ pub const InputEdge = struct {
 
     /// The edge run the other way.
     pub fn reversed(self: InputEdge) InputEdge {
-        var out: InputEdge = .{ .a = self.b, .b = self.a, .arc = self.arc };
+        var out: InputEdge = .{ .a = self.b, .b = self.a, .arc = self.arc, .computed_at = .{ self.computed_at[1], self.computed_at[0] } };
         if (out.arc) |*arc| arc.ccw = !arc.ccw;
         return out;
     }
@@ -293,6 +296,11 @@ pub const Overlay = struct {
     /// tolerance) and of 1.42e-14 in the other's (apart), so the overlap rules refused a
     /// union one way round and passed it the other (find fj). Every band of the overlay is
     /// at the larger of its points' own size and this (`sizeAt`).
+    ///
+    /// No less than what any corner given was computed at (`InputEdge.computed_at`, `addEdge`): a
+    /// corner cut on a circle 1e5 off is off by 3e-11 whether or not the circle is still there. A
+    /// strip under a hull whose chord had taken the arc's place, the zone wide, was made in half
+    /// the turns of the drawing and refused in the others (find lp's readers).
     source_size: f64 = 0,
     /// The inputs' edges as they were added, welded when the overlay runs (`weldInputs`).
     added: std.ArrayList(Added) = .empty,
@@ -301,6 +309,10 @@ pub const Overlay = struct {
     /// crossings each pass welds.
     points: std.ArrayList(Vec3) = .empty,
     corner_points: usize = 0,
+    /// What each vertex was computed at (`types.Vertex.computed_at`): a corner what its inputs'
+    /// ends were, the largest of those welded; a crossing what the two edges it was made of are
+    /// computed at (`computedOn`). A corner a crossing is welded onto keeps its own, as its point.
+    computed: std.ArrayList(f64) = .empty,
     /// Each vertex's part in the map's decisions (`Joint`).
     joints: std.ArrayList(Joint) = .empty,
     /// The smooth vertices by index, kept as their joints change, and how many are gone:
@@ -373,7 +385,7 @@ pub const Overlay = struct {
     /// a run goes round, the way `arc` runs: its arcs' own turns and the gaps between them,
     /// added up once from what was given and never read back from its ends, which the weld
     /// moves. `closed` is a run with no corner: so many whole circles.
-    const Stroke = struct { a: Vec2, b: Vec2, arc: ?Arc = null, turn: f64 = 0, closed: bool = false, input: u32 };
+    const Stroke = struct { a: Vec2, b: Vec2, arc: ?Arc = null, turn: f64 = 0, closed: bool = false, input: u32, computed_at: [2]f64 = .{ 0, 0 } };
     /// An end of an input's edge (`joinArcs`) at `p`: `slot` is `2k` for edge `k`'s start and
     /// `2k + 1` for its end; `kind` 0 for a line's, else its welded circle's and the way round.
     const EdgeEnd = struct {
@@ -503,6 +515,7 @@ pub const Overlay = struct {
         const a = self.allocator;
         self.added.deinit(a);
         self.points.deinit(a);
+        self.computed.deinit(a);
         self.joints.deinit(a);
         self.smooth.deinit(a);
         self.settled.deinit(a);
@@ -580,7 +593,8 @@ pub const Overlay = struct {
     /// and one at no number stopped the run in `arcSweep`.
     pub fn addEdge(self: *Overlay, edge: InputEdge) Error!void {
         const arc = edge.arc orelse Arc{ .c = .{ 0, 0 }, .r = 0, .ccw = true };
-        for ([_]f64{ edge.a[0], edge.a[1], edge.b[0], edge.b[1], arc.c[0], arc.c[1], arc.r }) |x| if (!std.math.isFinite(x)) return error.NotFinite;
+        for ([_]f64{ edge.a[0], edge.a[1], edge.b[0], edge.b[1], arc.c[0], arc.c[1], arc.r } ++ edge.computed_at) |x| if (!std.math.isFinite(x)) return error.NotFinite;
+        self.source_size = @max(self.source_size, edge.computed_at[0], edge.computed_at[1]);
         try self.added.append(self.allocator, .{ .edge = edge, .input = self.inputs - 1 });
     }
 
@@ -628,6 +642,16 @@ pub const Overlay = struct {
         try weldError(self.welder.weld(allocator, self.scratch_points.items, 0, self.source_size, of, &self.points));
         try self.joints.appendNTimes(allocator, .plain, self.points.items.len);
         self.corner_points = self.points.items.len;
+        self.computed.clearRetainingCapacity();
+        try self.computed.appendNTimes(allocator, 0, self.points.items.len);
+        var given: usize = 0;
+        for (its.items) |s| {
+            if (s.closed) continue;
+            for (s.computed_at) |at| {
+                self.computed.items[of[given]] = @max(self.computed.items[of[given]], at);
+                given += 1;
+            }
+        }
         try self.refuseUntold(its.items, of);
         var anchors: Anchors = .{ .overlay = self };
         defer anchors.deinit();
@@ -987,6 +1011,8 @@ pub const Overlay = struct {
             if (v != NO_VERTEX and v != other) return v;
             const made: u32 = @intCast(o.points.items.len);
             try o.points.append(o.allocator, .{ q[0], q[1], 0 });
+            // Smooth, it decides nothing: a corner's place it gives way to is computed anew
+            try o.computed.append(o.allocator, 0);
             try o.joints.append(o.allocator, .smooth);
             try o.smooth.append(o.allocator, made);
             return made;
@@ -1006,7 +1032,7 @@ pub const Overlay = struct {
         errdefer out.deinit(allocator);
         try out.ensureTotalCapacity(allocator, added.len);
         const next = try self.joinArcs(circles) orelse {
-            for (added) |x| out.appendAssumeCapacity(.{ .a = x.edge.a, .b = x.edge.b, .input = x.input });
+            for (added) |x| out.appendAssumeCapacity(.{ .a = x.edge.a, .b = x.edge.b, .input = x.input, .computed_at = x.edge.computed_at });
             return out;
         };
         defer allocator.free(next);
@@ -1024,7 +1050,7 @@ pub const Overlay = struct {
                 const e = added[k].edge;
                 if (e.arc == null) {
                     taken[k] = true;
-                    out.appendAssumeCapacity(.{ .a = e.a, .b = e.b, .input = added[k].input });
+                    out.appendAssumeCapacity(.{ .a = e.a, .b = e.b, .input = added[k].input, .computed_at = e.computed_at });
                     continue;
                 }
                 var turn: f64 = 0;
@@ -1037,8 +1063,9 @@ pub const Overlay = struct {
                     last = next[last].arc;
                 }
                 const b = added[last].edge.b;
+                const computed_at = [2]f64{ e.computed_at[0], added[last].edge.computed_at[1] };
                 turn = turnOn(e.a, b, circles[k].?, turn);
-                out.appendAssumeCapacity(.{ .a = e.a, .b = b, .arc = circles[k], .turn = turn, .closed = closed or (wholeTurns(turn) == 0 and self.endsMeet(e.a, b)), .input = added[k].input });
+                out.appendAssumeCapacity(.{ .a = e.a, .b = b, .arc = circles[k], .turn = turn, .closed = closed or (wholeTurns(turn) == 0 and self.endsMeet(e.a, b)), .input = added[k].input, .computed_at = computed_at });
             };
         }
         return out;
@@ -1478,7 +1505,11 @@ pub const Overlay = struct {
             const of = self.scratch_of.items;
             try weldError(self.welder.weld(allocator, all, fixed, self.source_size, of, &self.points));
             try self.joints.appendNTimes(allocator, .plain, self.points.items.len - fixed);
-            for (crossings, of[fixed..]) |*c, v| c.v = v;
+            try self.computed.appendNTimes(allocator, 0, self.points.items.len - fixed);
+            for (crossings, of[fixed..]) |*c, v| {
+                c.v = v;
+                if (v >= fixed) self.computeCrossing(c.*);
+            }
             return false;
         }
         // The vertices a crossing may take: every one but the smooth and the gone
@@ -1511,10 +1542,31 @@ pub const Overlay = struct {
             if (v.* != NO_VERTEX) continue;
             v.* = @intCast(self.points.items.len);
             try self.points.append(allocator, q);
+            try self.computed.append(allocator, 0);
             try self.joints.append(allocator, .plain);
         }
-        for (crossings, of[fixed..]) |*c, k| c.v = vertex_of[k];
+        for (crossings, of[fixed..]) |*c, k| {
+            c.v = vertex_of[k];
+            if (k >= fixed) self.computeCrossing(c.*);
+        }
         return yielded;
+    }
+
+    /// Notes at the vertex crossing `c` made what it was computed at, the largest of the
+    /// crossings welded there.
+    fn computeCrossing(self: *Overlay, c: Meeting) void {
+        const at = &self.computed.items[c.v];
+        at.* = @max(at.*, self.computedOn(self.given.items[c.i]), self.computedOn(self.given.items[c.j]));
+    }
+
+    /// What a point made on the given edge `g` is computed at, as `Body.computedOn` for a body's:
+    /// an arc's circle's reach, not its ends', which its circle does not go by and which this pass may
+    /// be computing; for a line what its ends were computed at and how far they reach. A body's line
+    /// says the last itself, in its record; a sketch's is drawn anew between the ends it is cut to, and
+    /// a short piece of a line 1e5 long says nothing of the length.
+    fn computedOn(self: *const Overlay, g: Given) f64 {
+        if (g.arc) |arc| return circleReach(arc);
+        return @max(self.computed.items[g.a], self.computed.items[g.b], vec.length2(self.point(g.a)), vec.length2(self.point(g.b)));
     }
 
     /// The smooth vertices within the zone of a place the pass's crossings took (`taken`,
@@ -1590,6 +1642,7 @@ pub const Overlay = struct {
             if (vertex_of[place] == NO_VERTEX) {
                 vertex_of[place] = v;
                 self.points.items[v] = places[place];
+                self.computed.items[v] = 0;
                 self.joints.items[v] = .plain;
                 yielded = true;
                 continue;
@@ -3115,7 +3168,11 @@ pub const Overlay = struct {
     /// along the segment. The crossing is built from the segments in one order, whichever
     /// was given first and whichever way each runs (`canonicalPair`): built from the first
     /// edge's ends as given, its bits were the input order's, and so was any decision at
-    /// the band of a vertex built from it (the audit of 2026-12-14, K4).
+    /// the band of a vertex built from it (the audit of 2026-12-14, K4). It is placed along the
+    /// shorter of the two, by its ends' turns about the longer (`crossedAt`): along the longer the
+    /// turns, rounded at the square of its length and divided by the shorter's, were as far off
+    /// again as it is longer, and a side 2e5 long cut by one 2 long had its corner 1e-7 aside
+    /// (find lp's far lines).
     fn lineLine(self: *const Overlay, gi: Given, gj: Given) Error!Found {
         const ends = canonicalPair(.{ self.point(gi.a), self.point(gi.b) }, .{ self.point(gj.a), self.point(gj.b) });
         const a = ends[0][0];
@@ -3140,7 +3197,8 @@ pub const Overlay = struct {
         if ((abc > 0) == (abd > 0) or (cda > 0) == (cdb > 0)) return .{};
         if (at_tolerance) return error.AtTolerance;
         var found: Found = .{};
-        found.add(vec.addScaled2(a, vec.sub2(b, a), cda / (cda - cdb)));
+        const first_shorter = vec.distance2(a, b) <= vec.distance2(c, d);
+        found.add(if (first_shorter) crossedAt(.{ a, b }, .{ cda, cdb }) else crossedAt(.{ c, d }, .{ abc, abd }));
         return found;
     }
 
@@ -5159,6 +5217,17 @@ fn canonicalPair(p: [2]Vec2, q: [2]Vec2) [2][2]Vec2 {
     const y = canonicalEnds(q);
     const y_first = lefter(y[0], x[0]) or (y[0][0] == x[0][0] and y[0][1] == x[0][1] and lefter(y[1], x[1]));
     return if (y_first) .{ y, x } else .{ x, y };
+}
+
+/// Where the segment between `ends` crosses a line, by the ends' turns about it, of opposite signs:
+/// from the end nearer the line, and the middle of both where they are as near, as
+/// `incidence.planeCrossing` takes an edge's crossing with a plane.
+fn crossedAt(ends: [2]Vec2, turns: [2]f64) Vec2 {
+    const from_first = vec.lerp2(ends[0], ends[1], turns[0] / (turns[0] - turns[1]));
+    const from_last = vec.lerp2(ends[1], ends[0], turns[1] / (turns[1] - turns[0]));
+    const off = [2]f64{ @abs(turns[0]), @abs(turns[1]) };
+    if (off[0] == off[1]) return vec.lerp2(from_first, from_last, 0.5);
+    return if (off[0] < off[1]) from_first else from_last;
 }
 
 /// Twice the signed area of the triangle `from`, `a`, `b`: a chord's share of its cycle's

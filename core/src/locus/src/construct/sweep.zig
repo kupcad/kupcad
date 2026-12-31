@@ -159,8 +159,8 @@ pub fn extrude(allocator: std.mem.Allocator, input: *const Body, direction: Vec3
     for (sheet.vertices.items, 0..) |v, i| {
         if (v.tombstone) continue;
         const p = sheet.geometry.point(v.point);
-        bottom[i] = try sweptVertex(&b, &smooth, .of(i), p);
-        top[i] = try sweptVertex(&b, &smooth, .of(i), vec.add(p, direction));
+        bottom[i] = try sweptVertex(&b, sheet, &smooth, .of(i), p);
+        top[i] = try sweptVertex(&b, sheet, &smooth, .of(i), vec.add(p, direction));
     }
     // Every line and side plane the solid asks for, decided as sets (`Builder.decideLines`,
     // `decidePlanes`): asked edge by edge, the first kept took a later one it held, in the
@@ -270,8 +270,17 @@ fn outOfPlane(sine: f64, tol: Tolerance) canonical.Verdict {
 /// by how it lay in its plane. So are the line it is extruded along (`Builder.seamLines`)
 /// and the circle it is turned along (`Place.latitude`): taken for a corner's beside it, the
 /// seam's vertices lay off their edge.
-fn sweptVertex(b: *Builder, smooth: *const Smooth, v: types.VertexIndex, p: Vec3) Error!types.VertexIndex {
-    return if (smooth.decidesNothing(v)) b.seamVertex(p) else b.vertex(p);
+fn sweptVertex(b: *Builder, profile: *const Body, smooth: *const Smooth, v: types.VertexIndex, p: Vec3) Error!types.VertexIndex {
+    return if (smooth.decidesNothing(v)) b.seamVertex(p) else cornerOf(b, profile.vertex(v).*, p);
+}
+
+/// The solid's corner at `p`, which the sweep takes the profile's corner `v` to: computed at what
+/// that was, no less (`types.Vertex.computed_at`; find lp).
+fn cornerOf(b: *Builder, v: types.Vertex, p: Vec3) Error!types.VertexIndex {
+    const made = try b.vertex(p);
+    const vertex = b.body.vertex(made);
+    vertex.computed_at = @max(vertex.computed_at, v.computed_at);
+    return made;
 }
 
 /// The lines and the side planes `extrude` asks for, each as it asks: the caps' copies of
@@ -459,11 +468,11 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, axis_origin: Ve
         const p = sheet.geometry.point(v.point);
         places[i] = try frame.decided(p, tol, .of(.vertex, i), diag);
         if (places[i].on_axis) {
-            verts[i] = try b.vertex(frame.onAxis(places[i].axial));
+            verts[i] = try cornerOf(&b, v, frame.onAxis(places[i].axial));
             for (1..turn.splits) |k| verts[k * n_vertices + i] = verts[i];
         } else {
             if (smooth.decidesNothing(.of(i))) places[i].latitude = b.interner.ownCircle(allocator, g, latitudeOf(frame, places[i])) catch |e| return b.fail(e);
-            for (0..turn.splits) |k| verts[k * n_vertices + i] = try sweptVertex(&b, &smooth, .of(i), Affine.rotateAbout(origin, z, turn.placeOf(k)).point(p));
+            for (0..turn.splits) |k| verts[k * n_vertices + i] = try sweptVertex(&b, sheet, &smooth, .of(i), Affine.rotateAbout(origin, z, turn.placeOf(k)).point(p));
         }
     }
 
@@ -1471,6 +1480,9 @@ const Run = struct {
     /// Whether its vertices are put on one value, and the line its edges then lie on, once drawn.
     level: bool = false,
     line: ?geometry.CurveRef = null,
+    /// The largest size one of its vertices was computed at, and so its value
+    /// (`types.Vertex.computed_at`).
+    computed_at: f64 = 0,
 
     fn rootOf(runs: []Run, v: usize) u32 {
         var at: u32 = @intCast(v);
@@ -1521,6 +1533,15 @@ const Levels = struct {
             if (runs[step.run].level) by = vec.addScaled(by, direction, step.by);
         }
         return by;
+    }
+
+    /// What vertex `v`, computed at `own`, is computed at once the runs still level have moved it.
+    fn computedAt(self: *const Levels, v: usize, own: f64) f64 {
+        var out = own;
+        for (self.runs, self.steps[v]) |runs, step| {
+            if (runs[step.run].level and step.by != 0) out = @max(out, runs[step.run].computed_at);
+        }
+        return out;
     }
 
     /// Leaves the runs that move vertex `v` as drawn.
@@ -1742,6 +1763,7 @@ fn levelProfile(allocator: std.mem.Allocator, profile: *Body, frame: ProfileFram
     for (profile.vertices.items, moves, 0..) |*v, *move, i| {
         move.* = if (v.tombstone) vec.ZERO3 else levels.move(i);
         if (isZero(move.*)) continue;
+        v.computed_at = levels.computedAt(i, v.computed_at);
         v.point = profile.geometry.addPoint(profile.allocator, vec.add(profile.geometry.point(v.point), move.*)) catch return profileCopy(diag);
     }
     // A moved vertex's lines, drawn anew between their ends; those of one run are one line
@@ -1822,6 +1844,7 @@ fn levelRuns(profile: *const Body, coordinate: []const f64, fixed: []const bool,
         const run = &runs[Run.rootOf(runs, i)];
         run.least = @min(run.least, c);
         run.greatest = @max(run.greatest, c);
+        run.computed_at = @max(run.computed_at, v.computed_at);
         if (!held) continue;
         run.fixed_least = @min(run.fixed_least, c);
         run.fixed_greatest = @max(run.fixed_greatest, c);

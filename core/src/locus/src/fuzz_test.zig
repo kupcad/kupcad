@@ -291,6 +291,10 @@ fn jsonSeeds(allocator: std.mem.Allocator) !std.ArrayList([]const u8) {
     var disc = try primitives.circle(allocator, tol, 2, &diag);
     defer disc.deinit();
     try seeds.append(allocator, try body_json.dump(allocator, &disc));
+    // The fields a body writes only where they are not 0
+    box.vertex(types.VertexIndex.of(0)).computed_at = 1e4;
+    box.edge(types.EdgeIndex.of(0)).off_face = 0.3 * tol.zone;
+    try seeds.append(allocator, try body_json.dump(allocator, &box));
     for (@import("fixtures/malformed.zig").CASES) |case| try seeds.append(allocator, try allocator.dupe(u8, case.body));
     return seeds;
 }

@@ -1399,6 +1399,8 @@ pub fn addFace(o: *overlay_mod.Overlay, body: *const Body, f: types.FaceIndex, f
             const coedge = body.coedge(c);
             const e = body.edge(coedge.edge);
             if (e.flags.degenerate) continue;
+            // Each corner is some coedge's start
+            o.source_size = @max(o.source_size, body.vertex(body.coedgeStart(c)).computed_at);
             const pa = flatInto(o, frame, body.point(body.coedgeStart(c)));
             const pb = flatInto(o, frame, body.point(body.coedgeEnd(c)));
             const edge: overlay_mod.InputEdge = switch (body.geometry.curve(e.curve)) {

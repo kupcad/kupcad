@@ -93,6 +93,14 @@ pub const Vertex = struct {
     point: geometry.PointIndex,
     /// How far the construction missed, at most the body's `zone`.
     gap: f64 = 0,
+    /// The size of the numbers its point was computed from, where its maker computed it from larger
+    /// ones than its own coordinates: a crossing on a far circle, or in a sketch on a line between
+    /// far ends (find lp); 0 for a point that was given, however far the circles of its edges reach
+    /// (find le), and for one a solid boolean made of given corners alone, whose lines and planes
+    /// say in their own records how far off they were made (find pb). Its rounding is no less than
+    /// theirs. Whatever carries the vertex on carries it (`Body.computedOn` for a point made on an
+    /// edge), and a slice reads the vertex's height at it (`Section.sideOf`).
+    computed_at: f64 = 0,
     /// One coedge leaving it; `none` for a vertex no edge uses yet.
     coedge: CoedgeIndex = .none,
     tag: Tag = .untagged,

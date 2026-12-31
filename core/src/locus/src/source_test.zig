@@ -549,6 +549,7 @@ const PRODUCERS = [_]struct { at: []const u8, must: []const Closing, reason: []c
     .{ .at = "construct/primitives.zig:outlines", .must = CHECKED },
     .{ .at = "construct/primitives.zig:polyhedron", .must = MADE },
     .{ .at = "construct/hull.zig:hull", .must = MADE },
+    .{ .at = "construct/hull.zig:hullOf", .must = MADE },
     .{ .at = "construct/sweep.zig:extrude", .must = MADE },
     .{ .at = "construct/sweep.zig:revolve", .must = MADE },
     .{ .at = "construct/transform.zig:transform", .must = MADE },

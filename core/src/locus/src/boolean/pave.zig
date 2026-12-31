@@ -373,6 +373,9 @@ pub const Paves = struct {
     /// (bit 0: `a`'s, bit 1: `b`'s; none for a crossing point).
     points: std.ArrayList(Vec3) = .empty,
     gaps: std.ArrayList(f64) = .empty,
+    /// What each merged vertex's point was computed at (`types.Vertex.computed_at`): a vertex of an
+    /// operand's own value, the largest of those merged; a crossing's the largest of what made it.
+    computed: std.ArrayList(f64) = .empty,
     /// Each merged vertex's largest distance from an operand's edge it is a pave of, a face
     /// it was found on, or a section line it ends a segment of: how far the result's vertex
     /// may be from the geometry it is put on (the report's `max_gap` takes it, with the
@@ -427,6 +430,7 @@ pub const Paves = struct {
         const a = self.allocator;
         self.points.deinit(a);
         self.gaps.deinit(a);
+        self.computed.deinit(a);
         self.reach.deinit(a);
         self.owners.deinit(a);
         self.cells.deinit(a);
@@ -887,6 +891,9 @@ const Filler = struct {
     /// Each face's boundary as `paveOfFace` reads it, by face, built the first time it asks
     /// of the face (null until then).
     rims: [2][]?Rim = .{ &.{}, &.{} },
+    /// The largest `types.Vertex.computed_at` of each face's corners, by face, built the first time
+    /// a crossing asks (`computedOn`); empty for an operand all of whose corners are given.
+    face_computed: [2]?[]f64 = .{ null, null },
     /// Each merged vertex's first entry in `paved` (`NONE` for none; a vertex past the end
     /// has none), and the entries: every edge whose paves hold the vertex, linked vertex by
     /// vertex. `appendPave` adds to both with each pave, so the two say the same.
@@ -911,6 +918,7 @@ const Filler = struct {
             for (rims) |*rim| if (rim.*) |*r| r.deinit(self.allocator);
             self.allocator.free(rims);
         }
+        for (self.face_computed) |computed| if (computed) |c| self.allocator.free(c);
         self.paved_first.deinit(self.allocator);
         self.paved.deinit(self.allocator);
         for (&self.in_plane) |*map| {
@@ -958,7 +966,7 @@ const Filler = struct {
         defer a_vertex.deinit(self.allocator);
         for (a.vertices.items, 0..) |v, i| {
             if (v.tombstone) continue;
-            p.vertex_of[0][i] = try self.addPoint(a.point(types.VertexIndex.of(i)), v.gap, 1);
+            p.vertex_of[0][i] = try self.addPoint(a.point(types.VertexIndex.of(i)), v.gap, v.computed_at, 1);
             try a_vertex.append(self.allocator, types.VertexIndex.of(i));
         }
         // `a`'s points in a grid wide enough for the tolerance and two gaps, each at most the
@@ -976,11 +984,12 @@ const Filler = struct {
             if (try self.mergedWith(&near, q, v.gap)) |found| {
                 p.vertex_of[1][i] = found;
                 p.owners.items[found] |= 2;
+                p.computed.items[found] = @max(p.computed.items[found], v.computed_at);
                 try taken.append(self.allocator, .{ found, @intCast(i) });
                 self.tally();
                 continue;
             }
-            p.vertex_of[1][i] = try self.addPoint(q, v.gap, 2);
+            p.vertex_of[1][i] = try self.addPoint(q, v.gap, v.computed_at, 2);
         }
         // Each merged vertex at its points' ball
         std.mem.sort([2]u32, taken.items, {}, lessPair);
@@ -1028,11 +1037,12 @@ const Filler = struct {
         return self.firstMerged(near, q, gap);
     }
 
-    fn addPoint(self: *Filler, q: Vec3, gap: f64, owners: u2) Error!u32 {
+    fn addPoint(self: *Filler, q: Vec3, gap: f64, computed_at: f64, owners: u2) Error!u32 {
         const p = self.p;
         const index: u32 = @intCast(p.points.items.len);
         try p.points.append(self.allocator, q);
         try p.gaps.append(self.allocator, gap);
+        try p.computed.append(self.allocator, computed_at);
         try p.reach.append(self.allocator, 0);
         try p.owners.append(self.allocator, owners);
         try self.register(index);
@@ -1336,10 +1346,14 @@ const Filler = struct {
     /// top, its edge 2.3e-4 under another box's at a tolerance of 2e-4, welded a vertex
     /// 1.15e-4 from each, the union past the zone).
     fn weld(self: *Filler, q: Vec3, gap: f64, made_on: [2]Feature) Error!u32 {
+        const computed_at = @max(try self.computedOn(made_on[0]), try self.computedOn(made_on[1]));
         const found = try self.joinedVertex(q, gap) orelse {
             if (gap > self.p.tol.zone) return self.diag.fail(error.Degenerate, .{ .code = .gap_too_large, .entity = made_on[0].entity(), .label = stageLabel(self.stage.*), .measured = gap, .threshold = self.p.tol.zone });
-            return self.addPoint(q, gap, 0);
+            return self.addPoint(q, gap, computed_at, 0);
         };
+        // A corner keeps its own, as its place; crossings welded together have their largest, in
+        // whatever order they come
+        if (self.p.owners.items[found] == 0) self.p.computed.items[found] = @max(self.p.computed.items[found], computed_at);
         const reach = self.reachOf(found);
         for (made_on) |feature| {
             const beyond = try self.beyondReach(found, feature) orelse continue;
@@ -2033,6 +2047,38 @@ const Filler = struct {
             self.cross(c, ball orelse .{ .centre = c.mid, .gap = c.gap / 2 }) catch |err| try refusals.caught(self.diag, mark, err);
         }
         return refusals.settle(self.diag);
+    }
+
+    /// What a point made on `feature` is computed at (`types.Vertex.computed_at`): on an edge as
+    /// `Body.computedOn` says, on a face the largest of its corners', which its plane goes through.
+    fn computedOn(self: *Filler, feature: Feature) Error!f64 {
+        const k = feature.operand();
+        const f = switch (feature) {
+            .edge => |x| return self.body(k).computedOn(x.e),
+            .face => |x| x.f,
+        };
+        const computed = self.face_computed[k] orelse built: {
+            const own = try self.computedOfFaces(k);
+            self.face_computed[k] = own;
+            break :built own;
+        };
+        return if (computed.len == 0) 0 else computed[@backingInt(f)];
+    }
+
+    /// `face_computed` of operand `k`.
+    fn computedOfFaces(self: *Filler, k: usize) Error![]f64 {
+        const body_k = self.body(k);
+        for (body_k.vertices.items) |v| {
+            if (!v.tombstone and v.computed_at != 0) break;
+        } else return self.allocator.alloc(f64, 0);
+        const out = try self.allocator.alloc(f64, body_k.faces.items.len);
+        @memset(out, 0);
+        for (body_k.coedges.items, 0..) |c, i| {
+            if (c.tombstone) continue;
+            const of_face = &out[@backingInt(body_k.loop(c.loop).face)];
+            of_face.* = @max(of_face.*, body_k.vertex(body_k.coedgeStart(.of(i))).computed_at);
+        }
+        return out;
     }
 
     /// The balls of edge–edge's crossings in `tied` (`out[i]` for `tied[i]`; null for a

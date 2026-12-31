@@ -92,7 +92,7 @@ const RESULT_CHECKS = [_]Code{
     .pcurve_outside_box,        .pcurves_disjoint,          .uv_box_outside_domain,     .uv_box_wraps,
     .loop_winding,              .shell_inside_out,          .vertices_too_close,        .sliver_face,
     .hole_outside_outer,        .at_tolerance,              .seam_flag,                 .limit_exceeded,
-    .below_feature_size,
+    .below_feature_size,        .not_positive,
 };
 /// The checker's failures its malformed cases do not break, and the checker's test that
 /// does (topology/check_test.zig; what the measure cannot say, measure/accuracy_test.zig).

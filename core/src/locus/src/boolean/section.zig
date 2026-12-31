@@ -184,6 +184,10 @@ const Reading = enum { shared, exact };
 /// of its curve's height.
 const Station = struct { t: f64, side: Side, height: f64, vertex: bool };
 
+/// An end of a piece of the section: its point, and what that was computed at
+/// (`types.Vertex.computed_at`), which the section's corner there keeps.
+const End = struct { p: Vec3, computed_at: f64 };
+
 /// An edge as the section reads it: the arcs of one circle joined at smooth vertices together,
 /// any other edge alone.
 const Strand = struct {
@@ -194,10 +198,30 @@ const Strand = struct {
     /// Its range, at whose ends its points `p` are; a closed one's from its highest point.
     t: [2]f64,
     p: [2]Vec3,
+    /// What the points `p` were computed at (`types.Vertex.computed_at`).
+    computed_at: [2]f64,
     /// Its corners, null where it is closed: a whole circle no corner is on.
     ends: ?[2]types.VertexIndex,
     /// A point of the surface (a pole, an apex).
     degenerate: bool,
+
+    /// Its first end (0) or its last (1).
+    fn end(self: *const Strand, i: usize) End {
+        return .{ .p = self.p[i], .computed_at = self.computed_at[i] };
+    }
+
+    /// What the point it crosses a level plane at is computed at, seen from over the plane as the
+    /// section draws it: a curve's own reach; on a line how far its ends lie from the axis up, or
+    /// what they were computed at, and as much of their heights as the line leans, which moves the
+    /// point aside. At their whole reach a prism 1e4 tall drew sections as doubtful as a corner cut
+    /// 1e4 off (find lp).
+    fn crossedAt(self: *const Strand) f64 {
+        if (self.curve != .line) return self.curve.computedAt();
+        const p = self.p;
+        const rise = @abs(p[1][2] - p[0][2]);
+        const lean = if (rise > 0) vec.distance2(flat(p[0]), flat(p[1])) / rise else 0;
+        return @max(self.computed_at[0], self.computed_at[1], vec.length2(flat(p[0])), vec.length2(flat(p[1])), lean * @max(@abs(p[0][2]), @abs(p[1][2])));
+    }
 };
 
 /// A strand as a loop of the patch runs it: its way or back, bounding face `f` (of a strand's
@@ -223,7 +247,7 @@ const Passed = struct { p: Vec3, height: f64, over: bool };
 /// off the curve's turns, where the face's normal tells which of its traces it is on.
 const Crossing = struct {
     t: f64,
-    p: Vec3,
+    at: End,
     up: bool,
     within: f64,
     /// No crossing after all (`Section.exactCut`).
@@ -235,13 +259,13 @@ const Crossing = struct {
 
     fn moveTo(self: *Crossing, place: Place) void {
         self.t = place.t;
-        self.p = place.p;
+        self.at = place.at;
     }
 };
 
 /// A place on an edge: an end of it, or a crossing of one of its two cuts, the exact one's
 /// number `exact`.
-const Place = struct { t: f64, p: Vec3, exact: ?usize = null };
+const Place = struct { t: f64, at: End, exact: ?usize = null };
 
 /// Where an edge meets the plane, one answer for every face that has the edge.
 const Cut = struct {
@@ -291,7 +315,7 @@ const Walk = struct {
     const Stretch = struct { from: Place, to: Place, over: [2]bool, round: bool = false };
 
     fn of(shared: *const Cut, exact: *const Cut, s: Strand) Walk {
-        var walk: Walk = .{ .from = .{ .t = s.t[0], .p = s.p[0] }, .until = .{ .t = s.t[1], .p = s.p[1] }, .over = .{ shared.starts_above, exact.starts_above } };
+        var walk: Walk = .{ .from = .{ .t = s.t[0], .at = s.end(0) }, .until = .{ .t = s.t[1], .at = s.end(1) }, .over = .{ shared.starts_above, exact.starts_above } };
         if (s.ends != null or shared.count + exact.count == 0) return walk;
         walk.until = walk.next(shared, exact).?.to;
         walk.until.t += TWO_PI;
@@ -310,11 +334,11 @@ const Walk = struct {
             self.done = true;
             return .{ .from = from, .to = self.until, .over = over, .round = self.round };
         } else if (ti <= tj) {
-            self.from = .{ .t = ti, .p = shared.items[self.shared].p };
+            self.from = .{ .t = ti, .at = shared.items[self.shared].at };
             self.shared += 1;
             self.over[0] = !self.over[0];
         } else {
-            self.from = .{ .t = tj, .p = exact.items[self.exact].p, .exact = self.exact };
+            self.from = .{ .t = tj, .at = exact.items[self.exact].at, .exact = self.exact };
             self.exact += 1;
             self.over[1] = !self.over[1];
         }
@@ -328,6 +352,8 @@ const Walk = struct {
 /// boundary with the face on its left).
 const Mark = struct {
     p: Vec3,
+    /// What `p` was computed at (`types.Vertex.computed_at`).
+    computed_at: f64,
     start: bool,
     /// A point of the face's boundary beside `p` and the way the section runs there.
     at: Vec3,
@@ -341,6 +367,10 @@ const Mark = struct {
     /// starts more than ends come before it there (`inOrder`).
     s: f64 = 0,
     open: i32 = 0,
+
+    fn end(self: Mark) End {
+        return .{ .p = self.p, .computed_at = self.computed_at };
+    }
 
     fn before(_: void, a: Mark, b: Mark) bool {
         return a.s < b.s;
@@ -614,6 +644,7 @@ const Section = struct {
             .curve = curve,
             .t = .{ edge.t0, t1 },
             .p = .{ body.point(edge.start), body.point(edges[last].end) },
+            .computed_at = .{ body.vertex(edge.start).computed_at, body.vertex(edges[last].end).computed_at },
             .ends = .{ edge.start, edges[last].end },
             .degenerate = edge.flags.degenerate,
         };
@@ -623,7 +654,7 @@ const Section = struct {
             if (turn.highest) break turn.t;
         } else edge.t0;
         const p = if (turns.count > 0) curve.eval(from) else body.point(edge.start);
-        return .{ .first = first, .curve = curve, .t = .{ from, from + TWO_PI }, .p = .{ p, p }, .ends = null, .degenerate = false };
+        return .{ .first = first, .curve = curve, .t = .{ from, from + TWO_PI }, .p = .{ p, p }, .computed_at = .{ 0, 0 }, .ends = null, .degenerate = false };
     }
 
     /// The patch's share of the section, `f` its first face, by its stations (`Sides`):
@@ -879,12 +910,15 @@ const Section = struct {
 
     /// Corner `v`'s side of the plane, decided once: on it within the zone, D27's band
     /// about the zone refused (`at_tolerance`), else below or above. A corner is read at the
-    /// solid's own size however far its arcs' centres are (find le). A vertex where only arcs of
+    /// solid's own size however far its arcs' centres are (find le), or at what it was computed
+    /// from where that is larger (`types.Vertex.computed_at`): crossed with a far circle it is off
+    /// by that circle's rounding, and one the zone from the plane was on it in some turns of the
+    /// solid and over it in others (find lp). A vertex where only arcs of
     /// one circle and seams end is no corner and has no side: it is a point of its strand.
     fn sideOf(self: *Section, v: types.VertexIndex) Error!Side {
         const i = @backingInt(v);
         if (self.sides[i]) |side| return side;
-        const side = try self.sideAt(self.plane.height(self.body.point(v)), self.scale, .of(.vertex, i), "a vertex the zone from the slicing plane to within rounding: on it or not, either could be computed");
+        const side = try self.sideAt(self.plane.height(self.body.point(v)), @max(self.scale, self.body.vertex(v).computed_at), .of(.vertex, i), "a vertex the zone from the slicing plane to within rounding: on it or not, either could be computed");
         self.sides[i] = side;
         return side;
     }
@@ -1061,16 +1095,16 @@ const Section = struct {
                 a = b;
             }
         }
-        var out: Crossing = .{ .t = under.t, .p = undefined, .up = up, .within = (stretch[0] + stretch[1]) / 2 };
+        var out: Crossing = .{ .t = under.t, .at = .{ .p = undefined, .computed_at = s.crossedAt() }, .up = up, .within = (stretch[0] + stretch[1]) / 2 };
         if (under.vertex and under.side == .on) {
-            out.p = s.p[if (under.t == s.t[0]) 0 else 1];
+            out.at = s.end(if (under.t == s.t[0]) 0 else 1);
             return out;
         }
         if (curve == .line) {
             // From the end nearer the plane, whichever end the edge starts at: an outline's
             // vertex, the same however the body numbers or runs its edges
             // (`incidence.planeCrossing`; find kr's class)
-            out.p = incidence.planeCrossing(s.p[0], from.height, s.p[1], to.height);
+            out.at.p = incidence.planeCrossing(s.p[0], from.height, s.p[1], to.height);
             out.t = from.t + (to.t - from.t) * from.height / (from.height - to.height);
             return out;
         }
@@ -1078,9 +1112,9 @@ const Section = struct {
         // the stretch the curve comes nearest the plane at
         out.t = try curve_surface.crossingBetween(curve, from.t, to.t, self.plane, up, self.diag) orelse
             if (@abs(self.plane.height(curve.eval(from.t))) <= @abs(self.plane.height(curve.eval(to.t)))) from.t else to.t;
-        out.p = curve.eval(out.t);
-        if (s.ends != null) for (s.p) |end| if (self.tol.samePoint(out.p, end)) {
-            out.p = end;
+        out.at.p = curve.eval(out.t);
+        if (s.ends != null) for (0..2) |i| if (self.tol.samePoint(out.at.p, s.p[i])) {
+            out.at = s.end(i);
         };
         return out;
     }
@@ -1167,7 +1201,7 @@ const Section = struct {
                     if (i == 0 and x.t == s.t[if (b.ahead) 0 else 1]) step.first = self.marks.items.len;
                     if (i + 1 == cut.count and x.t == s.t[if (b.ahead) 1 else 0]) step.last = self.marks.items.len;
                 }
-                try self.marks.append(self.allocator, .{ .p = x.p, .start = x.up != b.ahead, .at = at, .way = vec.cross(self.plane.n, n), .ruling = s.curve == .line });
+                try self.marks.append(self.allocator, .{ .p = x.at.p, .computed_at = x.at.computed_at, .start = x.up != b.ahead, .at = at, .way = vec.cross(self.plane.n, n), .ruling = s.curve == .line });
             }
             try self.steps.append(self.allocator, step);
         }
@@ -1293,7 +1327,7 @@ const Section = struct {
     fn chain(self: *Section, f: types.FaceIndex) Error!void {
         const marks = self.traced.items;
         if (openAt(marks) != 0) return self.unbalanced(f);
-        for (marks, 0..) |m, i| if (m.open != 0) try self.straight(marks[i - 1].p, m.p, m.open);
+        for (marks, 0..) |m, i| if (m.open != 0) try self.straight(marks[i - 1].end(), m.end(), m.open);
     }
 
     /// The refusal of face `f`, a trace of which has not as many starts as ends (`chain`).
@@ -1489,7 +1523,7 @@ const Section = struct {
         for (marks, 0..) |m, i| {
             const times = before + m.open;
             const from = marks[if (i == 0) marks.len - 1 else i - 1];
-            if (times != 0) try self.round(circle, along.aside, from.p, m.p, along.ccw, m.s - gapBefore(marks, i), m.s, times);
+            if (times != 0) try self.round(circle, along.aside, from.end(), m.end(), along.ccw, m.s - gapBefore(marks, i), m.s, times);
         }
     }
 
@@ -1605,7 +1639,7 @@ const Section = struct {
         var settled: Cut = exact;
         settled.count = 0;
         while (walk.next(&shared, &exact)) |s| {
-            if (s.over[0] != s.over[1] and s.to.t - s.from.t < std.math.pi and self.tooShort(s.from.p, s.to.p)) {
+            if (s.over[0] != s.over[1] and s.to.t - s.from.t < std.math.pi and self.tooShort(s.from.at.p, s.to.at.p)) {
                 // A closed strand's start is read with the stretch it lies in
                 if (s.round) settled.starts_above = s.over[0];
                 if (s.from.exact) |j| {
@@ -1642,7 +1676,7 @@ const Section = struct {
         const exact = try self.exactCut(b.strand);
         var walk: Walk = .of(&shared, &exact, strand);
         while (walk.next(&shared, &exact)) |s| {
-            if (s.over[0] != s.over[1]) try self.edgePiece(b.strand, .{ s.from.t, s.to.t }, .{ s.from.p, s.to.p }, s.over[1] == b.ahead);
+            if (s.over[0] != s.over[1]) try self.edgePiece(b.strand, .{ s.from.t, s.to.t }, .{ s.from.at, s.to.at }, s.over[1] == b.ahead);
         }
     }
 
@@ -1650,9 +1684,10 @@ const Section = struct {
     /// first edge's start, where the solid has a vertex.
     fn wholeEdge(self: *Section, b: Bound) Error!void {
         const s = try self.strandOf(b.strand);
-        if (s.ends != null) return self.edgePiece(b.strand, s.t, s.p, b.ahead);
+        if (s.ends != null) return self.edgePiece(b.strand, s.t, .{ s.end(0), s.end(1) }, b.ahead);
         const edge = self.body.edge(b.strand);
-        const p = self.body.point(edge.start);
+        // Inside the circle's run, where nothing is decided
+        const p: End = .{ .p = self.body.point(edge.start), .computed_at = 0 };
         return self.edgePiece(b.strand, .{ edge.t0, edge.t0 + TWO_PI }, .{ p, p }, b.ahead);
     }
 
@@ -1663,7 +1698,7 @@ const Section = struct {
     /// plane, short enough to lie within the zone of it, is no arc of the plane: drawn as
     /// one, 0.3 wide at the crown of a circle of radius 1e4, it gave a section of 3.14e8 for 0.3
     /// (find lk's review).
-    fn edgePiece(self: *Section, e: types.EdgeIndex, t: [2]f64, p: [2]Vec3, ahead: bool) Error!void {
+    fn edgePiece(self: *Section, e: types.EdgeIndex, t: [2]f64, p: [2]End, ahead: bool) Error!void {
         const curve = self.body.geometry.curve(self.body.edge(e).curve);
         const times: i32 = if (ahead) 1 else -1;
         switch (curve) {
@@ -1676,8 +1711,8 @@ const Section = struct {
             .ellipse, .nurbs => {},
         }
         const middle = (t[0] + t[1]) / 2;
-        const bow = vec.sub(curve.eval(middle), vec.lerp(p[0], p[1], 0.5));
-        const chord = vec.sub(p[1], p[0]);
+        const bow = vec.sub(curve.eval(middle), vec.lerp(p[0].p, p[1].p, 0.5));
+        const chord = vec.sub(p[1].p, p[0].p);
         const across = vec.cross(chord, self.plane.n);
         const length = vec.length(across);
         // No comparison for ends that meet over the plane, which bound nothing straight. At the
@@ -1693,7 +1728,7 @@ const Section = struct {
         if (curve == .circle) {
             // Past half a turn, in halves, as an arc is drawn (`round`)
             if (t[1] - t[0] > std.math.pi) {
-                const m = curve.eval(middle);
+                const m: End = .{ .p = curve.eval(middle), .computed_at = 0 };
                 try self.edgePiece(e, .{ t[0], middle }, .{ p[0], m }, ahead);
                 return self.edgePiece(e, .{ middle, t[1] }, .{ m, p[1] }, ahead);
             }
@@ -1706,9 +1741,10 @@ const Section = struct {
 
     /// The straight piece from `a` to `b` as overlay edges on `z = 0`, `times` over, the
     /// other way where it is negative. Points at the same bits bound nothing.
-    fn straight(self: *Section, a: Vec3, b: Vec3, times: i32) Error!void {
-        if (std.meta.eql(flat(a), flat(b))) return;
-        for (0..@abs(times)) |_| try self.emit(if (times > 0) .{ .a = flat(a), .b = flat(b) } else .{ .a = flat(b), .b = flat(a) });
+    fn straight(self: *Section, a: End, b: End, times: i32) Error!void {
+        const e: InputEdge = .{ .a = flat(a.p), .b = flat(b.p), .computed_at = .{ a.computed_at, b.computed_at } };
+        if (std.meta.eql(e.a, e.b)) return;
+        for (0..@abs(times)) |_| try self.emit(if (times > 0) e else e.reversed());
     }
 
     /// The arc of `circle`, level, from `a` to `b` (null: a whole turn from its parameter
@@ -1718,22 +1754,21 @@ const Section = struct {
     /// direction), straight where it is no longer than the zone (its ends weld). Half a turn
     /// to rounding is one: between two seams it was in halves at some turns of the solid and
     /// whole at others, and each bent to its own centre (`bent`).
-    fn round(self: *Section, circle: curves.Circle, aside: f64, a: ?Vec3, b: ?Vec3, ccw: bool, from: f64, to: f64, times: i32) Error!void {
-        const p = a orelse circle.eval(0);
+    fn round(self: *Section, circle: curves.Circle, aside: f64, a: ?End, b: ?End, ccw: bool, from: f64, to: f64, times: i32) Error!void {
+        const p = a orelse End{ .p = circle.eval(0), .computed_at = 0 };
         const q = b orelse p;
         const span = to - from;
         if (span > std.math.pi and !canonical.tieToRounding(self.tol, span * circle.r, std.math.pi * circle.r)) {
             // Half way round from `p`
-            const turned = circle.project(p) + (if (ccw) span else -span) / 2;
-            const m = circle.eval(turned);
+            const turned = circle.project(p.p) + (if (ccw) span else -span) / 2;
+            const m: End = .{ .p = circle.eval(turned), .computed_at = 0 };
             try self.round(circle, aside, p, m, ccw, 0, span / 2, times);
             return self.round(circle, aside, m, q, ccw, 0, span / 2, times);
         }
-        if (vec.distance(p, q) <= self.tol.zone) return self.straight(p, q, times);
-        const run = self.bent(circle, aside, p, q) orelse return self.straight(p, q, times);
-        const ahead = times > 0;
-        const shape: overlay_mod.Arc = .{ .c = flat(run.c), .r = run.r, .ccw = ccw == ahead };
-        for (0..@abs(times)) |_| try self.emit(if (ahead) .{ .a = flat(p), .b = flat(q), .arc = shape } else .{ .a = flat(q), .b = flat(p), .arc = shape });
+        if (vec.distance(p.p, q.p) <= self.tol.zone) return self.straight(p, q, times);
+        const run = self.bent(circle, aside, p.p, q.p) orelse return self.straight(p, q, times);
+        const e: InputEdge = .{ .a = flat(p.p), .b = flat(q.p), .arc = .{ .c = flat(run.c), .r = run.r, .ccw = ccw }, .computed_at = .{ p.computed_at, q.computed_at } };
+        for (0..@abs(times)) |_| try self.emit(if (times > 0) e else e.reversed());
     }
 
     /// The circle an arc of `circle`, of half a turn or less, from `p` to `q` runs on: its

@@ -471,17 +471,20 @@ fn hullOf(handles: []const geom.GeometryHandle) ?geom.GeometryHandle {
     for (handles) |h| if (h.engine != .brep_native) return null;
     var pts = std.ArrayList(locus.math.vec.Vec3).empty;
     defer pts.deinit(backend_allocator);
+    var computed_at = std.ArrayList(f64).empty;
+    defer computed_at.deinit(backend_allocator);
     for (handles) |h| {
         const body = &solidOf(h.ptr).body;
         for (body.vertices.items) |v| {
             if (v.tombstone) continue;
             pts.append(backend_allocator, body.geometry.point(v.point)) catch return null;
+            computed_at.append(backend_allocator, v.computed_at) catch return null;
         }
     }
     const first = solidOf(handles[0].ptr);
     var diag = locus.Diagnostics.init(backend_allocator);
     defer diag.deinit();
-    const body = locus.construct.hull.hull(backend_allocator, first.body.tol, pts.items, &diag) catch {
+    const body = locus.construct.hull.hullOf(backend_allocator, first.body.tol, pts.items, computed_at.items, &diag) catch {
         remember(&diag);
         return null;
     };

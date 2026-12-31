@@ -55,6 +55,8 @@ const TIED_MIDDLE: Vec3 = .{ 0.95e-5, 0.25e-5, 0 };
 /// How near the kept vertex, moved back, lies to where it is wanted: the rounding of a
 /// move out to 3e5 and back (the ends 1.9e-5 apart, a tie broken by an end is 1e-5 off).
 const TIED_SAME_POINT: f64 = 1e-9;
+/// What the short edge's far end was computed at, the box's corner at half as much.
+const TIED_FAR_AT: f64 = 2e3;
 /// How much farther the edge up lies from the corner than the new vertex from the corner's
 /// edge, each a hair from the tie: past D27's band at the edge's coordinates in place
 /// (2.7e-19 at 1.9e-5) and within it 3e5 out (4e-9).
@@ -768,13 +770,21 @@ test "simplify: a short edge whose ends lie as far from the lines moved to them 
         defer body.deinit();
         var diag = Diagnostics.init(testing.allocator);
         defer diag.deinit();
+        const back = move.inverse().?;
+        // What the two ends were computed at: the vertex kept has its own, the middle the larger
+        const by_far = vec.length(want) != 0;
+        for (body.vertices.items) |*v| {
+            const p = back.point(body.geometry.point(v.point));
+            if (vec.length(p) < 1e-3) v.computed_at = if (vec.distance(p, SHORT_FAR) < TIED_SAME_POINT) TIED_FAR_AT else TIED_FAR_AT / 2;
+        }
         try simplify.run(&body, &diag, null);
         try expectValidAt(&body, .global);
         try testing.expectEqual(@as(usize, 8), body.counts().vertices);
-        const back = move.inverse().?;
         const kept: Vec3 = for (body.vertices.items, 0..) |v, k| {
             const p = back.point(body.point(types.VertexIndex.of(k)));
-            if (!v.tombstone and vec.length(p) < 1e-3) break p;
+            if (v.tombstone or vec.length(p) >= 1e-3) continue;
+            try testing.expectEqual(if (by_far) TIED_FAR_AT else TIED_FAR_AT / 2, v.computed_at);
+            break p;
         } else unreachable;
         errdefer std.debug.print("kept {any}, wanted {any}\n", .{ kept, want });
         try testing.expect(vec.distance(kept, want) <= TIED_SAME_POINT);

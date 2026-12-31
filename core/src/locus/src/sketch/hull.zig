@@ -150,6 +150,8 @@ const Element = struct {
     /// (`Walk.bind`): no element, nor a point of the vertices' hull.
     point: u32 = NONE,
     of_arcs: bool = false,
+    /// What a vertex's point was computed at (`types.Vertex.computed_at`).
+    computed_at: f64 = 0,
 
     fn empty(self: Element) bool {
         return !self.full and self.intervals.items.len == 0;
@@ -183,6 +185,10 @@ const Event = struct {
 
     const Kind = enum { arrow, first, again };
 };
+
+/// Where an element supports the hull, and what that point was computed at
+/// (`types.Vertex.computed_at`).
+const Support = struct { p: Vec2, computed_at: f64 };
 
 /// A piece of the hull: element `elem` from event `from` to event `to`.
 const Piece = struct { elem: u32, from: Event, to: Event };
@@ -229,7 +235,7 @@ const Walk = struct {
             try self.points.append(allocator, .{ p[0], p[1] });
             if (smooth.at(@fromBackingInt(@intCast(i)))) continue;
             index.* = @intCast(self.elements.items.len);
-            try self.elements.append(allocator, .{ .c = .{ p[0], p[1] }, .point = point });
+            try self.elements.append(allocator, .{ .c = .{ p[0], p[1] }, .point = point, .computed_at = v.computed_at });
         }
         // The convex arcs of the outer loops (the face to an arc's left inside its
         // circle), by circle record
@@ -300,7 +306,7 @@ const Walk = struct {
                 const v = self.elements.items[end.vertex];
                 const radial = Arrow{ .to = v.c, .from = run.c };
                 if (!(predicates.directionSign(radial, radial, 0, run.r) < 0)) continue;
-                var point: Element = .{ .c = vec.addScaled2(run.c, unitOf(radial), run.r), .point = @intCast(self.points.items.len) };
+                var point: Element = .{ .c = vec.addScaled2(run.c, unitOf(radial), run.r), .point = @intCast(self.points.items.len), .computed_at = circleReach(run) };
                 try self.points.append(allocator, point.c);
                 const index: u32 = @intCast(self.elements.items.len);
                 point.own.appendSlice(allocator, v.own.items) catch |err| {
@@ -847,10 +853,10 @@ const Walk = struct {
             // The first piece runs on past `START` where the walk set it from the lap's
             // last event (`walk`)
             const wraps = i == 0 and !isStart(piece.from);
-            if (e.run and !samePoint(entry_point, exit)) try self.arcOrChord(e, piece, wraps, entry_point, exit, edges);
+            if (e.run and !samePoint(entry_point.p, exit.p)) try self.arcOrChord(e, piece, wraps, entry_point, exit, edges);
             const next = pieces[(i + 1) % pieces.len];
             const landing = self.support(next.elem, piece.to, true);
-            if (!samePoint(exit, landing)) try edges.append(self.allocator, .{ .a = exit, .b = landing });
+            if (!samePoint(exit.p, landing.p)) try edges.append(self.allocator, .{ .a = exit.p, .b = landing.p, .computed_at = .{ exit.computed_at, landing.computed_at } });
         }
     }
 
@@ -864,15 +870,18 @@ const Walk = struct {
     /// sagitta the diameter, and an arc went out with its ends 8.9e-16 apart and its end
     /// behind its start: nearly the whole circle, by the overlay's reading of its extent
     /// (a ring of three arcs hulled twice, find ja's family, the review of 2026-12-15).
-    fn arcOrChord(self: *const Walk, e: Element, piece: Piece, wraps: bool, a: Vec2, b: Vec2, edges: *std.ArrayList(overlay.InputEdge)) Error!void {
+    fn arcOrChord(self: *const Walk, e: Element, piece: Piece, wraps: bool, from: Support, to: Support, edges: *std.ArrayList(overlay.InputEdge)) Error!void {
+        const a = from.p;
+        const b = to.p;
+        const computed_at = [2]f64{ from.computed_at, to.computed_at };
         const lap: f64 = if (wraps) 2 * std.math.pi else 0;
         const turn = self.fromStart(piece.to, true) + lap - self.fromStart(piece.from, false);
         const quarter = @sin(turn / 4);
         const sagitta = 2 * e.r * quarter * quarter;
         const cmp = canonical.Comparison.distance(sagitta, self.tol.zone, @max(circleReach(e), overlay.magnitude2(a), overlay.magnitude2(b)));
         switch (canonical.verdict(&.{cmp})) {
-            .apart => try edges.append(self.allocator, .{ .a = a, .b = b, .arc = .{ .c = e.c, .r = e.r, .ccw = true } }),
-            .same => try edges.append(self.allocator, .{ .a = a, .b = b }),
+            .apart => try edges.append(self.allocator, .{ .a = a, .b = b, .arc = .{ .c = e.c, .r = e.r, .ccw = true }, .computed_at = computed_at }),
+            .same => try edges.append(self.allocator, .{ .a = a, .b = b, .computed_at = computed_at }),
             .at_tolerance => return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "an arc of the hull whose sagitta over its chord is the zone to rounding", .measured = sagitta, .threshold = self.tol.zone }),
         }
     }
@@ -904,18 +913,32 @@ const Walk = struct {
     /// own event, and the run started at the circle's point, a step of the vertex's height
     /// the build welded halfway, where the frame mirrored ended the run at the vertex
     /// (find kd's family).
-    fn support(self: *const Walk, k: u32, ev: Event, entering: bool) Vec2 {
+    fn support(self: *const Walk, k: u32, ev: Event, entering: bool) Support {
         const items = self.elements.items;
         const e = items[k];
-        if (!e.run) return e.c;
+        if (!e.run) return .{ .p = e.c, .computed_at = e.computed_at };
         switch (ev.dir) {
             .arrow => |w| for (e.intervals.items) |iv| {
                 const end = if (entering) iv.from else iv.to;
-                if (end.vertex != NONE and sameDirection(end.at, w)) return items[end.vertex].c;
+                if (end.vertex != NONE and sameDirection(end.at, w)) return .{ .p = items[end.vertex].c, .computed_at = items[end.vertex].computed_at };
             },
             .tangent => {},
         }
-        return vec.addScaled2(e.c, self.unit(ev.dir), e.r);
+        return .{ .p = vec.addScaled2(e.c, self.unit(ev.dir), e.r), .computed_at = self.tangentAt(e, ev.dir) };
+    }
+
+    /// What the point of run `e`'s circle along `dir` is computed at: its circle's reach, and for
+    /// a line supporting two elements the other's too, a circle's reach or a vertex's own.
+    fn tangentAt(self: *const Walk, e: Element, dir: Dir) f64 {
+        var at = circleReach(e);
+        switch (dir) {
+            .arrow => {},
+            .tangent => |both| for (both) |i| {
+                const x = self.elements.items[i];
+                at = @max(at, if (x.run) circleReach(x) else x.computed_at);
+            },
+        }
+        return at;
     }
 
     /// The unit vector along `dir`, in floating point.
