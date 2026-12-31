@@ -8,6 +8,7 @@ const std = @import("std");
 const diagnostics = @import("../diagnostics.zig");
 const types = @import("../topology/types.zig");
 const body_mod = @import("../topology/body.zig");
+const condition = @import("../topology/condition.zig");
 const traverse = @import("../topology/traverse.zig");
 const integrals = @import("../topology/integrals.zig");
 const vec = @import("../math/vec.zig");
@@ -89,43 +90,16 @@ pub fn centre(body: *const Body, options: diagnostics.Options, diag: *Diagnostic
 /// surface, not edges of the graph.
 pub fn genus(body: *const Body, diag: *Diagnostics) Error!i32 {
     if (body.kind == .sheet) return 0;
+    var shells: std.ArrayList(condition.Characteristic) = .empty;
+    defer shells.deinit(body.allocator);
+    condition.characteristics(body.allocator, body, &shells) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Corrupt => return corrupt(diag),
+    };
     var chi: i64 = 0;
-    var shells = traverse.Shells.init(body);
-    while (shells.next() catch return corrupt(diag)) |s| {
-        if (body.shell(s).kind == .sheet) continue;
-        chi += shellCharacteristic(body, s) catch return corrupt(diag);
-    }
+    for (shells.items) |c| chi += c.chi;
     if (@mod(chi, 2) != 0) return diag.fail(error.NotValid, .{ .code = .euler_poincare, .entity = .of(.body, 0), .measured = @floatFromInt(chi) });
     return @intCast(1 - @divExact(chi, 2));
-}
-
-/// `V − E + F − (L − F)` of one shell, its vertices and edges counted once each through
-/// its faces.
-fn shellCharacteristic(body: *const Body, s: types.ShellIndex) !i64 {
-    var faces_n: i64 = 0;
-    var loops_n: i64 = 0;
-    var vertex_seen = std.AutoHashMapUnmanaged(u32, void).empty;
-    defer vertex_seen.deinit(body.allocator);
-    var edge_seen = std.AutoHashMapUnmanaged(u32, void).empty;
-    defer edge_seen.deinit(body.allocator);
-    var faces = traverse.Faces.init(body, s);
-    while (try faces.next()) |f| {
-        faces_n += 1;
-        var loops = traverse.Loops.init(body, f);
-        while (try loops.next()) |l| {
-            loops_n += 1;
-            if (body.loop(l).vertex != .none) try vertex_seen.put(body.allocator, @backingInt(body.loop(l).vertex), {});
-            var it = traverse.Coedges.init(body, l);
-            while (try it.next()) |c| {
-                const e = body.coedge(c).edge;
-                if (!body.edge(e).flags.degenerate) try edge_seen.put(body.allocator, @backingInt(e), {});
-                try vertex_seen.put(body.allocator, @backingInt(body.coedgeStart(c)), {});
-            }
-        }
-    }
-    const v: i64 = @intCast(vertex_seen.count());
-    const e: i64 = @intCast(edge_seen.count());
-    return v - e + faces_n - (loops_n - faces_n);
 }
 
 fn corrupt(diag: *Diagnostics) Error {

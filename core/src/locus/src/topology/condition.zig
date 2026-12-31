@@ -16,6 +16,7 @@ const std = @import("std");
 const diagnostics = @import("../diagnostics.zig");
 const types = @import("types.zig");
 const body_mod = @import("body.zig");
+const work = @import("../work.zig");
 const traverse = @import("traverse.zig");
 const Body = body_mod.Body;
 const CoedgeIndex = types.CoedgeIndex;
@@ -290,8 +291,11 @@ const Fans = struct {
     fn of(self: *Fans, allocator: std.mem.Allocator, body: *const Body, list: []const CoedgeIndex) Error!usize {
         self.sorted.clearRetainingCapacity();
         self.parent.clearRetainingCapacity();
-        if (list.len < 2) return list.len;
         try self.sorted.appendSlice(allocator, list);
+        if (list.len < 2) {
+            try self.parent.appendNTimes(allocator, 0, list.len);
+            return list.len;
+        }
         std.sort.pdq(CoedgeIndex, self.sorted.items, {}, lessCoedge);
         try self.parent.resize(allocator, list.len);
         for (self.parent.items, 0..) |*p, i| p.* = @intCast(i);
@@ -367,6 +371,63 @@ pub fn fans(allocator: std.mem.Allocator, body: *const Body, out: *std.ArrayList
             if (fan.root(@intCast(i)) != i) continue;
             try out.append(allocator, .{ .vertex = @intCast(v), .shell = body.face(body.loop(body.coedge(c).loop).face).shell });
         }
+    }
+}
+
+/// A solid's shell and its Euler characteristic, `V − E + F − (L − F)`.
+pub const Characteristic = struct { shell: types.ShellIndex, chi: i64 };
+
+/// The characteristic of every shell of `body` that is no sheet's, appended to `out` in the order
+/// the shells are listed. A vertex counts once for each fan of the shell's faces about it: a
+/// surface touching itself at a point is there twice. Counted once by the record, a solid touching
+/// itself at one vertex, or at three, had an odd count, and was named broken (`euler_poincare`) by
+/// the checker, which holds it valid with a warning, and by its genus: a profile pinched at a corner
+/// was so refused by a turn past the half, its arcs split there, and `pinched` by any other (find qd).
+/// A degenerate edge is a point of the surface, no edge of the graph; a loop of one vertex has it
+/// alone.
+pub fn characteristics(allocator: std.mem.Allocator, body: *const Body, out: *std.ArrayList(Characteristic)) Error!void {
+    const chis = try allocator.alloc(i64, body.shells.items.len);
+    defer allocator.free(chis);
+    @memset(chis, 0);
+    // The last shell each edge was counted for: cleared and counted over the whole body for each
+    // shell, a body of 1,600 cubes took 1,600 passes
+    const edge_of = try allocator.alloc(types.ShellIndex, body.edges.items.len);
+    defer allocator.free(edge_of);
+    @memset(edge_of, .none);
+    var shells = traverse.Shells.init(body);
+    while (try shells.next()) |s| {
+        const chi = &chis[@backingInt(s)];
+        var faces = traverse.Faces.init(body, s);
+        while (try faces.next()) |f| {
+            chi.* += 2;
+            var loops = traverse.Loops.init(body, f);
+            while (try loops.next()) |l| {
+                chi.* -= 1;
+                if (body.loop(l).vertex != .none) chi.* += 1;
+                var it = traverse.Coedges.init(body, l);
+                while (try it.next()) |c| {
+                    work.add(.shell_marks, 1);
+                    const e = body.coedge(c).edge;
+                    if (body.edge(e).flags.degenerate or edge_of[@backingInt(e)] == s) continue;
+                    edge_of[@backingInt(e)] = s;
+                    chi.* -= 1;
+                }
+            }
+        }
+    }
+    var leaving = try Leaving.of(allocator, body, .all);
+    defer leaving.deinit(allocator);
+    var fan: Fans = .{};
+    defer fan.deinit(allocator);
+    for (0..leaving.vertexCount()) |v| {
+        _ = try fan.of(allocator, body, leaving.get(@intCast(v)));
+        for (fan.sorted.items, 0..) |c, i| {
+            if (fan.root(@intCast(i)) == i) chis[@backingInt(body.face(body.loop(body.coedge(c).loop).face).shell)] += 1;
+        }
+    }
+    shells = traverse.Shells.init(body);
+    while (try shells.next()) |s| {
+        if (body.shell(s).kind != .sheet) try out.append(allocator, .{ .shell = s, .chi = chis[@backingInt(s)] });
     }
 }
 

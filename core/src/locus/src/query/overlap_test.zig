@@ -2590,6 +2590,24 @@ test "overlap: a lens between two solids that touch it at its ends is refused un
     };
 }
 
+test "overlap: a profile touching itself at a corner is refused as pinched by every turn, past the half as under it, and its body counted sound till then (qd)" {
+    // A square with a hole from its corner. Past a half turn the corner's arc is split, and its three
+    // vertices on two fans each made the Euler count odd: named broken, not pinched
+    talloc.begin();
+    defer talloc.end();
+    const square = lines(4, .{ .{ 2, 0 }, .{ 4, 0 }, .{ 4, 2 }, .{ 2, 2 } });
+    const hole = lines(3, .{ .{ 2, 0 }, .{ 3.5, 1 }, .{ 3, 1.5 } });
+    for ([_]f64{ 0.8, 3.1, 3.2, 4.7, 6.2, 2 * std.math.pi }) |angle| for ([_]f64{ 1, -1 }) |way| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("turned {d}, {d}: {f}\n", .{ angle, way, diag });
+        var sheet = try primitives.outlines(talloc.allocator(), tol, &.{ &square, &hole }, &diag);
+        defer sheet.deinit();
+        try testing.expectError(error.Degenerate, sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, angle * way, .{ .tolerance = tol }, &diag));
+        try testing.expectEqual(diagnostics.Code.pinched, diag.first().?.code);
+    };
+}
+
 test "overlap: a spike whose round flank meets the axis along it, or by less than the zone, is made in every frame, turned whole and in part, from either side; a ring as near the axis is not (the review of m5-thin, D1)" {
     // The flank is a torus whose circle's nearest place is the axis itself, no hole: its
     // end is on the axis, where the turn puts it from within the zone of it
