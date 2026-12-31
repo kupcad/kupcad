@@ -59,6 +59,8 @@ const Face = struct {
     /// outside no face they were placed against (Qhull's coplanar set, a point in that of
     /// each face it lies over): placed again when the face is replaced (`Quickhull.build`).
     coplanar: std.ArrayList(u32) = .empty,
+    /// Of a removed face, the faces the round that removed it made (`Quickhull.facesOver`).
+    replaced: struct { first: u32 = 0, end: u32 = 0 } = .{},
 };
 
 /// The vertex at corner `p` of the hull, its point interned (`Builder.point`). Two
@@ -122,6 +124,10 @@ pub const Quickhull = struct {
     /// faces that met there, so a point over both of them is over it. By the rounded
     /// height's sign, a point over a face by less than its rounding was let go.
     near: std.DynamicBitSetUnmanaged = .{},
+    /// Of each point of `near`, a face it lies over exactly, removed since or not, and the
+    /// faces `facesOver` found last.
+    over_of: []u32 = &.{},
+    over: std.ArrayList(u32) = .empty,
     /// The live faces with outside points, by their farthest outside point's height, the
     /// farthest first and of faces as far the first made (a face's points are all given it
     /// as it is made; a face removed since is passed over when it comes up).
@@ -155,6 +161,8 @@ pub const Quickhull = struct {
         self.corner.deinit(self.allocator);
         self.allocator.free(self.placed_in);
         self.allocator.free(self.last_off);
+        self.allocator.free(self.over_of);
+        self.over.deinit(self.allocator);
         for (self.faces.items) |*f| {
             f.outside.deinit(self.allocator);
             f.coplanar.deinit(self.allocator);
@@ -264,6 +272,7 @@ pub const Quickhull = struct {
         const cmp = self.heightCmp(face, self.points[point]);
         if (cmp.measured >= -cmp.band and cmp.measured <= cmp.limit + cmp.band and !self.near.isSet(point) and self.liesOver(face, point, cmp)) {
             self.near.set(point);
+            self.over_of[point] = face;
             try self.waiting.push(self.allocator, point);
         }
         return cmp.measured;
@@ -274,6 +283,47 @@ pub const Quickhull = struct {
     fn liesOver(self: *const Quickhull, face: u32, point: u32, cmp: canonical.Comparison) bool {
         if (@abs(cmp.measured) > cmp.band) return cmp.measured > 0;
         return self.seenFrom(face, self.points[point]);
+    }
+
+    /// The faces of the hull point `point` of `near` lies over (`liesOver`), in the order
+    /// they were made; none when it is inside. Those faces are joined side to side on a
+    /// closed convex surface, so they are walked to from one of them, and that one from the
+    /// face the point was last over: once that is removed, the point is over one of the
+    /// faces made in its place, or inside the hull. (Were it over none of them though over
+    /// a face that stayed, the walk from the removed face to that one would cross the
+    /// horizon between two faces the point is over, and the new face there would be under
+    /// it, as `near` says.) Every face of the hull asked for each point, a cone of 20,000
+    /// sides within the zone of each other took 7.7 s (2026-12-31).
+    fn facesOver(self: *Quickhull, point: u32) error{OutOfMemory}![]const u32 {
+        self.over.clearRetainingCapacity();
+        const p = self.points[point];
+        const faces = self.faces.items;
+        var from = self.over_of[point];
+        while (faces[from].disabled) {
+            const made = faces[from].replaced;
+            from = for (made.first..made.end) |i| {
+                const face: u32 = @intCast(i);
+                if (self.liesOver(face, point, self.heightCmp(face, p))) break face;
+            } else return self.over.items;
+        }
+        self.over_of[point] = from;
+        faces[from].visible = true;
+        try self.over.append(self.allocator, from);
+        var walked: usize = 0;
+        while (walked < self.over.items.len) : (walked += 1) {
+            var he = faces[self.over.items[walked]].first;
+            for (0..3) |_| {
+                const edge = self.half_edges.items[he];
+                he = edge.next;
+                const other = self.half_edges.items[edge.opposite].face;
+                if (faces[other].visible or !self.liesOver(other, point, self.heightCmp(other, p))) continue;
+                faces[other].visible = true;
+                try self.over.append(self.allocator, other);
+            }
+        }
+        for (self.over.items) |face| faces[face].visible = false;
+        std.mem.sortUnstable(u32, self.over.items, {}, std.sort.asc(u32));
+        return self.over.items;
     }
 
     /// A comparison remembered when it is its limit to rounding (`shaped_at_band`).
@@ -383,7 +433,7 @@ pub const Quickhull = struct {
         while (self.waiting.pop()) |i| {
             work.add(.hull_steps, 1);
             if (self.corner.isSet(i)) continue;
-            const m = self.measurePassed(i);
+            const m = try self.measurePassed(i);
             // Under every face: inside the hull, and stays inside as it grows
             const face = m.over orelse {
                 self.near.unset(i);
@@ -411,19 +461,19 @@ pub const Quickhull = struct {
         return null;
     }
 
+    /// How far a point passed by lies from the hull (`measurePassed`).
+    const Passed = struct { off: f64, height: f64, over: ?u32 };
+
     /// Point `point`'s distance from the hull and the face it lies farthest over, with its
     /// height, both of the faces it lies over (`liesOver`; the first made of two as far);
     /// no face when it is inside.
-    fn measurePassed(self: *Quickhull, point: u32) struct { off: f64, height: f64, over: ?u32 } {
+    fn measurePassed(self: *Quickhull, point: u32) error{OutOfMemory}!Passed {
         const p = self.points[point];
         var over: ?u32 = null;
         var most = -std.math.inf(f64);
         var nearest = std.math.inf(f64);
-        for (self.faces.items, 0..) |f, i| {
-            if (f.disabled) continue;
-            const face: u32 = @intCast(i);
+        for (try self.facesOver(point)) |face| {
             const cmp = self.heightCmp(face, p);
-            if (!self.liesOver(face, point, cmp)) continue;
             const c = self.cornersOf(face);
             nearest = @min(nearest, vec.distance(p, query_distance.closestOnTriangle(p, .{ self.points[c[0]], self.points[c[1]], self.points[c[2]] })));
             if (cmp.measured > most) {
@@ -521,6 +571,7 @@ pub const Quickhull = struct {
     pub fn build(self: *Quickhull) error{ OutOfMemory, Degenerate, Open }!void {
         self.last_off = try self.allocator.alloc(f64, self.points.len);
         @memset(self.last_off, std.math.inf(f64));
+        self.over_of = try self.allocator.alloc(u32, self.points.len);
         self.waiting = .initContext(self);
         defer self.waiting.deinit(self.allocator);
         try self.initialTetrahedron();
@@ -619,6 +670,7 @@ pub const Quickhull = struct {
                 }
             }
             try self.stitchNew(horizon.items, first_face, eye);
+            for (visible.items) |fi| self.faces.items[fi].replaced = .{ .first = first_face, .end = @intCast(self.faces.items.len) };
             for (unassigned.items, placed_outside.items) |p, out| {
                 if (!out) try self.assignCoplanar(first_face, p);
             }
@@ -639,7 +691,7 @@ pub const Quickhull = struct {
     /// the middle of its top, its first tetrahedron's corners every other corner, was
     /// measured against the tetrahedron's face along the top's diagonal alone, passed by
     /// and the box made, where in place it was refused (the audit of 2026-12-06, batch 8a).
-    fn passedAtBand(self: *const Quickhull, allocator: std.mem.Allocator) error{OutOfMemory}!?canonical.Comparison {
+    fn passedAtBand(self: *Quickhull, allocator: std.mem.Allocator) error{OutOfMemory}!?canonical.Comparison {
         if (self.near.count() == 0) return null;
         const used = try allocator.alloc(bool, self.points.len);
         defer allocator.free(used);
@@ -652,9 +704,8 @@ pub const Quickhull = struct {
             if (used[i]) continue;
             const p = self.points[i];
             var tally: canonical.Tally = .{};
-            for (self.faces.items, 0..) |f, fi| {
-                if (!f.disabled) tally.add(self.heightCmp(@intCast(fi), p));
-            }
+            // A face the point is not over is no comparison at the zone
+            for (try self.facesOver(@intCast(i))) |face| tally.add(self.heightCmp(face, p));
             switch (tally.verdict()) {
                 .at_tolerance => |cmp| return cmp,
                 .same, .apart => {},

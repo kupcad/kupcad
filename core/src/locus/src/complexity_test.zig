@@ -1350,8 +1350,9 @@ test "Complexity: the hull of a drum with a point off each side of its rim, pass
     talloc.begin();
     defer talloc.end();
     // Every such point asked of every face again for each of them, the steps grew as the
-    // cube: 28 s for 4,800 points (the review of 2026-12-27)
-    try expectGrowth(drumOf, DRUM_POINTS, 4 * DRUM_POINTS, &.{}, &.{.hull_steps});
+    // cube: 28 s for 4,800 points (the review of 2026-12-27); of every face once each, as
+    // the square
+    try expectGrowth(drumOf, DRUM_POINTS, 4 * DRUM_POINTS, &.{.hull_steps}, &.{});
 }
 
 test "Complexity: the hull of a drum whose flat ends are many triangles in one plane each" {
@@ -1359,13 +1360,16 @@ test "Complexity: the hull of a drum whose flat ends are many triangles in one p
     defer talloc.end();
     // Every corner of an end measured from every neighbour again each time the end had grown,
     // the steps grew as the cube: 0.4 s for 1,920 points (the review of 2026-12-27)
-    try expectGrowth(flatDrumOf, FLAT_DRUM_POINTS, 4 * FLAT_DRUM_POINTS, &.{.merge_steps}, &.{.hull_steps});
+    try expectGrowth(flatDrumOf, FLAT_DRUM_POINTS, 4 * FLAT_DRUM_POINTS, &.{ .hull_steps, .merge_steps }, &.{});
 }
 
 test "Complexity: the hull of a shallow cone, each side kept apart from the next over a base of as many triangles" {
     talloc.begin();
     defer talloc.end();
-    try expectGrowth(shallowConeOf, SHALLOW_SIDES, 4 * SHALLOW_SIDES, &.{.merge_steps}, &.{});
+    // Its base's corners passed by, each over a side by less than the zone, are asked of the
+    // faces they lie over (`Quickhull.facesOver`): of every face of the hull, a cone of
+    // 20,000 sides took 7.7 s (2026-12-31)
+    try expectGrowth(shallowConeOf, SHALLOW_SIDES, 4 * SHALLOW_SIDES, &.{ .hull_steps, .merge_steps }, &.{});
 }
 
 test "Complexity: a cone's facets are not each asked for a fold with every other at its apex" {
