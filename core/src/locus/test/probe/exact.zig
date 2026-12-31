@@ -169,7 +169,7 @@ pub fn region(edges: []const Edge) Region {
 }
 
 /// `φ − sin φ`, by its series where the two are nearly equal.
-fn segment(turn: f64) f128 {
+pub fn segment(turn: f64) f128 {
     if (@abs(turn) > 0.5) return @as(f128, turn) - @as(f128, @sin(turn));
     const x: f128 = turn;
     var term = x * x * x / 6;

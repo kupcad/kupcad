@@ -9,6 +9,9 @@
 const std = @import("std");
 pub const locus = @import("locus");
 pub const exact = @import("exact.zig");
+pub const regions = @import("regions.zig");
+pub const convex = @import("convex.zig");
+pub const shapes = @import("shapes.zig");
 
 pub const Vec2 = locus.math.vec.Vec2;
 pub const Vec3 = locus.math.vec.Vec3;
@@ -120,6 +123,23 @@ pub const Draw = struct {
 
 // --- the report ---
 
+/// The parts of a name in one, until the next (one thread asks).
+pub fn name(parts: []const []const u8) []const u8 {
+    const held = struct {
+        var text: [64]u8 = undefined;
+    };
+    var used: usize = 0;
+    for (parts, 0..) |part, i| {
+        if (i > 0) {
+            held.text[used] = ' ';
+            used += 1;
+        }
+        @memcpy(held.text[used..][0..part.len], part);
+        used += part.len;
+    }
+    return held.text[0..used];
+}
+
 /// What a case should come to, by a calculation that is not the kernel's. `within` is how far
 /// off it may be, in the measure's own unit.
 pub const Want = union(enum) {
@@ -216,6 +236,8 @@ pub fn fault(body: *const Body) ?[]const u8 {
 
 test {
     _ = exact;
+    _ = regions;
+    _ = convex;
 }
 
 test "Probe: every shortcut a probe may call compiles and answers" {

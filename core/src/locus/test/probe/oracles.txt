@@ -1,0 +1,57 @@
+sketches, miter grown: sound ok 15000
+sketches, round grown: refused edge_too_short 10
+sketches, round grown: sound ok 14990
+sketches, round shrunk: refused edge_too_short 20
+sketches, round shrunk: sound ok 14980
+sketches, sides difference: refused at_tolerance 2875
+sketches, sides difference: refused below_feature_size 4770
+sketches, sides difference: sound ok 7355
+sketches, sides intersection: refused at_tolerance 2875
+sketches, sides intersection: refused below_feature_size 4770
+sketches, sides intersection: refused edge_too_short 65
+sketches, sides intersection: sound ok 7290
+sketches, sides union: refused at_tolerance 3140
+sketches, sides union: refused below_feature_size 4770
+sketches, sides union: sound ok 7090
+sketches, stars difference: sound ok 15000
+sketches, stars intersection: sound ok 15000
+sketches, stars union: sound ok 15000
+slices, ball: refused at_tolerance 237
+slices, ball: sound ok 12263
+slices, ends: refused at_tolerance 4885
+slices, ends: sound ok 57615
+slices, lying: refused pinched 1
+slices, lying: sound ok 12499
+slices, tilted: refused below_feature_size 7
+slices, tilted: refused not_implemented 5967
+slices, tilted: sound ok 6526
+solids, anyhow difference: sound ok 5600
+solids, anyhow intersection: sound ok 5600
+solids, anyhow union: sound ok 5600
+solids, boxes difference: refused at_tolerance 987
+solids, boxes difference: refused below_feature_size 504
+solids, boxes difference: refused edge_too_short 602
+solids, boxes difference: sound ok 3507
+solids, boxes intersection: refused at_tolerance 987
+solids, boxes intersection: refused below_feature_size 504
+solids, boxes intersection: refused edge_too_short 602
+solids, boxes intersection: sound ok 3507
+solids, boxes union: refused at_tolerance 994
+solids, boxes union: refused below_feature_size 504
+solids, boxes union: refused edge_too_short 602
+solids, boxes union: sound ok 3500
+solids, stars difference: refused at_tolerance 119
+solids, stars difference: sound ok 5481
+solids, stars intersection: refused at_tolerance 119
+solids, stars intersection: sound ok 5481
+solids, stars union: refused at_tolerance 119
+solids, stars union: sound ok 5481
+sweeps, by axis: refused at_tolerance 2530
+sweeps, by axis: refused below_feature_size 3170
+sweeps, by axis: sound ok 19300
+sweeps, extrude: sound ok 25000
+sweeps, low: refused at_tolerance 1915
+sweeps, low: refused below_feature_size 1145
+sweeps, low: refused not_positive 10250
+sweeps, low: sound ok 11690
+sweeps, revolve: sound ok 25000
