@@ -142,6 +142,7 @@ the safety checks and is many times faster than Debug.
 | Replay a fuzz find | `cd core/src/locus && zig build test -Dfuzz-replay=FILE -Dtest-filter="Fuzz replay"`. Give each find a file name of its own. |
 | Fuzz | `cd core && zig build fuzz-run -Dfuzz-target=locus_solids -Dfuzz-minutes=3 -Doptimize=ReleaseSafe` (also `locus`, `locus_overlay`, `locus_circles`) |
 | Ask a drawn family in every way | `python3 core/scripts/locus-probe.py run PROBE.zig` |
+| Ask every operation against exact answers | `python3 core/scripts/locus-probe.py oracles` (`--seed 7` draws new cases) |
 | Compare what two commits answer | `python3 core/scripts/locus-probe.py compare PROBE.zig origin/main` |
 | See that the new tests fail without the fix | `python3 core/scripts/locus-probe.py without origin/main` |
 | Try to break the tests of a changed band or tie | `python3 core/scripts/locus-mutants.py run --in-diff origin/main` |
@@ -154,6 +155,14 @@ and reordered, and measures the results in `f128` with its own calculation. Do n
 the moves, the measures or the report again: copy `test/probe/example.zig` and use what
 `test/probe/probe.zig` and `exact.zig` offer. What the probe finds becomes a small test; the probe
 itself is not committed.
+
+Four probes are kept: `sketches.zig`, `sweeps.zig`, `slices.zig` and `solids.zig`, one for each kind
+of operation. Their answers are formulas, areas cut into strips (`regions.zig`) and convex solids
+clipped by planes (`convex.zig`), never the kernel's own rules. `oracles` runs them with a fixed seed;
+a wrong or invalid result fails, and so does a count of outcomes other than in
+`test/probe/oracles.txt`, fewer refusals as well as more. A fix that means to change some writes the
+file again (`--bless`), and its message says why. An operation whose rules change to allow more gets
+its new shapes drawn there too. The nightly draws new cases as well.
 
 The **edge matrix** (`fixtures/edge_matrix.txt`) holds the outcome of every near-limit boolean it
 draws. A refactor changes no line of it. A fix that means to change some rewrites it

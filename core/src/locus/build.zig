@@ -63,7 +63,7 @@ pub fn build(b: *std.Build) void {
 
     // The probes' module (test/probe, docs/developing.md): what judges the kernel is tested
     // with it, natively; by themselves for the pool (core/scripts/test-locus-pool.py)
-    const probe_step = b.step("test-probe", "Run the probe module's own tests and compile its example (part of `test`)");
+    const probe_step = b.step("test-probe", "Run the probe module's own tests and compile its probes (part of `test`)");
     test_step.dependOn(probe_step);
     if (target.result.cpu.arch != .wasm32) {
         const probe = b.createModule(.{
@@ -73,16 +73,18 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "locus", .module = module }},
         });
         probe_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "locus_probe", .root_module = probe, .filters = test_filters })).step);
-        const example = b.addExecutable(.{
-            .name = "locus_probe_example",
-            .root_module = b.createModule(.{
-                .root_source_file = b.path("test/probe/example.zig"),
-                .target = target,
-                .optimize = optimize,
-                .imports = &.{.{ .name = "probe", .module = probe }},
-            }),
-        });
-        probe_step.dependOn(&example.step);
+        for ([_][]const u8{ "example", "sketches", "sweeps", "slices", "solids" }) |name| {
+            const program = b.addExecutable(.{
+                .name = b.fmt("locus_probe_{s}", .{name}),
+                .root_module = b.createModule(.{
+                    .root_source_file = b.path(b.fmt("test/probe/{s}.zig", .{name})),
+                    .target = target,
+                    .optimize = optimize,
+                    .imports = &.{.{ .name = "probe", .module = probe }},
+                }),
+            });
+            probe_step.dependOn(&program.step);
+        }
     }
 
     // `zig build bench`: the timed cases of test/bench/main.zig against their budgets,

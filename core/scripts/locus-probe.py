@@ -8,6 +8,7 @@ core/src/locus/test/probe/probe.zig; example.zig beside it is one to copy. From 
     python3 core/scripts/locus-probe.py compare PROBE.zig origin/main   against this tree
     python3 core/scripts/locus-probe.py compare PROBE.zig A B           two commits
     python3 core/scripts/locus-probe.py without origin/main             do its new tests hold it?
+    python3 core/scripts/locus-probe.py oracles                         the operations' own probes
 
 `run` counts the outcomes: sound, wrong (off the probe's own calculation), invalid (the kernel's
 own rules fail the body) and refused, by code; and the cases whose answer hangs on the way they were
@@ -19,6 +20,12 @@ only what both have.
 since is put back in turn, then all of them at once, and every added test must fail in one of these.
 One not seen to is named, and the exit code is 1. A file whose new names the others or the tests use
 does not compile put back, so a test that only it holds needs the fix undone by hand.
+
+`oracles` runs the probes kept beside example.zig, one for each kind of operation, whose answers
+come from formulas and exact clipping: a wrong or invalid result fails, and so does a count of
+outcomes other than those in test/probe/oracles.txt, more refusals and fewer alike (--bless writes
+them, and the change's message names why). With --seed another than its own it draws new cases and
+only a wrong or invalid one fails; --times draws more of them.
 
 Builds are ReleaseSafe, run at low priority under --limit seconds, and kept under
 core/.zig-cache/probe, with each run's lines in a log there. Zig 0.17 on the PATH (or
@@ -49,6 +56,10 @@ TREE = "this tree"
 SAME = 1e-9
 # How many cases of each kind are named
 SHOWN = 5
+# The operations' own probes and how many cases each draws, about half a minute on a fast core
+ORACLES = {"sketches": 12000, "sweeps": 20000, "slices": 50000, "solids": 2400}
+ORACLES_SEED = 1
+BASELINE = ROOT / LOCUS / "test" / "probe" / "oracles.txt"
 # The changes, worst first; the rest follow by count
 WORST = ["sound -> wrong", "sound -> invalid", "sound -> refused"]
 
@@ -205,6 +216,37 @@ def compare(a: dict[Key, Row], b: dict[Key, Row]) -> None:
             print(f"            {named(key)} {codes}")
 
 
+def oracles(args: argparse.Namespace) -> int:
+    """The operations' own probes: nothing wrong, and the counts of the baseline."""
+    judged = args.seed == ORACLES_SEED and args.times == 1
+
+    def ask(name: str) -> dict[Key, Row]:
+        own = argparse.Namespace(**vars(args), count=ORACLES[name] * args.times, case=None)
+        return rows(own, ROOT / LOCUS / "test" / "probe" / f"{name}.zig", TREE)
+
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        found = dict(zip(ORACLES, pool.map(ask, ORACLES), strict=True))
+    counts: collections.Counter[str] = collections.Counter()
+    bad = 0
+    for name, answers in found.items():
+        print(f"{name}, seed {args.seed}:")
+        summary(answers)
+        bad += sum(r.outcome in ("wrong", "invalid") for r in answers.values())
+        counts.update(f"{name}, {k[0]}: {r.outcome} {r.code}" for k, r in answers.items())
+    if bad:
+        print(f"{bad} builds are wrong or invalid")
+    if not judged:
+        return 1 if bad else 0
+    if args.bless and not bad:
+        BASELINE.write_text("".join(f"{what} {n}\n" for what, n in sorted(counts.items())))
+    held = dict(line.rsplit(" ", 1) for line in BASELINE.read_text().splitlines())
+    moved = [w for w in sorted(held.keys() | counts) if counts[w] != int(held.get(w, 0))]
+    for what in moved:
+        print(f"  {what}: {held.get(what, 0)} -> {counts[what]}")
+    print(f"{len(moved)} counts differ from {BASELINE.relative_to(ROOT)}")
+    return 1 if bad or moved else 0
+
+
 def without(args: argparse.Namespace) -> int:
     """Whether each test added since `args.base` fails with some part of the change taken out."""
     listed = git("diff", "--name-only", "--diff-filter=M", args.base, "--", f"{LOCUS}/src")
@@ -302,10 +344,18 @@ def main() -> int:
     command.add_argument("--file", action="append", help="only this file, from the root")
     command.add_argument("--limit", type=float, default=900)
     command.add_argument("--jobs", type=int, default=3)
+    command = commands.add_parser("oracles")
+    command.add_argument("--seed", type=int, default=ORACLES_SEED)
+    command.add_argument("--times", type=int, default=1, help="so many times the cases")
+    command.add_argument("--bless", action="store_true", help="write the counts found")
+    command.add_argument("--limit", type=float, default=1800)
+    command.add_argument("--jobs", type=int, default=len(ORACLES))
     args = parser.parse_args()
 
     if args.command == "without":
         return without(args)
+    if args.command == "oracles":
+        return oracles(args)
     probe = args.probe.resolve()
     revs = [args.base, args.new] if args.command == "compare" else [TREE]
     found = []

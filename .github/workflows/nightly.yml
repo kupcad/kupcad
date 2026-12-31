@@ -205,6 +205,37 @@ jobs:
       - name: Compare the kernels
         run: python core/scripts/locus-vs-occt.py
 
+  oracles:
+    # The operations' own probes (core/scripts/locus-probe.py oracles): sketch booleans and
+    # offsets, sweeps, slices and solid booleans, each answer against one computed another way.
+    # The fixed cases first, their counts of outcomes against test/probe/oracles.txt both ways,
+    # then new ones drawn from the run's number, of which none may be wrong or invalid.
+    name: Locus against exact answers
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Zig
+        uses: xyzzylabs/setup-zig@4bad1a72fe291648b03d4c09da3647ebd408641c # v1.0.9
+        with:
+          zig-version-file: .tool-versions
+
+      - name: Install Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .tool-versions
+
+      - name: The cases of the baseline
+        run: python core/scripts/locus-probe.py oracles --jobs 2
+
+      - name: New cases
+        if: ${{ !cancelled() }}
+        run: python core/scripts/locus-probe.py oracles --jobs 2 --times 6 --seed ${{ github.run_id }}
+
   edge-matrix:
     # Locus's edge-case matrix in full (core/src/locus/src/boolean/matrix_test.zig): every
     # value of every ladder of the configurations the fuzzers' finds came from, under the
