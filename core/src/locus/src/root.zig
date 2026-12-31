@@ -159,6 +159,7 @@ test {
     _ = @import("geometry/surfaces_test.zig");
     _ = @import("geometry/arena_test.zig");
     _ = @import("geometry/canonical_test.zig");
+    _ = @import("geometry/runs_test.zig");
     _ = @import("geometry/incidence_test.zig");
     _ = @import("geometry/meeting_test.zig");
     _ = @import("spatial/intern_test.zig");

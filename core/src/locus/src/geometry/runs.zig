@@ -483,7 +483,16 @@ const Mark = struct { comparison: Comparison, piece: usize };
 /// A way to a vertex (`programme`): from vertex `from`, the count of pieces to it, the line
 /// its last run is joined on (null: the last piece kept alone) and how far its runs stray.
 fn Step(comptime Line: type) type {
-    return struct { from: usize, count: usize, line: ?Line, stray: Stray };
+    return struct {
+        from: usize,
+        count: usize,
+        line: ?Line,
+        stray: Stray,
+
+        fn before(_: void, a: @This(), b: @This()) bool {
+            return a.from < b.from;
+        }
+    };
 }
 
 /// The dynamic programme over the `n` pieces from vertex `base`: the least count of
@@ -505,8 +514,9 @@ fn programme(comptime Line: type, allocator: std.mem.Allocator, ctx: anytype, ba
     defer allocator.free(stray);
     const tied = try allocator.alloc(?Mark, n + 1);
     defer allocator.free(tied);
-    const holds = try allocator.alloc(Hold(Line), n + 1);
-    defer allocator.free(holds);
+    // The vertices before `j`, those of the least count (`with`) first, then in order
+    var order: std.ArrayList(usize) = try .initCapacity(allocator, n + 1);
+    defer order.deinit(allocator);
     var steps: std.ArrayList(Step(Line)) = .empty;
     defer steps.deinit(allocator);
     without[0] = 0;
@@ -514,35 +524,41 @@ fn programme(comptime Line: type, allocator: std.mem.Allocator, ctx: anytype, ba
     stray[0] = .{};
     tied[0] = null;
     var rounding: ?Mark = null;
+    order.appendAssumeCapacity(0);
+    // No run from before `first` can hold any more; the vertices of `order` before `dead` are such
+    var first: usize = 0;
+    var dead: usize = 0;
     for (1..n + 1) |j| {
-        with[j] = with[j - 1] + 1;
-        // Whether a line holds each run to `j`, asked from the nearest start back until
-        // none farther can hold, then taken from the farthest
-        var first = j - 1;
-        while (first > 0) {
-            const i = first - 1;
-            if (!whole and i == 0 and j == n) break;
-            work.add(.runs_holds, 1);
-            holds[i] = try ctx.holdRun(base + i, base + j);
-            if (holds[i] == .apart_beyond) break;
-            first = i;
-        }
-        // Every way to vertex `j`: the last piece alone, or a run held
+        // Every way to vertex `j` as few as the fewest: the last piece alone, or a run held. Asked
+        // from the vertices of the least count on, until none left can give as few: a side of a
+        // thousand points under the zone off its line is one run from its start, and every run
+        // inside it was asked for, each measuring all it passes (find ti)
         steps.clearRetainingCapacity();
         try steps.append(allocator, .{ .from = j - 1, .count = without[j - 1] + 1, .line = null, .stray = stray[j - 1] });
-        for (first..j - 1) |i| {
-            switch (holds[i]) {
+        with[j] = with[j - 1] + 1;
+        var fewest = steps.items[0].count;
+        while (dead < order.items.len and order.items[dead] < first) dead += 1;
+        for (order.items[dead..]) |i| {
+            if (with[i] + 1 > fewest) break;
+            if (i < first or i + 1 == j or (!whole and i == 0 and j == n)) continue;
+            if (without[i] + 1 > fewest and with[i] + 1 >= with[j]) continue;
+            work.add(.runs_holds, 1);
+            switch (try ctx.holdRun(base + i, base + j)) {
                 .held => |held| {
                     try steps.append(allocator, .{ .from = i, .count = without[i] + 1, .line = held.line, .stray = stray[i].plus(held.stray) });
+                    fewest = @min(fewest, without[i] + 1);
                     with[j] = @min(with[j], with[i] + 1);
                 },
-                .apart, .apart_beyond => {},
+                .apart => {},
+                .apart_beyond => first = i + 1,
                 .at_tolerance => |c| {
                     with[j] = @min(with[j], with[i] + 1);
                     if (rounding == null) rounding = .{ .comparison = c, .piece = base + i };
                 },
             }
         }
+        // From the nearest vertex, then from the farthest on: of two ways alike the first
+        std.mem.sortUnstable(Step(Line), steps.items[1..], {}, Step(Line).before);
         var best = steps.items[0];
         for (steps.items[1..]) |w| {
             if (w.count < best.count or (w.count == best.count and w.stray.sum < best.stray.sum)) best = w;
@@ -556,6 +572,9 @@ fn programme(comptime Line: type, allocator: std.mem.Allocator, ctx: anytype, ba
             if (w.from == best.from or w.count != best.count) continue;
             if (best.stray.tiedWith(w.stray)) tied[j] = .{ .comparison = best.stray.against(w.stray), .piece = base + w.from };
         }
+        var at = order.items.len;
+        while (at > dead and with[order.items[at - 1]] > with[j]) at -= 1;
+        order.insertAssumeCapacity(at, j);
     }
     if (trace) |t| {
         @memcpy(t.count, without);

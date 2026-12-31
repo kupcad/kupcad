@@ -911,6 +911,24 @@ fn flatOvalMade(n: usize) !void {
     sheet.deinit();
 }
 
+/// A square whose lower side is `n` points up to a third of the zone off it: one line.
+fn noisySideMade(n: usize) !void {
+    const allocator = talloc.allocator();
+    const points = try allocator.alloc(Vec2, n + 3);
+    defer allocator.free(points);
+    var prng = std.Random.DefaultPrng.init(5);
+    for (points[0..n], 0..) |*p, k| {
+        const off = if (k == 0) 0 else tol.zone / 3 * (2 * prng.random().float(f64) - 1);
+        p.* = .{ 10 * @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(n)), off };
+    }
+    points[n..][0..3].* = .{ .{ 10, 0 }, .{ 10, 10 }, .{ 0, 10 } };
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var sheet = try primitives.polygon(allocator, tol, points, &diag);
+    defer sheet.deinit();
+    try testing.expectEqual(4, sheet.edges.items.len);
+}
+
 /// `n` unit boxes scattered in a cube whose volume grows with `n`, each queried.
 fn treeQueries(n: usize) !void {
     const allocator = talloc.allocator();
@@ -1179,4 +1197,11 @@ test "Complexity: a line's pieces are merged round from a corner no run passes" 
     talloc.begin();
     defer talloc.end();
     try expectGrowth(flatOvalMade, POLYGON_POINTS / 2, 2 * POLYGON_POINTS, &.{}, &.{.runs_holds});
+}
+
+test "Complexity: a noisy side's points are merged by the runs that can give the fewest pieces" {
+    // Every run between two of them asked was their square, each measuring all it passes
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(noisySideMade, POLYGON_POINTS / 2, 2 * POLYGON_POINTS, &.{.runs_holds}, &.{});
 }
