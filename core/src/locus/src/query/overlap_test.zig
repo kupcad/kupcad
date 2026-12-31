@@ -545,7 +545,7 @@ fn placedOutline(outline: [4]vec.Vec2, narrow_first: bool, quarter: usize, mirro
     return points;
 }
 
-test "overlap: a narrow side face folded within the zone of its neighbour's edge covers no region of it, and the face past the fold touching the neighbour along the fold's far edge is a pinch, whichever face comes first, turned or mirrored" {
+test "overlap: a narrow side face folded within the zone of its neighbour's edge covers no region of it, and is with it a corner that opens, made whichever face comes first, turned or mirrored (bu, ue)" {
     // The nightly's find (2026-11-21, bu): a sheet's corner where a side 2.1e-5 long
     // leaves a long one at 64.7°, its far end 1.9e-5 over the long side's line and 9e-6
     // back along it. Extruded, the narrow side face lies in the long one's plane (both its
@@ -554,39 +554,35 @@ test "overlap: a narrow side face folded within the zone of its neighbour's edge
     // first the long face, flattened 64.7° into its plane, covered it (`faces_intersect`),
     // and with the long face first the narrow one was a strip within the zone of their
     // shared edge, no region. The plane that holds both decides (`planar_faces.Holder`).
-    // The face after the fold has its edge at the fold's far end 1.9e-5 from the long
-    // face's plane, over it, and 2.1e-5 from its boundary, past the intersection
-    // tolerance: the solid touches itself along that edge, a pinch (in OCCT's terms a
-    // vertex within the tolerance of a face it does not bound). That edge and the long
-    // face's at the corner are at one place along the two faces' line at both ends, and
-    // the rules asked only the gaps the marks' order across the line left, two diagonals
-    // between the edges, each on both boundaries by its middle, so the prism was called
-    // sound; every pair of a place asked (`planar_faces.meet`, as the paves ask them since
-    // dv; fo), the far edge is asked too. Refused `pinched` in every order, turned and
-    // mirrored; covering a region together, the narrow and the long face would be
-    // `below_feature_size` (`faces_intersect`, which the rules name before a pinch). The first
-    // outline, the nightly's, is at the limit elsewhere too: the long side passes the edge at the
-    // fold's far end exactly two zones off, square to the face past the fold, which is told
-    // first since an edge over a face is asked where it passes over the face's boundary (ti)
-    for (FOLDS, [_]diagnostics.Code{ .at_tolerance, .pinched }) |outline, code| for ([_]bool{ false, true }) |narrow_first| for (0..QUARTER_TURNS) |quarter| for ([_]bool{ false, true }) |mirrored| {
+    // The face after the fold has its edge at the fold's far end 1.9e-5 from the long face's plane,
+    // and turns away there: the corner is open past it, and is made (find ue; it was refused
+    // `pinched` here, and made turned leaning about an axis). The first outline, the nightly's, is at
+    // the limit elsewhere: the long side passes the edge at the fold's far end exactly two zones off,
+    // square to the face past the fold (ti)
+    for (FOLDS, [_]?diagnostics.Code{ .at_tolerance, null }) |outline, code| for ([_]bool{ false, true }) |narrow_first| for (0..QUARTER_TURNS) |quarter| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("narrow side first {}, {d} quarter turns, mirrored {}\n", .{ narrow_first, quarter, mirrored });
         var diag = Diagnostics.init(testing.allocator);
         defer diag.deinit();
         const points = placedOutline(outline, narrow_first, quarter, mirrored);
         var sheet = try primitives.polygon(testing.allocator, tol, &points, &diag);
         defer sheet.deinit();
-        try testing.expectError(error.Degenerate, sweep.extrude(testing.allocator, &sheet, .{ 0, 0, FOLD_HEIGHT }, .{}, &diag));
-        try testing.expectEqual(code, diag.first().?.code);
+        const swept = sweep.extrude(testing.allocator, &sheet, .{ 0, 0, FOLD_HEIGHT }, .{}, &diag);
+        if (code) |refused| {
+            try testing.expectError(error.Degenerate, swept);
+            try testing.expectEqual(refused, diag.first().?.code);
+            continue;
+        }
+        var solid = try swept;
+        defer solid.deinit();
+        try overlap.check(testing.allocator, &solid, .{}, &diag);
     };
 }
 
-test "overlap: a narrow side face folded back over its neighbour past the zone is swept into no solid, refused below the feature size whichever face comes first, turned or mirrored" {
-    // The folds the narrow face covers its neighbour in past the zone, in the plane that
-    // holds both: features of the sheet nearer than the minimum feature size, a solid's
-    // faces lying on each other over a strip wider than the zone. The sweep refuses them
-    // as the boolean refuses such a result (`overlap.nearRules`); the nightly's sheet
-    // (2026-11-21, bu) had one at its other corner, a side 3.8e-5 long 31.8° off its
-    // neighbour, its far end 2e-5 over that neighbour's line
+test "overlap: a narrow side face folded back over its neighbour past the zone is the side of a corner that opens, made whichever face comes first, turned or mirrored (bu, ue)" {
+    // The folds the narrow face covers its neighbour in past the zone, in the plane that holds both.
+    // Refused `below_feature_size` as faces lying on each other, while the same sheet turned leaning
+    // about an axis was made: the face past the fold turns away, so the corner is nowhere thinner
+    // than the plain one of its angle (find ue)
     for (FOLDS_PAST) |fold| for ([_]bool{ false, true }) |narrow_first| for (0..QUARTER_TURNS) |quarter| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("{d}° and {e} over, narrow side first {}, {d} quarter turns, mirrored {}\n", .{ fold[0], fold[1], narrow_first, quarter, mirrored });
         var diag = Diagnostics.init(testing.allocator);
@@ -595,8 +591,9 @@ test "overlap: a narrow side face folded back over its neighbour past the zone i
         const points = placedOutline(outline, narrow_first, quarter, mirrored);
         var sheet = try primitives.polygon(testing.allocator, tol, &points, &diag);
         defer sheet.deinit();
-        try testing.expectError(error.Degenerate, sweep.extrude(testing.allocator, &sheet, .{ 0, 0, FOLD_HEIGHT }, .{}, &diag));
-        try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
+        var solid = try sweep.extrude(testing.allocator, &sheet, .{ 0, 0, FOLD_HEIGHT }, .{}, &diag);
+        defer solid.deinit();
+        try overlap.check(testing.allocator, &solid, .{}, &diag);
     };
 }
 
@@ -2429,6 +2426,68 @@ test "overlap: a strip whose sides share its corners is refused under two zones 
             } else |_| {
                 try testing.expect(zones < 2);
             }
+        };
+    };
+}
+
+/// A corner of the test below: a long side along y = 0 from the tip at the origin, and a short one
+/// `length` zones long that ends `off` from it; `Beyond` is what follows there.
+const Beyond = enum {
+    /// It turns away: the corner is open.
+    away,
+    /// It turns away in a hole: a slot's sharp end.
+    hole,
+    /// It runs on beside the long side, a zone and more farther along, then turns away: a corner
+    /// none of whose sides ends there lies beside the long side.
+    along,
+
+    fn outlines(self: Beyond, length: f64, off: f64, turn: f64, edges: *[2][8]primitives.OutlineEdge) [2][]const primitives.OutlineEdge {
+        const z = tol.zone;
+        const end: vec.Vec2 = .{ @sqrt(length * length - off * off) * z, off * z };
+        const on: vec.Vec2 = .{ end[0] + 40 * z, 1.97 * z };
+        const cut = if (self == .along) Strip.ring(&.{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ on[0], 1 }, on, end }, &edges[0]) else Strip.ring(&.{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ end[0], 1 }, end }, &edges[0]);
+        const about = Strip.ring(&.{ .{ -1, -1 }, .{ 2, -1 }, .{ 2, 2 }, .{ -1, 2 } }, &edges[1]);
+        for ([_][]primitives.OutlineEdge{ cut, about }) |loop| for (loop) |*e| {
+            e.a = Strip.place(e.a, turn);
+            e.b = Strip.place(e.b, turn);
+        };
+        return if (self == .hole) .{ about, cut } else .{ cut, about[0..0] };
+    }
+};
+
+test "overlap: a corner whose short side ends beside the long one and turns away is made whichever way it is swept, its long side flat or round, and one that runs on beside it is refused (ue)" {
+    // Flat, by an extrusion or a turn with the long side square to the axis, the short side's face lay
+    // on the long one's and the next one touched it: refused, and made turned any other way
+    talloc.begin();
+    defer talloc.end();
+    const drawn = Tolerance.fromZone(1e-8);
+    const far = mat.Affine.translate(.{ 3e3, -2e3, 1e3 }).compose(&mat.Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, 2.1));
+    const moves = [_]mat.Affine{ .identity, .scaleBy(.{ -1, 1, 1 }), far };
+    for (std.enums.values(Beyond)) |beyond| for ([_]enum { square, leaning, whole, part }{ .square, .leaning, .whole, .part }) |way| for ([_]f64{ 0, 0.4 }) |turn| {
+        for ([_]f64{ 1.05, 1.95, 2.05 }) |off| for ([_]f64{ 3, 12, 1000 }) |length| for (moves, 0..) |move, k| {
+            // Past reach where it ends, the corner is open whatever follows
+            if (beyond == .along and off > 2) continue;
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            errdefer std.debug.print("{t}, {t}, turned {d}, {d} zones long, {d} off, move {d}: {f}\n", .{ beyond, way, turn, length, off, k, diag });
+            var edges: [2][8]primitives.OutlineEdge = undefined;
+            const loops = beyond.outlines(length, off, turn, &edges);
+            var flat = try primitives.outlines(talloc.allocator(), drawn, loops[0..if (loops[1].len > 0) 2 else 1], &diag);
+            defer flat.deinit();
+            var sheet = try transform.transform(talloc.allocator(), &flat, &move, .{}, &diag);
+            defer sheet.deinit();
+            const result = switch (way) {
+                .square => sweep.extrude(talloc.allocator(), &sheet, move.vector(vec.Z3), .{ .tolerance = tol }, &diag),
+                .leaning => sweep.extrude(talloc.allocator(), &sheet, move.vector(.{ 0.3, 0.2, 1 }), .{ .tolerance = tol }, &diag),
+                .whole, .part => sweep.revolve(talloc.allocator(), &sheet, move.point(vec.ZERO3), if (move.determinant() < 0) vec.neg(vec.Y3) else move.vector(vec.Y3), if (way == .whole) 2 * std.math.pi else 0.8, .{ .tolerance = tol }, &diag),
+            };
+            if (beyond == .along) {
+                try testing.expectError(error.Degenerate, result);
+                continue;
+            }
+            var solid = try result;
+            defer solid.deinit();
+            try overlap.check(talloc.allocator(), &solid, .{}, &diag);
         };
     };
 }

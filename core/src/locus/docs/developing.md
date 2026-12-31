@@ -101,6 +101,7 @@ exactly what it takes.
 | Is a ray or a point at an edge of a face, and where does a face end beside an edge kept off its plane? | `query/in_face.zig`: `atEdge`, `drawnSide` (a ray's pass: `raycast.edgePass`, on the same side) |
 | Are a ray's meetings with a body one place? Which side is it on between two? | `query/raycast.zig`: `onePlace`, `doubtful`; `Sides.between` |
 | Which two features of a body are nearest? Does the body overlap or fold over itself? | `query/overlap.zig`: `nearest`, `refuseNear`, `refuseFolded`, `refuseCrossing` |
+| Is a face beside another one the side of a corner that opens, or a thin wall? | `query/overlap.zig`: `Parted.joined` by the features' distance, `Parted.endsSide` for the faces' rules |
 | Which points are one point? | `spatial/weld_set.zig` in 2D; `spatial/intern_set.zig` for what a construction builds |
 | How do sketch edges cross, and what is inside? | `sketch/overlay.zig` |
 | How far does an arc bow from its chord, and does it run half its circle, less or more? Is it its chord, or another arc over it? | `sketch/overlay.zig`: `bulge`; `halfTurnsOf`, and `halfTurnsTo` where a reading changes at the half turn; `chordOf` and `oneToZone` |

@@ -2545,30 +2545,30 @@ const KJ_KNIFE_ANGLE: f64 = 1e-2;
 const KJ_KNIFE_SPAN = [2]f64{ -0.5, 0.5 };
 const KJ_KNIFE_LIFT: f64 = 5e-6;
 /// What a knife probe's corner comes to (`KJ_KNIFE_CASES`): the sheet keeps no vertex at
-/// the tip (the knife there thinner than the zone, the corner the tip); the extrusion
-/// refused (`below_feature_size`, by the overlap rules its producer runs); the boolean
+/// the tip (the knife there thinner than the zone, the corner the tip); the boolean
 /// refused by the operand's minimum feature size, naming the corner
 /// (`pipeline.featureSize`); or decided as it lies, the box touching the prism along the
 /// box's edge alone: the union a pinch, the intersection empty, the difference the prism.
-const KjKnife = enum { tip_dropped, sweep_refused, corner_refused, touching };
+const KjKnife = enum { tip_dropped, corner_refused, touching };
 /// The corners' distances from the tip and what each comes to, with every operation's
-/// outcome in every frame (null for made; none where the extrusion refuses, no operands).
+/// outcome in every frame (null for made).
 /// The corner lies `d`·sin(`KJ_KNIFE_ANGLE`) from the upper side's plane. From the
 /// intersection tolerance (2e-5) to the merged reach with a gap of the zone (3e-5), and
 /// out to 1e-3, 1e-5 from it, the knife is thinner than the zone at the corner and the
-/// sheet drops the tip. At 1.5e-3 and 2e-3 (1.5e-5 and 2e-5 from the plane) the extrusion
-/// refuses; at 3e-3 and 3.5e-3 (3e-5 and 3.5e-5) it builds the corner, within twice the
-/// tolerance of the plane, and the boolean refuses it; past that the operands are taken. 1e-3 and 2e-3 lie 1.7e-5 (relative) under the zone and the tolerance from
+/// sheet drops the tip. From 1.5e-3 to 3.5e-3 (1.5e-5 to 3.5e-5
+/// from the plane) the extrusion builds the corner, which opens past it (the first two were
+/// refused, and made turned leaning about an axis, until find ue), within twice the tolerance
+/// of the plane, and the boolean refuses it; past that the operands are taken. 1e-3 and 2e-3 lie 1.7e-5 (relative) under the zone and the tolerance from
 /// the plane (9.99983e-6, 1.99997e-5): their pins stand on that side of each limit, and
 /// M5's rule for clusters under the zone (refused, not merged; MILESTONES) would turn
 /// `tip_dropped`'s made results into refusals.
-const KJ_KNIFE_CASES = [_]struct { d: f64, is: KjKnife, refused: ?[3]?diagnostics.Code }{
+const KJ_KNIFE_CASES = [_]struct { d: f64, is: KjKnife, refused: [3]?diagnostics.Code }{
     .{ .d = 2e-5, .is = .tip_dropped, .refused = .{ null, null, null } },
     .{ .d = 2.5e-5, .is = .tip_dropped, .refused = .{ null, null, null } },
     .{ .d = 3e-5, .is = .tip_dropped, .refused = .{ null, null, null } },
     .{ .d = 1e-3, .is = .tip_dropped, .refused = .{ null, null, null } },
-    .{ .d = 1.5e-3, .is = .sweep_refused, .refused = null },
-    .{ .d = 2e-3, .is = .sweep_refused, .refused = null },
+    .{ .d = 1.5e-3, .is = .corner_refused, .refused = .{ .below_feature_size, .below_feature_size, .below_feature_size } },
+    .{ .d = 2e-3, .is = .corner_refused, .refused = .{ .below_feature_size, .below_feature_size, .below_feature_size } },
     .{ .d = 3e-3, .is = .corner_refused, .refused = .{ .below_feature_size, .below_feature_size, .below_feature_size } },
     .{ .d = 3.5e-3, .is = .corner_refused, .refused = .{ .below_feature_size, .below_feature_size, .below_feature_size } },
     .{ .d = 4.5e-3, .is = .touching, .refused = .{ .pinched, null, null } },
@@ -12299,8 +12299,8 @@ test "Fuzz solids: a box's edge along a sliver face's side, on it, a hair either
 }
 
 test "Fuzz solids: a knife's corner off its meeting edge, a box's edge along the knife's side to it, is the knife collapsed into the corner, refused at the corner, or the box touching along its edge alone, alike turned, mirrored, far, renumbered and either way round (find kj's knife window probe)" {
-    // The M5 entry gate's knife window probe. Each case of `KJ_KNIFE_CASES` is built, and
-    // where built asked under every move, the step either way round and renumbered through
+    // The M5 entry gate's knife window probe. Each case of `KJ_KNIFE_CASES` is built and
+    // asked under every move, the step either way round and renumbered through
     // the solids oracles, every operation pinned in every frame, with the corner a vertex
     // of the prism and the union's refusal read in each: the corner's vertex named, or the
     // pinch.
@@ -12317,11 +12317,10 @@ test "Fuzz solids: a knife's corner off its meeting edge, a box's edge along the
     //
     // The extrusion and the boolean hold different limits. The producers' closing rule
     // (`overlap.refuseMade`, `refuseNear`) runs the overlap rules wherever a pair comes
-    // within the minimum feature size (4e-5) and refuses only what the rules find, here a
-    // corner within the tolerance (2e-5) of the other plane, reporting the pair's 4e-5 as
-    // its threshold; a corner 2e-5 to 4e-5 from it is built, as architecture.md says ("come
-    // nearer where the rules find no fault, is swept as it is"), and every boolean refuses
-    // that solid as an operand.
+    // within the minimum feature size (4e-5) and refuses only what the rules find: a corner
+    // 1e-5 to 4e-5 from the other plane, turning away there, is built, as architecture.md says
+    // ("come nearer where the rules find no fault, is swept as it is"), and every boolean
+    // refuses that solid as an operand.
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
@@ -12329,13 +12328,6 @@ test "Fuzz solids: a knife's corner off its meeting edge, a box's edge along the
     for (KJ_KNIFE_CASES) |case| {
         errdefer std.debug.print("the corner {e} from the tip, {t}\n", .{ case.d, case.is });
         const corner = kjKnifeCorner(case.d);
-        if (case.is == .sweep_refused) {
-            try testing.expect(case.refused == null);
-            try testing.expectError(error.Degenerate, kjKnifePrism(case.d, &diag));
-            try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
-            diag.clear();
-            continue;
-        }
         var outcomes: [MOVES.len][oracle.OPS.len]BooleanOutcome = undefined;
         for (MOVES, 0..) |move, m| {
             errdefer std.debug.print("move {d} ({s})\n", .{ m, test_moves.MOVES[m].name });
@@ -12359,10 +12351,9 @@ test "Fuzz solids: a knife's corner off its meeting edge, a box's edge along the
                     try testing.expectApproxEqAbs(case.d * @sin(KJ_KNIFE_ANGLE), f.measured, KJ_KNIFE_NEAR);
                 },
                 .touching => try testing.expectEqual(diagnostics.Code.pinched, found.?.code),
-                .sweep_refused => unreachable,
             }
             // Every operation as pinned, in every frame.
-            for (case.refused.?, outcomes[m]) |expected, outcome| {
+            for (case.refused, outcomes[m]) |expected, outcome| {
                 if (expected) |code| try testing.expectEqual(BooleanOutcome{ .refused = code }, outcome) else try testing.expect(outcome == .made);
             }
         }

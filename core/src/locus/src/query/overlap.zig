@@ -126,11 +126,10 @@ pub fn check(allocator: std.mem.Allocator, body: *const Body, options: diagnosti
     try rules(allocator, body, &index, false, options, diag);
     // The pairs too near by their distance, as `refuseNear` refuses them of a body made; at the
     // limit to rounding the body stands, made in a frame that read it past it
-    const decide: incidence.Decider = .{ .tol = tol, .scale = checker.extentOf(body) };
-    var parted: Parted = .{ .allocator = allocator, .body = body, .decide = decide, .options = options, .diag = diag };
+    var parted = Parted.of(allocator, body, tol, options, diag);
     defer parted.deinit();
     const near = try nearestOf(allocator, body, &index, tol, 0, &parted, diag);
-    if (parted.best) |pair| if (decide.within(pair.distance, pair.limit) == .same) try parted.refuse();
+    if (parted.best) |pair| if (parted.decide.within(pair.distance, pair.limit) == .same) try parted.refuse();
     if (near) |pair| try diag.warn(.{ .code = .features_near, .entity = pair.a, .measured = pair.distance, .threshold = pair.limit });
 }
 
@@ -146,6 +145,9 @@ fn rules(allocator: std.mem.Allocator, body: *const Body, index: *const index_mo
     // Runs of arcs taken whole by both rules (seams decide nothing)
     var smooth = try Smooth.init(allocator, body);
     defer smooth.deinit(allocator);
+    // What tells a face beside another at a corner that opens from one lying on it
+    var parted = Parted.of(allocator, body, tol, options, diag);
+    defer parted.deinit();
     // Curved edges lying on a face between its corners first: the faces' pairs read such
     // a face in the other's plane with no arc there for its own (`CurvedOnFace`)
     {
@@ -156,10 +158,10 @@ fn rules(allocator: std.mem.Allocator, body: *const Body, index: *const index_mo
         try curvedBetweenCorners(allocator, body, index, &smooth, &faces, tol, &rule, diag);
         try refusals.settle(diag);
     }
-    try facePairs(allocator, body, index, &solids, &smooth, near, tol, options, diag);
+    try facePairs(allocator, body, index, &solids, &smooth, &parted, near, tol, options, diag);
     var asked: FacesAsked = .{ .allocator = allocator, .body = body, .reach = nearReach(tol) };
     defer asked.deinit();
-    var corners: CornersOnFaces = .{ .allocator = allocator, .body = body, .index = index, .solids = &solids, .decide = .{ .tol = tol, .scale = checker.extentOf(body) }, .diag = diag, .faces = &asked };
+    var corners: CornersOnFaces = .{ .allocator = allocator, .body = body, .index = index, .solids = &solids, .parted = &parted, .decide = parted.decide, .diag = diag, .faces = &asked };
     defer corners.near.deinit(allocator);
     try corners.all(&smooth, options);
     try shellCounts(allocator, body, options, diag);
@@ -290,7 +292,9 @@ fn refuseCrossing(allocator: std.mem.Allocator, body: *const Body, index: *const
     defer solids.deinit(allocator);
     var smooth = try Smooth.init(allocator, body);
     defer smooth.deinit(allocator);
-    var rule: PairRule = .{ .allocator = allocator, .body = body, .solids = &solids, .smooth = &smooth, .near = false, .tol = decide.tol, .diag = diag };
+    var parted = Parted.of(allocator, body, decide.tol, options, diag);
+    defer parted.deinit();
+    var rule: PairRule = .{ .allocator = allocator, .body = body, .solids = &solids, .smooth = &smooth, .parted = &parted, .near = false, .tol = decide.tol, .diag = diag };
     defer rule.deinit();
     for (pairs.out.items) |pair| {
         try options.checkCancel();
@@ -396,8 +400,7 @@ pub fn warnTouching(allocator: std.mem.Allocator, body: *const Body, diag: *Diag
 /// whether the paves put them in one plane or the operand had them on one plane record.
 pub fn refuseNear(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, label: []const u8, options: diagnostics.Options, diag: *Diagnostics) Error!?Near {
     const tol = options.tolerance orelse body.tol;
-    const decide: incidence.Decider = .{ .tol = tol, .scale = checker.extentOf(body) };
-    var parted: Parted = .{ .allocator = allocator, .body = body, .decide = decide, .options = options, .diag = diag };
+    var parted = Parted.of(allocator, body, tol, options, diag);
     defer parted.deinit();
     if (try nearestOf(allocator, body, index, tol, nearBand(body, tol), &parted, diag)) |near| {
         try nearRules(allocator, body, index, near, label, options, diag);
@@ -406,7 +409,7 @@ pub fn refuseNear(allocator: std.mem.Allocator, body: *const Body, index: *const
     }
     var folds: std.ArrayList(Fold) = .empty;
     defer folds.deinit(allocator);
-    try foldsBack(allocator, body, index, decide, &folds, diag);
+    try foldsBack(allocator, body, index, parted.decide, &folds, diag);
     if (folds.items.len > 0) try refuseFolded(allocator, body, index, folds.items, tol, options, diag);
     return null;
 }
@@ -424,7 +427,9 @@ fn refuseFolded(allocator: std.mem.Allocator, body: *const Body, index: *const i
     defer solids.deinit(allocator);
     var smooth = try Smooth.init(allocator, body);
     defer smooth.deinit(allocator);
-    var rule: PairRule = .{ .allocator = allocator, .body = body, .solids = &solids, .smooth = &smooth, .near = true, .tol = tol, .diag = diag };
+    var parted = Parted.of(allocator, body, tol, options, diag);
+    defer parted.deinit();
+    var rule: PairRule = .{ .allocator = allocator, .body = body, .solids = &solids, .smooth = &smooth, .parted = &parted, .near = true, .tol = tol, .diag = diag };
     defer rule.deinit();
     for (folds) |fold| {
         try options.checkCancel();
@@ -1459,6 +1464,10 @@ const Parted = struct {
     /// round sides asked only inside their arcs (`leaningNear`).
     const By = enum { edges, turned, none };
 
+    fn of(allocator: std.mem.Allocator, body: *const Body, tol: Tolerance, options: diagnostics.Options, diag: *Diagnostics) Parted {
+        return .{ .allocator = allocator, .body = body, .decide = .{ .tol = tol, .scale = checker.extentOf(body) }, .options = options, .diag = diag };
+    }
+
     fn deinit(self: *Parted) void {
         if (self.smooth) |*s| s.deinit(self.allocator);
         if (self.solids) |*s| s.deinit(self.allocator);
@@ -1559,7 +1568,169 @@ const Parted = struct {
                 .edge, .face => true,
             };
         };
+        return switch (a) {
+            .edge => |e| b == .face and try self.joinedBySide(e, b.face, limit),
+            .vertex, .face => false,
+        };
+    }
+
+    /// Whether `v` ends a side of a corner that opens, beside planar face `f`, the corner's other
+    /// side: `joined`'s answer, which the faces' rules read too, so that a corner of the same two
+    /// sides is one whether its faces are flat or round. A corner extruded, or turned with its
+    /// long side square to the axis, was refused for faces lying on each other, and made turned
+    /// any other way (find ue). One face at `v` alone is a side (`oneSide`): two close the corner, and
+    /// three are a flat tetrahedron's over its base. On `f` within the zone `v` ends none: there is no
+    /// corner, but a fin of no thickness.
+    fn endsSide(self: *Parted, v: types.VertexIndex, f: types.FaceIndex) Error!bool {
+        try self.prepare();
+        const limit = incidence.reach(self.decide.tol, self.body.vertex(v).gap);
+        if (self.decide.within((Feature{ .face = f }).from(self.body, self.body.point(v)), self.decide.tol.zone) != .apart) return false;
+        return try self.joined(.edges, .{ .vertex = v }, .{ .face = f }, limit) and try self.oneSide(v, f, limit);
+    }
+
+    /// Whether one face about `v` is the side of a corner with planar face `f` that `v` ends, and every
+    /// other leaves `f`: of the edges at `v` no two of another face keep within `limit` of `f`'s plane, and of the
+    /// side's two, one runs back to a corner of `f` and the other along the side's own end. A facet of a
+    /// hull whose two run back to `f` is no side: its neighbours lean every way, and the hull may be
+    /// a neck 1.2 zones thick beside it.
+    fn oneSide(self: *const Parted, v: types.VertexIndex, f: types.FaceIndex, limit: f64) Error!bool {
+        const joints = self.at(v);
+        var found = false;
+        for (joints, 0..) |one, i| {
+            if (!self.staysNear(one.item, f, limit)) continue;
+            for (joints[i + 1 ..]) |other| {
+                if (!self.staysNear(other.item, f, limit)) continue;
+                for (facesOf(self.body, one.item.edge)) |face| {
+                    const side = face orelse continue;
+                    if (side == f or !bounds(self.body, other.item.edge, side)) continue;
+                    if (found or try self.isCorner(f, one.far) == try self.isCorner(f, other.far) or !try self.shareEdge(side, f)) return false;
+                    found = true;
+                }
+            }
+        }
+        return found;
+    }
+
+    /// Whether `item` lies within `limit` of planar face `f`'s plane all along.
+    fn staysNear(self: *const Parted, item: Item, f: types.FaceIndex, limit: f64) bool {
+        if (!measured(self.body, item)) return false;
+        const to: Feature = .{ .face = f };
+        for (item.places(self.body, to).slice()) |p| if (self.decide.within(to.from(self.body, p), limit) == .apart) return false;
+        return true;
+    }
+
+    fn shareEdge(self: *const Parted, f: types.FaceIndex, g: types.FaceIndex) Error!bool {
+        var loops = traverse.Loops.init(self.body, f);
+        while (loops.next() catch return corrupt(self.diag)) |l| {
+            var it = traverse.Coedges.init(self.body, l);
+            while (it.next() catch return corrupt(self.diag)) |c| if (bounds(self.body, self.body.coedge(c).edge, g)) return true;
+        }
         return false;
+    }
+
+    /// `endsSide` of an arc whose ends' larger gap is `gap`.
+    fn endsRoundSide(self: *Parted, item: Item, f: types.FaceIndex, gap: f64) Error!bool {
+        try self.prepare();
+        if (self.decide.within((Feature{ .face = f }).from(self.body, self.body.point(item.ends[0])), self.decide.tol.zone) != .apart) return false;
+        return self.joinedBySide(item, f, incidence.reach(self.decide.tol, gap));
+    }
+
+    /// Whether planar face `f`, lying in the plane of planar face `g`, is a side of a corner that
+    /// opens from an edge it shares with `g`: each of its corners is one of `g`'s or ends the side, and
+    /// some do (two faces on the same corners are back to back).
+    fn isSide(self: *Parted, smooth: *const Smooth, f: types.FaceIndex, g: types.FaceIndex) Error!bool {
+        const body = self.body;
+        if (!try self.shareEdge(f, g)) return false;
+        try self.prepare();
+        var ends = false;
+        var loops = traverse.Loops.init(body, f);
+        while (loops.next() catch return corrupt(self.diag)) |l| {
+            if (body.loop(l).vertex != .none) return false;
+            var it = traverse.Coedges.init(body, l);
+            while (it.next() catch return corrupt(self.diag)) |c| {
+                const v = body.coedgeStart(c);
+                if (smooth.decidesNothing(v)) continue;
+                if (try self.isCorner(g, v)) continue;
+                if (!try self.endsSide(v, g)) return false;
+                ends = true;
+            }
+        }
+        return ends;
+    }
+
+    /// Whether `piece`, where face `g` meets planar face `f` inside it, lies along the end of a side of a
+    /// corner between `f` and another face: a straight edge of `g`, on one side of `f`, each of
+    /// whose ends ends the side or is past reach of `f`, where the corner is open.
+    fn sideEnds(self: *Parted, piece: Piece, f: types.FaceIndex, g: types.FaceIndex) Error!bool {
+        try self.prepare();
+        const body = self.body;
+        const points = pointsOf(piece);
+        const plane = planar_faces.planeOf(planar_faces.frameOf(body, f).?);
+        var loops = traverse.Loops.init(body, g);
+        while (loops.next() catch return corrupt(self.diag)) |l| {
+            var it = traverse.Coedges.init(body, l);
+            edges: while (it.next() catch return corrupt(self.diag)) |c| {
+                const edge = body.edge(body.coedge(c).edge);
+                if (edge.curve.kind != .line) continue;
+                const p = body.point(edge.start);
+                const q = body.point(edge.end);
+                for (points.items[0..points.count]) |on| {
+                    if (self.decide.within(incidence.segmentDistance(p, q, on.p), incidence.reach(self.decide.tol, on.gap)) == .apart) continue :edges;
+                }
+                if ((plane.height(p) > 0) != (plane.height(q) > 0)) continue;
+                var ending = false;
+                for ([_]types.VertexIndex{ edge.start, edge.end }) |v| {
+                    if (try self.endsSide(v, f)) ending = true else if (self.decide.onPlane(plane.height(body.point(v)), body.vertex(v).gap) != .apart) continue :edges;
+                }
+                if (ending) return true;
+            }
+        }
+        return false;
+    }
+
+    /// Whether one of the two faces at arc `item`, level over planar face `f`, is a side of a corner
+    /// that opens from an edge it shares with `f`: an edge of it, a seam too, runs from the arc to
+    /// a corner of `f` within `limit` of `f`. The arc and the edge shared are swept from the ends of
+    /// that one, so it says the whole. Where both do, the corner closes again: a slit.
+    fn joinedBySide(self: *const Parted, item: Item, f: types.FaceIndex, limit: f64) Error!bool {
+        const body = self.body;
+        const arc = item.arc orelse return false;
+        const plane = planar_faces.planeOf(planar_faces.frameOf(body, f) orelse return false);
+        const heights = curve_surface.heights(.{ .circle = arc.circle }, arc.from, arc.to, plane);
+        if (self.decide.within(@max(-heights.least, heights.greatest), limit) == .apart) return false;
+        var sides: usize = 0;
+        for (facesOf(body, item.edge)) |face| {
+            const side = face orelse return false;
+            if (!try self.shareEdge(side, f)) continue;
+            var runs = false;
+            var loops = traverse.Loops.init(body, side);
+            while (loops.next() catch return corrupt(self.diag)) |l| {
+                var it = traverse.Coedges.init(body, l);
+                while (it.next() catch return corrupt(self.diag)) |c| {
+                    runs = runs or try self.runsDown(body.coedge(c).edge, item, f, limit);
+                }
+            }
+            sides += @intFromBool(runs);
+        }
+        return sides == 1;
+    }
+
+    /// Whether edge `e` runs from an end of `item` to a corner of face `f` within `limit` of its plane.
+    fn runsDown(self: *const Parted, e: types.EdgeIndex, item: Item, f: types.FaceIndex, limit: f64) Error!bool {
+        const body = self.body;
+        const edge = body.edge(e);
+        if (edge.flags.degenerate or edge.start == edge.end) return false;
+        const down: Item = .{ .edge = e, .ends = .{ edge.start, edge.end }, .arc = if (edge.curve.kind == .circle) .{ .circle = body.geometry.curve(edge.curve).circle, .from = edge.t0, .to = edge.t1 } else null };
+        if (!down.meets(item) or !self.staysNear(down, f, limit)) return false;
+        for (down.ends) |v| {
+            if (v != item.ends[0] and v != item.ends[1]) return self.cornersFace(f, v);
+        }
+        return false;
+    }
+
+    /// Whether `v` is on face `f`'s boundary, a smooth vertex of a whole circle too.
+    fn cornersFace(self: *const Parted, f: types.FaceIndex, v: types.VertexIndex) Error!bool {
+        return (planar_faces.VertexOf{ .body = self.body, .v = v }).bounds(self.body, f, self.diag);
     }
 
     /// Whether the corner between feature `b` and vertex `v`, which an edge joins to an end of `b`,
@@ -2111,6 +2282,7 @@ const CornersOnFaces = struct {
     body: *const Body,
     index: *const index_mod.FaceIndex,
     solids: *const Solids,
+    parted: *Parted,
     decide: incidence.Decider,
     diag: *Diagnostics,
     /// The planar faces' corners.
@@ -2121,7 +2293,7 @@ const CornersOnFaces = struct {
     refusals: diagnostics.Refusals = .{},
 
     /// A corner or an arc of a curved face, as a refusal and a planar face's corners know it.
-    const Asked = struct { shell: types.ShellIndex, gap: f64, ends: [2]types.VertexIndex, entity: diagnostics.EntityRef, label: []const u8 };
+    const Asked = struct { shell: types.ShellIndex, gap: f64, ends: [2]types.VertexIndex, entity: diagnostics.EntityRef, label: []const u8, arc: ?Item = null };
 
     fn visit(self: *CornersOnFaces, item: u32) bool {
         self.near.append(self.allocator, item) catch {
@@ -2191,6 +2363,7 @@ const CornersOnFaces = struct {
                 break :closed .{ .circle = circle, .from = whole.from, .to = whole.to };
             },
         };
+        asked.arc = .{ .edge = .of(i), .ends = asked.ends, .arc = run };
         try self.about(circle.bounds(run.from, run.to), asked.gap);
         for (self.near.items) |item| {
             const f = self.index.faces[item];
@@ -2252,6 +2425,8 @@ const CornersOnFaces = struct {
                 _ = try planar_faces.place(b, f, foot, asked.gap, self.decide.tol, self.diag);
             },
         }
+        // Where a side of a corner ends beside the face, its other side, and turns away
+        if (if (asked.arc) |item| !through and try self.parted.endsRoundSide(item, f, asked.gap) else try self.parted.endsSide(asked.ends[0], f)) return;
         return switch (verdict) {
             .apart => {},
             .same => if (through)
@@ -2691,7 +2866,7 @@ pub fn pointInside(allocator: std.mem.Allocator, body: *const Body, f: types.Fac
 
 /// The first rule over every pair of faces whose boxes overlap, in order of their items;
 /// `near` as `rules` takes it.
-fn facePairs(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, solids: *const Solids, smooth: *const Smooth, near: bool, tol: Tolerance, options: diagnostics.Options, diag: *Diagnostics) Error!void {
+fn facePairs(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, solids: *const Solids, smooth: *const Smooth, parted: *Parted, near: bool, tol: Tolerance, options: diagnostics.Options, diag: *Diagnostics) Error!void {
     const Collect = struct {
         allocator: std.mem.Allocator,
         out: std.ArrayList([2]u32) = .empty,
@@ -2728,7 +2903,7 @@ fn facePairs(allocator: std.mem.Allocator, body: *const Body, index: *const inde
     // face, its boundary within reach) as stored and `at_tolerance` (two of a face's
     // curves the zone apart to rounding) with the operands renumbered (the edge matrix's
     // renumbered-operand move, 2026-12-13)
-    var rule: PairRule = .{ .allocator = allocator, .body = body, .solids = solids, .smooth = smooth, .near = near, .tol = tol, .diag = diag };
+    var rule: PairRule = .{ .allocator = allocator, .body = body, .solids = solids, .smooth = smooth, .parted = parted, .near = near, .tol = tol, .diag = diag };
     defer rule.deinit();
     for (collect.out.items) |pair| {
         try options.checkCancel();
@@ -2748,6 +2923,7 @@ const PairRule = struct {
     body: *const Body,
     solids: *const Solids,
     smooth: *const Smooth,
+    parted: *Parted,
     near: bool,
     tol: Tolerance,
     diag: *Diagnostics,
@@ -2763,7 +2939,7 @@ const PairRule = struct {
     fn ask(self: *PairRule, f: types.FaceIndex, g: types.FaceIndex, err: Error, intersect: diagnostics.Finding) Error!void {
         work.add(.pair_rules, 1);
         const mark = diagnostics.Refusals.mark(self.diag);
-        const finding = pairFinding(self.allocator, self.body, f, g, self.solids, self.smooth, self.near, self.tol, &self.pieces, self.diag) catch |e| return self.refusals.caught(self.diag, mark, e);
+        const finding = pairFinding(self.allocator, self.body, f, g, self.solids, self.smooth, self.parted, self.near, self.tol, &self.pieces, self.diag) catch |e| return self.refusals.caught(self.diag, mark, e);
         switch (finding) {
             .none => {},
             .pinched => self.refusals.add(error.Degenerate, pinchFinding(self.body.face(f).shell, g)),
@@ -2784,7 +2960,7 @@ pub const Finding = enum { none, pinched, intersect };
 /// second, two faces whose angle and a chord of whose shared corners were both at their limits
 /// showed nothing either way, and lay on each other with the angle taken as parallel and the
 /// chord by the loops: made, where the same faces a hair less apart were refused.
-fn pairFinding(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g: types.FaceIndex, solids: *const Solids, smooth: *const Smooth, near: bool, tol: Tolerance, pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!Finding {
+fn pairFinding(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g: types.FaceIndex, solids: *const Solids, smooth: *const Smooth, parted: *Parted, near: bool, tol: Tolerance, pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!Finding {
     const Reader = struct {
         allocator: std.mem.Allocator,
         body: *const Body,
@@ -2792,15 +2968,16 @@ fn pairFinding(allocator: std.mem.Allocator, body: *const Body, f: types.FaceInd
         g: types.FaceIndex,
         solids: *const Solids,
         smooth: *const Smooth,
+        parted: *Parted,
         near: bool,
         tol: Tolerance,
         pieces: *std.ArrayList(Piece),
 
         pub fn read(self: @This(), band: *planar_faces.Band, of: *Diagnostics) Error!Finding {
-            return pairIn(self.allocator, self.body, self.f, self.g, self.solids, self.smooth, self.near, self.tol, band, self.pieces, of);
+            return pairIn(self.allocator, self.body, self.f, self.g, self.solids, self.smooth, self.parted, self.near, self.tol, band, self.pieces, of);
         }
     };
-    return agreed(Reader{ .allocator = allocator, .body = body, .f = f, .g = g, .solids = solids, .smooth = smooth, .near = near, .tol = tol, .pieces = pieces }, diag);
+    return agreed(Reader{ .allocator = allocator, .body = body, .f = f, .g = g, .solids = solids, .smooth = smooth, .parted = parted, .near = near, .tol = tol, .pieces = pieces }, diag);
 }
 
 /// The finding every reading of a pair agrees on, `reader.read(band, diag)` one of them in
@@ -2832,7 +3009,7 @@ pub fn agreed(reader: anytype, diag: *Diagnostics) Error!Finding {
 
 /// The finding of faces `f` and `g` with a point at a face's boundary to rounding, and their
 /// angle at the angular tolerance to rounding, taken in `band`'s worlds; `pieces` scratch.
-fn pairIn(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g: types.FaceIndex, solids: *const Solids, smooth: *const Smooth, near: bool, tol: Tolerance, band: *planar_faces.Band, pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!Finding {
+fn pairIn(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g: types.FaceIndex, solids: *const Solids, smooth: *const Smooth, parted: *Parted, near: bool, tol: Tolerance, band: *planar_faces.Band, pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!Finding {
     pieces.clearRetainingCapacity();
     const relation = try planar_faces.meet(allocator, body, smooth, f, body, smooth, g, tol, band, pieces, diag);
     const shell_f = body.face(f).shell;
@@ -2852,6 +3029,8 @@ fn pairIn(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g
             for (pieces.items) |piece| {
                 if (try onBoundaries(body, f, g, piece, apart, tol, band, diag)) continue;
                 if (!apart and try touching(body, f, g, piece, tol, band, diag)) {
+                    // Where a side of a corner ends beside its other side and turns away
+                    if (try parted.sideEnds(piece, f, g) or try parted.sideEnds(piece, g, f)) continue;
                     touches = true;
                     continue;
                 }
@@ -2860,6 +3039,7 @@ fn pairIn(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g
             return if (touches) .pinched else .none;
         },
         .coplanar => |holds| {
+            if ((!holds.second or try parted.isSide(smooth, f, g)) and (!holds.first or try parted.isSide(smooth, g, f))) return .none;
             if (!try coplanarOverlap(allocator, body, f, g, holds, tol, diag)) return .none;
             return if (!near and backToBack(body, f, g, solids)) .pinched else .intersect;
         },

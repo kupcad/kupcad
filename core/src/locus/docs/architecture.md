@@ -1866,7 +1866,13 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   past that distance, however far from its tip: one that closes again at the other side's far
   end is a slit, a wall where the solid is as thin going down from there (`Parted.isStrip`,
   `isWall`), refused by every maker; a hull's narrow facet and a flat's thin triangle, beside
-  which no wall lies, are none. Two edges with the same two ends are a lens, as wide as at their
+  which no wall lies, are none. The faces' rules read the same answer (`Parted.endsSide`): of a
+  corner whose short side ends 1 to 2 zones over the long one and turns away, the short side's
+  face lies in the long one's plane by distance, and the face after it touches the long one, so
+  the corner extruded, or turned with its long side square to the axis, was refused at any length
+  and made turned any other way (find ue). It is nowhere thinner than the plain corner of its angle,
+  which is made. The side is one face, with every other at its end leaving (`oneSide`; of an arc,
+  `joinedBySide`), and its end past the zone: nearer it lies on the face, a fin of no thickness. Two edges with the same two ends are a lens, as wide as at their
   middles (`lensWidth`). And with no gap, which widens what is read as touching and makes no
   body thinner. Two round sides whose edges do not say how near they are have a reading of their
   own there, `nearest`'s like every other, so a boolean's operand and every maker read it alike.
