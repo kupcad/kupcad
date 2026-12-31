@@ -119,6 +119,28 @@ const NARROW_ALL = [_]Vec3{
     .{ 0.43037886009034737, 0.0000074234809732616015, 0.000010129389436784088 },
     .{ 1.1724544077489814, 0.000016794078096495256, 0.00001555645177331559 },
 };
+/// A needle none of whose faces is left, which came out an empty body, a success, without the count
+/// of faces (the review of 2026-12-31).
+const NARROW_NONE = [_]Vec3{
+    .{ -0.00001745782090283912, 4.610701501930123, 0.000011974477925570317 },
+    .{ -0.00002707693062745131, 1.0248705628907113, 0.000006593574421040556 },
+    .{ -0.00002851285617724877, 0.04328803834439256, 0.000004840842853967643 },
+    .{ -0.000020596385526492584, 4.963208975321212, 0.0000014529790466818472 },
+    .{ -0.00002430688593649564, 1.9687096767221108, 0.00000536203390254529 },
+    .{ -0.000028595462062904807, 2.89497369097999, 0.000015142214617128951 },
+};
+/// A thin triangle, a few faces of it left, folded over one another.
+const NARROW_FOLDED = [_]Vec3{
+    .{ 0, 0, 0 },
+    .{ 0.00012278103118007553, -0.0004039874272490666, 0.0009288289381349277 },
+    .{ 0.0010165211940177776, 0.00002855733717358779, -0.0007217748262766595 },
+    .{ 0.00025800349385314054, -0.00022718279043985952, 0.0003905155857838425 },
+    .{ 0.000013148928321713476, -0.000003601574851142275, 0.000012728464501192236 },
+    .{ 0.000009410593261240585, -0.000010805807013851545, 0.0000018312346653973315 },
+    .{ 0.000007583834920761068, -0.0000060433769096088325, 0.00002723338173321857 },
+    .{ 0.0000019280935306423646, -0.0000072144172309783645, 0.000004364323968444354 },
+    .{ -0.000003241511572149936, -0.00001543010897142408, 0.000020593527005041983 },
+};
 /// The moves of the points-off-an-edge family: the shared list, and turned about each
 /// axis, a quarter and 0.3, in place and far out.
 const TURNS = moves.AFFINES ++ [_]Affine{
@@ -1118,6 +1140,13 @@ test "hull: a face between two corners alone, the others each on their line, is 
         var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
         try testing.expectError(error.Degenerate, hull.hull(talloc.allocator(), tol, &thin, &diag));
+        try testing.expectEqual(diagnostics.Code.sliver_face, diag.first().?.code);
+    }
+    // Fewer than four faces left: none, and a few
+    for ([_][]const Vec3{ &NARROW_NONE, &NARROW_FOLDED }) |thin| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        try testing.expectError(error.Degenerate, hull.hull(talloc.allocator(), tol, thin, &diag));
         try testing.expectEqual(diagnostics.Code.sliver_face, diag.first().?.code);
     }
 }
