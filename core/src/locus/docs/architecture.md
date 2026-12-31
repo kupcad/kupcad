@@ -1034,7 +1034,13 @@ refusals below are what an operand
 past the minimum can still bring about, the two operands together: properties of the pair
 and its merged vertices (whose gaps reach up to the zone beyond the tolerance), kept in the
 paves where that state lives (Leo, 2026-11-15: the precondition stays at `2·xsect`; at
-`3·xsect` it would subsume them but refuse valid thin walls). Edges shorter than the checker's minimum are
+`3·xsect` it would subsume them but refuse valid thin walls). Two faces
+parallel within the angle that lie within the tolerance of each other over a part of their overlap
+and past it over the rest are a hinge, not such a feature: the height of one plane over another is
+least over the overlap at a corner of it, so there the two solids touch, and the strip's length
+hangs on the slope alone. A rule against the strip (find ld's first proposal) would refuse every
+solid resting on another by an edge a little off level, sound and an operand for the next
+operation. Edges shorter than the checker's minimum are
 collapsed by `simplify` at the end of a boolean (H p.117–118).
 
 **Small pave blocks (decided design, Leo 2026-11-28; code waits for a find).** A pave
