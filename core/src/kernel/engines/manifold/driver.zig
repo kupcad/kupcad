@@ -673,17 +673,13 @@ const Mesh64 = struct {
     tri_verts: []u64,
     num_prop: usize,
 
-    /// On failure nothing stays allocated. An empty solid has nothing to copy (the C
-    /// binding memcpy's from a null data pointer then, see copyMesh).
+    /// On failure nothing stays allocated.
     fn of(allocator: std.mem.Allocator, obj: *manifold.ManifoldObj) !Mesh64 {
-        const mem = manifold.allocMeshGL64();
-        defer manifold.deleteMeshGL64(mem);
-        const mesh = manifold.getMeshGL64(mem, obj) orelse return error.MeshUnavailable;
-        const vert_props = try allocator.alloc(f64, manifold.meshGL64VertPropertiesLength(mesh));
+        const mesh = manifold.getMeshGL64(obj) orelse return error.MeshUnavailable;
+        defer manifold.deleteMeshGL64(mesh);
+        const vert_props = try allocator.dupe(f64, manifold.meshGL64VertProperties(mesh));
         errdefer allocator.free(vert_props);
-        if (vert_props.len > 0) _ = manifold.meshGL64VertProperties(vert_props.ptr, mesh);
-        const tri_verts = try allocator.alloc(u64, manifold.meshGL64TriLength(mesh));
-        if (tri_verts.len > 0) _ = manifold.meshGL64TriVerts(tri_verts.ptr, mesh);
+        const tri_verts = try allocator.dupe(u64, manifold.meshGL64TriVerts(mesh));
         return .{ .vert_props = vert_props, .tri_verts = tri_verts, .num_prop = manifold.meshGL64NumProp(mesh) };
     }
 
@@ -795,22 +791,18 @@ fn getMeshImpl(allocator: std.mem.Allocator, handle: geom.GeometryHandle) ?geom.
 /// The mesh copied out of Manifold into `allocator`'s memory; on failure nothing stays
 /// allocated (the vertices used to leak when the triangles' allocation failed).
 fn copyMesh(allocator: std.mem.Allocator, obj: *manifold.ManifoldObj) !geom.Mesh {
-    const mesh_mem = manifold.allocMeshGL();
-    defer manifold.deleteMeshGL(mesh_mem);
-    const mesh = manifold.getMeshGL(mesh_mem, obj) orelse return error.MeshUnavailable;
+    const mesh = manifold.getMeshGL(obj) orelse return error.MeshUnavailable;
+    defer manifold.deleteMeshGL(mesh);
     return copyMeshGL(allocator, mesh);
 }
 
 /// `mesh`'s vertices and triangles in `allocator`'s memory.
 fn copyMeshGL(allocator: std.mem.Allocator, mesh: *manifold.ManifoldMeshGL) !geom.Mesh {
-    // An empty solid has nothing to copy, and copying it is undefined behaviour: the C
-    // binding memcpy's from the vector's data pointer, null for an empty vector on Linux,
-    // which UBSan traps (CI aborted exporting the empty Solid; macOS never saw it).
-    const vert_props = try allocator.alloc(f32, manifold.meshGLVertPropertiesLength(mesh));
+    // The mesh lends its arrays (an empty one's pointer may be null: the binding gives a
+    // slice of nothing then), and they go with it, so they are copied.
+    const vert_props = try allocator.dupe(f32, manifold.meshGLVertProperties(mesh));
     errdefer allocator.free(vert_props);
-    if (vert_props.len > 0) _ = manifold.meshGLVertProperties(vert_props.ptr, mesh);
-    const tri_verts = try allocator.alloc(u32, manifold.meshGLTriLength(mesh));
-    if (tri_verts.len > 0) _ = manifold.meshGLTriVerts(tri_verts.ptr, mesh);
+    const tri_verts = try allocator.dupe(u32, manifold.meshGLTriVerts(mesh));
     return .{ .vert_props = vert_props, .tri_verts = tri_verts, .num_prop = manifold.meshGLNumProp(mesh) };
 }
 
@@ -823,9 +815,8 @@ fn getMeshMergedImpl(allocator: std.mem.Allocator, handle: geom.GeometryHandle) 
 /// properties change merged into the vertex it was split from, one level (`GetMeshGL`
 /// merges every copy into the first index of its vertex).
 fn copyMeshMerged(allocator: std.mem.Allocator, obj: *manifold.ManifoldObj) !geom.MergedMesh {
-    const mesh_mem = manifold.allocMeshGL();
-    defer manifold.deleteMeshGL(mesh_mem);
-    const mesh = manifold.getMeshGL(mesh_mem, obj) orelse return error.MeshUnavailable;
+    const mesh = manifold.getMeshGL(obj) orelse return error.MeshUnavailable;
+    defer manifold.deleteMeshGL(mesh);
     const copied = try copyMeshGL(allocator, mesh);
     errdefer {
         allocator.free(copied.vert_props);
@@ -834,16 +825,7 @@ fn copyMeshMerged(allocator: std.mem.Allocator, obj: *manifold.ManifoldObj) !geo
     const merge = try allocator.alloc(u32, copied.vert_props.len / copied.num_prop);
     errdefer allocator.free(merge);
     for (merge, 0..) |*m, v| m.* = @intCast(v);
-    const pairs = manifold.meshGLMergeLength(mesh);
-    if (pairs > 0) {
-        const from = try allocator.alloc(u32, pairs);
-        defer allocator.free(from);
-        const to = try allocator.alloc(u32, pairs);
-        defer allocator.free(to);
-        _ = manifold.meshGLMergeFromVert(from.ptr, mesh);
-        _ = manifold.meshGLMergeToVert(to.ptr, mesh);
-        for (from, to) |f, w| merge[f] = w;
-    }
+    for (manifold.meshGLMergeFromVert(mesh), manifold.meshGLMergeToVert(mesh)) |f, w| merge[f] = w;
     return .{ .mesh = copied, .merge = merge };
 }
 
@@ -938,7 +920,7 @@ fn problemImpl(a: geom.GeometryHandle) ?[]const u8 {
         .no_error => null,
         .non_finite_vertex => "a vertex has a NaN or infinite coordinate",
         .not_manifold => "the mesh is not a closed manifold (every edge must join exactly two faces, with consistent winding)",
-        .vertex_index_out_of_bounds => "a face refers to a vertex that does not exist",
+        .vertex_out_of_bounds => "a face refers to a vertex that does not exist",
         .result_too_large => "the result is too large for the kernel",
         .invalid_construction => "the shape could not be constructed from these parameters",
         .cancelled => "the operation was cancelled",

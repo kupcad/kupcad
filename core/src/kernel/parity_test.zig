@@ -148,17 +148,17 @@ const SHAPES = [_][]const u8{
 
 /// A void touching its outer shell or another void (research/manifold-parity.md, cases a,
 /// b, h, l), and what the mesh engine makes of it: the contact kept as coincident vertices
-/// of separate components, each void a part of its own, inside out (genus 1 − χ/2 over the
+/// of separate components, each void with its solid in one part (genus 1 − χ/2 over the
 /// whole mesh).
 const TOUCHING_INSIDE = [_]struct { script: []const u8, parts: f64, genus: f64 }{
     // An octahedron's corners on a cube's faces, cut out
-    .{ .script = "cube(4) - polyhedron(points: [[2, 2, 0], [2, 2, 4], [2, 0, 2], [2, 4, 2], [0, 2, 2], [4, 2, 2]], faces: [[1, 5, 3], [1, 3, 4], [1, 4, 2], [1, 2, 5], [0, 3, 5], [0, 4, 3], [0, 2, 4], [0, 5, 2]])", .parts = 2, .genus = -1 },
+    .{ .script = "cube(4) - polyhedron(points: [[2, 2, 0], [2, 2, 4], [2, 0, 2], [2, 4, 2], [0, 2, 2], [4, 2, 2]], faces: [[1, 5, 3], [1, 3, 4], [1, 4, 2], [1, 2, 5], [0, 3, 5], [0, 4, 3], [0, 2, 4], [0, 5, 2]])", .parts = 1, .genus = -1 },
     // A diamond prism's edge on a face
-    .{ .script = "cube(4) - polygon([[2, 0], [3, 1], [2, 2], [1, 1]]).extrude(2).translate(z: 1)", .parts = 2, .genus = -1 },
+    .{ .script = "cube(4) - polygon([[2, 0], [3, 1], [2, 2], [1, 1]]).extrude(2).translate(z: 1)", .parts = 1, .genus = -1 },
     // Two voids corner to corner
-    .{ .script = "cube(6) - cube(2).translate(1, 1, 1) - cube(2).translate(3, 3, 3)", .parts = 3, .genus = -2 },
+    .{ .script = "cube(6) - cube(2).translate(1, 1, 1) - cube(2).translate(3, 3, 3)", .parts = 1, .genus = -2 },
     // A tetrahedron's one corner on the bottom
-    .{ .script = "cube(4) - polyhedron(points: [[2, 2, 0], [3, 1.5, 2], [1, 1.5, 2], [2, 3, 2]], faces: [[0, 1, 2], [0, 2, 3], [0, 3, 1], [1, 3, 2]])", .parts = 2, .genus = -1 },
+    .{ .script = "cube(4) - polyhedron(points: [[2, 2, 0], [3, 1.5, 2], [1, 1.5, 2], [2, 3, 2]], faces: [[0, 1, 2], [0, 2, 3], [0, 3, 1], [1, 3, 2]])", .parts = 1, .genus = -1 },
 };
 
 /// What the B-Rep engine refuses and the mesh engine builds: a non-uniform scale of a
@@ -358,8 +358,10 @@ test "parity: a non-uniform scale of a curved part, and a boolean of one, are re
     }
 }
 
-test "parity: a void touching its own solid, refused by the B-Rep engine, is separate components on the mesh engine" {
-    // Measures cannot see a pinch (a set of measure zero): parts and genus can
+test "parity: a void touching its own solid, refused by the B-Rep engine, is one part on the mesh engine, its genus telling the void" {
+    // Measures cannot see a pinch (a set of measure zero): the genus can. The parts were
+    // 2 and 3 with Manifold 3, which gave each void as a part of its own; Manifold 4's
+    // Decompose keeps a void with the solid it is in
     inline for (TOUCHING_INSIDE) |case| {
         errdefer std.debug.print("script: {s}\n", .{case.script});
         var buf: [2]f64 = undefined;
@@ -875,10 +877,11 @@ test "parity: M4's booleans give the same parts, empties and volumes on both eng
     }
 }
 
-test "parity: a void stays with its solid in the B-Rep engine's parts, its own inside-out part in the mesh engine's" {
-    // The one difference of `decompose` (§9.3's allowed differences, Leo 2026-11-12):
-    // Manifold splits a mesh by its connected components, so a cavity comes back as a part
-    // of its own, wound inward (negative volume); Locus keeps each solid with its voids
+test "parity: a void stays with its solid in both engines' parts" {
+    // This was the one difference of `decompose` (§9.3's allowed differences, Leo
+    // 2026-11-12): Manifold 3 split a mesh by its connected components, so a cavity came
+    // back as a part of its own, wound inward (negative volume). Manifold 4's Decompose
+    // keeps a void with the solid it is in, as Locus does, and the difference is gone
     const setup = "hollow = cube(4) - cube(2).translate(1, 1, 1)";
     const expr = "hollow.decompose.map { |p| p.volume }";
     var mesh_buf: [4]f64 = undefined;
@@ -887,10 +890,8 @@ test "parity: a void stays with its solid in the B-Rep engine's parts, its own i
     const brep = try numbersOn(.brep_native, setup, expr, &brep_buf);
     try testing.expectEqual(@as(usize, 1), brep.len);
     try testing.expectApproxEqAbs(@as(f64, 56), brep[0], 1e-9);
-    try testing.expectEqual(@as(usize, 2), mesh_engine.len);
-    var total: f64 = 0;
-    for (mesh_engine) |v| total += v;
-    try testing.expectApproxEqAbs(@as(f64, 56), total, 1e-9);
+    try testing.expectEqual(@as(usize, 1), mesh_engine.len);
+    try testing.expectApproxEqAbs(@as(f64, 56), mesh_engine[0], 1e-9);
 }
 
 test "parity: each feature the B-Rep engine refuses is refused, by name, by a script of BREP_REFUSES" {

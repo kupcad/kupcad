@@ -1294,12 +1294,14 @@ test "VM: manifold.simplify_coplanar merges faces within the tolerance on boolea
     try registry.registerStandardLibrary(&vm);
 
     // 1. Evaluate with simplify_coplanar: false
-    // A step on the top face lower than the tolerance. Manifold's booleans merge exactly
-    // coplanar faces themselves (an extrusion's slices no longer survive one); faces within
-    // the tolerance are the option's alone
+    // A top that rises 0.001 towards its middle: four faces and a small flat, all within the
+    // tolerance of one plane. Manifold's booleans merge exactly coplanar faces themselves
+    // (an extrusion's slices no longer survive one); faces within the tolerance are the
+    // option's alone. (A 0.001 step with upright walls is not such a case: Manifold 4's
+    // simplify measures against the planes of the faces around, and keeps the walls.)
     const source_unsimplified =
         \\CAD.config(tolerance: 0.01, manifold: { simplify_coplanar: false })
-        \\cube(10) + cube([4, 4, 0.001]).translate(3, 3, 10)
+        \\cube(10) + cube([10, 10, 1]).hull(cube([4, 4, 0.001]).translate(3, 3, 1)).translate(0, 0, 10)
     ;
 
     var doc1 = try Document.parse(testing.allocator, source_unsimplified);
@@ -1324,7 +1326,7 @@ test "VM: manifold.simplify_coplanar merges faces within the tolerance on boolea
     // 2. Evaluate with simplify_coplanar: true
     const source_simplified =
         \\CAD.config(tolerance: 0.01, manifold: { simplify_coplanar: true })
-        \\cube(10) + cube([4, 4, 0.001]).translate(3, 3, 10)
+        \\cube(10) + cube([10, 10, 1]).hull(cube([4, 4, 0.001]).translate(3, 3, 1)).translate(0, 0, 10)
     ;
 
     var doc2 = try Document.parse(testing.allocator, source_simplified);
@@ -1343,7 +1345,8 @@ test "VM: manifold.simplify_coplanar merges faces within the tolerance on boolea
         testing.allocator.free(mesh_simplified.tri_verts);
     }
 
-    // The step's 28 triangles; simplified, the cube's 12
+    // The raised top's 20 triangles; simplified, a box's 12
+    try testing.expectEqual(20 * 3, mesh_unsimplified.tri_verts.len);
     try testing.expect(mesh_unsimplified.tri_verts.len > mesh_simplified.tri_verts.len);
     try testing.expectEqual(12 * 3, mesh_simplified.tri_verts.len);
 }

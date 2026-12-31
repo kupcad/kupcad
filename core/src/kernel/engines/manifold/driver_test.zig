@@ -1,6 +1,8 @@
 const std = @import("std");
 const testing = std.testing;
 const driver = @import("driver.zig");
+const manifold = @import("../../../bindings/manifold.zig");
+const geom = @import("../../../core/geometry_handle.zig");
 
 test "Manifold Driver: cube generates exact volume and surface area" {
     // 10x10x10 cube
@@ -538,7 +540,6 @@ test "Manifold Driver: an empty cross-section has no bounds" {
 test "Manifold Driver: the C++ keeps its asserts only in Debug builds" {
     // Release builds compiled Manifold with all its asserts: slower, and an internal check
     // that fails aborts the process.
-    const manifold = @import("../../../bindings/manifold.zig");
     try testing.expectEqual(@import("builtin").mode == .debug, manifold.cppAssertsEnabled());
 }
 
@@ -616,4 +617,40 @@ test "Manifold Driver: a sphere's vertices are counted before it is built, for a
     try std.testing.expectEqual(@as(usize, (12 + 12) * 18 * 2), driver.driver.erodeVerticesFn(cube, 8));
     // No count overflows: the largest segments a call could carry
     try std.testing.expect(driver.driver.erodeVerticesFn(cube, std.math.maxInt(i32) - 3) > 1 << 60);
+}
+
+test "Manifold Driver: every solid built from numbers carries the finest precision, whatever built it" {
+    // Manifold 4 gives the shapes it builds float precision (1.2e-7 of their size), and a
+    // boolean of two of them moved its vertices by that much: a swept rail's volume was off
+    // in the sixth digit. An operation takes the finest precision among its operands, so
+    // each shape built here has to carry it
+    const d = driver.driver;
+    const profile = d.squareFn(&.{}, 2.0, 2.0, false) orelse return error.KernelFailed;
+    defer d.destructCrossSectionFn(profile);
+    const top = d.squareFn(&.{}, 1.0, 1.0, false) orelse return error.KernelFailed;
+    defer d.destructCrossSectionFn(top);
+    const corners = [_][3]f64{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 1 } };
+    const faces = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 1, 2, 3 }, .{ 0, 3, 2 } };
+
+    const built = [_]?geom.GeometryHandle{
+        d.cubeFn(&.{}, 1.0, 2.0, 3.0, false),
+        d.cylinderFn(&.{}, 5.0, 5.0, 10.0, false, 16),
+        d.sphereFn(&.{}, 5.0, 16),
+        d.extrudeFn(profile, 10.0, 0, 0.0, 1.0, 1.0),
+        d.revolveFn(profile, 16, 90.0),
+        d.loftFn(testing.allocator, profile, top, 5.0),
+        d.polyhedronFn(&.{}, testing.allocator, &corners, &faces),
+    };
+    defer for (built) |handle| if (handle) |h| d.destructFn(h);
+
+    for (built) |handle| {
+        const solid = handle orelse return error.KernelFailed;
+        try testing.expect(d.volumeFn(solid) > 0);
+        try testing.expectEqual(manifold.RELATIVE_PRECISION, manifold.precision(@ptrCast(@alignCast(solid.ptr))));
+    }
+
+    // And a boolean of two of them keeps it
+    const sum = d.booleanFn(built[0].?, built[1].?, .union_op) orelse return error.KernelFailed;
+    defer d.destructFn(sum);
+    try testing.expectEqual(manifold.RELATIVE_PRECISION, manifold.precision(@ptrCast(@alignCast(sum.ptr))));
 }
