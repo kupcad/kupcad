@@ -24,7 +24,6 @@ const incidence = @import("../geometry/incidence.zig");
 const query_distance = @import("../query/distance.zig");
 const intern_set = @import("../spatial/intern_set.zig");
 const hull_faces = @import("hull_faces.zig");
-const planar_faces = @import("../intersect/planar_faces.zig");
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;

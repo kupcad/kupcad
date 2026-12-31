@@ -2545,6 +2545,36 @@ test "degeneracy: a ridge under a flat tetrahedron's corner, where its top and b
     try expectProbe(&ridge, &flat);
 }
 
+test "degeneracy: a flat tetrahedron less a hull whose edge runs under it, or a block whose top runs through it, a piece of one face left within the tolerance of the other, is refused whichever of the two is stored first, turned and mirrored" {
+    // Whether a piece lies on the other face is asked of the pair both ways round
+    // (`refuseLyingOnOwn`). Asked one way, the hull left the band on its own; the other way,
+    // the block left it to be refused as a sliver
+    const transform = @import("../construct/transform.zig").transform;
+    const hull = @import("../construct/hull.zig").hull;
+    talloc.begin();
+    defer talloc.end();
+    const Case = struct { half: f64, reach: f64, tool: []const Vec3 };
+    for ([_]Case{
+        .{ .half = 2.1e-5, .reach = 0.8735145851107537, .tool = &.{ .{ 3.635809611571049, 3.020464796545241, 0 }, .{ 1.8135077201365937, 0.45651814170491356, 0 }, .{ 2.712937252939733, -0.004151974167086792, 1 }, .{ 1.6620650468992269, 1.9695925905047351, 1.8250897787180618 } } },
+        .{ .half = 2.05e-5, .reach = 1.0796499962964408, .tool = &.{ .{ 3.911398708423877, 5.798503016757086, -1 }, .{ 3.911398708423877, 5.798503016757086, 0 }, .{ 0.4539686381992618, 7.81001421719983, -1 }, .{ 0.4539686381992618, 7.81001421719983, 0 }, .{ -4.574809362907598, -0.8335609583617092, -1 }, .{ -4.574809362907598, -0.8335609583617092, 0 }, .{ -1.117379292682983, -2.845072158804453, -1 }, .{ -1.117379292682983, -2.845072158804453, 0 } } },
+    }, 0..) |case, which| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var flat = try hull(talloc.allocator(), tol, &.{ .{ 1, 2, -case.half }, .{ 3, 2, -case.half }, .{ 2, 2 - case.reach, case.half }, .{ 2, 2 + case.reach, case.half } }, &diag);
+        defer flat.deinit();
+        var tool = try hull(talloc.allocator(), tol, case.tool, &diag);
+        defer tool.deinit();
+        for (test_moves.MOVES) |move| {
+            errdefer std.debug.print("case {d}, {s}\n", .{ which, move.name });
+            var a = try transform(talloc.allocator(), &flat, &move.affine, .{}, &diag);
+            defer a.deinit();
+            var b = try transform(talloc.allocator(), &tool, &move.affine, .{}, &diag);
+            defer b.deinit();
+            try expectRefusedOf(&a, &b, .difference, .below_feature_size);
+        }
+    }
+}
+
 test "degeneracy: a hull's edge across a thin plate's side at 15.5°, within the tolerance of it over the crossing, reads no side there" {
     // The 10K session's find on 2b26eef1 (2026-11-16, locus), its operands as the chain
     // left them: a plate 2.1 tolerances thick whose side a hull's edge crosses at 15.5°,
