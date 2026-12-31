@@ -4527,7 +4527,10 @@ outward normal by one ray test per shell, and the cheap cross-check that the sig
 volume (divergence theorem, `integrals.shellSense`: the measure `mass` takes, as
 `markVoids` takes it, no sign where it is within its own error) is positive for an outer shell and negative for a void; one whose faces enclose nothing is
 neither, and named `below_feature_size` (one without area too is a body mid-construction, a
-vertex or spurs, and passed). The checker's own fans
+vertex or spurs, and passed). So is one whose volume of the wrong sign is no more than faces
+within the zone of their corners put into it, a third of the zone over their area
+(`integrals.Enclosed.withinFaces`): how it is wound cannot be told (2026-12-31, find on: one
+tetrahedron in a hundred under two zones high, wound outward, was `shell_inside_out`). The checker's own fans
 from a point of each face's UV box swept, over an L-shaped face across a whole plate,
 its corners within the zone of its plane but 1e-4 apart in height, area whose heights did
 not cancel, and a sound wall measured inside out (the 10K session on c3a83ee8).

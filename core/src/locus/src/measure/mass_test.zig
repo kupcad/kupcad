@@ -405,7 +405,7 @@ test "integrals: a shell's sense is its measure's sign: every curved primitive f
         var shells = traverse.Shells.init(body);
         while (try shells.next()) |s| {
             const sense = switch (try integrals.shellSense(body, s, .{}, &diag)) {
-                .outward, .inward => |volume| volume,
+                .outward, .inward => |enclosed| enclosed.volume,
                 .none, .unmeasured => return error.TestUnexpectedResult,
             };
             const measure = (try integrals.shell(body, s, .{}, &diag)).volume;

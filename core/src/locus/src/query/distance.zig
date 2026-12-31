@@ -695,8 +695,10 @@ pub fn arcArc(one: Arc, other: Arc) f64 {
 /// boundary. Decided by exact orientations (`predicates.orient3d`), whose signs a corner
 /// order, a segment's direction or a mirror only negate together, so the same crossing
 /// whichever way either is written (from the first corner's rounded normal it hung on the
-/// order at a rounding, a distance of 0 or of the rounding: find B); where, from that
-/// normal, the point named.
+/// order at a rounding, a distance of 0 or of the rounding: find B); the point named by the ends'
+/// heights over the triangle's plane (`incidence.CornersPlane`, `incidence.planeCrossing`), on the
+/// sides the exact signs say. By the normal crossed at the first corner it was zones off the
+/// plane where the triangle was long and thin (find on).
 fn segmentTriangle(p: Vec3, q: Vec3, t: [3]Vec3) ?Vec3 {
     const op = predicates.orient3d(t[0], t[1], t[2], p);
     const oq = predicates.orient3d(t[0], t[1], t[2], q);
@@ -709,10 +711,13 @@ fn segmentTriangle(p: Vec3, q: Vec3, t: [3]Vec3) ?Vec3 {
         turns_right = turns_right or o < 0;
     }
     if (turns_left and turns_right) return null;
-    const n = vec.cross(vec.sub(t[1], t[0]), vec.sub(t[2], t[0]));
-    const dp = vec.dot(n, vec.sub(p, t[0]));
-    const dq = vec.dot(n, vec.sub(q, t[0]));
-    return vec.lerp(p, q, if (dp == dq) 0.5 else std.math.clamp(dp / (dp - dq), 0, 1));
+    // Corners on one line have no side, and were passed over above
+    const plane = incidence.CornersPlane.through(t) orelse return null;
+    const hp = @abs(plane.height(p)) * std.math.sign(op);
+    const hq = @abs(plane.height(q)) * std.math.sign(oq);
+    // Both 0 to rounding: the segment is in the plane as far as can be told
+    if (hp == hq) return vec.lerp(p, q, 0.5);
+    return incidence.planeCrossing(p, hp, q, hq);
 }
 
 fn corrupt(diag: *Diagnostics) Error {

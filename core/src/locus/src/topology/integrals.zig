@@ -201,8 +201,8 @@ pub fn moments(body: *const Body, s: types.ShellIndex, options: diagnostics.Opti
 /// Which way round a closed shell is wound, by the volume it encloses, signed by its faces'
 /// outward sense: `inward` for a void's, a cavity's faces facing into it.
 pub const Sense = union(enum) {
-    outward: f64,
-    inward: f64,
+    outward: Enclosed,
+    inward: Enclosed,
     /// Measured as near as the module promises, and nothing to its own error. Its area, 0 where
     /// that is nothing to its error too: a lamina has some, a shell of spurs none.
     none: f64,
@@ -211,12 +211,27 @@ pub const Sense = union(enum) {
     unmeasured: diagnostics.Finding,
 };
 
+/// The volume a shell encloses, signed, and its area.
+pub const Enclosed = struct {
+    volume: f64,
+    area: f64,
+
+    /// Whether the volume is no more than faces that stand within `zone` of their corners put into
+    /// it: a third of each face's height over a place, times its area, is its part of the volume.
+    pub fn withinFaces(self: Enclosed, zone: f64) bool {
+        return @abs(self.volume) <= self.area * zone / 3;
+    }
+};
+
 /// The sense of shell `s` of `body`: what tells a closed shell a void (`markVoids`) and one
 /// wound inward (the checker). A volume past its error has a sign, however large the error.
 pub fn shellSense(body: *const Body, s: types.ShellIndex, options: diagnostics.Options, diag: *Diagnostics) Error!Sense {
     const total = try sums(body, s, false, options, diag);
     const measured = total.integrals();
-    if (@abs(measured.volume) > measured.volume_error) return if (measured.volume > 0) .{ .outward = measured.volume } else .{ .inward = measured.volume };
+    if (@abs(measured.volume) > measured.volume_error) {
+        const enclosed: Enclosed = .{ .volume = measured.volume, .area = measured.area };
+        return if (measured.volume > 0) .{ .outward = enclosed } else .{ .inward = enclosed };
+    }
     if (total.miss(body, s)) |f| return .{ .unmeasured = f };
     return .{ .none = if (measured.area > measured.area_error) measured.area else 0 };
 }

@@ -42,6 +42,11 @@ const LOW_APEX: [2]f64 = .{ 0.3, 0.3 };
 const LOW_TRIANGLES = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 1, 2, 3 }, .{ 2, 0, 3 } };
 const LOW_THIN = [_]f64{ 1.25, 1.5, 1.9 };
 const LOW_APART = [_]f64{ 2.5, 3, 5 };
+/// Tetrahedra under two zones high: their sides, heights in zones, and where the base's third corner
+/// and the apex stand, in sides.
+const THIN_TETRA_SIDES = [_]f64{ 3e-4, 1e-3, 5e-3, 5e-2 };
+const THIN_TETRA_HEIGHTS = [_]f64{ 0.15, 0.3, 0.5, 0.8, 1.1, 1.5 };
+const THIN_TETRA_CORNERS = [_]Vec2{ .{ 0.3, 0.8 }, .{ -0.2, 0.5 }, .{ 0.7, 0.35 }, .{ 0.4, 0.3 }, .{ 1.3, 0.9 } };
 /// A flat needle of a prism `NEEDLE_LONG` long, 1 wide at its short end and 1 deep, and an
 /// edge over the needle by that end, of a solid of its own, by zones under, at and over
 /// the least two features lie apart: the needle's three corners, listed from any of them.
@@ -1019,6 +1024,37 @@ fn needlePoints(long: f64, apart: f64, m: *const mat.Affine) [12]Vec3 {
     };
     for (&pts) |*p| p.* = m.point(p.*);
     return pts;
+}
+
+test "polyhedron: a tetrahedron under two zones high, wound outward, is told too thin and not inside out, whichever planes its triangles take, turned, mirrored and far (find on)" {
+    // Its four faces on one plane or two within the zone of their corners enclosed a part of
+    // -0.05 of the zone all over them: "its loops wound inward", for one in a hundred
+    for (THIN_TETRA_SIDES) |side| for (THIN_TETRA_HEIGHTS) |zones| for (THIN_TETRA_CORNERS) |corner| for (THIN_TETRA_CORNERS) |apex| for (test_moves.AFFINES) |m| {
+        errdefer std.debug.print("side {d}, {d} zones high, corner {any}, apex {any}\n", .{ side, zones, corner, apex });
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        try testing.expectError(error.Degenerate, tetrahedron(side, zones, corner, apex, m, false, &diag));
+        try testing.expect(diag.first().?.code != .shell_inside_out);
+    };
+    // One wound inward is told so from where it could be a solid the other way round
+    for (THIN_TETRA_SIDES) |side| for ([_]f64{ 2.1, 10 }) |zones| for (test_moves.AFFINES) |m| {
+        errdefer std.debug.print("side {d}, {d} zones high, wound inward\n", .{ side, zones });
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        try testing.expectError(error.NotValid, tetrahedron(side, zones, .{ 0.3, 0.8 }, .{ 0.4, 0.3 }, m, true, &diag));
+        try testing.expectEqual(.shell_inside_out, diag.first().?.code);
+    };
+}
+
+/// The polyhedron of a tetrahedron `zones` high on the triangle of the origin, `side` along x and
+/// `corner`, its apex over `apex` (both in sides), moved by `m`; wound inward where `inward`.
+fn tetrahedron(side: f64, zones: f64, corner: Vec2, apex: Vec2, m: mat.Affine, inward: bool, diag: *Diagnostics) !Body {
+    var p = [4]Vec3{ vec.ZERO3, .{ side, 0, 0 }, .{ side * corner[0], side * corner[1], 0 }, .{ side * apex[0], side * apex[1], zones * tol.zone } };
+    const mirrored = vec.dot(vec.cross(m.vector(vec.X3), m.vector(vec.Y3)), m.vector(vec.Z3)) < 0;
+    for (&p) |*q| q.* = m.point(q.*);
+    var t = LOW_TRIANGLES;
+    if (mirrored != inward) for (&t) |*tri| std.mem.swap(u32, &tri[1], &tri[2]);
+    return primitives.polyhedron(talloc.allocator(), tol, &p, &t, diag);
 }
 
 test "a polyhedron with an edge by a needle's short end is made or refused by how far apart they are, not by the corner the needle is listed from, turned (find E2)" {

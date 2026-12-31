@@ -14,6 +14,7 @@ const Body = @import("../topology/body.zig").Body;
 const primitives = @import("../construct/primitives.zig");
 const transform = @import("../construct/transform.zig");
 const tessellate = @import("../mesh/tessellate.zig");
+const test_exact = @import("../test_exact.zig");
 const distance = @import("distance.zig");
 const canonical = @import("../geometry/canonical.zig");
 const Vec3 = vec.Vec3;
@@ -212,6 +213,32 @@ test "distance: a point over a long thin triangle is as far from it as it lies o
             // The coordinates' own rounding, 1e-10 at 1e6, is under it
             if (!(@abs(got - high) <= THIN_CLOSE * tol.zone)) {
                 std.debug.print("{any} {any} {any}: {e} for {e}\n", .{ t, order, p, got, high });
+                return error.TestUnexpectedResult;
+            }
+        }
+    };
+}
+
+test "distance: the place two triangles cross at is on both, however long and thin they are, whichever corner is first (find on)" {
+    var prng = std.Random.DefaultPrng.init(0x6f6e);
+    const random = prng.random();
+    for (THIN_LONG) |long| for (THIN_WIDE) |wide| for (0..THIN_CASES) |_| {
+        const axis = vec.normalized(.{ random.floatNorm(f64), random.floatNorm(f64), random.floatNorm(f64) }).?;
+        const m = mat.Affine.rotate(axis, 3 * random.float(f64));
+        const u = random.float(f64);
+        const t = [3]Vec3{ m.point(.{ 0, 0, 0 }), m.point(.{ long, 0, 0 }), m.point(.{ long * u, wide, 0 }) };
+        const s = 0.1 + 0.8 * random.float(f64);
+        const across = wide * (if (s < u) s / u else (1 - s) / (1 - u));
+        const at: Vec3 = .{ long * s, across / 2, 0 };
+        // One side of the other triangle goes through the middle of the first's width there
+        const way: Vec3 = .{ 0.02 * random.floatNorm(f64) * wide, 0.1 * wide * (random.float(f64) - 0.5), 0.5 + random.float(f64) };
+        const o = [3]Vec3{ m.point(vec.addScaled(at, way, -random.float(f64) - 0.1)), m.point(vec.addScaled(at, way, random.float(f64) + 0.1)), m.point(vec.add(at, .{ 0, 30 * wide, 9 })) };
+        for ([_][3]usize{ .{ 0, 1, 2 }, .{ 1, 2, 0 }, .{ 2, 1, 0 } }) |order| {
+            const near = distance.triangleTriangle(.{ t[order[0]], t[order[1]], t[order[2]] }, o);
+            try testing.expectEqual(@as(f64, 0), near.distance);
+            const off: f64 = @floatCast(@max(@abs(test_exact.height(t, near.p)), @abs(test_exact.height(o, near.p))));
+            if (!(off <= THIN_CLOSE * tol.zone)) {
+                std.debug.print("{any} {any} {any}: {e} off\n", .{ t, order, o, off });
                 return error.TestUnexpectedResult;
             }
         }

@@ -1237,8 +1237,8 @@ const Checker = struct {
                 else => return,
             };
             switch (sense) {
-                .outward => |volume| if (b.shell(s).kind == .void) try self.add(.shell_inside_out, .of(.shell, @backingInt(s)), volume, 0),
-                .inward => |volume| if (b.shell(s).kind == .outer) try self.add(.shell_inside_out, .of(.shell, @backingInt(s)), volume, 0),
+                .outward => |enclosed| if (b.shell(s).kind == .void) try self.insideOut(s, enclosed),
+                .inward => |enclosed| if (b.shell(s).kind == .outer) try self.insideOut(s, enclosed),
                 // Faces that enclose nothing, or no more than their coordinates' rounding all over
                 // them: a solid thinner than any can be. A shell of no area either is one
                 // mid-construction (a vertex, spurs), not yet a solid's
@@ -1247,6 +1247,16 @@ const Checker = struct {
                 .unmeasured => |f| try self.add(f.code, f.entity, f.measured, f.threshold),
             }
         }
+    }
+
+    /// Shell `s` encloses a volume of the wrong sign. One no larger than its faces' own places within
+    /// the zone make it says nothing of how they are wound: a tetrahedron under two zones high,
+    /// its four faces on one plane or two, was wound inward for one in a hundred, by which planes
+    /// they took, which the frame decides (find on); it is a solid thinner than any can be.
+    fn insideOut(self: *Checker, s: ShellIndex, enclosed: integrals.Enclosed) Error!void {
+        const of: EntityRef = .of(.shell, @backingInt(s));
+        if (enclosed.withinFaces(self.body.tol.zone)) return self.add(.below_feature_size, of, 0, shortest(self.body.tol));
+        try self.add(.shell_inside_out, of, enclosed.volume, 0);
     }
 
     /// Whether loop `l` holds the point `p` of its face's UV: by its crossings where it is lines
