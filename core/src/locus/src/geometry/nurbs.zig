@@ -28,6 +28,9 @@ pub const MAX_DEGREE: usize = 9;
 pub const MAX_DERIV: usize = 2;
 /// Samples per knot span when seeding a projection (§6.1 starts Newton from samples).
 const PROJECT_SAMPLES_PER_SPAN: usize = 4;
+/// The most a span is halved in the search for its nearest place: to the last bit of a share of
+/// it.
+const PROJECT_HALVINGS: u32 = std.math.floatMantissaBits(f64);
 /// The largest arc one rational quadratic piece covers (A7.1: pieces of at most 90°).
 const MAX_ARC_PER_PIECE: f64 = std.math.pi / 2.0;
 /// How far, in pieces, a sweep may run past a whole number of `MAX_ARC_PER_PIECE` pieces and
@@ -479,11 +482,12 @@ pub const Curve = struct {
     }
 
     /// §6.1: the parameter nearest `target`: Newton from the nearest of a few samples a span,
-    /// and, where that ends past `eps` from it, from every sample of each span whose control
-    /// points' box comes nearer than what is found. The nearest sample alone may lie on another
-    /// leg of the curve than the nearest point, whose own span's samples straddle it. `eps` the
-    /// point tolerance, by which another place must be nearer to be taken; `max_steps` the
-    /// Newton bound.
+    /// and, where that ends past `eps` from it, a search of every piece of the curve that may come
+    /// nearer (`Seen.nearerIn`). The nearest sample alone may lie on another leg of the curve
+    /// than the nearest point, and so may every sample: a spline that turned back and forth
+    /// between two of them had its edge read up to 1e-2 off its own extrusion, a third of such
+    /// refused `edge_off_surface` (find qq). `eps` the point tolerance, by which another
+    /// place must be nearer to be taken; `max_steps` the Newton bound.
     pub fn project(self: Curve, target: Vec3, eps: f64, max_steps: u32) f64 {
         return (Seen{ .curve = self, .along = vec.ZERO3 }).project(target, eps, max_steps);
     }
@@ -556,13 +560,88 @@ const Seen = struct {
         if (best.distance <= eps) return best.t;
         span = self.curve.degree;
         while (span <= self.curve.n()) : (span += 1) {
+            if (!(self.curve.knots[span + 1] > self.curve.knots[span])) continue;
             if (!(self.boxOf(span).distance(target) < best.distance - eps)) continue;
-            for (self.samplesOf(span) orelse continue) |t| {
-                const found = self.refined(target, t, eps, max_steps);
-                if (found.distance < best.distance - eps) best = found;
-            }
+            best = self.nearerIn(span, target, best, eps, max_steps);
+            if (best.distance <= eps) return best.t;
         }
         return best.t;
+    }
+
+    /// A stretch of a span, from the share `from` of it on, `2^-halvings` of it long, by its
+    /// Bézier points told from the target.
+    const Piece = struct {
+        from: f64,
+        halvings: u32,
+        points: [MAX_DEGREE + 1]Vec4,
+
+        /// The least distance of the stretch from the target that its points allow: it lies
+        /// between them (P3.5), so no nearer than the nearest of them along any one way,
+        /// here towards the nearest place of its chord, along which a short stretch is flat. By
+        /// their box, a stretch at a slant is as near as its corner.
+        fn least(self: *const Piece, p: usize) f64 {
+            const a = vec.project4(self.points[0]);
+            const b = vec.project4(self.points[p]);
+            const chord = vec.sub(b, a);
+            const long = vec.lengthSq(chord);
+            const share = if (long > 0) std.math.clamp(-vec.dot(a, chord) / long, 0, 1) else 0;
+            const way = vec.normalized(vec.addScaled(a, chord, share)) orelse return 0;
+            var out = std.math.inf(f64);
+            for (self.points[0 .. p + 1]) |q| out = @min(out, vec.dot(vec.project4(q), way));
+            return out;
+        }
+
+        /// Its two halves (de Casteljau).
+        fn halves(self: *const Piece, p: usize) [2]Piece {
+            var out: [2]Piece = .{ self.*, self.* };
+            const half = std.math.scalbn(@as(f64, 1), -@as(i32, @intCast(self.halvings + 1)));
+            out[0].halvings += 1;
+            out[1].halvings += 1;
+            out[1].from += half;
+            var d = self.points;
+            for (1..p + 1) |level| {
+                for (0..p + 1 - level) |i| d[i] = vec.scale4(vec.addScaled4(d[i], d[i + 1], 1), 0.5);
+                out[0].points[level] = d[0];
+                out[1].points[p - level] = d[p - level];
+            }
+            return out;
+        }
+    };
+
+    /// `best`, or the place of span `span` nearer `target` than it by more than `eps`: the span
+    /// halved, the half that may come nearer first, a stretch left as soon as its points
+    /// allow it no nearer place (`Piece.least`), and Newton from the middle of one that is.
+    fn nearerIn(self: Seen, span: usize, target: Vec3, best: Near, eps: f64, max_steps: u32) Near {
+        const p: usize = self.curve.degree;
+        const low = self.curve.knots[span];
+        const high = self.curve.knots[span + 1];
+        var local: [MAX_DEGREE + 1]Vec4 = undefined;
+        for (local[0 .. p + 1], self.curve.points[span - p .. span + 1]) |*q, h| {
+            const off = vec.scale(vec.sub(self.laid(vec.project4(h)), target), h[3]);
+            q.* = .{ off[0], off[1], off[2], h[3] };
+        }
+        var stack: [PROJECT_HALVINGS + 1]Piece = undefined;
+        stack[0] = .{ .from = 0, .halvings = 0, .points = undefined };
+        for (stack[0].points[0 .. p + 1], 0..) |*q, j| q.* = blossom(p, self.curve.knots, .{ .span = span, .base = low, .past = 0 }, .{ .span = span, .base = high, .past = 0 }, j, &local);
+        var near = best;
+        var count: usize = 1;
+        while (count > 0) {
+            count -= 1;
+            const piece = stack[count];
+            if (!(piece.least(p) < near.distance - eps)) continue;
+            const parts = piece.halves(p);
+            if (vec.length(vec.project4(parts[1].points[0])) < near.distance - eps) {
+                const found = self.refined(target, low + (high - low) * parts[1].from, eps, max_steps);
+                if (found.distance < near.distance) near = found;
+                if (near.distance <= eps) return near;
+            }
+            if (parts[0].halvings > PROJECT_HALVINGS) continue;
+            const second: usize = if (parts[0].least(p) <= parts[1].least(p)) 1 else 0;
+            stack[count] = parts[second];
+            stack[count + 1] = parts[1 - second];
+            count += 2;
+        }
+        return near;
     }
 
     fn laid(self: Seen, p: Vec3) Vec3 {

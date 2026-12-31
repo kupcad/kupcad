@@ -37,6 +37,11 @@ const level_fine = Tolerance.fromZone(1e-7);
 /// zone of 1e-5 to one of 10.
 const LONG_TURN: f64 = 4;
 const TURN_SCALES = [_]f64{ 1, 1024, 131072, 1048576 };
+/// Where a spline's parameter, 0 to 1, has it turn back, how much later it turns on again, less
+/// than a quarter, and how far it reaches.
+const FOLD_BACK = [_]f64{ 0.06, 0.3, 0.52, 0.81 };
+const FOLD_AFTER: f64 = 0.03;
+const FOLD_REACH = [_]f64{ 10, 100, 1000 };
 /// The most corners a sheet of `arcSheet` has.
 const ARC_SHEET_CORNERS = 9;
 /// The turns, and the placements, of the tests of what a sweep takes for one by the rounding. A
@@ -4139,6 +4144,36 @@ test "extrude and revolve: a spline with a cusp at the middle of its parameter i
         if (at != 0.5) continue;
         const kept = &volumes[@intFromBool(turned)];
         if (kept.*) |other| try testing.expectApproxEqRel(other, volume, 1e-9) else kept.* = volume;
+    };
+}
+
+test "extrude: a spline that turns back and on again between two samples of its span is swept, its edges on their own side (find qq: refused edge_off_surface)" {
+    const knots = [_]f64{ 0, 0, 0, 0, 1, 1, 1, 1 };
+    for (FOLD_BACK) |at| for (FOLD_REACH) |reach| for ([_]bool{ false, true }) |back| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("turned back at {d}, reach {d}, back {}: {f}\n", .{ at, reach, back, diag });
+        // x' = reach (t - at) (t - at - FOLD_AFTER), y = t, by their Bernstein coefficients
+        const on = at + FOLD_AFTER;
+        var points: [4]vec.Vec4 = undefined;
+        for (&points, [_]f64{ 0, 1.0 / 3.0, 2.0 / 3.0, 1 }, [_]f64{ 0, 0, 1.0 / 3.0, 1 }, [_]f64{ 0, 0, 0, 1 }) |*q, first, second, third| {
+            q.* = .{ reach * (third / 3 - (at + on) * second / 2 + at * on * first), first, 0, 1 };
+        }
+        const low = vec.project4(points[0]);
+        const high = vec.project4(points[3]);
+        const left = -reach;
+        if (back) std.mem.reverse(vec.Vec4, &points);
+        var b = try primitives.Builder.init(talloc.allocator(), tol, .sheet, &diag);
+        defer b.deinit();
+        const v = [4]types.VertexIndex{ try b.vertex(low), try b.vertex(high), try b.vertex(.{ left, high[1], 0 }), try b.vertex(.{ left, low[1], 0 }) };
+        const spline = try b.body.geometry.addNurbsCurve(talloc.allocator(), .{ .degree = 3, .knots = &knots, .points = &points });
+        const first: sew.EdgeSpec = .{ .start = v[0], .end = v[1], .curve = spline, .t0 = 0, .t1 = 1, .forward = !back };
+        const edges = [_]sew.EdgeSpec{ first, try b.straight(v[1], v[2]), try b.straight(v[2], v[3]), try b.straight(v[3], v[0]) };
+        var profile = try b.finish(&.{.{ .surface = try b.plane(geometry.Frame.world, &.{}), .loops = &.{.{ .edges = &edges }}, .uv_box = .{ .min = .{ left, 0 }, .max = .{ reach, 1 } } }}, .sheet);
+        defer profile.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &profile, .{ 0, 0, 2 }, .{}, &diag);
+        defer solid.deinit();
+        try expectValid(&solid);
     };
 }
 

@@ -370,6 +370,38 @@ test "Curve.project: a point finds its own place on a spline that swings, or the
     }
 }
 
+/// Where a spline turns back and how much later it turns on again, in its parameter of 0 to 1,
+/// and how slowly it climbs all along, so that it never crosses itself.
+const TURNS_BACK = [_]f64{ 0.13, 0.3, 0.62, 0.9 };
+const TURNS_ON_AFTER = [_]f64{ 0.09, 0.02, 0.004 };
+const CLIMBS = [_]f64{ 1, 0.01, 1e-4 };
+
+test "Curve.project: a point finds its own place on a spline that turns back and on again between two samples (find qq: another leg's, its extrusion refused edge_off_surface)" {
+    const reach = 1000;
+    for (TURNS_BACK) |back| for (TURNS_ON_AFTER) |after| for (CLIMBS) |climb| {
+        errdefer std.debug.print("back at {d}, on {d} after, climbing {d}\n", .{ back, after, climb });
+        const on_again = back + after;
+        // x' = reach (t - back) (t - on_again), y = climb t, by their Bernstein coefficients
+        var points: [4]Vec4 = undefined;
+        for (&points, [_]f64{ 0, 1.0 / 3.0, 2.0 / 3.0, 1 }, [_]f64{ 0, 0, 1.0 / 3.0, 1 }, [_]f64{ 0, 0, 0, 1 }) |*q, first, second, third| {
+            q.* = .{ reach * (third / 3 - (back + on_again) * second / 2 + back * on_again * first), climb * first, 0, 1 };
+        }
+        const curve: nurbs.Curve = .{ .degree = 3, .knots = &.{ 0, 0, 0, 0, 1, 1, 1, 1 }, .points = &points };
+        const places = 400;
+        for (0..places + 1) |i| {
+            const on = curve.eval(back - after + 3 * after * @as(f64, @floatFromInt(i)) / places);
+            try testing.expect(vec.distance(on, curve.eval(curve.project(on, 1e-9, 50))) <= 1e-9);
+            // Beside it, no nearer place among many
+            const off = vec.add(on, .{ 0.3 * climb, 0.4 * climb, 0.1 * climb });
+            const found = vec.distance(off, curve.eval(curve.project(off, 1e-9, 50)));
+            for (0..places + 1) |k| {
+                const t = back - 2 * after + 5 * after * @as(f64, @floatFromInt(k)) / places;
+                try testing.expect(found <= vec.distance(off, curve.eval(t)) + 1e-8);
+            }
+        }
+    };
+}
+
 test "Curve.project: a point finds its own place on a spline with corners (at a knot of the degree's multiplicity the tangent is the next span's, which led the search away)" {
     // Arches of a parabola each, heights far apart, so the way on at a joint is not the way back
     var points: [13]vec.Vec4 = undefined;
