@@ -4534,3 +4534,99 @@ test "slice: a ball cut flat, the rim's highest or lowest point beside the plane
         if (want > bite) try maFrames(&ball, stand, h, want, bite);
     };
 }
+
+/// The rings whose tube ends beside its crown: their radii; how far from the crown the end is, in the
+/// tube's reach at the zone; how much of a turn they are; how far they lean, in zones over their
+/// outer diameter; and how far under the crown the plane is, in zones.
+const ENDED_RINGS = [_][2]f64{ .{ 5, 1 }, .{ 13, 4 } };
+const ENDED_AT = [_]f64{ -1.6, -0.7, 0, 0.5, 1.37 };
+const ENDED_TURNS = [_]f64{ 2 * PI, 1.4, 4.4 };
+const ENDED_LEANS = [_]f64{ 0, 0.4, 0.9 };
+const ENDED_UNDER = [_]f64{ 0.6, 1.2, 1.7, 4 };
+
+/// A ring's upper half of its tube beyond its end `at` from its axis, or within it.
+const EndedRing = struct {
+    major: f64,
+    minor: f64,
+    at: f64,
+    outside: bool,
+    turn: f64,
+    lean: f64,
+    way: f64,
+
+    /// What of the ring, leaning by `lean` over its major radius towards `way` of its turn, is
+    /// over the plane `under` under its crown at the axis.
+    fn area(self: EndedRing, under: f64) f64 {
+        var sum: f64 = 0;
+        for (0..TOP_STRIPS) |i| {
+            const u = self.turn * (@as(f64, @floatFromInt(i)) + 0.5) / TOP_STRIPS;
+            const deep = under + self.lean * @cos(u - self.way);
+            if (deep <= 0) continue;
+            const half = @sqrt(deep * (2 * self.minor - deep));
+            const low = if (self.outside) @max(self.at, self.major - half) else self.major - half;
+            const high = if (self.outside) self.major + half else @min(self.at, self.major + half);
+            if (high > low) sum += (high - low) * (high + low) / 2;
+        }
+        return sum * self.turn / TOP_STRIPS;
+    }
+};
+
+/// The ring's sheet: the tube's upper half beyond `at` or within it, squared off under it.
+fn endedSheet(it: EndedRing, diag: *Diagnostics) !Body {
+    const x = it.at - it.major;
+    const p = Vec2{ it.at, @sqrt((it.minor - x) * (it.minor + x)) };
+    const side = it.major + if (it.outside) it.minor else -it.minor;
+    const arc: primitives.OutlineArc = .{ .c = .{ it.major, 0 }, .r = it.minor, .ccw = true };
+    const low = -it.minor;
+    const outline = if (it.outside) [_]primitives.OutlineEdge{
+        .{ .a = .{ side, 0 }, .b = p, .arc = arc },
+        .{ .a = p, .b = .{ p[0], low } },
+        .{ .a = .{ p[0], low }, .b = .{ side, low } },
+        .{ .a = .{ side, low }, .b = .{ side, 0 } },
+    } else [_]primitives.OutlineEdge{
+        .{ .a = p, .b = .{ side, 0 }, .arc = arc },
+        .{ .a = .{ side, 0 }, .b = .{ side, low } },
+        .{ .a = .{ side, low }, .b = .{ p[0], low } },
+        .{ .a = .{ p[0], low }, .b = p },
+    };
+    return primitives.outlines(talloc.allocator(), tol, &.{&outline}, diag);
+}
+
+test "slice: a ring rounded up to beside its crown, or just past it, whole and in part, leaning within the zone, is cut within the zone in height, whichever way it leans, in every frame" {
+    // With its rim at the crown to rounding, a mark there was on the outer circle of the ring's
+    // trace or the inner one by that rounding, and the starts and ends on each not as many: refused
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var case: usize = 0;
+    for (ENDED_RINGS) |radii| for (ENDED_AT) |share| for ([_]bool{ true, false }) |outside| for (ENDED_TURNS) |turn| {
+        const major, const minor = radii;
+        var it: EndedRing = .{ .major = major, .minor = minor, .at = major + share * @sqrt(2 * minor * tol.zone), .outside = outside, .turn = turn, .lean = 0, .way = 0 };
+        var sheet = try endedSheet(it, &diag);
+        defer sheet.deinit();
+        var ring = try sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, turn, .{}, &diag);
+        defer ring.deinit();
+        for (ENDED_LEANS) |zones| for (ENDED_UNDER) |under| for ([_]f64{ 0.4, 2, 4 }) |way| {
+            errdefer std.debug.print("radii {any}, ended {d} reaches off, outside {}, turn {d}, leaning {d} zones to {d}, {d} zones under the crown\n", .{ radii, share, outside, turn, zones, way, under });
+            it.lean = zones * tol.zone * major / (2 * (major + minor));
+            it.way = way;
+            // Its turn's `way` to +x, then +x up
+            const stand = Affine.rotate(vec.Y3, -it.lean / major).compose(&Affine.rotate(vec.Z3, -way)).compose(&Affine.rotate(vec.X3, PI / 2.0));
+            const least = it.area((under - 1) * tol.zone);
+            const most = it.area((under + 1) * tol.zone);
+            const slack = LK_STRIPS_CLOSE * most + 4 * PI * major * LO_MOVED;
+            case += 1;
+            const over = case % 2 == 0;
+            var place = Affine.translate(LK_MOVES[case / 8 % 2]).compose(&placement(case % 4, case % 3 == 0, vec.ZERO3)).compose(&stand);
+            if (over) place = Affine.mirror(vec.Z3).compose(&place);
+            var moved = try turned(&ring, place);
+            defer moved.deinit();
+            const h = minor - under * tol.zone;
+            const got = try tiltOutcome(&moved, if (over) -h else h);
+            errdefer std.debug.print("ended {any}, between {e} and {e}\n", .{ got, least, most });
+            try testing.expectEqual(null, got.code);
+            try testing.expect(got.area >= least - slack and got.area <= most + slack);
+        };
+    };
+}
