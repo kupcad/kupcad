@@ -119,25 +119,12 @@ pub fn decideClosed(comptime Line: type, allocator: std.mem.Allocator, n: usize,
     defer starts.deinit(allocator);
     try closedStarts(allocator, n, ctx, &starts);
     const distinct = starts.items;
-    // The best way from each start, the best of those, and the least count to rounding
-    var ways = try allocator.alloc(Way(Line), distinct.len);
-    var made: usize = 0;
-    defer {
-        for (ways[0..made]) |*w| w.deinit(allocator);
-        allocator.free(ways);
-    }
-    for (distinct, 0..) |s, k| {
-        ways[k] = try programme(Line, allocator, ctx, s, n, false, null);
-        made += 1;
-    }
-    var best: usize = 0;
-    var with: usize = 0;
-    for (ways, 0..) |w, k| {
-        if (w.count < ways[best].count or (w.count == ways[best].count and w.stray.sum < ways[best].stray.sum)) best = k;
-        if (w.with < ways[with].with) with = k;
-    }
+    var round = try Round(Line).from(allocator, n, ctx, distinct);
+    defer round.deinit(allocator);
+    const ways = round.ways;
+    const best = round.best;
     const b = &ways[best];
-    if (ways[with].with != b.count) return .{ .reason = .count_at_rounding, .comparison = ways[with].rounding.?.comparison, .piece = ways[with].rounding.?.piece % n };
+    if (round.uncounted()) |refusal| return refusal;
     if (b.tied) |t| return .{ .reason = .tied, .comparison = t.comparison, .piece = t.piece % n };
     // Another way as few, as near its lines to rounding, that keeps other vertices
     const kept = try allocator.alloc(bool, 2 * n);
@@ -265,23 +252,11 @@ pub fn spansClosed(comptime Line: type, allocator: std.mem.Allocator, n: usize, 
     var starts: std.ArrayList(usize) = .empty;
     defer starts.deinit(allocator);
     if (try corner(n, ctx)) |k| try starts.append(allocator, k) else try closedStarts(allocator, n, ctx, &starts);
-    const ways = try allocator.alloc(Way(Line), starts.items.len);
-    var made: usize = 0;
-    defer {
-        for (ways[0..made]) |*w| w.deinit(allocator);
-        allocator.free(ways);
-    }
-    for (starts.items, 0..) |s, k| {
-        ways[k] = try programme(Line, allocator, ctx, s, n, false, null);
-        made += 1;
-    }
-    var best: usize = 0;
-    var with: usize = 0;
-    for (ways, 0..) |w, k| {
-        if (w.count < ways[best].count or (w.count == ways[best].count and w.stray.sum < ways[best].stray.sum)) best = k;
-        if (w.with < ways[with].with) with = k;
-    }
-    if (ways[with].with != ways[best].count) return .{ .reason = .count_at_rounding, .comparison = ways[with].rounding.?.comparison, .piece = ways[with].rounding.?.piece % n };
+    var round = try Round(Line).from(allocator, n, ctx, starts.items);
+    defer round.deinit(allocator);
+    const ways = round.ways;
+    const best = round.best;
+    if (round.uncounted()) |refusal| return refusal;
     // The vertices every best way keeps: those every best start's spans keep alone
     const always = try allocator.alloc(bool, n);
     defer allocator.free(always);
@@ -473,6 +448,48 @@ fn Way(comptime Line: type) type {
             if (self.with != self.count) return .{ .reason = .count_at_rounding, .comparison = self.rounding.?.comparison, .piece = self.rounding.?.piece };
             if (self.tied) |t| return .{ .reason = .tied, .comparison = t.comparison, .piece = t.piece };
             return null;
+        }
+    };
+}
+
+/// The best way round a closed chain of `n` pieces from each of `starts`, the best of those (the
+/// fewest pieces, then the least stray) and the one of the least count to rounding.
+fn Round(comptime Line: type) type {
+    return struct {
+        n: usize,
+        ways: []Way(Line),
+        best: usize = 0,
+        with: usize = 0,
+
+        fn from(allocator: std.mem.Allocator, n: usize, ctx: anytype, starts: []const usize) !@This() {
+            const ways = try allocator.alloc(Way(Line), starts.len);
+            var made: usize = 0;
+            errdefer {
+                for (ways[0..made]) |*w| w.deinit(allocator);
+                allocator.free(ways);
+            }
+            for (starts, ways) |s, *w| {
+                w.* = try programme(Line, allocator, ctx, s, n, false, null);
+                made += 1;
+            }
+            var self: @This() = .{ .n = n, .ways = ways };
+            for (ways, 0..) |w, k| {
+                const b = ways[self.best];
+                if (w.count < b.count or (w.count == b.count and w.stray.sum < b.stray.sum)) self.best = k;
+                if (w.with < ways[self.with].with) self.with = k;
+            }
+            return self;
+        }
+
+        fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+            for (self.ways) |*w| w.deinit(allocator);
+            allocator.free(self.ways);
+        }
+
+        /// The refusal where some way is of fewer pieces but for a comparison at rounding.
+        fn uncounted(self: *const @This()) ?Refusal {
+            if (self.ways[self.with].with == self.ways[self.best].count) return null;
+            return .{ .reason = .count_at_rounding, .comparison = self.ways[self.with].rounding.?.comparison, .piece = self.ways[self.with].rounding.?.piece % self.n };
         }
     };
 }
