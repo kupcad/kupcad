@@ -2546,6 +2546,50 @@ test "overlap: a corner whose next side is an arc that bends back to the long si
     };
 }
 
+test "overlap: a lens between two solids that touch it at its ends is refused under two zones however it is swept, turned whole as in part, and made past them (uj)" {
+    // An arc that dips under a flat side drawn across it: even-odd leaves a solid, the lens and a
+    // solid, joined at the lens's corners. The seams of all three, arcs of one circle turned whole,
+    // were read as one arc from the first solid's rim to the last's, and the lens's flat never asked
+    talloc.begin();
+    defer talloc.end();
+    const z = tol.zone;
+    const far = mat.Affine.translate(.{ 3e3, -2e3, 1e3 }).compose(&mat.Affine.rotate(vec.normalized(.{ 1, 2, 3 }).?, 2.1));
+    const moves = [_]mat.Affine{ .identity, .scaleBy(.{ -1, 1, 1 }), far };
+    for ([_]f64{ 0.3, 1.5, 2.5 }) |under| for ([_]f64{ 3e3, 3e4 }) |zones| for ([_]f64{ 0, 0.4 }) |turn| for ([_]enum { square, part, whole }{ .square, .part, .whole }) |way| for (moves, 0..) |move, k| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{d} zones under, {d} long, turned {d}, {t}, move {d}: {f}\n", .{ under, zones, turn, way, k, diag });
+        const l = zones * z;
+        const top = 30 * z;
+        const sag = top + under * z;
+        const r = (l * l / 4 + sag * sag) / (2 * sag);
+        var edges: [8]primitives.OutlineEdge = undefined;
+        const ring = Strip.ring(&.{ .{ 0, top }, .{ l, top }, .{ l, 1 }, .{ 1, 1 }, .{ 1, 0 }, .{ 0, 0 } }, &edges);
+        ring[0].arc = .{ .c = .{ l / 2, top + r - sag }, .r = r, .ccw = true };
+        for (ring) |*e| {
+            e.a = Strip.place(e.a, turn);
+            e.b = Strip.place(e.b, turn);
+            if (e.arc) |*a| a.c = Strip.place(a.c, turn);
+        }
+        var flat = try primitives.outlines(talloc.allocator(), Tolerance.fromZone(1e-8), &.{ring}, &diag);
+        defer flat.deinit();
+        var sheet = try transform.transform(talloc.allocator(), &flat, &move, .{}, &diag);
+        defer sheet.deinit();
+        const swept = switch (way) {
+            .square => sweep.extrude(talloc.allocator(), &sheet, move.vector(vec.Z3), .{ .tolerance = tol }, &diag),
+            .part, .whole => sweep.revolve(talloc.allocator(), &sheet, move.point(vec.ZERO3), if (move.determinant() < 0) vec.neg(vec.Y3) else move.vector(vec.Y3), if (way == .whole) 2 * std.math.pi else 0.8, .{ .tolerance = tol }, &diag),
+        };
+        if (under < 2) {
+            try testing.expectError(error.Degenerate, swept);
+            continue;
+        }
+        var solid = try swept;
+        defer solid.deinit();
+        try testing.expectEqual(3, solid.counts().shells);
+        try overlap.check(talloc.allocator(), &solid, .{}, &diag);
+    };
+}
+
 test "overlap: a spike whose round flank meets the axis along it, or by less than the zone, is made in every frame, turned whole and in part, from either side; a ring as near the axis is not (the review of m5-thin, D1)" {
     // The flank is a torus whose circle's nearest place is the axis itself, no hole: its
     // end is on the axis, where the turn puts it from within the zone of it

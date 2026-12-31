@@ -133,6 +133,14 @@ pub const Smooth = struct {
         return .{ .arriving = arriving, .leaving = leaving, .on_seams = on_seams };
     }
 
+    /// No run goes on through vertex `v`, whatever arcs meet there: an edge its reader left out
+    /// (`without`) is a real one.
+    pub fn stopAt(self: *Smooth, v: types.VertexIndex) void {
+        if (self.arriving.len == 0) return;
+        self.arriving[@backingInt(v)] = NONE;
+        self.leaving[@backingInt(v)] = NONE;
+    }
+
     pub fn deinit(self: *Smooth, allocator: std.mem.Allocator) void {
         allocator.free(self.arriving);
         allocator.free(self.leaving);

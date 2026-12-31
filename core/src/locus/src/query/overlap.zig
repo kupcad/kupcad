@@ -2055,7 +2055,9 @@ const CurvedPair = struct {
 
 /// The seams of `body` a revolved face runs along from one of its circles to the other
 /// (the generators D7 splits it at, half a turn apart), as runs across the vertices where seams
-/// alone meet (a latitude's, swept from a smooth vertex of the profile): null when none. A
+/// alone meet (a latitude's, swept from a smooth vertex of the profile), never past a rim, a
+/// circle where another face begins: a lens touching a solid at both its rims was read as one
+/// arc with the solid's own beside it, and made 0.3 zones thick (find uj). Null when none. A
 /// seam lies where the parameterization puts it, but every generator of a face turned about
 /// an axis reads alike against a plane square to the axis, so what one says of such a plane is
 /// the face's, wherever the seam is: a part turn has the same arc on its caps, an edge, where
@@ -2074,6 +2076,16 @@ fn generators(allocator: std.mem.Allocator, body: *const Body) Error!?Generators
     }
     var smooth = try Smooth.without(allocator, body, others);
     errdefer smooth.deinit(allocator);
+    const on_rim = try allocator.alloc(bool, body.vertices.items.len);
+    defer allocator.free(on_rim);
+    @memset(on_rim, false);
+    for (body.edges.items) |*e| {
+        if (e.flags.tombstone or e.flags.degenerate or e.flags.seam) continue;
+        for ([_]types.VertexIndex{ e.start, e.end }) |v| {
+            on_rim[@backingInt(v)] = true;
+            smooth.stopAt(v);
+        }
+    }
     var poles: Generators.Poles = .empty;
     errdefer poles.deinit(allocator);
     for (body.edges.items, others, 0..) |*e, other, i| {
@@ -2081,7 +2093,7 @@ fn generators(allocator: std.mem.Allocator, body: *const Body) Error!?Generators
         const surface = body.face(body.loop(body.coedge(e.coedge).loop).face).surface;
         if (surface.kind != .sphere) continue;
         for ([_]types.VertexIndex{ e.start, e.end }) |v| {
-            if (smooth.at(v)) continue;
+            if (smooth.at(v) or on_rim[@backingInt(v)]) continue;
             const pole = try poles.getOrPutValue(allocator, .{ .sphere = surface, .v = v }, .{});
             if (pole.value_ptr.count < 2) pole.value_ptr.seams[pole.value_ptr.count] = @intCast(i);
             pole.value_ptr.count += 1;
@@ -2094,7 +2106,7 @@ const Generators = struct {
     /// Which edges are none.
     others: []bool,
     smooth: Smooth,
-    /// The seams of each sphere that end at each vertex no run goes on through.
+    /// The seams of each sphere that end at each vertex no run goes on through, no rim's.
     poles: Poles,
 
     const Pole = struct { seams: [2]u32 = undefined, count: usize = 0 };
