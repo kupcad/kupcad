@@ -51,7 +51,6 @@ const Diagnostics = diagnostics.Diagnostics;
 
 const tol = Tolerance.fromZone(1e-5);
 const CLOSE = 1e-9;
-/// The middle of the solids fuzzer's grid, which it turns a placement about.
 /// A block's front whose corners bend off one line, `SHARED_FRONT` long: how far each is out, in
 /// tolerances, at even places along it (one bend, and more; one of them within the tolerance of
 /// the line past the other), and a slope just past the angular tolerance and well past
@@ -67,6 +66,14 @@ const TEETH_GAP: f64 = 20;
 const TEETH_OUT = [_]f64{ 15, 30 };
 const TEETH_SLOPE: f64 = 0.0145;
 
+/// A front whose corners crowd towards one end, in tolerances along it and out: each is within the
+/// tolerance of the segment from the corner before it to the far end, the last nearly four of them out.
+const CROWDED = [_]vec.Vec2{ .{ 5, 0.97 }, .{ 30, 1.94 }, .{ 155, 2.91 }, .{ 780, 3.88 } };
+/// A front out and in, one of its segments past the neighbours at its limit to rounding 3e5 out and
+/// beside a block of its own face there, over two that are clear (its corners from the review's draw).
+const LIMIT_FRONT = [_]vec.Vec2{ .{ 0, 0 }, .{ 0.0016948771570549808, 0.000052667014858701525 }, .{ 0.021203252615371385, -0.000050130215661839674 }, .{ 0.030807485009586636, -0.000004541207390776848 }, .{ 0.058671199466331314, -0.00006076214718535531 }, .{ 3.712719547628635, 0.000014492628095707946 }, .{ 4.756240888754636, -0.00005952100462006266 }, .{ 5.833352192370971, -0.00003324088542537724 }, .{ 5.845429532543051, 0 } };
+const LIMIT_SLOPE_SINE: f64 = 0.14253000586443243;
+
 /// Two boxes end to end, `BESIDE_LONG` each, overlapping along that way by each of `BESIDE_OVER`
 /// zones, their tops in one plane, the second's edge beside the first's by each of `BESIDE_IN` zones both ways across,
 /// so within the tolerance of it: the piece they share has a plane of each on its two faces
@@ -75,6 +82,7 @@ const BESIDE_LONG: f64 = 24;
 const BESIDE_OVER = [_]f64{ 4.5, 6, 40 };
 const BESIDE_IN = [_]f64{ 0.5, 0.99, 1.2 };
 
+/// The middle of the solids fuzzer's grid, which it turns a placement about.
 const FUZZ_GRID_MIDDLE: Vec3 = .{ 2, 2, 2 };
 /// The solids fuzzer's turn at the angular tolerance (`1 − cos` of it is the tolerance less
 /// 1.4e-14) and one clear of it, and how far the hull of the tests of a top that shallow to
@@ -7525,6 +7533,91 @@ test "degeneracy: a comb sharpened along its tips is made, its faces no more on 
                 try testing.expectApproxEqAbs(wedge, try volume(&made), 100 * tol.xsect);
             }
         }
+    }
+}
+
+/// The prism over the front `front` and `back` behind it, from z = `from` to `to`.
+fn frontBlock(front: []const vec.Vec2, back: f64, from: f64, to: f64, diag: *Diagnostics) !Body {
+    const transform = @import("../construct/transform.zig").transform;
+    const allocator = talloc.allocator();
+    var points: [12]vec.Vec2 = undefined;
+    @memcpy(points[0..front.len], front);
+    points[front.len..][0..2].* = .{ .{ front[front.len - 1][0], back }, .{ 0, back } };
+    var sheet = try primitives.polygon(allocator, tol, points[0 .. front.len + 2], diag);
+    defer sheet.deinit();
+    var swept = try @import("../construct/sweep.zig").extrude(allocator, &sheet, .{ 0, 0, to - from }, .{}, diag);
+    defer swept.deinit();
+    return transform(allocator, &swept, &mat.Affine.translate(.{ 0, 0, from }), .{}, diag);
+}
+
+/// The half space over the plane through the x axis that rises along y by the angle whose sine is
+/// `sine`, in a box `size` wide.
+fn overSlope(sine: f64, size: f64, diag: *Diagnostics) !Body {
+    const transform = @import("../construct/transform.zig").transform;
+    const allocator = talloc.allocator();
+    var straight = try primitives.box(allocator, tol, size, size, size, true, diag);
+    defer straight.deinit();
+    const up = mat.Affine.rotate(vec.X3, std.math.asin(sine)).compose(&mat.Affine.translate(.{ 0, 0, size / 2 }));
+    return transform(allocator, &straight, &up, .{}, diag);
+}
+
+test "degeneracy: a wedge whose hinge's corners crowd towards one end is refused, each segment past the neighbours near the next corner and the wedge's top on its bottom all the same, turned, mirrored and far (the review of find vc)" {
+    const transform = @import("../construct/transform.zig").transform;
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var front: [CROWDED.len + 2]vec.Vec2 = undefined;
+    front[0] = .{ 0, 0 };
+    for (CROWDED, front[1..][0..CROWDED.len]) |c, *p| p.* = .{ c[0] * tol.xsect, -c[1] * tol.xsect };
+    front[CROWDED.len + 1] = .{ SHARED_FRONT, 0 };
+    var over = try frontBlock(&front, 1, 0, 1, &diag);
+    defer over.deinit();
+    for (SHARED_SLOPES) |slope| {
+        var above = try overSlope(slope, 20, &diag);
+        defer above.deinit();
+        for (test_moves.MOVES) |move| {
+            errdefer std.debug.print("slope {d}, {s}\n", .{ slope, move.name });
+            var a = try transform(allocator, &over, &move.affine, .{}, &diag);
+            defer a.deinit();
+            var b = try transform(allocator, &above, &move.affine, .{}, &diag);
+            defer b.deinit();
+            try testing.expectError(error.Degenerate, pipeline.boolean(allocator, &a, &b, .difference, .{}, &diag, null));
+            try testing.expectEqual(.below_feature_size, diag.first().?.code);
+            diag.clear();
+        }
+    }
+}
+
+test "degeneracy: a segment past the neighbours at its limit to rounding, with no room of its own, leaves out none that is clear, in place and far (the review of find vc)" {
+    const transform = @import("../construct/transform.zig").transform;
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    const w = LIMIT_FRONT[LIMIT_FRONT.len - 1][0];
+    var over = try frontBlock(&LIMIT_FRONT, w / 2, 0, w, &diag);
+    defer over.deinit();
+    var tall = try frontBlock(&LIMIT_FRONT, w, -w, w, &diag);
+    defer tall.deinit();
+    var above = try overSlope(LIMIT_SLOPE_SINE, 10 * w, &diag);
+    defer above.deinit();
+    for (test_moves.movesAt(.{ 3e5, -2e5, 1e5 })) |move| {
+        errdefer std.debug.print("{s}\n", .{move.name});
+        var a = try transform(allocator, &over, &move.affine, .{}, &diag);
+        defer a.deinit();
+        var t = try transform(allocator, &tall, &move.affine, .{}, &diag);
+        defer t.deinit();
+        var b = try transform(allocator, &above, &move.affine, .{}, &diag);
+        defer b.deinit();
+        var sloped = try sound(&t, &b, .difference);
+        defer sloped.deinit();
+        var wedge = try sound(&sloped, &a, .intersection);
+        defer wedge.deinit();
+        const height = LIMIT_SLOPE_SINE / @sqrt(1 - LIMIT_SLOPE_SINE * LIMIT_SLOPE_SINE) * w / 2;
+        try testing.expectApproxEqAbs(w * w / 2 * height / 2, try volume(&wedge), 100 * tol.xsect * w);
     }
 }
 

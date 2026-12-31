@@ -2956,7 +2956,7 @@ importing only those before it, which the layering test holds):**
   slivers such places span refused whichever way the solids lie), and, of faces whose twins the
   operation drops, each segment between two places with another between them that the two lie on
   each other along (`planar_faces.acrossPlaces`, the overlap rules' own question, §9.1's checker;
-  asked last, `pave.askAcross`, and none that another piece on either face leaves no room for), each such piece whose middle is in both (the two faces asked before either
+  asked last, `pave.askAcross`, and none that another piece on either face, itself with room and clear of its limits, leaves no room for), each such piece whose middle is in both (the two faces asked before either
   refuses, outside one settling it whatever the other, `pave.placeInBoth`: a middle outside
   a hull's face and the tolerance to rounding from a wall's edge was no segment the hull
   first and `at_tolerance` the wall first, find dl, 2026-11-22) a section segment of each face it is inside of
@@ -4689,7 +4689,9 @@ the segment past the bend runs over both: a roof with its front's corners 5 zone
 on its floor and passed, and a block taken from a solid with a slant along its bent front left the
 slant over the block's top, find vc, 2026-12-31. A piece where its middle is inside both past
 reach of their boundaries, no other shared point is within `xsect` of it in either plane
-(`planar_faces.passesNear`), and all of it is in both: by the middle alone a comb sharpened along uneven tips,
+(`planar_faces.passesNear`; the rules pass over one only where its middle is within reach of a boundary in the
+face's plane too, `planar_faces.narrow`: corners crowded towards one end, each near the segment from the one before
+it, hid a front 3.9 tolerances over the floor), and all of it is in both: by the middle alone a comb sharpened along uneven tips,
 sound, was refused from tip to tip over its gaps. In the paves only of faces whose twins the
 operation drops: of two facing the other way one bounds the result cut or not, and the choice of
 its plane can tie but by the operands' order, find jl), and an edge lying over the

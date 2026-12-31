@@ -149,6 +149,7 @@ the safety checks and is many times faster than Debug.
 | Compare what two commits answer | `python3 core/scripts/locus-probe.py compare PROBE.zig origin/main` |
 | See that the new tests fail without the fix | `python3 core/scripts/locus-probe.py without origin/main` |
 | Try to break the tests of a changed band or tie | `python3 core/scripts/locus-mutants.py run --in-diff origin/main` |
+| See that a test holds each condition a branch wrote | `python3 core/scripts/locus-conditions.py run --since origin/main --out FOLDER` |
 | Rewrite the body fixtures | `cd core/src/locus && zig build test -Dupdate-snapshots`, then read the diff |
 
 A filter that matches nothing passes. Look at the count of tests run, not only at the exit code.

@@ -3317,7 +3317,7 @@ const Filler = struct {
             .{ .body = self.body(0), .f = fa, .read = p.boundaryOf(0), .index = try self.edgesOf(0, fa) },
             .{ .body = self.body(1), .f = fb, .read = p.boundaryOf(1), .index = try self.edgesOf(1, fb) },
         };
-        try planar_faces.acrossPlaces(self.allocator, sides, line, marks, starts, p.tol, &found, self.diag);
+        try planar_faces.acrossPlaces(self.allocator, sides, line, marks, starts, .cut, p.tol, &found, self.diag);
         for (found.items) |piece| try across.append(self.allocator, .{ .faces = .{ fa, fb }, .ends = .{ both[piece.ends[0]], both[piece.ends[1]] }, .at = piece.at });
     }
 
@@ -3326,14 +3326,19 @@ const Filler = struct {
     /// would refuse the operation (`sectionsApart`), and what is made without it lies on itself or
     /// does not, which the overlap rules say. A plate under a box's edge, its top and chamfer in the
     /// box's top's plane, had such a piece across those the top left on the box, and its union with
-    /// the box, sound, was refused.
+    /// the box, sound, was refused. One with no room of its own, or at its limit to rounding, leaves
+    /// out no other that is clear: such a one 3e5 out, not one in place, left two uncut and the
+    /// intersection refused there alone.
     fn askAcross(self: *Filler, across: []const AcrossPiece, refusals: *diagnostics.Refusals) Error!void {
         if (across.len == 0) return;
-        const beside = try self.allocator.alloc(bool, across.len);
+        const beside = try self.allocator.alloc([2]bool, across.len);
         defer self.allocator.free(beside);
+        for (across, beside) |x, *near| near.* = .{ try self.besideOwn(x), false };
+        // One another leaves no room for: another that has room itself, and lies there whatever its
+        // limits round to, or as uncertain as this one
         for (across, beside, 0..) |x, *near, i| {
-            near.* = try self.besideOwn(x) or for (across, 0..) |y, j| {
-                if (i == j) continue;
+            near[1] = for (across, 0..) |y, j| {
+                if (i == j or beside[j][0] or (y.at != null and x.at == null)) continue;
                 const k: usize = for (0..2) |k| {
                     if (x.faces[k] == y.faces[k]) break k;
                 } else continue;
@@ -3341,7 +3346,7 @@ const Filler = struct {
             } else false;
         }
         for (across, beside) |x, near| {
-            if (near) continue;
+            if (near[0] or near[1]) continue;
             const mark = diagnostics.Refusals.mark(self.diag);
             if (x.at) |met| {
                 try refusals.caught(self.diag, mark, self.atTolerance(met.comparison.measured, met.comparison.limit, .of(.face, @backingInt(met.face))));
