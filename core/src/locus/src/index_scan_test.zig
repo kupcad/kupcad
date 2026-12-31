@@ -37,6 +37,11 @@ const hull = @import("construct/hull.zig");
 const transform = @import("construct/transform.zig");
 const pipeline = @import("boolean/pipeline.zig");
 const sketch_boolean = @import("sketch/boolean.zig");
+const sketch_hull = @import("sketch/hull.zig");
+const sweep = @import("construct/sweep.zig");
+const overlap = @import("query/overlap.zig");
+const planar_faces = @import("intersect/planar_faces.zig");
+const Smooth = @import("topology/smooth.zig").Smooth;
 const body_json = @import("io/body_json.zig");
 const test_moves = @import("test_moves.zig");
 const canonical = @import("geometry/canonical.zig");
@@ -691,6 +696,163 @@ test "index vs scan: sketch booleans with a vertex at the zone or the minimum fe
 
 /// The hull of points about `base` (the interner welds their copies, near points miss or
 /// meet at the zone), mirrored by `mirror`.
+/// A comb whose tips and floors stand up to `off` zones off their lines, with a bar across its teeth
+/// or its end cut off beside a tooth, and what the overlap rules say of the result. The marks of its
+/// top on a tip's plane are many, near and far, some at one place along the line.
+const Combs = struct {
+    seed: u64,
+    off: f64,
+    lean: f64,
+    move: mat.Affine,
+    op: pipeline.Op,
+
+    const TEETH = 9;
+
+    fn comb(self: Combs, allocator: std.mem.Allocator, diag: *Diagnostics) !Body {
+        var prng = std.Random.DefaultPrng.init(self.seed);
+        const random = prng.random();
+        var points: [4 * TEETH + 2]Vec2 = undefined;
+        for (0..TEETH) |i| {
+            const x: f64 = @floatFromInt(i);
+            points[4 * i ..][0..4].* = .{ .{ x, 1 }, .{ x + 0.5, 1 }, .{ x + 0.5, 2 }, .{ x + 1, 2 } };
+            for (points[4 * i ..][0..4]) |*p| p[1] += (random.float(f64) - 0.5) * 2 * self.off * tol.zone;
+        }
+        points[4 * TEETH ..][0..2].* = .{ .{ TEETH, 0 }, .{ 0, 0 } };
+        var sheet = try primitives.polygon(allocator, tol, &points, diag);
+        defer sheet.deinit();
+        var straight = try sweep.extrude(allocator, &sheet, .{ self.lean, 0, 1 }, .{}, diag);
+        defer straight.deinit();
+        return transform.transform(allocator, &straight, &self.move, .{}, diag);
+    }
+
+    fn run(self: Combs, allocator: std.mem.Allocator, diag: *Diagnostics) anyerror!Body {
+        var made_comb = try self.comb(allocator, diag);
+        defer made_comb.deinit();
+        const lo: Vec3, const hi: Vec3 = if (self.op == .@"union") .{ .{ -1, 1.25, 0.5 }, .{ TEETH + 1, 1.5, 3 } } else .{ .{ -1, -1, -1 }, .{ 2, 3, 3 } };
+        var corners: [8]Vec3 = undefined;
+        for (&corners, 0..) |*c, i| c.* = self.move.point(.{ if (i & 1 == 0) lo[0] else hi[0], if (i & 2 == 0) lo[1] else hi[1], if (i & 4 == 0) lo[2] else hi[2] });
+        var other = try hull.hull(allocator, tol, &corners, diag);
+        defer other.deinit();
+        try overlap.check(allocator, &made_comb, .{}, diag);
+        var made = try pipeline.boolean(allocator, &made_comb, &other, self.op, .{}, diag, null);
+        errdefer made.deinit();
+        try overlap.check(allocator, &made, .{}, diag);
+        return made;
+    }
+};
+
+test "index vs scan: a comb's booleans and the overlap rules' reading of it are the scan's, its tips on one line, about the zone and past it, leaning, turned and far out" {
+    talloc.begin();
+    defer talloc.end();
+    for (0..6) |k| for ([_]f64{ 0, 0.4, 3 }) |off| for ([_]f64{ 0, 0.3 }) |lean| for (test_moves.AFFINES) |move| for ([_]pipeline.Op{ .@"union", .difference }) |op| {
+        try expectScanAlike(Combs{ .seed = SEED + k, .off = off, .lean = lean, .move = move, .op = op }, Combs.run);
+    };
+}
+
+/// What two faces share, or why they are refused.
+const Shared = struct {
+    relation: ?planar_faces.Relation = null,
+    refused: ?diagnostics.Code = null,
+    pieces: std.ArrayList(planar_faces.Piece) = .empty,
+};
+
+test "index vs scan: what a comb's top shares with another comb's faces across it is the scan's, square to it, leaning, nearly level, and by hairs off its tips" {
+    // Two bodies through each other: of one sound solid the rules find nothing, whatever is missed
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var found: usize = 0;
+    for (0..12) |k| for ([_]f64{ std.math.pi / 2.0, 0.3, 3e-3, 3e-4 }) |lean| for ([_]f64{ 0, 1.5, 3 }) |off| {
+        var diag = Diagnostics.init(allocator);
+        defer diag.deinit();
+        var prng = std.Random.DefaultPrng.init(SEED + k);
+        const random = prng.random();
+        const comb: Combs = .{ .seed = SEED + k, .off = off, .lean = 0, .move = mat.Affine.identity, .op = .@"union" };
+        var a = try comb.comb(allocator, &diag);
+        defer a.deinit();
+        // The other leans about a line along the first's tips or its floors, or across them, in its top
+        const along: Vec3 = if (k % 3 == 2) .{ 0, 1, 0 } else .{ 1, 0, 0 };
+        const place = mat.Affine.rotateAbout(.{ 4.25, if (k % 2 == 0) 2 else 1, 1 }, along, lean)
+            .compose(&mat.Affine.translate(.{ @as(f64, @floatFromInt(random.uintLessThan(u32, 4))) * 0.25, (random.float(f64) - 0.5) * 4 * tol.zone, 0 }));
+        var b = try transform.transform(allocator, &a, &place, .{}, &diag);
+        defer b.deinit();
+        var smooth = try Smooth.init(allocator, &a);
+        defer smooth.deinit(allocator);
+        for (0..a.faces.items.len) |f| for (0..b.faces.items.len) |g| {
+            var both: [2]Shared = .{ .{}, .{} };
+            defer for (&both) |*s| s.pieces.deinit(allocator);
+            for (&both, 0..) |*s, scanned| {
+                diag.clear();
+                scan.reference = scanned == 1;
+                defer scan.reference = false;
+                var band: planar_faces.Band = .{};
+                s.relation = planar_faces.meet(allocator, &a, &smooth, .of(f), &b, &smooth, .of(g), tol, &band, &s.pieces, &diag) catch |err| refused: {
+                    if (err == error.OutOfMemory) return err;
+                    s.refused = diag.first().?.code;
+                    break :refused null;
+                };
+            }
+            errdefer std.debug.print("comb {d} leaning {d}, off {d}, faces {d} {d}\n", .{ k, lean, off, f, g });
+            try testing.expectEqual(both[1].refused, both[0].refused);
+            try testing.expectEqual(both[1].relation, both[0].relation);
+            try testing.expectEqual(both[1].pieces.items.len, both[0].pieces.items.len);
+            for (both[1].pieces.items, both[0].pieces.items) |x, y| {
+                try testing.expectEqual(x.a, y.a);
+                try testing.expectEqual(x.b, y.b);
+            }
+            found += both[0].pieces.items.len;
+        };
+    };
+    try testing.expect(found > 1000);
+}
+
+/// The hull of a few sheets: polygons of many corners, discs side by side, one in another and
+/// touching from inside, by hairs about the zone.
+const SheetHull = struct {
+    seed: u64,
+    base: Vec2,
+    discs: bool,
+
+    fn run(self: SheetHull, allocator: std.mem.Allocator, diag: *Diagnostics) anyerror!Body {
+        var prng = std.Random.DefaultPrng.init(self.seed);
+        const random = prng.random();
+        var sheets: [6]Body = undefined;
+        var given: [6]*const Body = undefined;
+        var made: usize = 0;
+        defer for (sheets[0..made]) |*s| s.deinit();
+        for (&sheets, &given, 0..) |*s, *g, i| {
+            const x = self.base[0] + @as(f64, @floatFromInt(random.uintLessThan(u32, 3)));
+            const y = self.base[1];
+            const r = 1 + @as(f64, @floatFromInt(random.uintLessThan(u32, 3)));
+            if (self.discs and i % 3 != 2) {
+                const by = r + (random.float(f64) - 0.5) * 4 * tol.zone;
+                s.* = try primitives.outlines(allocator, tol, &.{&.{
+                    .{ .a = .{ x + by, y }, .b = .{ x - by, y }, .arc = .{ .c = .{ x, y }, .r = by, .ccw = true } },
+                    .{ .a = .{ x - by, y }, .b = .{ x + by, y }, .arc = .{ .c = .{ x, y }, .r = by, .ccw = true } },
+                }}, diag);
+            } else {
+                var points: [24]Vec2 = undefined;
+                for (&points, 0..) |*p, k| {
+                    const turn = 2 * std.math.pi * @as(f64, @floatFromInt(k)) / points.len;
+                    p.* = .{ x + r * @cos(turn), y + r * @sin(turn) };
+                }
+                s.* = try primitives.polygon(allocator, tol, &points, diag);
+            }
+            made += 1;
+            g.* = s;
+        }
+        return sketch_hull.hull(allocator, &given, .{}, diag);
+    }
+};
+
+test "index vs scan: hulls of sheets of corners alone, and of discs in and beside each other by the zone, are the scan's, far out too" {
+    talloc.begin();
+    defer talloc.end();
+    for (0..60) |k| for ([_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } }) |base| for ([_]bool{ false, true }) |discs| {
+        try expectScanAlike(SheetHull{ .seed = SEED + k, .base = base, .discs = discs }, SheetHull.run);
+    };
+}
+
 const Hull = struct {
     base: Vec3,
     mirror: usize,

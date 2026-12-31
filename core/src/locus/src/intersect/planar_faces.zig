@@ -30,6 +30,8 @@ const canonical = @import("../geometry/canonical.zig");
 const overlay_mod = @import("../sketch/overlay.zig");
 const curves = @import("../geometry/curves.zig");
 const Smooth = @import("../topology/smooth.zig").Smooth;
+const work = @import("../work.zig");
+const scan = @import("../spatial/scan.zig");
 const bbox = @import("../topology/bbox.zig");
 const Body = body_mod.Body;
 const Frame = geometry.Frame;
@@ -45,6 +47,8 @@ const Error = diagnostics.Error;
 const SEEN_OFF: f64 = 0.01;
 /// The most pieces they are.
 const MAX_SEEN = 256;
+/// Of no more marks than this each is asked whether it is in a face without its box (`meet`).
+const FEW_MARKS = 8;
 
 /// A point where a face's boundary meets the other's plane, and its reach beyond the
 /// tolerance: the gap of the vertex it is, 0 for an edge's crossing; the vertices it is,
@@ -501,6 +505,14 @@ pub const Along = struct {
         const n = items.len;
         std.debug.assert(starts.len > 2 * n);
         const scale = self.exact(T, items, context, pointOf);
+        // No two are farther apart across the line than twice the farthest from the first, so none
+        // farther along it than that allows are at one place
+        var widest: f64 = 0;
+        for (items) |item| {
+            const d = vec.sub(pointOf(context, item), pointOf(context, items[0]));
+            widest = @max(widest, vec.length(vec.addScaled(d, self.line, -vec.dot(d, self.line))));
+        }
+        const longest = 2 * (ratio * 2 * widest + canonical.roundingAt(scale));
         // Each item's last partner along the line, itself for none: a pair at the angle to
         // rounding taken apart, and taken at one place; each then its group's number
         const apart = starts[0..n];
@@ -512,6 +524,8 @@ pub const Along = struct {
             const px = pointOf(context, x);
             for (items[i + 1 ..], i + 1..) |y, j| {
                 const py = pointOf(context, y);
+                work.add(.face_marks, 1);
+                if (vec.dot(vec.sub(py, px), self.line) > longest and !scan.scanning()) break;
                 const one_place = if (self.opposite) canonical.sameToRounding(vec.dot(px, self.line), vec.dot(py, self.line), scale) else switch (self.steepPair(ratio, px, py, scale)) {
                     .yes => true,
                     .no => false,
@@ -611,8 +625,21 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
         kept += 1;
     }
     const points = marks.items[0..kept];
-    // Each in both faces or not, which only a piece's ends need and no place changes
-    for (points) |*m| m.in_both = try inBoth(a, fa, b, fb, .{ .p = m.p, .gap = m.gap, .vertex = m.vertex }, tol, band, diag);
+    // Each in both faces or not, which only a piece's ends need and no place changes. One off either
+    // face's box is not, and is not asked of the face's every edge: a comb's top crosses each tip's
+    // plane at all the tips (find nf)
+    const boxes: ?[2]geometry.Box3 = if (points.len > FEW_MARKS and !scan.scanning()) .{ try boxOf(a, fa, tol, diag), try boxOf(b, fb, tol, diag) } else null;
+    for (points) |*m| {
+        if (boxes) |both| {
+            const about = (geometry.Box3{ .min = m.p, .max = m.p }).inflated(m.gap);
+            if (!about.overlaps(both[0]) or !about.overlaps(both[1])) {
+                m.in_both = false;
+                continue;
+            }
+        }
+        work.add(.face_marks, 1);
+        m.in_both = try inBoth(a, fa, b, fb, .{ .p = m.p, .gap = m.gap, .vertex = m.vertex }, tol, band, diag);
+    }
 
     // The places along the line, as the paves cut the merged vertices both faces hold
     // (`Along.places`, `boolean/pave.zig`'s face–face): two marks whose separation lies
@@ -717,6 +744,14 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
         if (m.in_both and !piece) try pieces.append(allocator, .{ .a = m.p, .b = m.p, .gap_a = m.gap, .gap_b = m.gap, .vertex_a = m.vertex, .vertex_b = m.vertex });
     }
     return if (pieces.items.len > first) .crossing else .apart;
+}
+
+/// The box of planar face `f` with whatever is read as on it or on its boundary: its reach, and as
+/// much again for the foot of a point off its plane.
+fn boxOf(body: *const Body, f: types.FaceIndex, tol: Tolerance, diag: *Diagnostics) Error!geometry.Box3 {
+    const box = bbox.faceBounds(body, f) catch return corrupt(diag);
+    const held = bbox.Held.of(body, f, box) catch return corrupt(diag);
+    return held.box.inflated(2 * held.offSurface(tol.xsect));
 }
 
 fn anyInBoth(marks: []const Mark) bool {

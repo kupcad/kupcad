@@ -57,6 +57,10 @@ const diagnostics = @import("../diagnostics.zig");
 const body_mod = @import("../topology/body.zig");
 const smooth_mod = @import("../topology/smooth.zig");
 const traverse = @import("../topology/traverse.zig");
+const work = @import("../work.zig");
+const scan = @import("../spatial/scan.zig");
+const Bvh = @import("../spatial/bvh.zig").Bvh;
+const Box3 = @import("../geometry/types.zig").Box3;
 const overlay = @import("overlay.zig");
 const sketch_boolean = @import("boolean.zig");
 const Body = body_mod.Body;
@@ -199,6 +203,61 @@ const Order = enum { before, same, after };
 /// between their supporting lines (`interval`, centred on `b`'s greatest lead over `x`).
 const Above = enum { none, all, interval };
 
+/// The runs an element may be bound to (`Walk.bind`): those whose circle, the zone wider, holds its
+/// centre, since an element reaches past a circle by no less than its centre does.
+const Runs = struct {
+    tree: Bvh,
+    /// The element of each box.
+    of: []u32,
+    found: std.ArrayList(u32) = .empty,
+    failed: bool = false,
+
+    fn init(allocator: std.mem.Allocator, tol: Tolerance, elements: []const Element) Error!Runs {
+        var boxes: std.ArrayList(Box3) = .empty;
+        defer boxes.deinit(allocator);
+        var of: std.ArrayList(u32) = .empty;
+        errdefer of.deinit(allocator);
+        for (elements, 0..) |e, i| {
+            if (!e.run or e.empty()) continue;
+            const c = vec.Vec3{ e.c[0], e.c[1], 0 };
+            // The zone, and as much again for what is at it to rounding
+            try boxes.append(allocator, (Box3{ .min = c, .max = c }).inflated(e.r + 2 * tol.zone));
+            try of.append(allocator, @intCast(i));
+        }
+        const owned = try of.toOwnedSlice(allocator);
+        errdefer allocator.free(owned);
+        return .{ .tree = try Bvh.build(allocator, boxes.items), .of = owned };
+    }
+
+    fn deinit(self: *Runs, allocator: std.mem.Allocator) void {
+        self.tree.deinit(allocator);
+        allocator.free(self.of);
+        self.found.deinit(allocator);
+    }
+
+    /// The runs near `p`, in the elements' order.
+    fn about(self: *Runs, allocator: std.mem.Allocator, p: Vec2) Error![]const u32 {
+        if (scan.scanning()) return self.of;
+        self.found.clearRetainingCapacity();
+        const Ask = struct {
+            runs: *Runs,
+            allocator: std.mem.Allocator,
+            fn visit(ask: @This(), item: u32) bool {
+                ask.runs.found.append(ask.allocator, ask.runs.of[item]) catch {
+                    ask.runs.failed = true;
+                    return false;
+                };
+                return true;
+            }
+        };
+        const at = vec.Vec3{ p[0], p[1], 0 };
+        self.tree.query(.{ .min = at, .max = at }, Ask{ .runs = self, .allocator = allocator }, Ask.visit);
+        if (self.failed) return error.OutOfMemory;
+        std.mem.sort(u32, self.found.items, {}, std.sort.asc(u32));
+        return self.found.items;
+    }
+};
+
 const Walk = struct {
     allocator: std.mem.Allocator,
     diag: *Diagnostics,
@@ -207,6 +266,9 @@ const Walk = struct {
     /// Every vertex's point, for the hull of the vertices.
     points: std.ArrayList(Vec2) = .empty,
     candidates: std.ArrayList(u32) = .empty,
+    /// Where every candidate is a corner of the vertices' hull defined all round, each element's
+    /// next corner about it, the one element that overtakes it; else empty.
+    next: []u32 = &.{},
     pieces: std.ArrayList(Piece) = .empty,
 
     fn deinit(self: *Walk) void {
@@ -215,6 +277,7 @@ const Walk = struct {
         self.points.deinit(self.allocator);
         self.candidates.deinit(self.allocator);
         self.pieces.deinit(self.allocator);
+        self.allocator.free(self.next);
     }
 
     // Step 1: the elements, by provenance
@@ -404,14 +467,18 @@ const Walk = struct {
             try copy.intervals.appendSlice(self.allocator, e.intervals.items);
             try originals.append(self.allocator, copy);
         }
+        var runs = try Runs.init(self.allocator, self.tol, originals.items);
+        defer runs.deinit(self.allocator);
         for (items, 0..) |*b, bi| {
             if (!b.candidate or b.empty()) continue;
             // Whether it is a point of some run's arcs, over every run it crosses the end of
             var of_arcs: canonical.Verdict = .apart;
-            for (originals.items, 0..) |a, ai| {
-                if (ai == bi or !a.run or a.empty()) continue;
+            for (try runs.about(self.allocator, b.c)) |ai| {
+                const a = originals.items[ai];
+                work.add(.sketch_hull, 1);
+                if (ai == bi) continue;
                 if (b.r > a.r or (b.r == a.r and bi < ai)) continue;
-                if (ownsRun(b, @intCast(ai))) continue;
+                if (ownsRun(b, ai)) continue;
                 const reach = vec.distance2(b.c, a.c) + b.r - a.r;
                 const cmp = canonical.Comparison.distance(reach, self.tol.zone, @max(circleReach(a), circleReach(b.*)));
                 const verdict = canonical.verdict(&.{cmp});
@@ -542,15 +609,27 @@ const Walk = struct {
         for (self.points.items, kept) |p, k| if (k) try points.append(self.allocator, p);
         const ring = try hullOf(self.allocator, points.items);
         defer self.allocator.free(ring);
-        var corners = std.AutoHashMapUnmanaged([2]u64, void).empty;
+        // Each corner of theirs, and the first element there
+        var corners = std.AutoArrayHashMapUnmanaged([2]u64, u32).empty;
         defer corners.deinit(self.allocator);
-        for (ring) |p| try corners.put(self.allocator, .{ @bitCast(p[0]), @bitCast(p[1]) }, {});
+        for (ring) |p| try corners.put(self.allocator, .{ @bitCast(p[0]), @bitCast(p[1]) }, NONE);
+        var alone = ring.len >= 3;
         for (self.elements.items, 0..) |*e, i| {
             if (!e.candidate) continue;
-            if (!e.run and !corners.contains(.{ @bitCast(e.c[0]), @bitCast(e.c[1]) })) e.candidate = false;
+            const corner = if (e.run) null else corners.getPtr(.{ @bitCast(e.c[0]), @bitCast(e.c[1]) });
+            if (!e.run and corner == null) e.candidate = false;
             if (e.run and ring.len >= 3 and insideRing(ring, e.c, e.r)) e.candidate = false;
-            if (e.candidate) try self.candidates.append(self.allocator, @intCast(i));
+            if (!e.candidate) continue;
+            try self.candidates.append(self.allocator, @intCast(i));
+            alone = alone and !e.run and e.full;
+            if (corner) |first| first.* = @min(first.*, @as(u32, @intCast(i)));
         }
+        const about = corners.values();
+        for (about) |i| alone = alone and i != NONE;
+        if (!alone or scan.scanning()) return;
+        self.next = try self.allocator.alloc(u32, self.elements.items.len);
+        @memset(self.next, NONE);
+        for (about, 0..) |i, k| self.next[i] = about[(k + 1) % about.len];
     }
 
     // Step 3: the walk
@@ -590,7 +669,7 @@ const Walk = struct {
                 return;
             }
             try self.pieces.append(self.allocator, .{ .elem = current, .from = phi, .to = next });
-            current = self.maxAt(next.dir) orelse unreachable;
+            current = if (self.next.len > 0) next.owner else self.maxAt(next.dir) orelse unreachable;
             phi = next;
         }
     }
@@ -614,11 +693,16 @@ const Walk = struct {
     }
 
     /// The next event from element `x`, the maximum just past `phi`: its domain's end, or
-    /// the earliest overtake by another candidate; null where neither comes.
+    /// the earliest overtake by another candidate; null where neither comes. Of corners alone the
+    /// next about the vertices' hull is asked, no other: the walk of a gear's 12,800 asked each of
+    /// every other (find uw).
     fn nextEvent(self: *const Walk, x: u32, phi: Event) ?Event {
+        work.add(.sketch_hull, 1);
+        if (self.next.len > 0) return self.entry(x, self.next[x], phi.dir);
         var best: ?Event = self.domainEnd(x, phi.dir);
         for (self.candidates.items) |b| {
             if (b == x) continue;
+            work.add(.sketch_hull, 1);
             const e = self.entry(x, b, phi.dir) orelse continue;
             if (best == null or self.order(x, phi.dir, e, best.?) == .before) best = e;
         }

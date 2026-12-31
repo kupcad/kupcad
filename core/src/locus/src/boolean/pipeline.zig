@@ -1211,7 +1211,7 @@ fn assemble(allocator: std.mem.Allocator, paves: *const pave.Paves, fragments: *
         // body (one rule for every pinch: shells of one solid touch nowhere, `overlap.Solids`)
         var solids = try overlap.Solids.init(allocator, &b.body, .{}, diag);
         defer solids.deinit(allocator);
-        try pinchedAtPoint(paves, fragments, made.face_fragment, vertex_of, &b.body, &solids, diag);
+        try pinchedAtPoint(allocator, paves, fragments, made.face_fragment, vertex_of, &b.body, &solids, diag);
         try overlap.refusePinched(allocator, &b.body, &solids, diag);
     }
     made.body = b.body;
@@ -1304,23 +1304,64 @@ fn areaCentroid(paves: *const pave.Paves, fragments: *const imprint.Fragments, i
 /// solid (a pocket meeting the face it was cut from at a corner; a void's corner on its
 /// outer shell, research/manifold-parity.md's octahedral void). Two solids touching so
 /// pass.
-fn pinchedAtPoint(paves: *const pave.Paves, fragments: *const imprint.Fragments, face_fragment: []const u32, vertex_of: []const types.VertexIndex, body: *const Body, solids: *const overlap.Solids, diag: *Diagnostics) Error!void {
+///
+/// The pieces of each touched face and the faces about each touching vertex are found once for all:
+/// a bar across a comb touches at every tooth, and each read every piece and edge of the result
+/// (find uy).
+fn pinchedAtPoint(allocator: std.mem.Allocator, paves: *const pave.Paves, fragments: *const imprint.Fragments, face_fragment: []const u32, vertex_of: []const types.VertexIndex, body: *const Body, solids: *const overlap.Solids, diag: *Diagnostics) Error!void {
+    if (paves.touches.items.len == 0) return;
+    // The built faces by the operand's face each is a piece of, in their order
+    const Built = struct {
+        operand: u1,
+        face: u32,
+        built: u32,
+
+        fn lessThan(_: void, x: @This(), y: @This()) bool {
+            return order(x, y) == .lt or (order(x, y) == .eq and x.built < y.built);
+        }
+
+        fn order(x: @This(), y: @This()) std.math.Order {
+            if (x.operand != y.operand) return std.math.order(x.operand, y.operand);
+            return std.math.order(x.face, y.face);
+        }
+    };
+    const built = try allocator.alloc(Built, face_fragment.len);
+    defer allocator.free(built);
+    for (built, face_fragment, 0..) |*b, i, j| {
+        const fragment = fragments.items.items[i];
+        b.* = .{ .operand = fragment.operand, .face = fragment.face, .built = @intCast(j) };
+    }
+    std.mem.sort(Built, built, {}, Built.lessThan);
+    // The coedges leaving each vertex, each the next of the last
+    const none = std.math.maxInt(u32);
+    const first = try allocator.alloc(u32, body.vertices.items.len);
+    defer allocator.free(first);
+    @memset(first, none);
+    const following = try allocator.alloc(u32, body.coedges.items.len);
+    defer allocator.free(following);
+    for (body.coedges.items, following, 0..) |c, *next, ci| {
+        if (c.tombstone) continue;
+        const at = &first[@backingInt(body.coedgeStart(.of(ci)))];
+        next.* = at.*;
+        at.* = @intCast(ci);
+    }
     for (paves.touches.items) |touch| {
         const v = vertex_of[touch.vertex];
         if (v == .none) continue;
         const frame = planar_faces.frameOf(paves.operands[touch.operand], types.FaceIndex.of(touch.face)).?;
         const at = planar_faces.flat(frame, paves.point(touch.vertex));
         // The built face of the touched face's piece around the point
-        const holder: ?u32 = for (face_fragment, 0..) |i, j| {
-            const fragment = fragments.items.items[i];
-            if (fragment.operand != touch.operand or fragment.face != touch.face) continue;
-            if (aroundPoint(paves, fragments, i, frame, at, touch.vertex)) break @intCast(j);
+        const pieces = std.sort.equalRange(Built, built, Built{ .operand = touch.operand, .face = touch.face, .built = 0 }, Built.order);
+        const holder: ?u32 = for (built[pieces[0]..pieces[1]]) |b| {
+            work.add(.touch_steps, 1);
+            if (aroundPoint(paves, fragments, face_fragment[b.built], frame, at, touch.vertex)) break b.built;
         } else null;
         const j = holder orelse continue;
         const shell = body.faces.items[j].shell;
-        for (body.coedges.items, 0..) |c, ci| {
-            if (c.tombstone or body.coedgeStart(types.CoedgeIndex.of(ci)) != v) continue;
-            if (solids.same(body.face(body.loop(c.loop).face).shell, shell)) return diag.fail(error.Degenerate, .{ .code = .pinched, .entity = .of(.shell, @backingInt(shell)), .label = "the result (a corner of one operand, or its edges' crossings merged into one, on a face of the other, inside one solid)" });
+        var ci = first[@backingInt(v)];
+        while (ci != none) : (ci = following[ci]) {
+            work.add(.touch_steps, 1);
+            if (solids.same(body.face(body.loop(body.coedges.items[ci].loop).face).shell, shell)) return diag.fail(error.Degenerate, .{ .code = .pinched, .entity = .of(.shell, @backingInt(shell)), .label = "the result (a corner of one operand, or its edges' crossings merged into one, on a face of the other, inside one solid)" });
         }
     }
 }

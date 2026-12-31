@@ -88,6 +88,8 @@ pub const NONE: u32 = std.math.maxInt(u32);
 /// How near nothing the part of a direction across a face is and shows no side of it: a
 /// dot product of two unit vectors, to rounding (D27's ulps).
 const SIDE_ROUNDING: f64 = canonical.roundingAt(1);
+/// The corners of each loop of a fragment `cornersSide` reads before all of them, about.
+const FEW_CORNERS = 16;
 
 /// What classification did, for the result report: the fragments read by a ray (or beyond
 /// the other's box), the fragments their component decided without a reading of their own,
@@ -796,11 +798,20 @@ pub fn cornersSide(paves: *const Paves, fragments: *const Fragments, i: usize, b
     // about an edge (`pipeline.Sides`)
     const of: u1 = if (body == paves.operands[0]) 0 else 1;
     const on = paves.onFaceOf(of, @backingInt(g));
-    for (fragments.loopsOf(i)) |loop| for (fragments.loopVertices(loop)) |m| {
-        const height = vec.dot(vec.sub(paves.point(m), origin), n_g);
-        if (canonical.tieToRounding(paves.tol, height, 0) or on.has(m)) continue;
-        if (height > 0) front = true else behind = true;
-        if (front and behind) return null;
+    // A few corners from all about a fragment of many first: of one that crosses the plane they
+    // mostly say so, and a comb's top crosses the plane of each tooth's sides (find uy)
+    for ([_]bool{ true, false }) |few| for (fragments.loopsOf(i)) |loop| {
+        const vertices = fragments.loopVertices(loop);
+        const step = if (few) vertices.len / FEW_CORNERS else 1;
+        if (step == 0 or (few and step == 1)) continue;
+        var k: usize = 0;
+        while (k < vertices.len) : (k += step) {
+            const m = vertices[k];
+            const height = vec.dot(vec.sub(paves.point(m), origin), n_g);
+            if (canonical.tieToRounding(paves.tol, height, 0) or on.has(m)) continue;
+            if (height > 0) front = true else behind = true;
+            if (front and behind) return null;
+        }
     };
     if (front == behind) return null;
     return if (front) .outside else .inside;

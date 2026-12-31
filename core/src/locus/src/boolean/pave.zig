@@ -652,17 +652,14 @@ pub const Paves = struct {
 
     /// The incidences of face `face` of `operand`, in increasing vertex order.
     fn incidencesOn(self: *const Paves, operand: u1, face: u32) []const Incidence {
-        const key: FaceRef = .{ .operand = operand, .face = face };
         const items = self.incidences.items;
-        var lo: usize = 0;
-        var hi: usize = items.len;
-        while (lo < hi) {
-            const mid = (lo + hi) / 2;
-            if (items[mid].face.lessThan(key)) lo = mid + 1 else hi = mid;
-        }
-        var end = lo;
-        while (end < items.len and items[end].face.operand == operand and items[end].face.face == face) : (end += 1) {}
-        return items[lo..end];
+        const range = std.sort.equalRange(Incidence, items, FaceRef{ .operand = operand, .face = face }, struct {
+            fn order(key: FaceRef, x: Incidence) std.math.Order {
+                if (key.lessThan(x.face)) return .lt;
+                return if (x.face.lessThan(key)) .gt else .eq;
+            }
+        }.order);
+        return items[range[0]..range[1]];
     }
 
     /// Whether the operands met nowhere: no vertex of one merged with or lying on the
@@ -3224,8 +3221,6 @@ const Filler = struct {
 
     /// `facePair`'s lists, kept between pairs.
     const FacePairScratch = struct {
-        on_a: std.ArrayList(u32) = .empty,
-        on_b: std.ArrayList(u32) = .empty,
         both: std.ArrayList(u32) = .empty,
         /// The pieces of a pair decided so far, each its two vertices, the lesser first
         asked: std.ArrayList([2]u32) = .empty,
@@ -3234,8 +3229,6 @@ const Filler = struct {
         starts: std.ArrayList(usize) = .empty,
 
         fn deinit(self: *FacePairScratch, allocator: std.mem.Allocator) void {
-            self.on_a.deinit(allocator);
-            self.on_b.deinit(allocator);
             self.both.deinit(allocator);
             self.asked.deinit(allocator);
             self.starts.deinit(allocator);
@@ -3245,23 +3238,17 @@ const Filler = struct {
     /// Face `fa` of `a` and `fb` of `b`, as `faceFace` decides a pair.
     fn facePair(self: *Filler, fa: types.FaceIndex, fb: types.FaceIndex, scratch: *FacePairScratch) Error!void {
         const p = self.p;
-        const on_a = &scratch.on_a;
-        const on_b = &scratch.on_b;
         const both = &scratch.both;
         const asked = &scratch.asked;
         const starts = &scratch.starts;
-        try p.verticesOn(0, @backingInt(fa), on_a);
-        try p.verticesOn(1, @backingInt(fb), on_b);
+        // The fewer of the two looked up among the other's: a comb's top meets a wall at every tooth,
+        // and has every tooth's vertices (find uy)
+        const on_a = p.onFaceOf(0, @backingInt(fa));
+        const on_b = p.onFaceOf(1, @backingInt(fb));
+        const fewer, const others = if (on_a.items.len <= on_b.items.len) .{ on_a, on_b } else .{ on_b, on_a };
         both.clearRetainingCapacity();
-        var i: usize = 0;
-        var j: usize = 0;
-        while (i < on_a.items.len and j < on_b.items.len) {
-            if (on_a.items[i] == on_b.items[j]) {
-                try both.append(self.allocator, on_a.items[i]);
-                i += 1;
-                j += 1;
-            } else if (on_a.items[i] < on_b.items[j]) i += 1 else j += 1;
-        }
+        work.add(.pave_shared, fewer.items.len);
+        for (fewer.items) |record| if (others.has(record.vertex)) try both.append(self.allocator, record.vertex);
         if (both.items.len == 0) return;
         const frame_a = planar_faces.frameOf(self.body(0), fa).?;
         const frame_b = planar_faces.frameOf(self.body(1), fb).?;

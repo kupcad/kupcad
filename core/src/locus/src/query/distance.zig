@@ -387,6 +387,49 @@ pub fn beyondLine(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3, far: f64) bool {
     return vec.dot(across, across) > limit * vec.dot(along, along);
 }
 
+/// Whether the segment from `p` to `q` lies farther than `far` from circle `c`'s whole curve, told by
+/// how high it reaches along the circle's axis and how near to it and far from it: then it is farther
+/// than that from every arc of the circle. Cheaper than measuring them (`segmentArc`), for passing
+/// over a pair; `false` says nothing.
+pub fn beyondCircle(c: curves.Circle, p: Vec3, q: Vec3, far: f64) bool {
+    const n = c.normal();
+    const a = vec.sub(p, c.c);
+    const b = vec.sub(q, c.c);
+    const ha = vec.dot(a, n);
+    const hb = vec.dot(b, n);
+    const along = @max(@min(ha, hb), -@max(ha, hb), 0);
+    const oa = vec.addScaled(a, n, -ha);
+    const ob = vec.addScaled(b, n, -hb);
+    const outer = @max(vec.length(oa), vec.length(ob));
+    if (c.r > outer) return hypotenuse(along, c.r - outer) > far;
+    // The segment seen along the axis comes nearest it at its foot, or at an end
+    const d = vec.sub(ob, oa);
+    const dd = vec.dot(d, d);
+    const t = if (dd > 0) std.math.clamp(-vec.dot(oa, d) / dd, 0, 1) else 0;
+    const inner = vec.length(vec.addScaled(oa, d, t));
+    return hypotenuse(along, @max(inner - c.r, 0)) > far;
+}
+
+/// Whether two circles about one axis or two level ones, `a` and `b`, lie farther than `far` from each
+/// other, told by their heights along it and their radii: then every arc of the one is farther than
+/// that from every arc of the other. Cheaper than measuring them (`arcArc`), for passing over a pair;
+/// `false` says nothing, as of two circles that lean.
+pub fn beyondCircles(a: curves.Circle, b: curves.Circle, far: f64) bool {
+    const n = a.normal();
+    // How far the lean of the one lifts it off the other's level, which may be the rounding of a turn
+    const lift = b.r * vec.length(vec.cross(n, b.normal()));
+    const d = vec.sub(b.c, a.c);
+    const h = vec.dot(d, n);
+    const aside = vec.length(vec.addScaled(d, n, -h));
+    // Each point of `b` is this far from the axis at least, or at most
+    const between = @max(@abs(a.r - b.r) - aside, aside - a.r - b.r, 0);
+    return hypotenuse(@max(@abs(h) - lift, 0), @max(between - lift, 0)) > far;
+}
+
+fn hypotenuse(x: f64, y: f64) f64 {
+    return @sqrt(x * x + y * y);
+}
+
 /// The common perpendicular of segments `p1 q1` and `p2 q2` where it meets both strictly
 /// inside them, its foot on the first first, and its length; null when it meets either
 /// outside, or the two are parallel to rounding or a point: the least distance of the two

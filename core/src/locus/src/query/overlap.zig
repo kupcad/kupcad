@@ -63,6 +63,7 @@ const triangulate = @import("../mesh/triangulate.zig");
 const condition = @import("../topology/condition.zig");
 const Smooth = @import("../topology/smooth.zig").Smooth;
 const work = @import("../work.zig");
+const scan = @import("../spatial/scan.zig");
 const Body = body_mod.Body;
 const Piece = planar_faces.Piece;
 const Vec2 = vec.Vec2;
@@ -798,6 +799,20 @@ fn nearestOf(allocator: std.mem.Allocator, body: *const Body, index: *const inde
         far: f64,
         out: std.ArrayList([2]u32) = .empty,
         failed: bool = false,
+
+        /// Whether items `i` and `j` are past every limit by a reading cheaper than their distance.
+        fn beyond(c: *const @This(), i: u32, j: u32) bool {
+            const x = c.ends[i];
+            const y = c.ends[j];
+            const at = [2][2]Vec3{ .{ c.body.point(x[0]), c.body.point(x[1]) }, .{ c.body.point(y[0]), c.body.point(y[1]) } };
+            if (c.arcs[i]) |a| {
+                if (c.arcs[j]) |b| return distance.beyondCircles(a.circle, b.circle, c.far);
+                return distance.beyondCircle(a.circle, at[1][0], at[1][1], c.far);
+            }
+            if (c.arcs[j]) |b| return distance.beyondCircle(b.circle, at[0][0], at[0][1], c.far);
+            return distance.beyondLine(at[0][0], at[0][1], at[1][0], at[1][1], c.far);
+        }
+
         fn visit(c: *@This(), i: u32, j: u32) bool {
             // Two edges sharing a vertex are no pair, but the sides of a lens, which share both:
             // left out before the sort
@@ -809,7 +824,8 @@ fn nearestOf(allocator: std.mem.Allocator, body: *const Body, index: *const inde
             // So are two straight ones past every limit: a long slanted edge's box holds much
             // it is nowhere near, a star's tooth's hundreds of the other teeth, and all of
             // them were kept, sorted and measured (find qz)
-            if (c.arcs[i] == null and c.arcs[j] == null and distance.beyondLine(c.body.point(x[0]), c.body.point(x[1]), c.body.point(y[0]), c.body.point(y[1]), c.far)) return true;
+            // The rings of a turned body are all in each other's boxes (find ux)
+            if (c.beyond(i, j)) return true;
             work.add(.near_pairs, 1);
             c.out.append(c.allocator, .{ i, j }) catch {
                 c.failed = true;
@@ -3591,6 +3607,8 @@ pub fn interiorPoints(allocator: std.mem.Allocator, frame: geometry.Frame, point
     const Candidate = struct { corners: [3]Vec2, at: Vec2, clearance: f64 };
     var found: std.ArrayList(Candidate) = .empty;
     defer found.deinit(allocator);
+    var bounded = try Bounds.init(allocator, points, starts, avoid, mirror, triangles.len);
+    defer bounded.deinit(allocator);
     for (triangles) |t| {
         var corners: [3]Vec2 = undefined;
         for (&corners, t) |*corner, k| corner.* = points[k];
@@ -3599,18 +3617,7 @@ pub fn interiorPoints(allocator: std.mem.Allocator, frame: geometry.Frame, point
             corner[1] = -corner[1];
         };
         const g = centroidOf(corners[0], corners[1], corners[2]);
-        var clearance = std.math.inf(f64);
-        for (0..starts.len - 1) |r| {
-            const ring = points[starts[r]..starts[r + 1]];
-            for (ring, 0..) |p, i| {
-                const u: Vec2 = .{ p[0], if (mirror) -p[1] else p[1] };
-                const w0 = ring[(i + 1) % ring.len];
-                const w: Vec2 = .{ w0[0], if (mirror) -w0[1] else w0[1] };
-                clearance = @min(clearance, segmentDistance(g, u, w));
-            }
-        }
-        for (avoid) |segment| clearance = @min(clearance, segmentDistance(g, segment[0], segment[1]));
-        try found.append(allocator, .{ .corners = corners, .at = g, .clearance = clearance });
+        try found.append(allocator, .{ .corners = corners, .at = g, .clearance = bounded.clearance(g) });
     }
     // The clearest centroid first, ties in the triangulation's order; then, in that order,
     // the centroids of the three triangles each centroid makes with its triangle's sides
@@ -3638,6 +3645,76 @@ pub fn interiorPoints(allocator: std.mem.Allocator, frame: geometry.Frame, point
         }
     }
 }
+
+/// What bounds a region, its rings' edges and what else does, and how far a point of it is from the
+/// nearest: of a region of many triangles from a tree, as the scan of every edge for each took a
+/// comb's end cut off longer than all the rest of the cut (find uy).
+const Bounds = struct {
+    segments: []const [2]Vec2,
+    tree: ?bvh_mod.Bvh = null,
+
+    /// Triangles times edges a scan is kept to.
+    const SCANNED = 1024;
+
+    fn init(allocator: std.mem.Allocator, points: []const Vec2, starts: []const u32, avoid: []const [2]Vec2, mirror: bool, triangles: usize) Error!Bounds {
+        var segments: std.ArrayList([2]Vec2) = .empty;
+        errdefer segments.deinit(allocator);
+        for (0..starts.len - 1) |r| {
+            const ring = points[starts[r]..starts[r + 1]];
+            for (ring, 0..) |p, i| {
+                const q = ring[(i + 1) % ring.len];
+                try segments.append(allocator, if (mirror) .{ .{ p[0], -p[1] }, .{ q[0], -q[1] } } else .{ p, q });
+            }
+        }
+        try segments.appendSlice(allocator, avoid);
+        var self: Bounds = .{ .segments = try segments.toOwnedSlice(allocator) };
+        errdefer allocator.free(self.segments);
+        if (triangles * self.segments.len <= SCANNED or scan.scanning()) return self;
+        const boxes = try allocator.alloc(geometry.Box3, self.segments.len);
+        defer allocator.free(boxes);
+        for (boxes, self.segments) |*box, s| {
+            box.* = geometry.Box3.ofPoint(.{ s[0][0], s[0][1], 0 });
+            box.grow(.{ s[1][0], s[1][1], 0 });
+        }
+        self.tree = try bvh_mod.Bvh.build(allocator, boxes);
+        return self;
+    }
+
+    fn deinit(self: *Bounds, allocator: std.mem.Allocator) void {
+        allocator.free(self.segments);
+        if (self.tree) |*tree| tree.deinit(allocator);
+    }
+
+    fn clearance(self: *const Bounds, p: Vec2) f64 {
+        var ask: Ask = .{ .segments = self.segments, .p = p };
+        const tree = self.tree orelse {
+            for (0..self.segments.len) |i| _ = ask.visit(@intCast(i));
+            return ask.least;
+        };
+        const at = vec.Vec3{ p[0], p[1], 0 };
+        const near = tree.nearestBy(at, std.math.inf(f64), &ask, Ask.measure) orelse return ask.least;
+        // And whatever is as near but for the rounding of its box
+        const d = ask.measure(near);
+        tree.query(geometry.Box3.ofPoint(at).inflated(d + canonical.roundingAt(d + @abs(p[0]) + @abs(p[1]))), &ask, Ask.visit);
+        return ask.least;
+    }
+
+    const Ask = struct {
+        segments: []const [2]Vec2,
+        p: Vec2,
+        least: f64 = std.math.inf(f64),
+
+        fn measure(self: *Ask, i: u32) f64 {
+            work.add(.region_edges, 1);
+            return segmentDistance(self.p, self.segments[i][0], self.segments[i][1]);
+        }
+
+        fn visit(self: *Ask, i: u32) bool {
+            self.least = @min(self.least, self.measure(i));
+            return true;
+        }
+    };
+};
 
 /// The point of triangle `a b c` furthest from its sides: its corners weighted by the
 /// lengths of the sides facing them.

@@ -28,6 +28,8 @@ const pipeline_test = @import("boolean/pipeline_test.zig");
 const section = @import("boolean/section.zig");
 const sketch_boolean = @import("sketch/boolean.zig");
 const offset = @import("sketch/offset.zig");
+const sketch_hull = @import("sketch/hull.zig");
+const overlap = @import("query/overlap.zig");
 const overlay = @import("sketch/overlay.zig");
 const triangulate = @import("mesh/triangulate.zig");
 const tessellate = @import("mesh/tessellate.zig");
@@ -96,6 +98,8 @@ const TREE_BOXES = 1000;
 /// thirty at four times that.
 const STAR_OFFSET: f64 = 1;
 const COMB_TEETH = 100;
+/// Discs in a row, one hull.
+const DISC_ROW = 40;
 /// The star shrunk by most of its size (`starShrunk`): its tips' distance from its middle, its
 /// roots', what leaves some of it, and what leaves nothing.
 const DEEP_TIPS: f64 = 100;
@@ -852,23 +856,115 @@ fn starExtruded(n: usize) !void {
     star.deinit();
 }
 
-/// A comb of `n` teeth drawn and extruded: its tips lie on one line and its floors on another, in turn.
-fn combExtruded(n: usize) !void {
-    const allocator = talloc.allocator();
+/// A comb's outline of `n` teeth, `combExtruded`'s.
+fn combOutline(allocator: std.mem.Allocator, n: usize) ![]Vec2 {
     const points = try allocator.alloc(Vec2, 4 * n + 2);
-    defer allocator.free(points);
     for (0..n) |i| {
         const x: f64 = @floatFromInt(i);
         points[4 * i ..][0..4].* = .{ .{ x, 1 }, .{ x + 0.5, 1 }, .{ x + 0.5, 2 }, .{ x + 1, 2 } };
     }
     points[4 * n ..][0..2].* = .{ .{ @floatFromInt(n), 0 }, .{ 0, 0 } };
+    return points;
+}
+
+/// The points strictly inside a comb of `n` teeth, the clearest first.
+fn combInside(n: usize) !void {
+    const allocator = talloc.allocator();
+    const points = try combOutline(allocator, n);
+    defer allocator.free(points);
+    var inside: std.ArrayList(Vec3) = .empty;
+    defer inside.deinit(allocator);
+    work.reset();
+    try overlap.interiorPoints(allocator, .{ .origin = vec.ZERO3, .x = vec.X3, .y = vec.Y3, .z = vec.Z3 }, points, &.{ 0, @intCast(points.len) }, &.{}, &inside);
+    try testing.expect(inside.items.len > n);
+}
+
+/// A comb of `n` teeth drawn and extruded: its tips lie on one line and its floors on another, in turn.
+fn combExtruded(n: usize) !void {
+    const allocator = talloc.allocator();
     var diag = Diagnostics.init(allocator);
     defer diag.deinit();
     work.reset();
-    var sheet = try primitives.polygon(allocator, tol, points, &diag);
-    defer sheet.deinit();
-    var body = try sweep.extrude(allocator, &sheet, .{ 0, 0, 1 }, .{}, &diag);
+    var body = try combMade(allocator, n, &diag);
     body.deinit();
+}
+
+/// `combExtruded`'s comb.
+fn combMade(allocator: std.mem.Allocator, n: usize, diag: *Diagnostics) !Body {
+    const points = try combOutline(allocator, n);
+    defer allocator.free(points);
+    var sheet = try primitives.polygon(allocator, tol, points, diag);
+    defer sheet.deinit();
+    return sweep.extrude(allocator, &sheet, .{ 0, 0, 1 }, .{}, diag);
+}
+
+/// A comb of `n` teeth asked the overlap rules.
+fn combRules(n: usize) !void {
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var body = try combMade(allocator, n, &diag);
+    defer body.deinit();
+    work.reset();
+    try overlap.check(allocator, &body, .{}, &diag);
+}
+
+/// A comb of `n` teeth joined to a bar across every tooth, clear of its ends.
+fn combBarred(n: usize) !void {
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var body = try combMade(allocator, n, &diag);
+    defer body.deinit();
+    const long: f64 = @floatFromInt(n);
+    var straight = try primitives.box(allocator, tol, long + 2, 0.25, 2.5, false, &diag);
+    defer straight.deinit();
+    const place = mat.Affine.translate(.{ -1, 1.25, 0.5 });
+    var bar = try transform.transform(allocator, &straight, &place, .{}, &diag);
+    defer bar.deinit();
+    work.reset();
+    var made = try pipeline.boolean(allocator, &body, &bar, .@"union", .{}, &diag, null);
+    made.deinit();
+}
+
+/// The hull of a polygon of `n` points on a circle, each a corner of it, or of `n` discs in a row.
+fn sketchHull(comptime discs: bool) fn (usize) anyerror!void {
+    return struct {
+        fn run(n: usize) !void {
+            const allocator = talloc.allocator();
+            var diag = Diagnostics.init(allocator);
+            defer diag.deinit();
+            const sheets = try allocator.alloc(Body, if (discs) n else 1);
+            defer allocator.free(sheets);
+            const given = try allocator.alloc(*const Body, sheets.len);
+            defer allocator.free(given);
+            var made: usize = 0;
+            defer for (sheets[0..made]) |*s| s.deinit();
+            for (sheets, given, 0..) |*s, *g, i| {
+                if (discs) {
+                    const x: f64 = @floatFromInt(i);
+                    const c = Vec2{ x, 0 };
+                    s.* = try primitives.outlines(allocator, tol, &.{&.{
+                        .{ .a = .{ x + 0.4, 0 }, .b = .{ x - 0.4, 0 }, .arc = .{ .c = c, .r = 0.4, .ccw = true } },
+                        .{ .a = .{ x - 0.4, 0 }, .b = .{ x + 0.4, 0 }, .arc = .{ .c = c, .r = 0.4, .ccw = true } },
+                    }}, &diag);
+                } else {
+                    const points = try allocator.alloc(Vec2, n);
+                    defer allocator.free(points);
+                    for (points, 0..) |*q, k| {
+                        const turn = 2 * std.math.pi * @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(n));
+                        q.* = .{ 100 * @cos(turn), 100 * @sin(turn) };
+                    }
+                    s.* = try primitives.polygon(allocator, tol, points, &diag);
+                }
+                made += 1;
+                g.* = s;
+            }
+            work.reset();
+            var all = try sketch_hull.hull(allocator, given, .{}, &diag);
+            all.deinit();
+        }
+    }.run;
 }
 
 /// A polygon with a side of `n` points, each off its line by a little under a third of the zone.
@@ -1282,6 +1378,34 @@ test "Complexity: a comb's tips and floors, in turn on two lines, are decided ne
     talloc.begin();
     defer talloc.end();
     try expectGrowth(combExtruded, COMB_TEETH, 4 * COMB_TEETH, &.{ .set_steps, .bvh_visits }, &.{});
+}
+
+test "Complexity: a comb's overlap rules ask its top's marks on a tip's plane beside that tip alone (find nf)" {
+    // At every tip each of the other tips' ends was asked of the top's every edge, and each two of
+    // them of each other: 800 teeth took 38 s
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(combRules, COMB_TEETH / 4, COMB_TEETH, &.{}, &.{.face_marks});
+}
+
+test "Complexity: a region's inner points are measured from the edges beside them (find uy)" {
+    // Each from every edge took a comb's end cut off longer than all the rest of the cut
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(combInside, COMB_TEETH, 4 * COMB_TEETH, &.{.region_edges}, &.{});
+}
+
+test "Complexity: a bar across a comb's teeth looks up each side's vertices alone, and each touch's faces (find uy)" {
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(combBarred, COMB_TEETH / 2, 2 * COMB_TEETH, &.{ .pave_shared, .touch_steps }, &.{});
+}
+
+test "Complexity: a polygon's hull goes from corner to corner, and discs are asked of those they reach (find uw)" {
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(sketchHull(false), POLYGON_POINTS, 4 * POLYGON_POINTS, &.{.sketch_hull}, &.{});
+    try expectGrowth(sketchHull(true), DISC_ROW, 4 * DISC_ROW, &.{.sketch_hull}, &.{});
 }
 
 test "Complexity: a star's near features measure no pair of its slanted edges, whose boxes alone meet" {

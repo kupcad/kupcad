@@ -8,6 +8,7 @@ const talloc = @import("../test_alloc.zig");
 const testing = std.testing;
 const vec = @import("../math/vec.zig");
 const mat = @import("../math/mat.zig");
+const curves = @import("../geometry/curves.zig");
 const tolerance = @import("../tolerance.zig");
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const Body = @import("../topology/body.zig").Body;
@@ -270,6 +271,50 @@ test "distance: a segment beyond another's line is farther from it than that, ne
     }
     // It passes over most of what is far, or it would be no use
     try testing.expect(beyond * 10 > measured_far * 7);
+}
+
+test "distance: a segment or a circle beyond a circle is farther from its every arc than that, about one axis and beside it, level and leaning, near the origin and far out (find ux)" {
+    var prng = std.Random.DefaultPrng.init(0xc13c);
+    const random = prng.random();
+    const far = 8e-5;
+    var beyond = [2]usize{ 0, 0 };
+    var measured_far = [2]usize{ 0, 0 };
+    for (0..60_000) |i| {
+        const at: Vec3 = if (i % 2 == 0) @splat(0) else .{ 1e5, -7e4, 3e4 };
+        const turn = mat.Affine.rotate(vec.normalized(.{ random.floatNorm(f64), random.floatNorm(f64), random.floatNorm(f64) }).?, 3 * random.float(f64));
+        const size = std.math.pow(f64, 10, 4 * random.float(f64) - 3);
+        const hair = 3 * far * random.floatNorm(f64);
+        // Each about one axis or beside it, its radius the other's by a hair or its own
+        var circles: [2]curves.Circle = undefined;
+        for (&circles, 0..) |*c, k| {
+            const aside = if (k == 1 and i % 3 == 0) size * random.floatNorm(f64) else if (k == 1 and i % 3 == 1) hair else 0;
+            const up = if (k == 0) 0 else if (i % 5 < 2) 2 * far * random.floatNorm(f64) else if (i % 5 == 2) size * random.floatNorm(f64) else 0;
+            const lean = if (k == 1 and i % 7 == 0) mat.Affine.rotate(.{ 1, 0, 0 }, if (i % 14 == 0) 1e-9 else random.float(f64)) else mat.Affine.identity;
+            const r = if (k == 1 and i % 4 != 0) @abs(circles[0].r + if (i % 4 == 1) hair else 0) else size * (0.1 + random.float(f64));
+            c.* = .{
+                .c = vec.add(at, turn.point(.{ aside, 0, up })),
+                .x = turn.vector(lean.vector(.{ 1, 0, 0 })),
+                .y = turn.vector(lean.vector(.{ 0, 1, 0 })),
+                .r = @max(r, 1e-4),
+            };
+        }
+        const from = 6 * random.float(f64);
+        const a: distance.Arc = .{ .circle = circles[0], .from = from, .to = from + 6 * random.float(f64) };
+        const b: distance.Arc = .{ .circle = circles[1], .from = from, .to = from + 0.1 + 6 * random.float(f64) };
+        // A segment from one place about the second's to another
+        const p = b.circle.eval(b.from);
+        const q = if (i % 3 == 0) vec.addScaled(p, b.circle.normal(), size) else b.circle.eval(b.to);
+        const near = [2]f64{ distance.arcArc(a, b), distance.arcSegment(a, p, q) };
+        const passed = [2]bool{ distance.beyondCircles(a.circle, b.circle, far), distance.beyondCircle(a.circle, p, q, far) };
+        for (near, passed, 0..) |d, over, k| {
+            if (d > far) measured_far[k] += 1;
+            if (!over) continue;
+            beyond[k] += 1;
+            errdefer std.debug.print("case {d}, {s}: {e}, {any}\n", .{ i, if (k == 0) "circles" else "a segment", d, circles });
+            try testing.expect(d > far * (1 - 1e-4));
+        }
+    }
+    for (beyond, measured_far) |over, away| try testing.expect(over * 10 > away * 4);
 }
 
 test "distance: two segments parallel to rounding are measured at their nearest ends, whichever end each starts at, whichever is given first, mirrored alike" {

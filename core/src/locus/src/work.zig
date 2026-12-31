@@ -102,6 +102,20 @@ pub const Counter = enum {
     chain_neighbours,
     /// The faces of a chain's running map followed through its steps, and its steps' faces.
     chain_faces,
+    /// The hull of sketches (sketch/hull.zig): runs an element is asked against, and elements asked
+    /// where they overtake another.
+    sketch_hull,
+    /// A region's inner points (query/overlap.zig, `Bounds`): the edges about it a point is measured
+    /// from.
+    region_edges,
+    /// Two planar faces' marks (intersect/planar_faces.zig, `meet`): those asked whether they lie in
+    /// both, and pairs asked whether they are at one place along the faces' line.
+    face_marks,
+    /// The merged vertices of one face looked for among another's (boolean/pave.zig, `facePair`).
+    pave_shared,
+    /// Corners touching a face of the result (boolean/pipeline.zig, `pinchedAtPoint`): pieces of the
+    /// face asked, and edges about the corner.
+    touch_steps,
 };
 
 const COUNTERS = std.enums.values(Counter).len;
