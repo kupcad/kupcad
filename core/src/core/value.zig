@@ -153,18 +153,66 @@ pub const ObjString = struct {
         return self.length == self.chars.len;
     }
 
+    /// Where a character of a string was last found: what the next read nearby starts from.
+    /// A string whose characters aren't a byte each has no table of where they are, so
+    /// `s[i]` walked from the start at every call and a loop over a long text's characters
+    /// took a time its length squared. Held by whoever reads (the VM keeps one), not by the
+    /// string: a table for each would cost every string memory for the few that are read
+    /// so. Names a string by its address, so it is dropped before strings are freed.
+    pub const Cursor = struct {
+        string: ?*const ObjString = null,
+        char: usize = 0,
+        byte: usize = 0,
+    };
+
     /// The bytes of `count` characters starting at character `first`, cut at its end. At
     /// once when each character is a byte; otherwise found by walking the characters before.
     pub fn span(self: *const ObjString, first: usize, count: usize) Span {
+        var cursor: Cursor = .{};
+        return self.spanNear(&cursor, first, count);
+    }
+
+    /// `span`, found from the nearest of the string's start, its end and where `cursor` last
+    /// was in it, and `cursor` left at `first`: reading a text's characters in order, either
+    /// way, is a step each.
+    pub fn spanNear(self: *const ObjString, cursor: *Cursor, first: usize, count: usize) Span {
         const from = @min(first, self.length);
         const to = from + @min(count, self.length - from);
         if (self.isByteIndexed()) return .{ .start = from, .end = to };
         // Not byte-indexed, so its count succeeded: it is valid UTF-8
-        var it = std.unicode.Utf8View.initUnchecked(self.chars).iterator();
-        for (0..from) |_| _ = it.nextCodepointSlice();
-        const start = it.i;
-        for (from..to) |_| _ = it.nextCodepointSlice();
-        return .{ .start = start, .end = it.i };
+        var char: usize = 0;
+        var byte: usize = 0;
+        if (self.length - from < from) {
+            char = self.length;
+            byte = self.chars.len;
+        }
+        if (cursor.string == self and distance(cursor.char, from) < distance(char, from)) {
+            char = cursor.char;
+            byte = cursor.byte;
+        }
+        const start = self.walk(byte, char, from);
+        cursor.* = .{ .string = self, .char = from, .byte = start };
+        return .{ .start = start, .end = self.walk(start, from, to) };
+    }
+
+    fn distance(a: usize, b: usize) usize {
+        return @max(a, b) - @min(a, b);
+    }
+
+    /// The byte character `to` starts at, given that character `char` starts at `byte`.
+    fn walk(self: *const ObjString, byte: usize, char: usize, to: usize) usize {
+        var at = byte;
+        for (char..@max(char, to)) |_| at += std.unicode.utf8ByteSequenceLength(self.chars[at]) catch unreachable;
+        for (to..@max(char, to)) |_| {
+            at -= 1;
+            while (isContinuation(self.chars[at])) at -= 1;
+        }
+        return at;
+    }
+
+    /// Whether `byte` is inside a character of UTF-8, not its first byte.
+    fn isContinuation(byte: u8) bool {
+        return byte & 0b1100_0000 == 0b1000_0000;
     }
 };
 

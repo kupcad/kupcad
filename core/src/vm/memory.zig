@@ -242,6 +242,8 @@ pub const GC = struct {
         std.debug.assert(!self.is_gc_running);
         self.is_gc_running = true;
         defer self.is_gc_running = false;
+        // It names a string by its address, which a string made after this may be given
+        vm.string_cursor = .{};
 
         if (!force_full) {
             // Pre-allocate gray stack to absolute worst-case capacity to avoid mid-trace OOM

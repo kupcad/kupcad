@@ -402,6 +402,9 @@ pub const VM = struct {
     evaluates_geometry: bool = true,
 
     cancel_token: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// Where `s[i]` last read a string whose characters aren't a byte each, so the next
+    /// character is a step away (ObjString.Cursor). Dropped at each collection.
+    string_cursor: value.ObjString.Cursor = .{},
     /// What stops the run's kernel operations from beside them, and the watch that asks it
     /// to, past the time limit or on a cancel (enterKernel).
     interrupt: kernel_interrupt.Interrupt = .{},
@@ -3705,14 +3708,14 @@ pub const VM = struct {
         const result: value.Value = if (index.isNumber()) blk: {
             const i = self.resolveArrayIndex(len, index) catch return self.indexError(kind, index, len);
             if (!is_string) break :blk target.asArray().items.items[i];
-            const span = target.asString().span(i, 1);
+            const span = target.asString().spanNear(&self.string_cursor, i, 1);
             break :blk self.allocateString(chars[span.start..span.end]) catch |err| return self.allocationFailed(err);
         } else if (index.isRange()) blk: {
             const range = index.asRange();
             if (range.step != 1.0) return self.raiseError(.ArgumentError, "a stepped Range can't index {s} {s}", .{ if (is_string) "a" else "an", kind });
             const span = rangeSpan(range, len) orelse break :blk value.Value.initNil();
             if (is_string) {
-                const bytes = target.asString().span(span.start, span.end - span.start);
+                const bytes = target.asString().spanNear(&self.string_cursor, span.start, span.end - span.start);
                 break :blk self.allocateString(chars[bytes.start..bytes.end]) catch |err| return self.allocationFailed(err);
             }
             // `index` stays on the stack, keeping the Range rooted while the Array is built

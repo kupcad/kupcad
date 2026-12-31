@@ -358,6 +358,29 @@ test "Value: a String's characters are counted once, and found at once when each
     }
 }
 
+test "Value: a String's character found near the last one read is the one found from its start" {
+    // Characters of one to four bytes, and bytes that aren't UTF-8 (read a byte each)
+    for ([_][]const u8{ "a⌀é😀b🙂ßz", "😀", "éé", "plain", "a\xffb\xc3", "" }) |chars| {
+        const str: value.ObjString = .{ .obj = undefined, .chars = chars, .length = value.ObjString.countChars(chars) };
+        const other: value.ObjString = .{ .obj = undefined, .chars = "⌀⌀⌀⌀⌀⌀⌀⌀⌀⌀⌀⌀", .length = 12 };
+        // Every read after every other, in both directions and past the end
+        for (0..str.length + 2) |before| for (0..str.length + 2) |first| for (0..4) |count| {
+            var cursor: value.ObjString.Cursor = .{};
+            _ = str.spanNear(&cursor, before, 1);
+            try testing.expectEqual(str.span(first, count), str.spanNear(&cursor, first, count));
+            // Left where it read, so the next character is a step from it
+            if (str.length != chars.len) {
+                try testing.expect(cursor.string == &str);
+                try testing.expectEqual(@min(first, str.length), cursor.char);
+                try testing.expectEqual(str.span(first, count).start, cursor.byte);
+            }
+            // Another string's position is not this one's
+            _ = other.spanNear(&cursor, 7, 1);
+            try testing.expectEqual(str.span(first, count), str.spanNear(&cursor, first, count));
+        };
+    }
+}
+
 /// Arrays for a test, freed together: `of` makes one of the values given.
 const TestArrays = struct {
     made: std.ArrayList(*value.ObjArray) = .empty,
