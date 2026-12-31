@@ -151,10 +151,10 @@ def right_end(m: str, at: int) -> int:
     """Where the operand that starts at `at` ends."""
     i = at
     while i < len(m):
-        if m[i] in "([" or (m[i] == "{" and m[i - 1] in ".}" or m[at:i].strip() == ""):
-            if m[i] in "([{":
-                i = mutants.close_paren(m, i)
-                continue
+        opens = m[i] == "{" and (m[i - 1] in ".}" or m[at:i].strip() == "")
+        if m[i] in "([" or opens:
+            i = mutants.close_paren(m, i)
+            continue
         if m[i] in ")]" or RIGHT.match(m, i):
             break
         i += 1
