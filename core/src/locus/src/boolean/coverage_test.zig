@@ -46,9 +46,6 @@ const Diagnostics = diagnostics.Diagnostics;
 const tol = Tolerance.fromZone(1e-5);
 const OPS = std.enums.values(select.Op);
 const CLASSES = std.enums.values(classify.Class);
-/// The pyramid's sides in the case of edges crowding one vertex: past the 64 edges the
-/// paves keep apart near one point.
-const CROWD_SIDES = 200;
 
 const CASES = [_]struct { name: []const u8, run: *const fn (*Coverage) anyerror!void }{
     .{ .name = "an operand that is no solid", .run = notASolid },
@@ -58,7 +55,6 @@ const CASES = [_]struct { name: []const u8, run: *const fn (*Coverage) anyerror!
     .{ .name = "a cut's normal of no length", .run = cutNormalOfNoLength },
     .{ .name = "a curved operand", .run = curvedOperand },
     .{ .name = "coordinates past the tolerance", .run = pastTheTolerance },
-    .{ .name = "edges crowding one vertex", .run = edgesCrowdingOneVertex },
     .{ .name = "faces the tolerance apart to rounding", .run = atTheTolerance },
     .{ .name = "features closer than twice the tolerance", .run = belowFeatureSize },
     .{ .name = "an operand not valid at the larger tolerance", .run = mixedTolerance },
@@ -219,30 +215,6 @@ fn pastTheTolerance(cov: *Coverage) !void {
     var b = try box(.{ 1e6 + 1, 1, 1 }, .{ 1e6 + 3, 3, 3 });
     defer b.deinit();
     try cov.boolean(&a, &b, .@"union", .{ .common = .{ .tolerance = Tolerance.fromZone(1e-12) } }, .too_large_for_tolerance);
-}
-
-fn edgesCrowdingOneVertex(cov: *Coverage) !void {
-    // A pyramid of CROWD_SIDES sides, and a small box just under its apex, a corner on its
-    // axis: every side runs from the apex, so the corner lies in every side's box
-    var points: [CROWD_SIDES + 2]Vec3 = undefined;
-    points[0] = .{ 0, 0, 1 };
-    points[1] = .{ 0, 0, 0 };
-    for (0..CROWD_SIDES) |i| {
-        const t = 2 * std.math.pi * @as(f64, @floatFromInt(i)) / CROWD_SIDES;
-        points[2 + i] = .{ @cos(t), @sin(t), 0 };
-    }
-    var triangles: [2 * CROWD_SIDES][3]u32 = undefined;
-    for (0..CROWD_SIDES) |i| {
-        const here: u32 = @intCast(2 + i);
-        const next: u32 = @intCast(2 + (i + 1) % CROWD_SIDES);
-        triangles[2 * i] = .{ 0, here, next };
-        triangles[2 * i + 1] = .{ 1, next, here };
-    }
-    var pyramid = try polyhedron(&points, &triangles);
-    defer pyramid.deinit();
-    var b = try box(.{ 0, 0, 0.8 }, .{ 0.01, 0.01, 0.9 });
-    defer b.deinit();
-    try cov.boolean(&pyramid, &b, .@"union", .{}, .limit_exceeded);
 }
 
 fn atTheTolerance(cov: *Coverage) !void {
@@ -608,7 +580,7 @@ test "coverage: the result's checks are the checker's failures, every one" {
     try testing.expect(raised.eql(listed));
 }
 
-test "coverage: every finding code the boolean's files raise is a refusal reason, a warning or a guard" {
+test "coverage: every finding code the boolean's files raise is a refusal reason, a warning, a guard or a table's capacity" {
     const sources = [_][]const u8{
         @embedFile("pave.zig"),   @embedFile("imprint.zig"),  @embedFile("classify.zig"),
         @embedFile("select.zig"), @embedFile("simplify.zig"), @embedFile("pipeline.zig"),
@@ -624,11 +596,11 @@ test "coverage: every finding code the boolean's files raise is a refusal reason
             while (end < text.len and (std.ascii.isAlphanumeric(text[end]) or text[end] == '_')) end += 1;
             at = end;
             const code = std.meta.stringToEnum(Code, text[start..end]) orelse continue;
-            const listed = for ([_][]const Code{ &pipeline.REFUSALS, &pipeline.WARNINGS, &pipeline.GUARDS }) |list| {
+            const listed = for ([_][]const Code{ &pipeline.REFUSALS, &pipeline.WARNINGS, &pipeline.GUARDS, &pipeline.CAPACITY }) |list| {
                 if (std.mem.indexOfScalar(Code, list, code) != null) break true;
             } else false;
             if (!listed) {
-                std.debug.print("unlisted: {s}, raised by a boolean's file but in none of pipeline.REFUSALS, WARNINGS, GUARDS\n", .{@tagName(code)});
+                std.debug.print("unlisted: {s}, raised by a boolean's file but in none of pipeline.REFUSALS, WARNINGS, GUARDS, CAPACITY\n", .{@tagName(code)});
                 unlisted += 1;
             }
         }

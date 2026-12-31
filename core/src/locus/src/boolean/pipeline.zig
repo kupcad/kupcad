@@ -101,7 +101,6 @@ pub const REFUSALS = [_]diagnostics.Code{
     .not_positive, // a cut's normal of no length
     .not_implemented, // a curved operand (M5)
     .too_large_for_tolerance, // a coordinate past what the tolerance can weld
-    .limit_exceeded, // more edges or faces near one vertex than the paves keep apart
     .at_tolerance, // a distance the intersection tolerance to rounding (D27)
     .below_feature_size, // features closer than twice the tolerance (intransitive)
     .mixed_tolerance, // an operand not valid at the larger tolerance the boolean takes
@@ -128,6 +127,10 @@ pub const GUARDS = [_]diagnostics.Code{
     .unclassified, // a fragment whose every sample lies on the other operand's boundary
     .edge_coedge_count, // an edge of the result its faces do not pair along
 };
+
+/// Refusals for want of numbers: more entities than an index counts (`Body.MAX_ENTITIES`), which
+/// no test can build. Nothing smaller is refused for its count (find ug: 64 faces at a vertex were).
+pub const CAPACITY = [_]diagnostics.Code{.limit_exceeded};
 
 pub const Options = struct {
     common: diagnostics.Options = .{},

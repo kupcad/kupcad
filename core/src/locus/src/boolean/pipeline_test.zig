@@ -29,6 +29,16 @@ const Op = pipeline.Op;
 
 const tol = Tolerance.fromZone(1e-5);
 const CLOSE = 1e-9;
+/// Find ug's pyramids' sides, about the 64 faces or edges the paves once kept near a vertex,
+/// and the boxes they are joined to: clear of it, over its apex, its corner on the axis under
+/// the apex (in every side's box), and through a few of its sides.
+const CROWD_SIDES = [_]usize{ 20, 62, 63, 64, 65, 200 };
+const CROWD_BOXES = [_]struct { lo: Vec3, hi: Vec3 }{
+    .{ .lo = .{ 5, 5, 5 }, .hi = .{ 6, 6, 6 } },
+    .{ .lo = .{ -0.3, -0.2, 0.8 }, .hi = .{ 0.4, 0.3, 1.5 } },
+    .{ .lo = .{ 0, 0, 0.8 }, .hi = .{ 0.01, 0.01, 0.9 } },
+    .{ .lo = .{ 0.31, -0.13, -0.5 }, .hi = .{ 0.63, 0.17, 1.5 } },
+};
 /// Audit C6's frames (`c6Half`): sides of a few millimetres, where the cross products of
 /// coordinates 3e5 out round to more than the top's area; in place, 3e5 out and a fuzzer's
 /// shift; unmirrored and mirrored in each axis plane; unturned and turned about z.
@@ -1801,4 +1811,43 @@ fn kqOperands(turn: f64, axis: Vec3, normal: Vec3) ![3]Body {
         made += 1;
     }
     return flipped;
+}
+
+/// The pyramid over a regular polygon of `n` corners on the unit circle, 1 high, its base a fan
+/// about the origin: `n` sides about the apex.
+fn crowdedPyramid(n: usize) !Body {
+    const allocator = talloc.allocator();
+    const points = try allocator.alloc(Vec3, n + 2);
+    defer allocator.free(points);
+    const triangles = try allocator.alloc([3]u32, 2 * n);
+    defer allocator.free(triangles);
+    points[0] = .{ 0, 0, 1 };
+    points[1] = .{ 0, 0, 0 };
+    for (0..n) |i| {
+        const t = 2 * std.math.pi * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(n));
+        points[2 + i] = .{ @cos(t), @sin(t), 0 };
+        const here: u32 = @intCast(2 + i);
+        const next: u32 = @intCast(2 + (i + 1) % n);
+        triangles[2 * i] = .{ 0, here, next };
+        triangles[2 * i + 1] = .{ 1, next, here };
+    }
+    return polyhedron(points, triangles);
+}
+
+test "boolean: a solid with many sides about one corner is joined and cut as one with few (find ug: 64 faces or edges near a vertex were refused, a box far away or not)" {
+    talloc.begin();
+    defer talloc.end();
+    for (CROWD_SIDES) |n| {
+        var pyramid = try crowdedPyramid(n);
+        defer pyramid.deinit();
+        const sides: f64 = @floatFromInt(n);
+        try testing.expectApproxEqRel(sides * @sin(2 * std.math.pi / sides) / 6, try volume(&pyramid), CLOSE);
+        for (CROWD_BOXES, 0..) |b, i| {
+            errdefer std.debug.print("{d} sides, box {d}\n", .{ n, i });
+            var other = try box(b.lo, b.hi);
+            defer other.deinit();
+            try expectIdentities(&pyramid, &other);
+            try expectIdentities(&other, &pyramid);
+        }
+    }
 }

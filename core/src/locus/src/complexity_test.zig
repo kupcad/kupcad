@@ -164,7 +164,7 @@ fn expectNone(comptime run: fn (usize) anyerror!void, n: usize, ran: Counter, no
 
 /// The hull of a regular polygon of `n` corners and an apex over it: `n` faces about one
 /// vertex.
-fn coneMade(n: usize) !void {
+fn coneOf(n: usize) !Body {
     const allocator = talloc.allocator();
     var diag = Diagnostics.init(allocator);
     defer diag.deinit();
@@ -175,7 +175,11 @@ fn coneMade(n: usize) !void {
         p.* = .{ 10 * @cos(t), 10 * @sin(t), 0 };
     }
     points[n] = .{ 0, 0, 5 };
-    var cone = try hull.hull(allocator, tol, points, &diag);
+    return hull.hull(allocator, tol, points, &diag);
+}
+
+fn coneMade(n: usize) !void {
+    var cone = try coneOf(n);
     defer cone.deinit();
     try testing.expectEqual(n + 1, cone.counts().faces);
 }
@@ -207,6 +211,20 @@ fn prismUnion(n: usize) !void {
     work.reset();
     var u = try pipeline.boolean(allocator, &p, &q, .@"union", .{}, &diag, null);
     u.deinit();
+}
+
+/// A cone of `n` flat sides joined to a box clear of it: every side is near the apex.
+fn coneJoined(n: usize) !void {
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var cone = try coneOf(n);
+    defer cone.deinit();
+    var clear = try pipeline_test.box(.{ 20, 20, 20 }, .{ 21, 21, 21 });
+    defer clear.deinit();
+    work.reset();
+    var both = try pipeline.boolean(allocator, &cone, &clear, .@"union", .{}, &diag, null);
+    both.deinit();
 }
 
 /// `n` bars side by side joined to the same bars moved half their width along: every bar has a wall
@@ -961,6 +979,12 @@ test "Complexity: the union of two prisms" {
     talloc.begin();
     defer talloc.end();
     try expectGrowth(prismUnion, PRISM_SIDES, 4 * PRISM_SIDES, &.{ .pave_pairs, .pave_merges, .overlay_passes, .overlay_pairs, .overlay_faces, .overlay_nest, .weld_near, .bvh_visits, .walk_steps, .check_pairs }, &.{.mesh_steps});
+}
+
+test "Complexity: a cone's sides are not each asked with every other at its apex by a boolean (find ug)" {
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(coneJoined, PRISM_SIDES, 4 * PRISM_SIDES, &.{ .pave_pairs, .bvh_visits, .walk_steps, .check_pairs }, &.{});
 }
 
 test "Complexity: many bars joined to their copies ask each plane and edge they share of the faces and features beside it alone (find su)" {

@@ -3569,7 +3569,8 @@ importing only those before it, which the layering test holds):**
   operand or of the result that a walk cannot follow (a cycle longer than its list, a link
   into another one) is `list_corrupt`, every operation's one report of it
   (`diagnostics.corrupt`): the walk knows only that it broke, so it does not name the
-  checker's rule (`loop_not_closed` is the checker's, and a section left open's).
+  checker's rule (`loop_not_closed` is the checker's, and a section left open's). A refusal for want of numbers (`CAPACITY`: more entities than an index counts) stands
+  apart, for no test can build one; nothing smaller is refused for its count.
 - The degeneracy corpus, planar part (`boolean/degeneracy_test.zig`, and its classes with
   closed forms in KupCAD's case rig, compared with the mesh engine; its box configurations
   again in `boolean/corpus_test.zig` as OCCT states its cases, per operation the counts,

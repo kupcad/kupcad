@@ -307,46 +307,38 @@ const InPlane = struct {
     /// The blocks whose boxes the box of the points `a` and `b` grown by `grow` meets, in
     /// order, in `out`.
     fn near(self: *const InPlane, allocator: std.mem.Allocator, a: Vec2, b: Vec2, grow: f64, out: *std.ArrayList(u32)) Error!void {
-        const Collect = struct {
-            allocator: std.mem.Allocator,
-            out: *std.ArrayList(u32),
-            failed: bool = false,
-            fn visit(c: *@This(), item: u32) bool {
-                c.out.append(c.allocator, item) catch {
-                    c.failed = true;
-                    return false;
-                };
-                return true;
-            }
-        };
-        out.clearRetainingCapacity();
         var box = Box3.ofPoint(.{ a[0], a[1], 0 });
         box.grow(.{ b[0], b[1], 0 });
-        var collect: Collect = .{ .allocator = allocator, .out = out };
-        self.tree.query(box.inflated(grow), &collect, Collect.visit);
-        if (collect.failed) return error.OutOfMemory;
-        std.mem.sort(u32, out.items, {}, std.sort.asc(u32));
+        try itemsNear(allocator, &self.tree, box.inflated(grow), out);
     }
 };
+
+/// The items of `tree` whose boxes `box` meets, into `out` in ascending order, not the tree's
+/// visit's.
+fn itemsNear(allocator: std.mem.Allocator, tree: *const Bvh, box: Box3, out: *std.ArrayList(u32)) Error!void {
+    const Collect = struct {
+        allocator: std.mem.Allocator,
+        out: *std.ArrayList(u32),
+        failed: bool = false,
+        fn visit(c: *@This(), item: u32) bool {
+            c.out.append(c.allocator, item) catch {
+                c.failed = true;
+                return false;
+            };
+            return true;
+        }
+    };
+    out.clearRetainingCapacity();
+    var collect: Collect = .{ .allocator = allocator, .out = out };
+    tree.query(box, &collect, Collect.visit);
+    if (collect.failed) return error.OutOfMemory;
+    std.mem.sort(u32, out.items, {}, std.sort.asc(u32));
+}
 
 /// How a pave block of one face runs against a face of the other operand in one plane
 /// with it, by its ends (`Filler.passesOut`): out of it from strictly inside it, out of it
 /// from its boundary, or neither.
 const Passes = enum { no, from_inside, from_boundary };
-
-/// The faces of one operand whose grown boxes hold a point, from its face tree: at most
-/// as many as `items` holds, a query that fills it being refused (`limit_exceeded`).
-const NearFaces = struct {
-    items: [64]u32 = undefined,
-    count: usize = 0,
-
-    fn visit(c: *NearFaces, item: u32) bool {
-        if (c.count == c.items.len) return false;
-        c.items[c.count] = item;
-        c.count += 1;
-        return true;
-    }
-};
 
 /// An edge or a face of operand `k`: what made an intersection point (`Filler.weld`).
 const Feature = union(enum) {
@@ -907,6 +899,12 @@ const Filler = struct {
     in_plane: [2]std.AutoHashMapUnmanaged(u32, InPlane) = .{ .empty, .empty },
     /// The blocks `InPlane.near` found, the scratch of the questions asking it.
     near_blocks: std.ArrayList(u32) = .empty,
+    /// The edges `onEdges` found near a vertex, the faces `facesNear` found near one, and of
+    /// these the places of those without the vertex's corner (`featureSizeAt`): scratch, as
+    /// many as there are (64 at most until find ug: a cone of 64 sides was refused).
+    near_edges: std.ArrayList(u32) = .empty,
+    near_faces: std.ArrayList(u32) = .empty,
+    off_corner: std.ArrayList(u32) = .empty,
 
     fn deinit(self: *Filler) void {
         for (&self.rims) |rims| {
@@ -921,6 +919,9 @@ const Filler = struct {
             map.deinit(self.allocator);
         }
         self.near_blocks.deinit(self.allocator);
+        self.near_edges.deinit(self.allocator);
+        self.near_faces.deinit(self.allocator);
+        self.off_corner.deinit(self.allocator);
         for (&self.indexed) |*map| {
             var it = map.valueIterator();
             while (it.next()) |entry| if (entry.*) |*index| index.deinit(self.allocator);
@@ -1882,27 +1883,14 @@ const Filler = struct {
     /// code does not hang on which edge is stored first.
     fn onEdges(self: *Filler, k: usize, v: u32, skip: ?types.EdgeIndex) Error!void {
         const q = self.p.point(v);
-        const Collect = struct {
-            out: [64]u32 = undefined,
-            count: usize = 0,
-            fn visit(c: *@This(), item: u32) bool {
-                if (c.count == c.out.len) return false;
-                c.out[c.count] = item;
-                c.count += 1;
-                return true;
-            }
-        };
-        var collect: Collect = .{};
         // Asked of a crossing after the class that made it, which a refusal names
         const split: SplitAt = if (self.stage.* == .vertex_edge) .own else .crossing;
         // The trees' boxes are grown by the tolerance, the edge's gap and D27's band; the
         // vertex reaches by its gap too
-        self.edge_tree[k].query(Box3.ofPoint(q).inflated(self.p.gaps.items[v]), &collect, Collect.visit);
-        if (collect.count == collect.out.len) return self.diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "edges near one vertex", .measured = @floatFromInt(collect.count) });
-        work.add(.pave_pairs, collect.count);
-        std.mem.sort(u32, collect.out[0..collect.count], {}, std.sort.asc(u32));
+        try itemsNear(self.allocator, &self.edge_tree[k], Box3.ofPoint(q).inflated(self.p.gaps.items[v]), &self.near_edges);
+        work.add(.pave_pairs, self.near_edges.items.len);
         var refusals: diagnostics.Refusals = .{};
-        for (collect.out[0..collect.count]) |item| {
+        for (self.near_edges.items) |item| {
             const e = self.edges[k][item];
             if (skip != null and skip.? == e) continue;
             const mark = diagnostics.Refusals.mark(self.diag);
@@ -2235,7 +2223,7 @@ const Filler = struct {
     fn onFaces(self: *Filler, k: usize, v: u32) Error!void {
         const near = try self.facesNear(k, self.p.point(v), self.p.gaps.items[v]);
         var refusals: diagnostics.Refusals = .{};
-        for (near.items[0..near.count]) |item| {
+        for (near) |item| {
             const mark = diagnostics.Refusals.mark(self.diag);
             self.placeVertexOn(k, self.faces[k][item], v) catch |err| try refusals.caught(self.diag, mark, err);
         }
@@ -2266,15 +2254,12 @@ const Filler = struct {
     /// The faces of operand `k` whose boxes, grown as far as the face's surface may lie off
     /// them and by the tolerance (`buildTrees`), are within `gap` of
     /// `q` (a vertex reaches by its gap beyond the tolerance: a box grown by the tolerance
-    /// alone held a vertex or not by the face's turn, and a rigid move changed a decision).
-    fn facesNear(self: *Filler, k: usize, q: Vec3, gap: f64) Error!NearFaces {
-        var near: NearFaces = .{};
-        self.face_tree[k].query(Box3.ofPoint(q).inflated(gap), &near, NearFaces.visit);
-        if (near.count == near.items.len) return self.diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "faces near one vertex", .measured = @floatFromInt(near.count) });
-        work.add(.pave_pairs, near.count);
-        // In the faces' storage order, as `onEdges` takes the edges, not the tree's visit
-        std.mem.sort(u32, near.items[0..near.count], {}, std.sort.asc(u32));
-        return near;
+    /// alone held a vertex or not by the face's turn, and a rigid move changed a decision). In
+    /// the faces' storage order, as `onEdges` takes the edges, and good until it is asked again.
+    fn facesNear(self: *Filler, k: usize, q: Vec3, gap: f64) Error![]u32 {
+        try itemsNear(self.allocator, &self.face_tree[k], Box3.ofPoint(q).inflated(gap), &self.near_faces);
+        work.add(.pave_pairs, self.near_faces.items.len);
+        return self.near_faces.items;
     }
 
     /// Every merged vertex against the faces of either operand near it (the minimum feature
@@ -2317,13 +2302,16 @@ const Filler = struct {
     }
 
     /// `featureSize` at merged vertex `v` against the faces of operand `k`, its refusals
-    /// gathered in `refusals`.
+    /// gathered in `refusals`. Faces with a corner of the operand merged into `v` meet there
+    /// (`meetAt`) and are not asked in pairs, which at a cone's apex are as many as its sides
+    /// squared.
     fn featureSizeAt(self: *Filler, k: usize, v: u32, members: *const Members, refusals: *diagnostics.Refusals) Error!void {
         const reach = self.reachOf(v);
         const near = try self.facesNear(k, self.p.point(v), self.p.gaps.items[v]);
-        var on: [near.items.len]types.FaceIndex = undefined;
+        const corners = members.of(v);
+        self.off_corner.clearRetainingCapacity();
         var count: usize = 0;
-        for (near.items[0..near.count]) |item| {
+        for (near) |item| {
             const f = self.faces[k][item];
             const mark = diagnostics.Refusals.mark(self.diag);
             const held = self.clearOnFace(k, f, v, reach) catch |err| {
@@ -2331,13 +2319,27 @@ const Filler = struct {
                 continue;
             };
             if (!held) continue;
-            on[count] = f;
+            if (corners.len == 0 or !(try self.rimOf(k, f)).hasCorner(corners[0])) try self.off_corner.append(self.allocator, @intCast(count));
+            near[count] = item;
             count += 1;
         }
-        for (on[0..count], 0..) |a, x| for (on[x + 1 .. count]) |b| {
-            if (try self.meetAt(k, a, b, v, members)) continue;
-            refusals.add(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(b)), .label = if (k == 0) "two faces of the first operand within reach of one vertex," else "two faces of the second operand within reach of one vertex,", .threshold = reach });
-        };
+        const off = self.off_corner.items;
+        var next: usize = 0;
+        for (near[0..count], 0..) |item, x| {
+            const a = self.faces[k][item];
+            if (next < off.len and off[next] == x) {
+                next += 1;
+                for (near[x + 1 .. count]) |other| try self.askMeeting(k, a, self.faces[k][other], v, reach, members, refusals);
+            } else for (off[next..]) |y| try self.askMeeting(k, a, self.faces[k][near[y]], v, reach, members, refusals);
+        }
+    }
+
+    /// Faces `a` and `b` of operand `k`, both within `reach` of merged vertex `v`: refused, in
+    /// `refusals`, unless they meet there.
+    fn askMeeting(self: *Filler, k: usize, a: types.FaceIndex, b: types.FaceIndex, v: u32, reach: f64, members: *const Members, refusals: *diagnostics.Refusals) Error!void {
+        work.add(.pave_pairs, 1);
+        if (try self.meetAt(k, a, b, v, members)) return;
+        refusals.add(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(b)), .label = if (k == 0) "two faces of the first operand within reach of one vertex," else "two faces of the second operand within reach of one vertex,", .threshold = reach });
     }
 
     /// Whether merged vertex `v` is on face `f` of operand `k` (`placeOnFace`); refused
