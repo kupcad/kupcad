@@ -777,14 +777,15 @@ fn runThrough(allocator: std.mem.Allocator, a: *const Body, b: *const Body, tol:
 
 /// A pair of edges of the two operands and where they meet (`Filler.crossingOf`): the
 /// distance between the nearest points of the readings taken, the point halfway and where
-/// it lies along each edge, the sine of the angle between the readings, and whether the
-/// edges meet by any of their readings.
+/// it lies along each edge, the sine of the angle between the readings and the length of the
+/// shorter, which the sine is read over, and whether the edges meet by any of their readings.
 const Crossing = struct {
     ea: types.EdgeIndex,
     eb: types.EdgeIndex,
     gap: f64,
     mid: Vec3,
     sine: f64,
+    span: f64,
     at_a: Filler.Along,
     at_b: Filler.Along,
     verdict: Verdict,
@@ -819,25 +820,32 @@ const Crossing = struct {
     }
 
     /// Whether this pair and `first` are as near and as steep to rounding: neither placed
-    /// better than the other, a tie no measure breaks (`canonical.tieToRounding`, as
-    /// edge–face's crossings as steep are, `Filler.edgeFace`).
+    /// better than the other, a tie no measure breaks (`canonical.tieToRounding`, and
+    /// `canonical.sinesTie` as edge–face's crossings as steep are, `Filler.edgeFace`).
     fn tiedWith(self: Crossing, first: Crossing, tol: Tolerance) bool {
-        return canonical.tieToRounding(tol, self.gap, first.gap) and canonical.tieToRounding(tol, self.sine, first.sine);
+        return canonical.tieToRounding(tol, self.gap, first.gap) and canonical.sinesTie(tol, self.sine, first.sine, @min(self.span, first.span));
     }
 };
 
 /// An edge of operand `k` whose ends lie either side of the plane of face `f` of the
-/// other, for edge–face: `steep` is the sine of the angle the edge crosses the plane at.
+/// other, for edge–face: `steep` is the sine of the angle the edge crosses the plane at,
+/// read over the edge's length, `span`.
 const Piercing = struct {
     k: usize,
     e: types.EdgeIndex,
     f: types.FaceIndex,
     steep: f64,
+    span: f64,
 
     /// Steeper first; the sort (a block sort, stable) keeps crossings as steep in their
     /// order.
     fn steeper(_: void, x: Piercing, y: Piercing) bool {
         return x.steep > y.steep;
+    }
+
+    /// Whether this crossing and `first` are as steep to rounding (`canonical.sinesTie`).
+    fn tiedWith(self: Piercing, first: Piercing, tol: Tolerance) bool {
+        return canonical.sinesTie(tol, self.steep, first.steep, @min(self.span, first.span));
     }
 };
 
@@ -2142,8 +2150,9 @@ const Filler = struct {
             verdict = canonical.either(verdict, meets);
             const dx = vec.sub(x.ends[1], x.ends[0]);
             const dy = vec.sub(y.ends[1], y.ends[0]);
-            const sine = vec.length(vec.cross(dx, dy)) / (vec.length(dx) * vec.length(dy));
-            const crossing: Crossing = .{ .ea = ea, .eb = eb, .gap = gap, .mid = mid, .sine = sine, .at_a = at_a, .at_b = at_b, .verdict = meets };
+            const long = [2]f64{ vec.length(dx), vec.length(dy) };
+            const sine = vec.length(vec.cross(dx, dy)) / (long[0] * long[1]);
+            const crossing: Crossing = .{ .ea = ea, .eb = eb, .gap = gap, .mid = mid, .sine = sine, .span = @min(long[0], long[1]), .at_a = at_a, .at_b = at_b, .verdict = meets };
             // The segments' (the first pairing) where they meet or no pairing does; else
             // the nearest that meets
             if (chosen) |c| {
@@ -2445,7 +2454,8 @@ const Filler = struct {
                 const h0 = plane.height(p0);
                 const h1 = plane.height(p1);
                 if ((h0 < 0) == (h1 < 0)) continue;
-                try candidates.append(self.allocator, .{ .k = k, .e = e, .f = f, .steep = @abs(h0 - h1) / vec.distance(p0, p1) });
+                const span = vec.distance(p0, p1);
+                try candidates.append(self.allocator, .{ .k = k, .e = e, .f = f, .steep = @abs(h0 - h1) / span, .span = span });
             }
         }
         std.mem.sort(Piercing, candidates.items, {}, Piercing.steeper);
@@ -2458,7 +2468,7 @@ const Filler = struct {
         var i: usize = 0;
         while (i < candidates.items.len) {
             var j = i + 1;
-            while (j < candidates.items.len and canonical.tieToRounding(self.p.tol, candidates.items[j].steep, candidates.items[i].steep)) j += 1;
+            while (j < candidates.items.len and candidates.items[j].tiedWith(candidates.items[i], self.p.tol)) j += 1;
             const tied = candidates.items[i..j];
             balls.clearRetainingCapacity();
             try balls.appendNTimes(self.allocator, null, tied.len);

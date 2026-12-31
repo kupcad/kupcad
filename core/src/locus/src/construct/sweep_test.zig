@@ -33,6 +33,10 @@ const Vec3 = vec.Vec3;
 const tol = Tolerance.fromZone(1e-5);
 /// The zone the level sides' profiles are drawn at, finer than they are turned at.
 const level_fine = Tolerance.fromZone(1e-7);
+/// A turn past the half by less than one, and how large its profile and tolerance are: from a
+/// zone of 1e-5 to one of 10.
+const LONG_TURN: f64 = 4;
+const TURN_SCALES = [_]f64{ 1, 1024, 131072, 1048576 };
 /// The most corners a sheet of `arcSheet` has.
 const ARC_SHEET_CORNERS = 9;
 /// The turns, and the placements, of the tests of what a sweep takes for one by the rounding. A
@@ -3766,6 +3770,24 @@ test "revolve: a profile whose corners stand near the axis is made at every turn
         try testing.expectEqual(4 + walls * @as(usize, if (side > 0) 2 else 1), solid.counts().faces);
         const cap = (outer - inner) * height;
         try expectTurnedVolume(&solid, cap, cap * (outer + inner) / 2, angle, k, &diag);
+    };
+}
+
+test "revolve: a long turn is split at its middle however large the profile and its tolerance are together (find pu's class: by the zone read as radians, one span at a zone of 1)" {
+    for (TURN_SCALES) |k| for ([_]f64{ LONG_TURN, -LONG_TURN }) |angle| {
+        errdefer std.debug.print("{d} times as large, turned {d}\n", .{ k, angle });
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const corners = [_]vec.Vec2{ .{ k, 0 }, .{ 3 * k, 0 }, .{ 3 * k, 3 * k }, .{ k, 3 * k } };
+        var outline: [4]primitives.OutlineEdge = undefined;
+        for (&outline, 0..) |*e, i| e.* = .{ .a = corners[i], .b = corners[(i + 1) % 4] };
+        var profile = try primitives.outlines(talloc.allocator(), Tolerance.fromZone(tol.zone * k), &.{&outline}, &diag);
+        defer profile.deinit();
+        var solid = try revolvedInFrame(&profile, 0, angle, &diag);
+        defer solid.deinit();
+        try test_helpers.expectValidAt(&solid, .global);
+        // Two caps, a floor and a roof, and each side in halves
+        try testing.expectEqual(8, solid.counts().faces);
     };
 }
 

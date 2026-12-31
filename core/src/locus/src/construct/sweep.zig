@@ -682,7 +682,9 @@ const Turn = struct {
     /// 1 to 3 turned 1.5e-5 short of the full turn, its slot 1.5e-5 wide at the inner rim,
     /// was made while 8e-6 and 2e-5 short were refused (find ky's review; Leo,
     /// 2026-12-22). The split of a long turn in two is a construction's choice, not a
-    /// verdict: its slack is the parametric tolerance.
+    /// verdict: past a half turn but for the rounding of an angle, which has no size. By the
+    /// parametric tolerance, the zone read as radians, a turn of 4 at a zone of 1 was one
+    /// span, the same body smaller two (find pu's class, 2026-12-31).
     fn of(angle: f64, reach: Reach, tol: Tolerance, diag: *Diagnostics) Error!Turn {
         const shortfall = geometry.TWO_PI - @abs(angle);
         const short = shortfall * reach.radius;
@@ -702,7 +704,7 @@ const Turn = struct {
         }
         const start: f64 = if (angle > 0) 0 else geometry.TWO_PI + angle;
         const end: f64 = if (angle > 0) angle else geometry.TWO_PI;
-        const halved = end - start > std.math.pi + tol.param;
+        const halved = end - start > std.math.pi + canonical.Comparison.angle(0, 0).band;
         return .{ .start = start, .end = end, .full = false, .splits = if (halved) 3 else 2, .middle = if (halved) (start + end) / 2 else null };
     }
 

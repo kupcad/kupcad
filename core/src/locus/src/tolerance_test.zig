@@ -54,10 +54,6 @@ test "Tolerance: the comparisons" {
     try testing.expect(!t.sameDirection(z, .{ 0, 0, -1 }));
     try testing.expect(t.parallel(z, .{ 0, 0, -1 }));
     try testing.expect(!t.parallel(z, .{ @sin(0.02), 0, @cos(0.02) })); // 1.1°: 2e-4
-    try testing.expect(t.sameParam(0.5, 0.5 + 0.9e-5, 1.0));
-    try testing.expect(!t.sameParam(0.5, 0.5 + 1.1e-5, 1.0));
-    // A long domain scales the parametric tolerance with it
-    try testing.expect(t.sameParam(100, 100 + 5e-4, 1000));
 }
 
 test "Resolution: segments when set, else by angle and length, never under five" {

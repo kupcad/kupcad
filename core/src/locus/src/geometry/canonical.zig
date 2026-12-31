@@ -161,6 +161,17 @@ pub fn tieToRounding(tol: Tolerance, a: f64, b: f64) bool {
     return @abs(a - b) <= largestBand(tol);
 }
 
+/// Whether two sines are a tie for a choice that refuses nothing, each of the angle a
+/// straight edge makes, the shorter of the edges read `span` long: what they differ by over
+/// that length is a tie of lengths (`tieToRounding`). A sine has no size, and is read from
+/// an edge's rise over its length, so it rounds by the coordinates' rounding over the
+/// length. Tied as a length itself, sines 1.4e-7 apart were a tie at a zone of 1e-5 and
+/// 1.4e-2 apart at a zone of 1, and a needle's cut refused `below_feature_size` was made
+/// 1024 times as large, its tolerance with it (find pu, 2026-12-31).
+pub fn sinesTie(tol: Tolerance, a: f64, b: f64, span: f64) bool {
+    return tieToRounding(tol, a * span, b * span);
+}
+
 /// The size of `points`, their largest length from the origin: what their distances are
 /// rounded at, the one size a band of D27's is read at. A length, which a turn about the
 /// origin keeps to rounding and which is no less than any coordinate, so it covers what

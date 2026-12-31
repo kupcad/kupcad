@@ -55,8 +55,7 @@ pub const Tolerance = struct {
     /// The tolerance of a body scaled by `k` (its absolute value): the lengths (`zone`,
     /// `xsect`, `approx`) scaled with it, as OCCT's BRepTools_TrsfModification scales every
     /// tolerance of a shape with its scale factor, so that every relation the body held
-    /// holds at the scale. `angle` has no size, and `param` is relative (the sweeps compare
-    /// it with angles): both kept.
+    /// holds at the scale. `angle` has no size, and `param` is relative: both kept.
     pub fn scaled(self: Tolerance, k: f64) Tolerance {
         const a = @abs(k);
         return .{ .zone = self.zone * a, .xsect = self.xsect * a, .approx = self.approx * a, .angle = self.angle, .param = self.param };
@@ -123,11 +122,6 @@ pub const Tolerance = struct {
     /// zone and on one of 1000 a thousand zones.
     pub fn atSeam(self: Tolerance, speed: f64) f64 {
         return self.zone / speed;
-    }
-
-    /// Whether two parameters of a curve with domain length `span` are the same.
-    pub fn sameParam(self: Tolerance, t0: f64, t1: f64, span: f64) bool {
-        return @abs(t0 - t1) <= self.param * @max(span, 1.0);
     }
 };
 

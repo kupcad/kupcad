@@ -56,6 +56,16 @@ const OPS = [_]pipeline.Op{ .@"union", .intersection, .difference };
 /// ten thousand times this or more).
 const SAME_POINT: f64 = 1e-9;
 
+/// Needles through thin slabs, each its zone and the two hulls' points: edges that cross the
+/// other solid's faces at sines a hundredth apart.
+const NEEDLES_THROUGH = [_]struct { zone: f64, needle: []const Vec3, slab: []const Vec3 }{
+    .{ .zone = 0.0001, .needle = &.{ .{ 0, 0, 0 }, .{ 2.07952, 0.06438, -0.02466 }, .{ 1.99403, 0.01255, 0.03057 }, .{ 2.00423, -0.09596, 0.00385 } }, .slab = &.{ .{ 0.30086, -3.45998, -2.6914 }, .{ 0.31003, -3.45926, -2.69131 }, .{ -0.19559, 2.90858, -3.08517 }, .{ -0.18642, 2.9093, -3.08507 }, .{ 0.20045, -3.06053, 3.89573 }, .{ 0.20963, -3.05981, 3.89583 }, .{ -0.296, 3.30803, 3.50197 }, .{ -0.28682, 3.30875, 3.50207 } } },
+    .{ .zone = 0.001, .needle = &.{ .{ 0, 0, 0 }, .{ 2.19284, -0.65685, -0.27999 }, .{ 1.93584, 0.36149, -0.32362 }, .{ 2.01732, 0.38588, 0.33503 } }, .slab = &.{ .{ 0.36565, -3.44512, -2.70207 }, .{ 0.37214, -3.44466, -2.70179 }, .{ -0.0679, 2.92949, -3.07127 }, .{ -0.06141, 2.92995, -3.07099 }, .{ 0.05372, -3.08508, 3.88071 }, .{ 0.06021, -3.08462, 3.881 }, .{ -0.37983, 3.28954, 3.51151 }, .{ -0.37333, 3.29, 3.51179 } } },
+    .{ .zone = 0.001, .needle = &.{ .{ 0, 0, 0 }, .{ 2.19679, -0.0147, 0.16685 }, .{ 2.17415, -0.15095, -0.06852 }, .{ 1.86785, 0.09901, -0.10237 } }, .slab = &.{ .{ -0.24083, -3.50791, -2.63207 }, .{ -0.23089, -3.50821, -2.63263 }, .{ -0.07461, 2.87086, -3.12564 }, .{ -0.06467, 2.87056, -3.12621 }, .{ 0.14829, -3.0097, 3.93759 }, .{ 0.15823, -3.01001, 3.93702 }, .{ 0.31451, 3.36907, 3.44401 }, .{ 0.32445, 3.36877, 3.44344 } } },
+};
+/// Powers of two, by which every coordinate and tolerance scales exactly.
+const EXACT_SCALES = [_]f64{ 1.0 / 1024.0, 1024, 1024 * 1024 };
+
 /// The hull and the box of the tests of two merged vertices at one position along two
 /// faces' line (the locus fuzzer's be, 2026-11-19, reduced to a box): the hull's bottom
 /// edge 1e-5 under the box's bottom face, the box's bottom edge 1.4e-5 off the hull's side,
@@ -2022,4 +2032,44 @@ test "ties: a vertex inside a box's front, its foot under the front's top edge w
         try testing.expectEqual(@as(?diagnostics.Code, if (case.refused) .below_feature_size else null), joined.code);
         _ = try expectCodeWhateverOrder(&a, &b);
     }
+}
+
+test "ties: two needles' booleans are the same at every scale, crossings as steep told by their edges' lengths (find pu)" {
+    // Crossings are taken steepest first, those as steep to rounding as a set: their sines
+    // were tied within the band of a length, 1.4e-7 apart at a zone of 1e-5 and 1.4e-2 at a
+    // zone of 1, so the needle's cut refused `below_feature_size` was made 1024 times as
+    // large (`canonical.sinesTie`)
+    talloc.begin();
+    defer talloc.end();
+    for (NEEDLES_THROUGH, 0..) |case, i| for (OPS) |op| {
+        var own = try scaledNeedle(case.zone, case.needle, case.slab, op, 1);
+        defer own.deinit();
+        for (EXACT_SCALES) |k| {
+            errdefer std.debug.print("needle {d}, {s}, {d} times as large\n", .{ i, @tagName(op), k });
+            var other = try scaledNeedle(case.zone, case.needle, case.slab, op, k);
+            defer other.deinit();
+            try testing.expectEqual(own.code, other.code);
+            const made = own.made orelse continue;
+            const points = other.made.?.geometry.points.items;
+            try testing.expectEqual(made.geometry.points.items.len, points.len);
+            for (made.geometry.points.items, points) |p, q| try testing.expectEqual(vec.scale(p, k), q);
+        }
+    };
+}
+
+/// `needle` and `slab`, their points and the tolerance `k` times as large, put through `op`.
+fn scaledNeedle(zone: f64, needle: []const Vec3, slab: []const Vec3, op: pipeline.Op, k: f64) !End {
+    var hulls: [2]Body = undefined;
+    var made: usize = 0;
+    defer for (hulls[0..made]) |*h| h.deinit();
+    for ([2][]const Vec3{ needle, slab }) |points| {
+        const scaled = try talloc.allocator().dupe(Vec3, points);
+        defer talloc.allocator().free(scaled);
+        for (scaled) |*p| p.* = vec.scale(p.*, k);
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        hulls[made] = try hull_mod.hull(talloc.allocator(), Tolerance.fromZone(zone).scaled(k), scaled, &diag);
+        made += 1;
+    }
+    return endOf(&hulls[0], &hulls[1], op);
 }
