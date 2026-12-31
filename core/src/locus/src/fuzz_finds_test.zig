@@ -3933,7 +3933,7 @@ fn expectMovedEverywhere(result: *const Body) !void {
         errdefer std.debug.print("moved: shifted ({d}, {d}, {d})\n", .{ shift[0], shift[1], shift[2] });
         var moved = (try resultMoved(result, &Affine.translate(shift), &diag)) orelse continue;
         defer moved.deinit();
-        try oracle.expectMovedSolid(&moved, &diag);
+        try oracle.expectMovedSolid(&moved);
         for (TURN_AXES) |axis| for (TURNS) |angle| {
             errdefer std.debug.print("moved: turned {d} about ({d}, {d}, {d}) first\n", .{ angle, axis[0], axis[1], axis[2] });
             var turned = (try resultMoved(result, &Affine.translate(shift).compose(&Affine.rotate(vec.normalized(axis).?, angle)), &diag)) orelse continue;
@@ -7453,7 +7453,7 @@ test "Fuzz solids: a gap between two marks of faces' line at a straight edge's r
             if (joined) |*made| if (try resultMoved(made, &move, &diag)) |moved| {
                 var held = moved;
                 defer held.deinit();
-                try oracle.expectMovedSolid(&held, &diag);
+                try oracle.expectMovedSolid(&held);
             };
             diag.clear();
         }
@@ -8212,7 +8212,7 @@ test "Fuzz solids: a gap between the two ends of a face's own edge lies on its b
                 if (try resultMoved(result, &move, &diag)) |moved| {
                     var body = moved;
                     defer body.deinit();
-                    try oracle.expectMovedSolid(&body, &diag);
+                    try oracle.expectMovedSolid(&body);
                 }
                 // The chain again, moved whole (a mirror is `expectMirrored`'s)
                 if (m != 0 and !test_moves.of(m).mirrored) try oracle.expectMovedWhole(&first, &steps, result, &move, vec.length(move.point(vec.ZERO3)) + SOLID_REACH, &diag);
@@ -8296,7 +8296,7 @@ test "Fuzz solids: a short edge's line taken for a run holds the run's other ver
                 if (try resultMoved(result, &move, &diag)) |moved| {
                     var body = moved;
                     defer body.deinit();
-                    try oracle.expectMovedSolid(&body, &diag);
+                    try oracle.expectMovedSolid(&body);
                 }
                 // The chain again, moved whole (a mirror is `expectMirrored`'s)
                 if (m != 0 and !test_moves.of(m).mirrored) try oracle.expectMovedWhole(&first, &steps, result, &move, vec.length(move.point(vec.ZERO3)) + SOLID_REACH, &diag);
@@ -8937,7 +8937,7 @@ test "Fuzz solids: a hull's face past a cavity's corner nearer and farther, its 
     // Find ie's family: the hull shifted by each of `IE_HULL_SHIFTS` in y, every solid
     // moved by each of the moves, the last step either way round through the solids
     // oracles, mirrored as not, turned or far made alike or refused (D27); each result
-    // the chain made, moved by the find's move, sound or refused by design
+    // the chain made, moved by the find's move, sound, refused by the move or at a limit
     // (`oracle.expectMovedSolid`)
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
@@ -8957,7 +8957,7 @@ test "Fuzz solids: a hull's face past a cavity's corner nearer and farther, its 
             defer result.deinit();
             var moved = (try resultMoved(&result, &ieMove(), &diag)) orelse continue;
             defer moved.deinit();
-            try oracle.expectMovedSolid(&moved, &diag);
+            try oracle.expectMovedSolid(&moved);
         }
         errdefer std.debug.print("the hull shifted {e} in y\n", .{shift});
         try expectMovedAlike(&outcomes);

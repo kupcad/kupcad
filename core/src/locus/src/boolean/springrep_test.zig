@@ -212,7 +212,7 @@ fn outcomeOf(a: *const Body, b: *const Body, op: Op, in_place: bool) !Outcome {
         try oracle.expectSolid(&result, &diag);
         var what_buf: [64]u8 = undefined;
         try step_corpus.add(&result, std.fmt.bufPrint(&what_buf, "springrep corpus {t}", .{op}) catch "springrep corpus", report.max_gap, report.shift);
-    } else try oracle.expectMovedSolid(&result, &diag);
+    } else try oracle.expectMovedSolid(&result);
     return .{ .made = .{
         .solids = solidsOf(&result),
         .counts = result.counts(),

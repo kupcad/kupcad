@@ -3237,7 +3237,7 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // The oracle extensions' first sessions on 05c27278 (locus_solids, do): box − box,
         // the floor the tolerance and 64 ulps thin; moved to 3e5 the floor reads within the
         // tolerance and the wall's edge touches its underside, refused `pinched` by design
-        // (oracle.expectMovedSolid: a moved result's refusal by the overlap rules is clean)
+        // then, and no longer (oracle.expectMovedSolid passes `at_tolerance` alone)
         "solids 0 0 4 1 2 1 4 1 3 11 0 12 4 1 1 0 3 4 0 4 0 3 1 1 8 7 2 4 1 3 8 2",
         // The same sessions (locus_solids, dp): (plate ∪ plate) − plate, a wall's end 2e-4
         // over a vertex a zone under the top it is cut from, beyond reach of it in space and
@@ -4501,7 +4501,7 @@ fn runSolids(source: anytype, tally: ?*RefusalTally) !Outcome {
         var held = moved;
         defer held.deinit();
         errdefer std.debug.print("the chain's result, moved\n", .{});
-        try oracle.expectMovedSolid(&held, &diag);
+        try oracle.expectMovedSolid(&held);
     }
     try oracle.expectMirrored(&first, steps.items, &current, SOLID_REACH, &diag);
     // The chain again with every operand renumbered (its entities stored in a shuffled

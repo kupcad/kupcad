@@ -146,16 +146,20 @@ fn expectReplayed(body: *const Body, diag: *Diagnostics) !void {
 }
 
 /// A made solid under a rigid move (`transform` made it): it passes every rule of the
-/// checker, and the overlap rules or their refusal by design (no STEP audit: a move keeps
-/// the topology, which the audit reads, and its source had one). A distance at the tolerance
-/// moves by a rounding, at most onto the refused side (D27: a floor the tolerance thin
-/// moved reads within it, its wall's edge touching its underside, `pinched`), as a step of
-/// the chain moved whole may be refused (`expectMovedWhole`); the rules failing
-/// (`NotValid`) is a find.
-pub fn expectMovedSolid(body: *const Body, diag: *Diagnostics) !void {
+/// checker, and the overlap rules or their refusal of a distance at its limit to rounding
+/// (`at_tolerance`), which the move may have rounded there (D27). Any other refusal is a
+/// find: the move should have refused the body itself, and passed over one of `below_feature_size`
+/// hid find ia from the fuzzer. No STEP audit: a move keeps the topology, which the audit
+/// reads, and its source had one.
+pub fn expectMovedSolid(body: *const Body) !void {
     try expectChecked(body);
-    overlap.check(talloc.allocator(), body, .{}, diag) catch |err| {
-        clean(err) catch |find| return overlapFailed(find, diag);
+    var own = Diagnostics.init(talloc.allocator());
+    defer own.deinit();
+    overlap.check(talloc.allocator(), body, .{}, &own) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        if (own.first()) |f| if (f.code == .at_tolerance) return;
+        if (own.first()) |f| std.debug.print("made under a move, and refused by the overlap rules: {f}\n", .{f});
+        return error.MoveNotRefused;
     };
 }
 
