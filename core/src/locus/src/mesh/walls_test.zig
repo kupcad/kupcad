@@ -328,7 +328,7 @@ test "walls: a wall that asks for more triangles than the budget is given up and
     // a crescent's cusp beside a seam came to 1.7 million in 58 s
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var sheet = try sectionOf(.crescent, 0.02 * bowAt(), &diag);
+    var sheet = try sectionOf(.lens, 0.02 * bowAt(), &diag);
     defer sheet.deinit();
     var body = try make(&sheet, .whole, &diag);
     defer body.deinit();

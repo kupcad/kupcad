@@ -187,9 +187,12 @@ pub fn tessellateWithin(allocator: std.mem.Allocator, body: *const Body, resolut
     defer allocator.free(face_doublings);
     @memset(face_doublings, .{ 0, 0 });
     // The edges whose arcs are cut to clear one another (`apart`), and those cut since the last mesh
-    var clear: Clear = .{ .asked = try allocator.alloc(bool, body.edges.items.len), .cut = &.{} };
+    var clear: Clear = .{ .asked = try allocator.alloc(bool, body.edges.items.len), .thin = &.{}, .cut = &.{} };
     defer allocator.free(clear.asked);
     @memset(clear.asked, false);
+    clear.thin = try allocator.alloc(bool, body.edges.items.len);
+    defer allocator.free(clear.thin);
+    @memset(clear.thin, false);
     clear.cut = try allocator.alloc(bool, body.edges.items.len);
     defer allocator.free(clear.cut);
     var near: Near = .{ .most = budget.triangles_for_walls };
@@ -198,7 +201,7 @@ pub fn tessellateWithin(allocator: std.mem.Allocator, body: *const Body, resolut
     while (true) : (round += 1) {
         var attempt = Diagnostics.init(allocator);
         defer attempt.deinit();
-        var mesh = build(allocator, body, resolution, .{ .edges = doublings, .faces = face_doublings, .clear = clear.asked }, &near, budget, options, &attempt) catch |err| {
+        var mesh = build(allocator, body, resolution, .{ .edges = doublings, .faces = face_doublings, .clear = .{ .asked = clear.asked, .thin = clear.thin } }, &near, budget, options, &attempt) catch |err| {
             // What it was refused for is the caller's to read
             for (attempt.findings.items) |finding| try diag.add(finding);
             return err;
@@ -249,6 +252,8 @@ pub fn tessellateWithin(allocator: std.mem.Allocator, body: *const Body, resolut
 const Clear = struct {
     /// The edges of every face yet that was broken or in another's way.
     asked: []bool,
+    /// Those of them of two faces the wall or the gap between which the chords changed.
+    thin: []bool,
     /// Those of them a chord of the last mesh is to be cut on.
     cut: []bool,
 
@@ -257,11 +262,12 @@ const Clear = struct {
         @memset(self.cut, false);
         var any = false;
         for (mesh.faces) |range| if (range.status == .failed or range.spikes_pruned) {
-            try self.add(body, range.face, diag);
+            try add(self.asked, body, range.face, diag);
             any = true;
         };
         for (near.faults.items) |fault| for (fault.sheets) |i| {
-            try self.add(body, near.sheets.items[i].face, diag);
+            try add(self.asked, body, near.sheets.items[i].face, diag);
+            if (fault.what != .crossing) try add(self.thin, body, near.sheets.items[i].face, diag);
             any = true;
         };
         if (!any) return;
@@ -278,15 +284,15 @@ const Clear = struct {
         };
         var places: std.ArrayList(apart.Place) = .empty;
         defer places.deinit(allocator);
-        try apart.find(allocator, body, .{ .points = points.items, .starts = starts }, self.asked, &places);
+        try apart.find(allocator, body, .{ .points = points.items, .starts = starts }, self.asked, self.thin, &places);
         for (places.items) |place| self.cut[place.edge] = true;
     }
 
-    fn add(self: *Clear, body: *const Body, f: types.FaceIndex, diag: *Diagnostics) Error!void {
+    fn add(edges: []bool, body: *const Body, f: types.FaceIndex, diag: *Diagnostics) Error!void {
         var loops = traverse.Loops.init(body, f);
         while (loops.next() catch return corrupt(diag)) |l| {
             var coedges = traverse.Coedges.init(body, l);
-            while (coedges.next() catch return corrupt(diag)) |c| self.asked[@backingInt(body.coedge(c).edge)] = true;
+            while (coedges.next() catch return corrupt(diag)) |c| edges[@backingInt(body.coedge(c).edge)] = true;
         }
     }
 
@@ -306,7 +312,7 @@ const Refinement = struct {
     edges: []const u8,
     faces: []const [2]u8,
     /// The edges whose arcs are cut to clear one another (`Clear`).
-    clear: []const bool,
+    clear: edges_mod.Clear,
 };
 
 /// The faces near each other whose meshes are not (`walls.find`), of the last mesh built.

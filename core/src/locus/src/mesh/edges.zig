@@ -103,6 +103,10 @@ pub fn discretize(allocator: std.mem.Allocator, body: *const Body, resolution: t
     return discretizeRefined(allocator, body, resolution, null, null, Cap.none, null, diag);
 }
 
+/// The edges whose arcs are cut to clear one another, and those of them whose chords keep the way
+/// between two of them besides (`apart.find`).
+pub const Clear = struct { asked: []const bool, thin: []const bool };
+
 /// The most interior points an edge, and all edges together, may have in a provisional
 /// mesh (`tessellate.Budget`); `none` for the resolution's own counts.
 pub const Cap = struct {
@@ -120,7 +124,7 @@ pub const Cap = struct {
 /// shares of the total in proportion to their counts), and `capped`, when given, is set
 /// whenever that happened: such a polyline is a bounded picture, not the resolution's. The arcs
 /// among the edges `clear` are cut besides wherever a chord of one comes inside another (`apart.find`).
-pub fn discretizeRefined(allocator: std.mem.Allocator, body: *const Body, resolution: tolerance.Resolution, doublings: ?[]const u8, clear: ?[]const bool, cap: Cap, capped: ?*bool, diag: *Diagnostics) Error!EdgePoints {
+pub fn discretizeRefined(allocator: std.mem.Allocator, body: *const Body, resolution: tolerance.Resolution, doublings: ?[]const u8, clear: ?Clear, cap: Cap, capped: ?*bool, diag: *Diagnostics) Error!EdgePoints {
     const n_edges = body.edges.items.len;
     // Each edge's points strictly between its ends, with their parameters
     const interior = try allocator.alloc(std.ArrayList(Interior), n_edges);
@@ -176,7 +180,7 @@ pub fn discretizeRefined(allocator: std.mem.Allocator, body: *const Body, resolu
     defer places.deinit(allocator);
     for (0..n_edges) |_| {
         places.clearRetainingCapacity();
-        try apart.find(allocator, body, .{ .points = points.points, .starts = points.starts }, asked, &places);
+        try apart.find(allocator, body, .{ .points = points.points, .starts = points.starts }, asked.asked, asked.thin, &places);
         if (places.items.len == 0) break;
         for (places.items) |cut| try cutAt(allocator, &interior[cut.edge], cut, body.tol.zone);
         const next = try polylines(allocator, body, interior, diag);
@@ -435,7 +439,7 @@ fn cuspOf(body: *const Body, first: End, second: End, tol: Tolerance) ?Cusp {
 /// where the two are one place (`onePlace`). Left out by the zone, a vertex just
 /// past a point of the tighter arc had the flatter arc's chord cross the tighter one's until
 /// both were as fine as the miss (two circles 1e-4 of their radius apart, a seam on each).
-fn standsFor(circle: curves.Circle, v: Vec3, p: Vec3, tol: Tolerance) bool {
+pub fn standsFor(circle: curves.Circle, v: Vec3, p: Vec3, tol: Tolerance) bool {
     const out = vec.sub(v, circle.c);
     const foot = vec.addScaled(circle.c, out, circle.r / vec.length(out));
     const off = vec.distance(v, foot) > canonical.roundingAt(vec.length(v) + circle.r);

@@ -2,7 +2,8 @@
 //! an arc's only where one of its points lies between the arc and its chord: a stretch of it that
 //! enters there leaves again across the chord. The arc is cut right above such a point, seen from its
 //! centre, and the two chords there have it below them. The edge inside stays as it is, so places
-//! go outwards from arc to arc, and end.
+//! go outwards from arc to arc, and end. Where the chords changed a wall, its arcs are cut besides
+//! over one another's points until none takes more than `walls.SHARE` of the way between them.
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
@@ -11,6 +12,8 @@ const geometry = @import("../geometry/types.zig");
 const canonical = @import("../geometry/canonical.zig");
 const curves = @import("../geometry/curves.zig");
 const bvh = @import("../spatial/bvh.zig");
+const edges = @import("edges.zig");
+const walls = @import("walls.zig");
 const Body = @import("../topology/body.zig").Body;
 const Vec3 = vec.Vec3;
 const Box3 = geometry.Box3;
@@ -36,6 +39,8 @@ const Under = struct {
     chord: u32,
     t: f64,
     p: Vec3,
+    /// How far the arc is from the point, for one asked to keep the way between them; 0 else.
+    gap: f64,
 
     fn lessThan(_: void, a: Under, b: Under) bool {
         if (a.chord != b.chord) return a.chord < b.chord;
@@ -44,8 +49,9 @@ const Under = struct {
 };
 
 /// Appends to `places` where the arcs among the edges `asked` are to be cut for their chords to
-/// clear the points of the others asked, in the order of the edges and along each.
-pub fn find(allocator: std.mem.Allocator, body: *const Body, lines: Polylines, asked: []const bool, places: *std.ArrayList(Place)) error{OutOfMemory}!void {
+/// clear the points of the others asked, in the order of the edges and along each. Of two edges
+/// `thin` an arc's chord is to take no more of the way to a point of the other than a wall may lose.
+pub fn find(allocator: std.mem.Allocator, body: *const Body, lines: Polylines, asked: []const bool, thin: []const bool, places: *std.ArrayList(Place)) error{OutOfMemory}!void {
     var chords: std.ArrayList(Chord) = .empty;
     defer chords.deinit(allocator);
     var boxes: std.ArrayList(Box3) = .empty;
@@ -62,7 +68,8 @@ pub fn find(allocator: std.mem.Allocator, body: *const Body, lines: Polylines, a
             var box = Box3.empty;
             box.grow(a);
             box.grow(b);
-            try boxes.append(allocator, box.inflated(curve.circle.r * (1 - @cos((t1 - t0) / 2))));
+            const bow = curve.circle.r * (1 - @cos((t1 - t0) / 2));
+            try boxes.append(allocator, box.inflated(if (thin[i]) bow * (1 + 1 / walls.SHARE) else bow));
             try chords.append(allocator, .{ .edge = @intCast(i), .a = a, .b = b, .t0 = t0, .t1 = t1 });
         }
     }
@@ -71,11 +78,12 @@ pub fn find(allocator: std.mem.Allocator, body: *const Body, lines: Polylines, a
     defer tree.deinit(allocator);
     var under: std.ArrayList(Under) = .empty;
     defer under.deinit(allocator);
-    var ask: Ask = .{ .allocator = allocator, .body = body, .chords = chords.items, .under = &under };
+    var ask: Ask = .{ .allocator = allocator, .body = body, .chords = chords.items, .thin = thin, .under = &under };
     for (body.edges.items, asked, 0..) |e, yes, i| {
         if (!yes or e.flags.tombstone or e.flags.degenerate) continue;
         for (lines.of(i)) |p| {
             ask.p = p;
+            ask.edge = i;
             tree.query(.ofPoint(p), &ask, Ask.visit);
             if (ask.failed) return error.OutOfMemory;
         }
@@ -97,7 +105,9 @@ const Ask = struct {
     body: *const Body,
     chords: []const Chord,
     under: *std.ArrayList(Under),
+    thin: []const bool,
     p: Vec3 = undefined,
+    edge: usize = undefined,
     failed: bool = false,
 
     fn visit(self: *Ask, k: u32) bool {
@@ -105,13 +115,16 @@ const Ask = struct {
         const edge = self.body.edge(types.EdgeIndex.of(chord.edge));
         const circle = self.body.geometry.curve(edge.curve).circle;
         if (@abs(vec.dot(vec.sub(self.p, circle.c), circle.normal())) > self.body.tol.zone) return true;
-        if (!(vec.distance(self.p, circle.c) < circle.r - roundingOf(circle, self.p))) return true;
+        const way = circle.r - vec.distance(self.p, circle.c);
+        const keeps = self.thin[chord.edge] and self.thin[self.edge] and @abs(way) > self.body.tol.zone;
+        if (!keeps and !(way > roundingOf(circle, self.p))) return true;
         const t = geometry.atOrAfter(circle.project(self.p), edge.t0);
-        if (!(t > chord.t0 and t < chord.t1) or !(past(circle, chord.a, chord.b, self.p) > 0)) return true;
-        // Within the zone of its end the vertex stands for a place
+        if (!(t > chord.t0 and t < chord.t1)) return true;
         const over = circle.eval(t);
-        for ([2]types.VertexIndex{ edge.start, edge.end }) |v| if (vec.distance(over, self.body.point(v)) <= self.body.tol.zone) return true;
-        self.under.append(self.allocator, .{ .chord = k, .t = t, .p = self.p }) catch {
+        const gap: f64 = if (keeps) @abs(way) else 0;
+        if (!(short(circle, chord.a, chord.b, .{ .chord = k, .t = t, .p = self.p, .gap = gap }) > 0)) return true;
+        for ([2]types.VertexIndex{ edge.start, edge.end }) |v| if (edges.standsFor(circle, self.body.point(v), over, self.body.tol)) return true;
+        self.under.append(self.allocator, .{ .chord = k, .t = t, .p = self.p, .gap = gap }) catch {
             self.failed = true;
             return false;
         };
@@ -131,6 +144,13 @@ fn past(circle: curves.Circle, a: Vec3, b: Vec3, p: Vec3) f64 {
     return if (far > roundingOf(circle, p)) far else 0;
 }
 
+/// By how much the chord from `a` to `b` comes too near the point of `u`, or takes too much of the way
+/// to it; 0 where it does not.
+fn short(circle: curves.Circle, a: Vec3, b: Vec3, u: Under) f64 {
+    if (u.gap == 0) return past(circle, a, b, u.p);
+    return @max(0, past(circle, a, b, circle.eval(u.t)) - walls.SHARE * u.gap);
+}
+
 /// Cuts the stretch from `a` to `b` above the point farthest past its chord, and either side alike
 /// until no point is: what the first cuts leave below them asks for no place of its own.
 fn split(allocator: std.mem.Allocator, body: *const Body, chord: Chord, a: Vec3, b: Vec3, under: []const Under, places: *std.ArrayList(Place)) error{OutOfMemory}!void {
@@ -138,7 +158,7 @@ fn split(allocator: std.mem.Allocator, body: *const Body, chord: Chord, a: Vec3,
     var most: f64 = 0;
     var at: usize = 0;
     for (under, 0..) |u, i| {
-        const far = past(circle, a, b, u.p);
+        const far = short(circle, a, b, u);
         if (far > most) {
             most = far;
             at = i;

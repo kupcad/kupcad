@@ -4072,7 +4072,10 @@ chord, since a stretch that enters there leaves again across the chord. So where
 chords crossing, or its caps folded, the arcs of those faces are cut right above every such point,
 seen from their own centre, and nowhere else (`mesh/apart.zig`). The edge inside stays as it is. A
 place put in may lie so under a third arc, which is cut in its turn: places go outwards from arc to
-arc and end. Matching the two arcs of a vertex alike instead, both at every place of either,
+arc and end. Where the
+chords changed a wall or a gap instead, its two faces' arcs are cut over one another's points until no
+chord takes more than `walls.SHARE` of the way there: a thin crescent's grids, each about its own
+centre, were doubled up to sixteen rounds for it. Matching the two arcs of a vertex alike instead, both at every place of either,
 brought places back beside themselves from pair to pair: twelve overlapping circles had 12,600
 points on one arc (find sr), and circles through one point up to 158 times their own, some 2e-9
 apart, with a mesh that was not closed (find sv). Elsewhere each arc keeps its circle's points. The
