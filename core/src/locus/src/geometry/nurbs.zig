@@ -31,6 +31,9 @@ const PROJECT_SAMPLES_PER_SPAN: usize = 4;
 /// The most a span is halved in the search for its nearest place: to the last bit of a share of
 /// it.
 const PROJECT_HALVINGS: u32 = std.math.floatMantissaBits(f64);
+/// How much nearer a place must be to be searched for at the least, in ulps of the coordinates and
+/// the distance it is read from: what those round by.
+const PROJECT_NEARER_ULPS: f64 = 16;
 /// The largest arc one rational quadratic piece covers (A7.1: pieces of at most 90°).
 const MAX_ARC_PER_PIECE: f64 = std.math.pi / 2.0;
 /// How far, in pieces, a sweep may run past a whole number of `MAX_ARC_PER_PIECE` pieces and
@@ -610,8 +613,12 @@ const Seen = struct {
 
     /// `best`, or the place of span `span` nearer `target` than it by more than `eps`: the span
     /// halved, the half that may come nearer first, a stretch left as soon as its points
-    /// allow it no nearer place (`Piece.least`), and Newton from the middle of one that is.
+    /// allow it no nearer place (`Piece.least`), and Newton from the middle of one that is. Where
+    /// the distance rounds by more than `eps`, nearer by that rounding: every piece about the nearest
+    /// place may seem nearer by less, and all of them halved to the last bit, a target 1e11 off a
+    /// curve of 10 was never answered.
     fn nearerIn(self: Seen, span: usize, target: Vec3, best: Near, eps: f64, max_steps: u32) Near {
+        const by = @max(eps, PROJECT_NEARER_ULPS * std.math.floatEps(f64) * (vec.length(target) + best.distance));
         const p: usize = self.curve.degree;
         const low = self.curve.knots[span];
         const high = self.curve.knots[span + 1];
@@ -628,9 +635,9 @@ const Seen = struct {
         while (count > 0) {
             count -= 1;
             const piece = stack[count];
-            if (!(piece.least(p) < near.distance - eps)) continue;
+            if (!(piece.least(p) < near.distance - by)) continue;
             const parts = piece.halves(p);
-            if (vec.length(vec.project4(parts[1].points[0])) < near.distance - eps) {
+            if (vec.length(vec.project4(parts[1].points[0])) < near.distance - by) {
                 const found = self.refined(target, low + (high - low) * parts[1].from, eps, max_steps);
                 if (found.distance < near.distance) near = found;
                 if (near.distance <= eps) return near;

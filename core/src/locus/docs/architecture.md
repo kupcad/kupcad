@@ -503,8 +503,9 @@ seed) → param` (closed form for lines, circles, planes, cylinders, cones, sphe
 an ellipse's nearest point by Eberly's bracketed root, which Newton from the point's angle
 missed, stopping at the major axis's end seen from inside, the audit of 2026-11-22; Newton
 with the NURBS Book's four stopping tests, §6.1, for the rest, seeded by a coarse sample,
-no step of it farther from the point, and for a spline from every span whose control points
-come nearer than the place found; a point of a linear extrusion of a spline is sought as seen
+no step of it farther from the point, and for a spline every span whose control points come
+nearer than the place found halved as a Bézier piece, a piece left once its points allow no
+nearer place, `Seen.nearerIn`; a point of a linear extrusion of a spline is sought as seen
 along `d`), `bounds(interval) → AABB` (convex hull per span for NURBS, P3.5), and
 `toNurbs()` for STEP fallback and parity tests (A7.1 circles, ch. 8 extrusion, A8.1
 revolution).
@@ -2872,7 +2873,8 @@ importing only those before it, which the layering test holds):**
   box's top, its three edges crossing the top within `xsect` of one another, put the
   intersection's apex 5.8e-6 apart as the hull, drawn turned a quarter or mirrored,
   numbered its edges, the audit of the ties, finding 6, 2026-11-25; crossings as steep to
-  `canonical.tieToRounding` decided as a set, never by numbering: each one's point, those
+  rounding, their sines read over the shorter edge's length (`canonical.sinesTie`, find pu),
+  decided as a set, never by numbering: each one's point, those
   within `xsect` of one another (`decide.merged`) joined, and sets whose balls merge joined
   until none do, each set welded at its `Ball` as vertex–vertex places one, OCCT's
   `TreatNewVertices`, a ball past the zone refused `gap_too_large` as there: a regular

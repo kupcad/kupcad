@@ -7,7 +7,7 @@ each verdict read (`canonical.verdict`, a `Tally`'s, a weld's `decide`: at the t
 taken as the same, as apart, or as the exact side), each paves' decision
 (`incidence.Decider` calls: those three and the band dropped, doubled, halved),
 `canonical.either`/`both` (the other one, either operand alone), `sameToRounding` and
-`tieToRounding` (exact, band doubled, halved, the answer negated), `roundingAt`,
+`tieToRounding` or `sinesTie` (exact, band doubled, halved, the answer negated), `roundingAt`,
 `largestBand`, `Decider.band()` and a comparison's band read whole (dropped, doubled,
 halved), and the listed branches (`BRANCHES`: `TieFace`'s, the weld set's zone tests,
 the overlay's order about a vertex: negated, or their bound scaled).
@@ -156,6 +156,7 @@ API = {
     "sameToRounding",
     "largestBand",
     "tieToRounding",
+    "sinesTie",
 }
 
 DECIDER_METHODS = "within|onPlane|onCurve|onEdge|onEdgeOrLine|edgesMeet|merged"
@@ -338,10 +339,10 @@ def scan_file(path, text):
         sites.append(Site(path, text, "connective", x.start(), end,
                           [("call", x.start(), x.end(), "conn", x.group(1))]))
     # Ties and the placement's rounding
-    for x in re.finditer(r"\bcanonical\.(tieToRounding|sameToRounding)\(", m):
+    for x in re.finditer(r"\bcanonical\.(tieToRounding|sinesTie|sameToRounding)\(", m):
         end = call_end(x.end() - 1)
-        kind = "tie" if x.group(1) == "tieToRounding" else "same_to_rounding"
-        name = "tie" if kind == "tie" else "sameR"
+        kind = "same_to_rounding" if x.group(1) == "sameToRounding" else "tie"
+        name = {"tieToRounding": "tie", "sinesTie": "sines", "sameToRounding": "sameR"}[x.group(1)]
         sites.append(Site(path, text, kind, x.start(), end,
                           [("call", x.start(), x.end(), name, None)]))
     for x in re.finditer(r"(?:\bcanonical\.)?\b(roundingAt|largestBand)\(", m):
@@ -610,6 +611,10 @@ pub fn tie(comptime s: u32, comptime b: u32, tol: Tolerance, x: f64, y: f64) boo
         return v;
     }
     return if (live(b, 4)) |k| within(x, y, band, k) else v;
+}
+
+pub fn sines(comptime s: u32, comptime b: u32, tol: Tolerance, x: f64, y: f64, span: f64) bool {
+    return tie(s, b, tol, x * span, y * span);
 }
 
 pub fn sameR(comptime s: u32, comptime b: u32, x: f64, y: f64, scale: f64) bool {

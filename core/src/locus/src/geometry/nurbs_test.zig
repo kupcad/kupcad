@@ -370,21 +370,44 @@ test "Curve.project: a point finds its own place on a spline that swings, or the
     }
 }
 
+/// How far off a point is asked for, and how far out a spline lies: to where a distance rounds by
+/// far more than the point tolerance.
+const FAR_OFF = [_]f64{ 1e7, 1e11, 1e15 };
+
+test "Curve.project: a point so far off, or a spline so far out, that the distance rounds by more than the tolerance is answered (every piece about the nearest place seemed nearer: it never ended)" {
+    const shape = [_]Vec4{ .{ 0, 0, 0, 1 }, .{ 4, 9, 1, 1 }, .{ 12, -5, 0, 2 }, .{ 9, 3, 2, 0.5 }, .{ 15, 2, 0, 1 } };
+    for (FAR_OFF) |far| for ([_]bool{ false, true }) |out| {
+        errdefer std.debug.print("{e} off, the spline itself {}\n", .{ far, out });
+        var points = shape;
+        if (out) for (&points) |*q| {
+            q[0] += far * q[3];
+        };
+        const curve: nurbs.Curve = .{ .degree = 3, .knots = &.{ 0, 0, 0, 0, 1, 2, 2, 2, 2 }, .points = &points };
+        const target: vec.Vec3 = .{ far + 5, if (out) 7 else -far, 3 };
+        const found = vec.distance(target, curve.eval(curve.project(target, 1e-9, 50)));
+        const rounding = 64 * std.math.floatEps(f64) * vec.length(target);
+        for (0..201) |i| try testing.expect(found <= vec.distance(target, curve.eval(@as(f64, @floatFromInt(i)) / 100)) + rounding + 1e-8);
+    };
+}
+
 /// Where a spline turns back and how much later it turns on again, in its parameter of 0 to 1,
 /// and how slowly it climbs all along, so that it never crosses itself.
 const TURNS_BACK = [_]f64{ 0.13, 0.3, 0.62, 0.9 };
 const TURNS_ON_AFTER = [_]f64{ 0.09, 0.02, 0.004 };
 const CLIMBS = [_]f64{ 1, 0.01, 1e-4 };
+/// The one weight all its points have, which moves nothing.
+const WEIGHTS = [_]f64{ 1, 8 };
 
 test "Curve.project: a point finds its own place on a spline that turns back and on again between two samples (find qq: another leg's, its extrusion refused edge_off_surface)" {
     const reach = 1000;
-    for (TURNS_BACK) |back| for (TURNS_ON_AFTER) |after| for (CLIMBS) |climb| {
-        errdefer std.debug.print("back at {d}, on {d} after, climbing {d}\n", .{ back, after, climb });
+    for (TURNS_BACK) |back| for (TURNS_ON_AFTER) |after| for (CLIMBS) |climb| for (WEIGHTS) |weight| {
+        errdefer std.debug.print("back at {d}, on {d} after, climbing {d}, weight {d}\n", .{ back, after, climb, weight });
         const on_again = back + after;
         // x' = reach (t - back) (t - on_again), y = climb t, by their Bernstein coefficients
         var points: [4]Vec4 = undefined;
         for (&points, [_]f64{ 0, 1.0 / 3.0, 2.0 / 3.0, 1 }, [_]f64{ 0, 0, 1.0 / 3.0, 1 }, [_]f64{ 0, 0, 0, 1 }) |*q, first, second, third| {
             q.* = .{ reach * (third / 3 - (back + on_again) * second / 2 + back * on_again * first), climb * first, 0, 1 };
+            q.* = vec.scale4(q.*, weight);
         }
         const curve: nurbs.Curve = .{ .degree = 3, .knots = &.{ 0, 0, 0, 0, 1, 1, 1, 1 }, .points = &points };
         const places = 400;

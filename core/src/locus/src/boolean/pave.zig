@@ -814,9 +814,12 @@ const Crossing = struct {
         }
     }
 
+    /// Steeper first, of one sine the shorter edge first: how far down a set reaches is read over
+    /// its first's length (`tiedWith`), so of two edges at one sine, a long and a short, the set
+    /// they start would else hang on which is numbered first.
     fn steeper(_: void, x: Crossing, y: Crossing) bool {
         work.add(.pave_order, 1);
-        return x.sine > y.sine;
+        return x.sine > y.sine or (x.sine == y.sine and x.span < y.span);
     }
 
     /// Whether this pair and `first` are as near and as steep to rounding: neither placed
@@ -837,10 +840,10 @@ const Piercing = struct {
     steep: f64,
     span: f64,
 
-    /// Steeper first; the sort (a block sort, stable) keeps crossings as steep in their
-    /// order.
+    /// Steeper first, of one sine the shorter edge first, as `Crossing.steeper`; the sort (a
+    /// block sort, stable) keeps the rest in their order.
     fn steeper(_: void, x: Piercing, y: Piercing) bool {
-        return x.steep > y.steep;
+        return x.steep > y.steep or (x.steep == y.steep and x.span < y.span);
     }
 
     /// Whether this crossing and `first` are as steep to rounding (`canonical.sinesTie`).

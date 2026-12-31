@@ -39,8 +39,8 @@ const LONG_TURN: f64 = 4;
 const TURN_SCALES = [_]f64{ 1, 1024, 131072, 1048576 };
 /// Where a spline's parameter, 0 to 1, has it turn back, how much later it turns on again, less
 /// than a quarter, and how far it reaches.
-const FOLD_BACK = [_]f64{ 0.06, 0.3, 0.52, 0.81 };
-const FOLD_AFTER: f64 = 0.03;
+const FOLD_BACK = [_]f64{ 0.02, 0.31, 0.59, 0.88 };
+const FOLD_AFTER: f64 = 0.09;
 const FOLD_REACH = [_]f64{ 10, 100, 1000 };
 /// The most corners a sheet of `arcSheet` has.
 const ARC_SHEET_CORNERS = 9;
@@ -3793,6 +3793,12 @@ test "revolve: a long turn is split at its middle however large the profile and 
         try test_helpers.expectValidAt(&solid, .global);
         // Two caps, a floor and a roof, and each side in halves
         try testing.expectEqual(8, solid.counts().faces);
+        // The half itself, and a rounding past it, is one span
+        for ([_]f64{ std.math.pi, std.math.nextAfter(f64, std.math.pi, 4) }) |half| {
+            var one = try revolvedInFrame(&profile, 0, std.math.copysign(half, angle), &diag);
+            defer one.deinit();
+            try testing.expectEqual(6, one.counts().faces);
+        }
     };
 }
 
