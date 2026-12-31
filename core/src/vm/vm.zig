@@ -3620,7 +3620,7 @@ pub const VM = struct {
     }
 
     /// Pushes the next element of the `for` loop whose state is in the frame's locals from
-    /// `slot` (the iterable, how far it has got: `taken`, and a Map's keys) and returns how
+    /// `slot` (the iterable, how far it has got: `taken`, and a Map's walk) and returns how
     /// far it has got then, or null when there are no more. A Range yields the values
     /// Range#each does and a Map or a JsonObject its [key, value] pairs; an Array is read
     /// live, so it may grow while the loop runs.
@@ -3639,30 +3639,44 @@ pub const VM = struct {
             self.push(value.Value.initNumber(span.at(taken)));
             return taken + 1;
         }
-        if (iterable.isMap() or iterable.isJsonObject()) return self.pushForEntry(frame, slot, .of(iterable), taken);
+        if (iterable.isMap() or iterable.isJsonObject()) return self.pushForEntry(frame, slot, iterable, taken);
         return self.fail(.TypeError, "for expects an Array, a Range, a Map or a JsonObject, got {s}", .{self.typeName(iterable)});
     }
 
     /// pushForElement for a Map's (or a JsonObject's) entries, as a block's walk of it gives
-    /// them (classes/map.zig's Walk): the [key, value] pair of the next of the keys there
-    /// when the loop began (kept in its third local) that is still there, with its value now.
-    /// One deleted before its turn is passed over (walked by position, deleting the entry
-    /// given skipped the next), and one added isn't given. `taken`: the keys passed.
-    fn pushForEntry(self: *VM, frame: *CallFrame, slot: usize, entries: value.Entries, taken: u64) error{OutOfMemory}!?u64 {
-        const map = entries.table;
-        if (self.getLocal(frame, slot + 2).isNil()) {
-            const keys = try self.gc.allocateArrayOfEntries(self, entries, .key);
-            self.setLocal(frame, slot + 2, value.Value.initObj(&keys.obj));
-        }
-        const keys = self.getLocal(frame, slot + 2).asArray().items.items;
+    /// them (classes/map.zig's Walk): the [key, value] pair of the next entry there when the
+    /// loop began that is still there, with its value now, read in place by position. One
+    /// deleted before its turn is passed over, and one added isn't given, nor one deleted
+    /// and put again (it is a new entry, past the last). `taken`: the position to read next.
+    /// The loop's third local holds the Map's token, which keeps the entries in their
+    /// places while the loop may go on (ObjMap.loop_token), and its fourth the position past
+    /// the last entry it gives; the keys were copied to an Array as each loop began, so a
+    /// loop left at its first entry cost as much as the Map is long.
+    fn pushForEntry(self: *VM, frame: *CallFrame, slot: usize, iterable: value.Value, taken: u64) error{OutOfMemory}!?u64 {
+        const table: *const value.ValueMap = if (iterable.isMap()) &iterable.asMap().table else &iterable.asJsonObject().map;
         var at: usize = @intCast(taken);
-        while (at < keys.len) : (at += 1) {
-            // The key is rooted by the keys kept, the value by the Map
-            const held = map.get(keys[at]) orelse continue;
+        if (self.getLocal(frame, slot + 3).isNil()) {
+            if (iterable.isMap()) {
+                const map = iterable.asMap();
+                // Kept by the loop's local, so that a collection leaves the Map its token
+                const token = map.loop_token orelse try self.gc.allocateArray(self);
+                self.setLocal(frame, slot + 2, value.Value.initObj(&token.obj));
+                map.loop_token = token;
+                at = map.first;
+            }
+            self.setLocal(frame, slot + 3, value.Value.initNumber(@floatFromInt(table.count())));
+        }
+        const end: usize = @intFromFloat(self.getLocal(frame, slot + 3).asNumber());
+        while (at < end) : (at += 1) {
+            const key = table.keys()[at];
+            if (key.isDeleted()) continue;
+            const held = table.values()[at];
+            // Both are the Map's still: nothing ran since they were read but the allocation,
+            // and a collection it runs marks the Map
             const pair = try self.gc.allocateArray(self);
             // Rooted before the items are added: appending may run a collection.
             self.push(value.Value.initObj(&pair.obj));
-            try pair.items.appendSlice(self.gc.trackingAllocator(), &.{ keys[at], held });
+            try pair.items.appendSlice(self.gc.trackingAllocator(), &.{ key, held });
             return at + 1;
         }
         return null;

@@ -24,6 +24,9 @@ const identifier = @import("../core/identifier.zig");
 
 /// Room for a compile error message such as "'cube' is a built-in and can't be assigned".
 const MAX_FAILURE_MESSAGE_LEN = 192;
+/// The hidden locals a `for` loop keeps its state in: the iterable, how far it has got, a
+/// Map's token and the position its walk ends at (VM.pushForElement).
+const FOR_STATE_SLOTS = 4;
 
 pub const CompileError = error{
     /// A call passed two blocks (`f(&b) { ... }`), or `yield` was given one.
@@ -2159,7 +2162,7 @@ pub const Compiler = struct {
     }
 
     /// `for targets in iterable ... end`. The iterable, how far the loop has got and a Map's
-    /// keys live in three hidden locals (see op_for_next), so around `break` and `next` the stack is as
+    /// walk (its token and its end, VM.pushForEntry) live in four hidden locals, so around `break` and `next` the stack is as
     /// in a while loop, and `return` leaves the method as from any loop. Like Ruby's, the
     /// loop's value is the iterable, or what `break` passes.
     fn compileForStmt(self: *Compiler, node: *const ast.Node, expected_entry_depth: usize) CompileError!void {
@@ -2167,16 +2170,17 @@ pub const Compiler = struct {
         const targets = self.tree.getLhsExprs(fs.targets);
         try self.declareTargets(targets);
 
-        const state = try self.hiddenLocalSlots(3);
+        const state = try self.hiddenLocalSlots(FOR_STATE_SLOTS);
         try self.compileNode(fs.iterable);
         try self.emitOpWithOperand(.op_set_local, .op_set_local_wide, state);
         try self.emitOp(.op_pop);
         try self.emitConstant(value.Value.initNumber(0));
         try self.emitOpWithOperand(.op_set_local, .op_set_local_wide, state + 1);
         try self.emitOp(.op_pop);
-        // A Map's keys, taken at its first step
+        // A Map's walk, begun at its first step
+        try self.emitForgetWalk(state);
         try self.emitOp(.op_nil);
-        try self.emitOpWithOperand(.op_set_local, .op_set_local_wide, state + 2);
+        try self.emitOpWithOperand(.op_set_local, .op_set_local_wide, state + 3);
         try self.emitOp(.op_pop);
 
         const loop_start = self.current_chunk.code.items.len;
@@ -2209,6 +2213,17 @@ pub const Compiler = struct {
         defer cur_loop.exit_jumps.deinit(self.allocator);
         for (cur_loop.exit_jumps.items) |jmp| self.patchJump(jmp);
         self.current_stack_depth = expected_entry_depth + 1;
+        // Out of the loop either way: its local lets the Map's token go, so the Map's
+        // deleted entries wait no longer than the next collection
+        try self.emitForgetWalk(state);
+    }
+
+    /// Clears the local of the `for` loop at `state` that holds a Map's token; the stack is
+    /// left as it was.
+    fn emitForgetWalk(self: *Compiler, state: u16) CompileError!void {
+        try self.emitOp(.op_nil);
+        try self.emitOpWithOperand(.op_set_local, .op_set_local_wide, state + 2);
+        try self.emitOp(.op_pop);
     }
 
     fn compileTernaryOp(self: *Compiler, node: *const ast.Node, expected_entry_depth: usize) CompileError!void {

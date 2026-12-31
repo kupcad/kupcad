@@ -410,6 +410,7 @@ pub const GC = struct {
         ptr.deleted = 0;
         ptr.walks = 0;
         ptr.first = 0;
+        ptr.loop_token = null;
         return ptr;
     }
 
@@ -898,7 +899,20 @@ pub const GC = struct {
         }
     }
 
+    /// Takes from each Map the token no `for` loop holds any more (ObjMap.loop_token: the
+    /// Map's own hold on it marks nothing), and drops the Map's deleted entries if they
+    /// waited for that. Before the sweep, which frees the tokens and resets the marks.
+    fn releaseLoopTokens(self: *GC) void {
+        for (self.maps.items) |map| {
+            const token = map.loop_token orelse continue;
+            if (token.obj.is_marked) continue;
+            map.loop_token = null;
+            if (map.obj.is_marked) map.dropDeletedIfMany(self.trackingAllocator());
+        }
+    }
+
     fn sweep(self: *GC, vm: *VM) void {
+        self.releaseLoopTokens();
         // --- SAFE ZERO-ALLOCATION MAP EVICTION ---
         // By iterating the backing arrays directly, we can safely remove from
         // the VM hashmaps without invalidating iterators or allocating temporary tracking lists.

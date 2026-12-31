@@ -210,7 +210,7 @@ while n < 3                            # `until` loops while the condition is fa
 end
 ```
 
-* `for` walks a Range exactly as `.each` does (steps, exclusive ends, negative and fractional steps), an Array as it is at each step (elements pushed during the loop are visited too), and a Map's pairs in insertion order. Anything else is a `TypeError`. One variable takes each element whole; several spread it like a multiple assignment.
+* `for` walks a Range exactly as `.each` does (steps, exclusive ends, negative and fractional steps), an Array as it is at each step (elements pushed during the loop are visited too), and a Map's pairs in insertion order (the entries there when the loop began, in place: one deleted before its turn isn't given, nor one added, nor one deleted and put again). Anything else is a `TypeError`. One variable takes each element whole; several spread it like a multiple assignment.
 * As in Ruby, a loop opens no scope: the loop variables, and whatever the body assigns, are still there after it.
 * `next` skips to the next element and `break value` ends the loop with that value; otherwise a `for` loop's value is what it iterated, and a `while` loop's is `nil`. Unlike in a block, `return` inside a loop returns from the enclosing `def`.
 

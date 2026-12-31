@@ -454,6 +454,12 @@ pub const ObjMap = struct {
     /// How many walks by position are under way (`beginWalk`): the deleted stay in their
     /// places until the last ends, as dropping them moves the entries a walk has yet to reach.
     walks: u32 = 0,
+    /// What each `for` loop walking it by position holds (in a local of its own), and the
+    /// Map holds weakly: while there is one the deleted stay in their places, as during a
+    /// walk. A `for` loop ends by a `break`, a `return` or an error as well as by running
+    /// out, so nothing ends its walk as `endWalk` does: a collection that finds no loop
+    /// holding the token takes it away (GC.releaseLoopTokens) and drops the deleted then.
+    loop_token: ?*ObjArray = null,
 
     /// Its deleted entries are dropped once they are this many and outnumber the live ones.
     pub const MIN_DELETED_DROPPED = 8;
@@ -479,7 +485,7 @@ pub const ObjMap = struct {
             const keys = self.table.keys();
             while (self.first < keys.len and keys[self.first].isDeleted()) self.first += 1;
         }
-        if (self.walks == 0) self.dropDeletedIfMany(allocator);
+        self.dropDeletedIfMany(allocator);
         return held;
     }
 
@@ -496,12 +502,14 @@ pub const ObjMap = struct {
 
     pub fn endWalk(self: *ObjMap, allocator: std.mem.Allocator) void {
         self.walks -= 1;
-        if (self.walks == 0) self.dropDeletedIfMany(allocator);
+        self.dropDeletedIfMany(allocator);
     }
 
     /// Drops the deleted once they outnumber the live ones: so many deletes pay for the
-    /// rebuild. Without the memory now, later.
-    fn dropDeletedIfMany(self: *ObjMap, allocator: std.mem.Allocator) void {
+    /// rebuild. Without the memory now, later; and not while something walks it by
+    /// position, as dropping them moves the entries the walk has yet to reach.
+    pub fn dropDeletedIfMany(self: *ObjMap, allocator: std.mem.Allocator) void {
+        if (self.walks > 0 or self.loop_token != null) return;
         if (self.deleted >= MIN_DELETED_DROPPED and self.deleted * 2 > self.table.count()) self.dropDeleted(allocator) catch {};
     }
 
