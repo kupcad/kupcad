@@ -922,6 +922,16 @@ const CycleRuns = struct {
         return vec.distance2(self.point(span.first), self.point(span.last));
     }
 
+    /// Whether the piece from `p` to `q` runs forward along a run, `along` from its first point to its
+    /// last and `length` long, or square to it to rounding. A bevel's corner cut through is two
+    /// pieces, each square to the side it leaves: how far such a piece runs along the merged side is
+    /// rounding. By its sign the corner was merged in place and, moved far out, kept as an edge under
+    /// the minimum feature size, refused (find lu).
+    fn isOnward(self: CycleRuns, p: Vec2, q: Vec2, along: Vec2, length: f64) bool {
+        const step = vec.dot2(vec.sub2(q, p), along) / length;
+        return step > 0 or canonical.tieToRounding(self.tol, step, 0);
+    }
+
     /// How far a middle point `m` of a span from vertex `first` to `last` lies off the boundary:
     /// within the zone of the pieces between them (D27's band) no curve moves past the zone.
     fn offPieces(self: CycleRuns, m: Vec2, first: usize, last: usize) canonical.Comparison {
@@ -969,11 +979,11 @@ const CycleRuns = struct {
             const before_b = if (sb.first == sb.last) k < sb.first else at <= mid_b;
             if (!after_a or !before_b) continue;
             const v = self.point(k);
-            forward = forward and vec.dot2(vec.sub2(v, before), along) > 0;
+            forward = forward and self.isOnward(before, v, along, length);
             before = v;
             if (length > 0) tally.add(canonical.Comparison.distance(@abs(predicates.orient2d(p, v, q)) / length, self.tol.zone, scale));
         }
-        forward = forward and vec.dot2(vec.sub2(q, before), along) > 0;
+        forward = forward and self.isOnward(before, q, along, length);
         const verdict = tally.verdict();
         if (forward and verdict == .same) return null;
         return switch (verdict) {
@@ -998,7 +1008,7 @@ const CycleRuns = struct {
         var p = a;
         for (lo + 1..hi + 1) |k| {
             const q = self.point(k);
-            forward = forward and vec.dot2(vec.sub2(q, p), along) > 0;
+            forward = forward and self.isOnward(p, q, along, length);
             p = q;
             if (k == hi) break;
             const off = canonical.Comparison.distance(@abs(predicates.orient2d(a, q, c)) / length, self.tol.zone, scale);

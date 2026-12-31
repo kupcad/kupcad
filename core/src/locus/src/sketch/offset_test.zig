@@ -71,6 +71,14 @@ const CUSP_MOVES = [_]struct { angle: f64, shift: Vec2 }{
     .{ .angle = 0.3, .shift = .{ 1e5, -2e5 } },
 };
 const CUSP_AREA_CLOSE: f64 = 1e-9;
+/// The short bevels' family (find lu): how far a pentagon is grown and shrunk, in zones, its bevels
+/// 1.1 to 1.6 zones long, each held by a side; its corners' angles about its middle and its radii;
+/// and how it is laid.
+const SHORT_BEVELS = [_]f64{ 1.04, 1.07, 1.11, 1.19 };
+const SHORT_BEVEL_CORNERS = [_][5]f64{ .{ 0, 1.2566, 2.5133, 3.7699, 5.0265 }, .{ 0.1, 1.3, 2.7, 3.8, 5.1 }, .{ 0, 1.1, 2.4, 3.9, 5.2 } };
+const SHORT_BEVEL_RADII = [_]f64{ 3, 40, 500 };
+const SHORT_BEVEL_TURNS = [_]f64{ 0, 0.3, 2.1 };
+const SHORT_BEVEL_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 30, -20 }, .{ 1e4, 2e4 }, .{ 1e5, -2e5 } };
 /// The teeth's family (find sa): a star's points, its tips' and roots' radii, and how far it is
 /// moved: past several of its teeth.
 const TEETH_POINTS = [_]usize{ 200, 600 };
@@ -1034,7 +1042,7 @@ fn touchSheet(rect: bool, gap: f64, angle: f64, shift: Vec2, mirrored: bool, dia
 /// One outline as a sheet, each point mirrored in the y axis (when asked), turned and
 /// shifted.
 fn placedOutline(edges: []const primitives.OutlineEdge, turn: Vec2, shift: Vec2, mirrored: bool, diag: *Diagnostics) !Body {
-    var placed: [4]primitives.OutlineEdge = undefined;
+    var placed: [5]primitives.OutlineEdge = undefined;
     for (edges, 0..) |e, k| {
         var m = e;
         if (mirrored) {
@@ -1992,4 +2000,31 @@ test "offset: how often one outline's cuts are asked after decides nothing about
         var moved = try offset.offset(allocator, &sheet, ASKED_BY, .miter, ASKED_MITER, .{}, &diag);
         defer moved.deinit();
     }
+}
+
+test "offset: a bevel as short as a zone or two is held by its side wherever the sheet lies, turned and mirrored (find lu)" {
+    talloc.begin();
+    defer talloc.end();
+    for (SHORT_BEVEL_CORNERS) |angles| for (SHORT_BEVEL_RADII) |radius| for (SHORT_BEVELS) |zones| for ([_]f64{ 1, -1 }) |sign| {
+        var corners: [angles.len]Vec2 = undefined;
+        for (&corners, angles) |*p, angle| p.* = .{ radius * @cos(angle), radius * @sin(angle) };
+        var outline: [corners.len]primitives.OutlineEdge = undefined;
+        for (&outline, corners, 0..) |*e, a, i| e.* = .{ .a = a, .b = corners[(i + 1) % corners.len] };
+        for (SHORT_BEVEL_SHIFTS) |shift| for (SHORT_BEVEL_TURNS) |angle| for ([_]bool{ false, true }) |mirrored| {
+            errdefer std.debug.print("corners at {any}, radius {d}, {d} zones, shift {any}, turn {d}, mirrored {}\n", .{ angles, radius, sign * zones, shift, angle, mirrored });
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            var sheet = try placedOutline(&outline, .{ @cos(angle), @sin(angle) }, shift, mirrored, &diag);
+            defer sheet.deinit();
+            var grown_or_shrunk = offset.offset(talloc.allocator(), &sheet, sign * zones * tol.zone, .bevel, 2, .{}, &diag) catch |e| {
+                // Far out a bevel's two ends are the zone from a side to the coarser rounding there (D27)
+                try testing.expectEqual(error.Degenerate, e);
+                try testing.expectEqual(Code.at_tolerance, diag.first().?.code);
+                try testing.expect(shift[0] != 0);
+                continue;
+            };
+            defer grown_or_shrunk.deinit();
+            try testing.expectEqual(corners.len, grown_or_shrunk.edges.items.len);
+        };
+    };
 }
