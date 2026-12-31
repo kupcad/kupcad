@@ -1130,7 +1130,7 @@ const Section = struct {
             return self.straightTrace(f, vec.normalized(vec.cross(self.plane.n, n)).?, null);
         };
         switch (trace_of.curves[0]) {
-            .line => |line| return self.straightTrace(f, line.d, surface.cylinder.r),
+            .line => |line| return self.straightTrace(f, line.d, surface.cylinder),
             .circle => {
                 const axis = Axis.of(surface, self.plane).?;
                 // The one circle between the patch's sides is in it; of a tube's two, as its
@@ -1230,15 +1230,18 @@ const Section = struct {
     /// `dir` or back, that they balance. A generator crosses the plane only where the
     /// cylinder is tilted within the zone, one end of it on the plane and one over it, and
     /// beside the crown neither side of it is told from its normal: the line from there ends
-    /// where the end arc comes down on either side. A plane's one line is balanced as it is.
-    fn settleRulings(self: *Section, dir: Vec3) void {
+    /// where the end arc comes down on either side. Only where the crown there is on the plane too: one
+    /// past the zone over it parts the two lines, and a generator 1.6 zones down the side of it, given
+    /// to the other's line, had the slice of a leaning roof empty (the conditions' audit of
+    /// 2027-01-01). A plane's one line is balanced as it is.
+    fn settleRulings(self: *Section, dir: Vec3, axis: Axis, radius: f64) void {
         var open: i32 = 0;
         for (self.marks.items) |m| {
             if (!m.taken and vec.dot(m.way, dir) > 0) open += if (m.start) 1 else -1;
         }
         for (self.marks.items) |*m| {
             if (open == 0) return;
-            if (m.taken or !m.ruling) continue;
+            if (m.taken or !m.ruling or !self.crownOn(axis, radius, m.p)) continue;
             // What moving it to the other line adds to this one's
             const ahead = vec.dot(m.way, dir) > 0;
             const change: i32 = if (ahead == m.start) -1 else 1;
@@ -1248,22 +1251,29 @@ const Section = struct {
         }
     }
 
+    /// Whether the crown of the lying cylinder of `radius` about `axis`, along the axis where its
+    /// point `p` is and on `p`'s side of it, is on the plane.
+    fn crownOn(self: *const Section, axis: Axis, radius: f64, p: Vec3) bool {
+        const up = vec.dot(axis.out(p), self.plane.n);
+        return @abs(self.plane.height(p) - up + std.math.copysign(radius, up)) <= self.tol.zone;
+    }
+
     /// Face `f`'s pieces along its straight trace: a plane's line, running `dir`, or the two of
-    /// a lying cylinder of `radius`, one running `dir` and the other back. They run between the
+    /// a lying `cylinder`, one running `dir` and the other back. They run between the
     /// marks the faces share (`chain`), or, where such a piece would leave the face
     /// (`strays`), between its edges' exact crossings, and along its edges from those to the
     /// shared ones (`exactMarks`).
-    fn straightTrace(self: *Section, f: types.FaceIndex, dir: Vec3, radius: ?f64) Error!void {
+    fn straightTrace(self: *Section, f: types.FaceIndex, dir: Vec3, cylinder: ?surfaces.Cylinder) Error!void {
         const both = [2]Vec3{ dir, vec.neg(dir) };
-        const ways = both[0..if (radius != null) 2 else 1];
-        self.settleRulings(dir);
+        const ways = both[0..if (cylinder != null) 2 else 1];
+        if (cylinder) |c| self.settleRulings(dir, Axis.of(.{ .cylinder = c }, self.plane).?, c.r);
         const leaves = for (ways) |way| {
             self.takeLine(way);
-            if (try self.strays(.{ .line = .{ .dir = way, .of_two = radius } })) break true;
+            if (try self.strays(.{ .line = .{ .dir = way, .of_two = if (cylinder) |c| c.r else null } })) break true;
         } else false;
         if (leaves) {
             try self.exactMarks();
-            self.settleRulings(dir);
+            if (cylinder) |c| self.settleRulings(dir, Axis.of(.{ .cylinder = c }, self.plane).?, c.r);
         } else try self.riseEdges();
         for (ways) |way| {
             self.takeLine(way);

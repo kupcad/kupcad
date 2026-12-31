@@ -4329,8 +4329,9 @@ const REACH_SHARES = [_]f64{ -1.03, -0.97, 0.97, 1.03 };
 const Reaching = struct { body: Body, top: f64, reach: f64 };
 
 /// The solids a farthest point of every kind is on: a corner, an arc between its ends, an arc whose
-/// far side the solid has not, a ball's and a ring's face, and a ball's far side the solid has not.
-const REACH_KINDS = 8;
+/// far side the solid has not, a ball's, a ring's and a round wall's face, and a ball's far side the
+/// solid has not.
+const REACH_KINDS = 9;
 
 fn reaching(kind: usize, diag: *Diagnostics) !Reaching {
     const allocator = talloc.allocator();
@@ -4357,6 +4358,15 @@ fn reaching(kind: usize, diag: *Diagnostics) !Reaching {
         defer part.deinit();
         const stand = Affine.translate(.{ 4 * @cos(1.0), 4 * @sin(1.0), 0 }).compose(&Affine.rotate(vec.X3, PI / 2.0));
         return .{ .body = try turned(&part, stand), .top = 1, .reach = 10 };
+    }
+    if (kind == 8) {
+        // Part of a round wall, its farthest point between the ends of its rims
+        var wall = try primitives.outlines(allocator, tol, &.{&.{ .{ .a = .{ 4, 0 }, .b = .{ 5, 0 } }, .{ .a = .{ 5, 0 }, .b = .{ 5, 1 } }, .{ .a = .{ 5, 1 }, .b = .{ 4, 1 } }, .{ .a = .{ 4, 1 }, .b = .{ 4, 0 } } }}, diag);
+        defer wall.deinit();
+        var part = try sweep.revolve(allocator, &wall, vec.ZERO3, vec.Y3, 2, .{}, diag);
+        defer part.deinit();
+        const stand = Affine.translate(.{ 4 * @cos(1.0), 4 * @sin(1.0), 0 }).compose(&Affine.rotate(vec.X3, PI / 2.0));
+        return .{ .body = try turned(&part, stand), .top = 1, .reach = std.math.hypot(@as(f64, 9), 1) };
     }
     // An eighth of a ball, bulging away from the origin or towards it
     var eighth = try sweep.revolve(allocator, &sheet, vec.ZERO3, vec.Y3, PI / 2.0, .{}, diag);
@@ -4626,6 +4636,138 @@ test "slice: a ring rounded up to beside its crown, or just past it, whole and i
             const got = try tiltOutcome(&moved, if (over) -h else h);
             errdefer std.debug.print("ended {any}, between {e} and {e}\n", .{ got, least, most });
             try testing.expectEqual(null, got.code);
+            try testing.expect(got.area >= least - slack and got.area <= most + slack);
+        };
+    };
+}
+
+/// A roof's upper outline from left to right, `r` the radius of its domes: straight between two
+/// points, or bent up by an arc whose centre is under `c`.
+const RoofEdge = struct { a: Vec2, b: Vec2, c: ?Vec2 = null };
+
+/// How long the roofs are; how wide their profiles, in the reach of a dome of `ROOF_R` at the zone;
+/// how far they rise along their length, in zones; and how far under their domes' crown the plane
+/// is, in zones.
+const ROOF_R: f64 = 2;
+const ROOF_LONG: f64 = 7;
+const ROOF_KINDS = 5;
+const ROOF_MOST = 5;
+const ROOF_REACH: f64 = @sqrt(2 * ROOF_R * 1e-5);
+const ROOF_RISES = [_]f64{ 0, 0.35, 0.83, -0.83 };
+const ROOF_UNDER = [_]f64{ -0.6, 0.6, 1.23, 1.7, 2.6, 5 };
+
+/// A point of the dome over `c`, `x` from its middle.
+fn onDome(c: Vec2, x: f64) Vec2 {
+    return .{ c[0] + x, c[1] + @sqrt((ROOF_R - x) * (ROOF_R + x)) };
+}
+
+/// The roofs: a dome ended beside its crown, with a wall or a flat from there; two domes and the
+/// valley between them; three; and a dome with a slot in it.
+fn roofOf(kind: usize, share: f64, held: *[ROOF_MOST]RoofEdge) []const RoofEdge {
+    const x = share * ROOF_REACH;
+    const c = Vec2{ 0, -ROOF_R };
+    const side = Vec2{ 1.5, onDome(c, 1.5)[1] };
+    const other = Vec2{ -1.5, side[1] };
+    held.* = switch (kind) {
+        0 => .{ .{ .a = onDome(c, x), .b = side, .c = c }, undefined, undefined, undefined, undefined },
+        1 => .{ .{ .a = .{ -1, onDome(c, x)[1] }, .b = onDome(c, x) }, .{ .a = onDome(c, x), .b = side, .c = c }, undefined, undefined, undefined },
+        2 => blk: {
+            const d = @abs(x) + 0.1 * ROOF_REACH;
+            const l = Vec2{ -d, -ROOF_R };
+            const r = Vec2{ d, -ROOF_R };
+            break :blk .{ .{ .a = onDome(l, -1), .b = .{ 0, onDome(l, d)[1] }, .c = l }, .{ .a = .{ 0, onDome(r, -d)[1] }, .b = onDome(r, 1), .c = r }, undefined, undefined, undefined };
+        },
+        3 => blk: {
+            const d = 2 * (@abs(x) + 0.1 * ROOF_REACH);
+            const l = Vec2{ -d, -ROOF_R };
+            const r = Vec2{ d, -ROOF_R };
+            break :blk .{ .{ .a = onDome(l, -1), .b = onDome(l, d / 2), .c = l }, .{ .a = onDome(c, -d / 2), .b = onDome(c, d / 2), .c = c }, .{ .a = onDome(r, -d / 2), .b = onDome(r, 1), .c = r }, undefined, undefined };
+        },
+        else => .{ .{ .a = other, .b = onDome(c, x), .c = c }, .{ .a = onDome(c, x), .b = .{ x + 0.0043, -0.5 } }, .{ .a = .{ x + 0.0043, -0.5 }, .b = onDome(c, x + 0.0087) }, .{ .a = onDome(c, x + 0.0087), .b = side, .c = c }, undefined },
+    };
+    return held[0..([_]usize{ 1, 2, 2, 3, 4 })[kind]];
+}
+
+/// How much of the roof's width is over the height `y`.
+fn roofWidth(edges: []const RoofEdge, y: f64) f64 {
+    var sum: f64 = 0;
+    for (edges) |e| {
+        var low = e.a[0];
+        var high = e.b[0];
+        if (e.c) |c| {
+            const up = y - c[1];
+            if (up >= ROOF_R) continue;
+            const half = @sqrt((ROOF_R - up) * (ROOF_R + up));
+            low = @max(low, c[0] - half);
+            high = @min(high, c[0] + half);
+        } else if (e.a[1] == e.b[1]) {
+            if (y >= e.a[1]) continue;
+        } else {
+            const at = e.a[0] + (y - e.a[1]) / (e.b[1] - e.a[1]) * (e.b[0] - e.a[0]);
+            if (e.b[1] > e.a[1]) low = @max(low, at) else high = @min(high, at);
+        }
+        sum += @max(0, high - low);
+    }
+    return sum;
+}
+
+/// The area of the roof, rising by `rise` over its length, over the height `y` at its middle.
+fn roofArea(edges: []const RoofEdge, rise: f64, y: f64) f64 {
+    var sum: f64 = 0;
+    for (0..TOP_STRIPS) |i| sum += roofWidth(edges, y - rise * ((@as(f64, @floatFromInt(i)) + 0.5) / TOP_STRIPS - 0.5));
+    return sum * ROOF_LONG / TOP_STRIPS;
+}
+
+/// The roof's solid, `ROOF_LONG` long along z.
+fn roofBody(top: []const RoofEdge, diag: *Diagnostics) !Body {
+    var outline: [ROOF_MOST + 3]primitives.OutlineEdge = undefined;
+    // Along the top from right to left, then down and back under it
+    for (top, 0..) |_, i| {
+        const e = top[top.len - 1 - i];
+        outline[i] = .{ .a = if (i > 0) outline[i - 1].b else e.b, .b = e.a, .arc = if (e.c) |c| .{ .c = c, .r = ROOF_R, .ccw = true } else null };
+    }
+    const l = outline[top.len - 1].b;
+    const r = outline[0].a;
+    const feet = [2]Vec2{ .{ l[0], -ROOF_R }, .{ r[0], -ROOF_R } };
+    outline[top.len..][0..3].* = .{ .{ .a = l, .b = feet[0] }, .{ .a = feet[0], .b = feet[1] }, .{ .a = feet[1], .b = r } };
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{outline[0 .. top.len + 3]}, diag);
+    defer sheet.deinit();
+    return sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, ROOF_LONG }, .{}, diag);
+}
+
+test "slice: a lying roof of domes ended by a wall, a flat, each other or a slot beside their crowns, rising within the zone, is cut within the zone in height; refused only where the plane leaves a dome along its length; in every frame" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var case: usize = 0;
+    for (0..ROOF_KINDS) |kind| for (ENDED_AT) |share| {
+        var held: [ROOF_MOST]RoofEdge = undefined;
+        const top = roofOf(kind, share, &held);
+        var roof = try roofBody(top, &diag);
+        defer roof.deinit();
+        for (ROOF_RISES) |zones| for (ROOF_UNDER) |under| for (0..3) |_| {
+            errdefer std.debug.print("roof {d}, ended {d} reaches off, rising {d} zones, {d} zones under the crown\n", .{ kind, share, zones, under });
+            const rise = zones * tol.zone;
+            const h = -under * tol.zone;
+            const least = roofArea(top, rise, h + tol.zone);
+            const most = roofArea(top, rise, h - tol.zone);
+            // Along −y, its middle over the origin, its end at z = 0 the higher
+            const stand = Affine.rotate(vec.X3, PI / 2.0 + rise / ROOF_LONG).compose(&Affine.translate(.{ 0, 0, -ROOF_LONG / 2 }));
+            case += 1;
+            const over = case % 2 == 0;
+            var place = Affine.translate(LK_MOVES[case / 8 % 2]).compose(&placement(case % 4, case % 3 == 0, vec.ZERO3)).compose(&stand);
+            if (over) place = Affine.mirror(vec.Z3).compose(&place);
+            var moved = try turned(&roof, place);
+            defer moved.deinit();
+            const got = try tiltOutcome(&moved, if (over) -h else h);
+            errdefer std.debug.print("ended {any}, between {e} and {e}\n", .{ got, least, most });
+            if (got.code) |code| {
+                try testing.expectEqual(.below_feature_size, code);
+                try testing.expect(@abs(under - 1) < @abs(zones) / 2);
+                continue;
+            }
+            const slack = LK_STRIPS_CLOSE * most + 2 * ROOF_LONG * LO_MOVED;
             try testing.expect(got.area >= least - slack and got.area <= most + slack);
         };
     };
