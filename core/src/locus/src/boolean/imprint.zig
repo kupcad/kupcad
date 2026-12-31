@@ -128,14 +128,11 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, options: diagnosti
     var refusals: diagnostics.Refusals = .{};
     for (0..2) |k| {
         const body = paves.operands[k];
-        var shells = traverse.Shells.init(body);
-        while (shells.next() catch return corrupt(diag)) |s| {
-            var faces = traverse.Faces.init(body, s);
-            while (faces.next() catch return corrupt(diag)) |f| {
-                try options.checkCancel();
-                const mark = diagnostics.Refusals.mark(diag);
-                face(allocator, paves, @intCast(k), f, &out, diag) catch |err| try refusals.caught(diag, mark, err);
-            }
+        var faces = traverse.BodyFaces.init(body);
+        while (faces.next() catch return corrupt(diag)) |f| {
+            try options.checkCancel();
+            const mark = diagnostics.Refusals.mark(diag);
+            face(allocator, paves, @intCast(k), f, &out, diag) catch |err| try refusals.caught(diag, mark, err);
         }
     }
     try refusals.settle(diag);
@@ -173,21 +170,18 @@ pub fn wholeFaces(allocator: std.mem.Allocator, paves: *const Paves, diag: *Diag
     errdefer out.deinit();
     for (0..2) |k| {
         const body = paves.operands[k];
-        var shells = traverse.Shells.init(body);
-        while (shells.next() catch return corrupt(diag)) |s| {
-            var faces = traverse.Faces.init(body, s);
-            while (faces.next() catch return corrupt(diag)) |f| {
-                const first_loop: u32 = @intCast(out.loops.items.len);
-                var loops = traverse.Loops.init(body, f);
-                while (loops.next() catch return corrupt(diag)) |l| {
-                    if (body.loop(l).first == .none) continue;
-                    const start: u32 = @intCast(out.vertices.items.len);
-                    var it = traverse.Coedges.init(body, l);
-                    while (it.next() catch return corrupt(diag)) |c| try out.vertices.append(allocator, paves.vertex_of[k][@backingInt(body.coedgeStart(c))]);
-                    try out.loops.append(allocator, .{ start, @intCast(out.vertices.items.len - start) });
-                }
-                try out.items.append(allocator, .{ .operand = @intCast(k), .face = @backingInt(f), .first_loop = first_loop, .loop_count = @intCast(out.loops.items.len - first_loop) });
+        var faces = traverse.BodyFaces.init(body);
+        while (faces.next() catch return corrupt(diag)) |f| {
+            const first_loop: u32 = @intCast(out.loops.items.len);
+            var loops = traverse.Loops.init(body, f);
+            while (loops.next() catch return corrupt(diag)) |l| {
+                if (body.loop(l).first == .none) continue;
+                const start: u32 = @intCast(out.vertices.items.len);
+                var it = traverse.Coedges.init(body, l);
+                while (it.next() catch return corrupt(diag)) |c| try out.vertices.append(allocator, paves.vertex_of[k][@backingInt(body.coedgeStart(c))]);
+                try out.loops.append(allocator, .{ start, @intCast(out.vertices.items.len - start) });
             }
+            try out.items.append(allocator, .{ .operand = @intCast(k), .face = @backingInt(f), .first_loop = first_loop, .loop_count = @intCast(out.loops.items.len - first_loop) });
         }
     }
     return out;

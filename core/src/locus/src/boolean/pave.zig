@@ -54,6 +54,8 @@ const scan = @import("../spatial/scan.zig");
 const curves = @import("../geometry/curves.zig");
 const body_mod = @import("../topology/body.zig");
 const traverse = @import("../topology/traverse.zig");
+const union_find = @import("../math/union_find.zig");
+const collect = @import("../spatial/collect.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const grid = @import("../spatial/grid.zig");
 const bvh_mod = @import("../spatial/bvh.zig");
@@ -315,22 +317,10 @@ const InPlane = struct {
 /// The items of `tree` whose boxes `box` meets, into `out` in ascending order, not the tree's
 /// visit's.
 fn itemsNear(allocator: std.mem.Allocator, tree: *const Bvh, box: Box3, out: *std.ArrayList(u32)) Error!void {
-    const Collect = struct {
-        allocator: std.mem.Allocator,
-        out: *std.ArrayList(u32),
-        failed: bool = false,
-        fn visit(c: *@This(), item: u32) bool {
-            c.out.append(c.allocator, item) catch {
-                c.failed = true;
-                return false;
-            };
-            return true;
-        }
-    };
     out.clearRetainingCapacity();
-    var collect: Collect = .{ .allocator = allocator, .out = out };
-    tree.query(box, &collect, Collect.visit);
-    if (collect.failed) return error.OutOfMemory;
+    var found: collect.Items = .{ .allocator = allocator, .out = out };
+    tree.query(box, &found, collect.Items.visit);
+    try found.done();
     std.mem.sort(u32, out.items, {}, std.sort.asc(u32));
 }
 
@@ -755,7 +745,7 @@ fn runThrough(allocator: std.mem.Allocator, a: *const Body, b: *const Body, tol:
     try filler.commonBlocks();
     try filler.faceFace();
     try filler.nearlyCoplanar();
-    for (0..2) |k| for (p.sections[k]) |*list| sortUnique([2]u32, list, lessPair);
+    for (0..2) |k| for (p.sections[k]) |*list| sortUnique([2]u32, list, vec.pairBefore);
     try filler.coplanarTogether();
     try filler.sectionsApart();
     // The paves' canary: in a build with runtime safety (the tests and the fuzz sessions,
@@ -988,7 +978,7 @@ const Filler = struct {
             p.vertex_of[1][i] = try self.addPoint(q, v.gap, v.computed_at, 2);
         }
         // Each merged vertex at its points' ball
-        std.mem.sort([2]u32, taken.items, {}, lessPair);
+        std.mem.sort([2]u32, taken.items, {}, vec.pairBefore);
         var points: std.ArrayList(Vec3) = .empty;
         defer points.deinit(self.allocator);
         var gaps: std.ArrayList(f64) = .empty;
@@ -1179,11 +1169,11 @@ const Filler = struct {
         // The points by set, each set's in index order
         const by_set = try self.allocator.alloc(u32, n);
         defer self.allocator.free(by_set);
-        for (set, 0..) |*s, i| s.* = @intCast(i);
+        union_find.alone(set);
         for (out, points, gaps) |*o, q, g| o.* = .{ .centre = q, .gap = g };
         while (true) {
             // The sets' balls (each held by its first point) joined where one
-            for (root, 0..) |*r, i| r.* = @intCast(i);
+            union_find.alone(root);
             var largest: f64 = 0;
             for (out, set, 0..) |o, s, i| if (s == i) {
                 largest = @max(largest, o.gap);
@@ -1206,9 +1196,7 @@ const Filler = struct {
                     work.add(.pave_merges, 1);
                     switch (self.p.decide.merged(vec.distance(out[i].centre, out[j].centre), out[i].gap, out[j].gap)) {
                         .same => {
-                            const ri = findRoot(root, @intCast(i));
-                            const rj = findRoot(root, @intCast(j));
-                            if (ri != rj) root[@max(ri, rj)] = @min(ri, rj);
+                            union_find.unite(root, @intCast(i), @intCast(j));
                             joined = true;
                         },
                         .at_tolerance => return self.atTolerance(vec.distance(out[i].centre, out[j].centre), incidence.jointReach(self.p.tol, out[i].gap, out[j].gap), entity),
@@ -1218,9 +1206,9 @@ const Filler = struct {
             }
             if (!joined) return;
             // Each point in its set's component, each component's ball over its points
-            for (set) |*s| s.* = findRoot(root, s.*);
+            for (set) |*s| s.* = union_find.rootOf(root, s.*);
             for (by_set, 0..) |*b, i| b.* = @intCast(i);
-            std.mem.sort(u32, by_set, set, bySet);
+            std.mem.sort(u32, by_set, set, union_find.byRoot);
             var start: usize = 0;
             while (start < n) {
                 const i = set[by_set[start]];
@@ -1236,11 +1224,6 @@ const Filler = struct {
             }
             for (out, set) |*o, s| o.* = out[s];
         }
-    }
-
-    fn bySet(set: []const u32, x: u32, y: u32) bool {
-        if (set[x] != set[y]) return set[x] < set[y];
-        return x < y;
     }
 
     /// The points `firsts[k]` of the items `k` of `cells` within `radius` of `q` (their
@@ -1260,9 +1243,9 @@ const Filler = struct {
                 return true;
             }
         };
-        var collect: Collect = .{ .allocator = self.allocator, .firsts = firsts, .out = out };
-        cells.query(q, radius, &collect, Collect.visit) catch |e| return gridError(self.diag, e);
-        if (collect.failed) return error.OutOfMemory;
+        var gathered: Collect = .{ .allocator = self.allocator, .firsts = firsts, .out = out };
+        cells.query(q, radius, &gathered, Collect.visit) catch |e| return gridError(self.diag, e);
+        if (gathered.failed) return error.OutOfMemory;
         std.mem.sort(u32, out.items, {}, std.sort.asc(u32));
     }
 
@@ -1645,7 +1628,7 @@ const Filler = struct {
                 try corners.append(self.allocator, @backingInt(operand.coedgeStart(c)));
             }
         }
-        std.mem.sort([2]u32, placed.items, {}, lessPair);
+        std.mem.sort([2]u32, placed.items, {}, vec.pairBefore);
         std.mem.sort(u32, corners.items, {}, std.sort.asc(u32));
         var rim: Rim = .{};
         errdefer rim.deinit(self.allocator);
@@ -2218,25 +2201,14 @@ const Filler = struct {
 
     /// The pairs of items of two trees whose boxes overlap, sorted.
     fn overlapping(self: *Filler, x: *const Bvh, y: *const Bvh) Error!std.ArrayList([2]u32) {
-        const Collect = struct {
-            allocator: std.mem.Allocator,
-            out: std.ArrayList([2]u32) = .empty,
-            failed: bool = false,
-            fn visit(c: *@This(), i: u32, j: u32) bool {
-                c.out.append(c.allocator, .{ i, j }) catch {
-                    c.failed = true;
-                    return false;
-                };
-                return true;
-            }
-        };
-        var collect: Collect = .{ .allocator = self.allocator };
-        errdefer collect.out.deinit(self.allocator);
-        x.queryPairs(y, &collect, Collect.visit);
-        if (collect.failed) return error.OutOfMemory;
-        work.add(.pave_pairs, collect.out.items.len);
-        std.mem.sort([2]u32, collect.out.items, {}, lessPair);
-        return collect.out;
+        var out: std.ArrayList([2]u32) = .empty;
+        errdefer out.deinit(self.allocator);
+        var found: collect.Pairs = .{ .allocator = self.allocator, .out = &out };
+        x.queryPairs(y, &found, collect.Pairs.visit);
+        try found.done();
+        work.add(.pave_pairs, out.items.len);
+        std.mem.sort([2]u32, out.items, {}, vec.pairBefore);
+        return out;
     }
 
     // --- vertex–face ---
@@ -3399,7 +3371,7 @@ const Filler = struct {
                 try edges.append(self.allocator, .{ at, entry.edge });
             }
         }
-        sortUnique([2]u32, &edges, lessPair);
+        sortUnique([2]u32, &edges, vec.pairBefore);
         for (edges.items) |placed| {
             const list = p.edge_paves[k][placed[1]].items;
             for (list[0 .. list.len - 1], list[1..]) |x, y| {
@@ -3698,7 +3670,7 @@ const Filler = struct {
             const other = 1 - k;
             pairs.clearRetainingCapacity();
             for (p.coplanar.items) |pair| try pairs.append(self.allocator, .{ pair[k], pair[other] });
-            std.mem.sort([2]u32, pairs.items, {}, lessPair);
+            std.mem.sort([2]u32, pairs.items, {}, vec.pairBefore);
             var start: usize = 0;
             while (start < pairs.items.len) {
                 var end = start;
@@ -3829,7 +3801,7 @@ const Filler = struct {
                     fn lessThan(_: void, x: Flat, y: Flat) bool {
                         if (x.lo != y.lo) return x.lo < y.lo;
                         if (x.own != y.own) return y.own;
-                        return lessPair({}, x.ends, y.ends);
+                        return vec.pairBefore({}, x.ends, y.ends);
                     }
                 };
                 std.mem.sort(Flat, flat.items, {}, Order.lessThan);
@@ -4189,14 +4161,6 @@ fn orderU32(key: u32, item: u32) std.math.Order {
     return std.math.order(key, item);
 }
 
-fn lessSecond(_: void, x: [2]u32, y: [2]u32) bool {
-    return x[1] < y[1] or (x[1] == y[1] and x[0] < y[0]);
-}
-
-fn lessPair(_: void, x: [2]u32, y: [2]u32) bool {
-    return x[0] < y[0] or (x[0] == y[0] and x[1] < y[1]);
-}
-
 fn lessTriple(_: void, x: [3]u32, y: [3]u32) bool {
     return std.mem.order(u32, &x, &y) == .lt;
 }
@@ -4248,17 +4212,6 @@ fn tooSmallLabel(k: usize, stage: Stage, split: SplitAt) []const u8 {
         .edge_edge => if (k == 0) "an edge of the first operand, too short to split where an edge of the second crosses it (edge–edge)" else "an edge of the second operand, too short to split where an edge of the first crosses it (edge–edge)",
         else => if (k == 0) "an edge of the first operand, too short to split where it crosses a face of the second (edge–face)" else "an edge of the second operand, too short to split where it crosses a face of the first (edge–face)",
     };
-}
-
-/// The root of `i` in the union–find `root` (each entry its parent, a root its own),
-/// halving the path.
-fn findRoot(root: []u32, i: u32) u32 {
-    var x = i;
-    while (root[x] != x) {
-        root[x] = root[root[x]];
-        x = root[x];
-    }
-    return x;
 }
 
 /// The grid of the merged vertices, its cells sized for `joinedVertex`'s search: the

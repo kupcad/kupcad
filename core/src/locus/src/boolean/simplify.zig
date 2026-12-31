@@ -55,6 +55,7 @@ const check = @import("../topology/check.zig");
 const integrals = @import("../topology/integrals.zig");
 const cover = @import("../topology/cover.zig");
 const chain_runs = @import("../geometry/runs.zig");
+const union_find = @import("../math/union_find.zig");
 const Stray = chain_runs.Stray;
 const Body = body_mod.Body;
 const Diagnostics = diagnostics.Diagnostics;
@@ -544,7 +545,7 @@ const Holding = struct { curve: CurveRef, off: Off, stray: Stray };
 ///
 /// Which records are as near, and whether they are a tie, is `canonical.nearestLine`'s,
 /// the one owner with `Provenance.sharedLine` and the interner, decided over the set:
-/// records one line to rounding (`canonical.oneLineOver`) but two records are a tie too (Leo
+/// records one line to rounding (`canonical.largestBand`) but two records are a tie too (Leo
 /// 2026-12-15, the interner's S16 rule for every line). Each nearest by a running pair
 /// hung on an order: the least record (a step's concave edge held by the floor's line and
 /// a box's 1e-12 off the faces, the area 9.999999999996 as stored and 9.99999999999525
@@ -942,7 +943,7 @@ fn collapseShortEdges(body: *Body, diag: *Diagnostics, log: ?*Log) Error!bool {
     @memset(touched, false);
     for (body.edges.items, goes) |e, g| {
         if (!g) continue;
-        unite(root, @backingInt(e.start), @backingInt(e.end));
+        union_find.unite(root, @backingInt(e.start), @backingInt(e.end));
         touched[@backingInt(e.start)] = true;
         touched[@backingInt(e.end)] = true;
     }
@@ -951,7 +952,7 @@ fn collapseShortEdges(body: *Body, diag: *Diagnostics, log: ?*Log) Error!bool {
     for (touched, 0..) |t, v| {
         if (t) try members.append(allocator, types.VertexIndex.of(v));
     }
-    for (members.items) |v| root[@backingInt(v)] = componentOf(root, @backingInt(v));
+    for (members.items) |v| root[@backingInt(v)] = union_find.rootOf(root, @backingInt(v));
     std.mem.sort(types.VertexIndex, members.items, @as([]const u32, root), byCluster);
     // The clusters, each settled (`settle`) before any collapses: where each goes is
     // decided against the body as the paves left it, never after a cluster earlier in the
@@ -1005,19 +1006,6 @@ fn byCluster(root: []const u32, a: types.VertexIndex, b: types.VertexIndex) bool
     const rb = root[@backingInt(b)];
     if (ra != rb) return ra < rb;
     return @backingInt(a) < @backingInt(b);
-}
-
-fn componentOf(root: []u32, k: u32) u32 {
-    var r = k;
-    while (root[r] != r) r = root[r];
-    return r;
-}
-
-/// Joins the clusters of `a` and `b`, the lesser root standing for both.
-fn unite(root: []u32, a: u32, b: u32) void {
-    const ra = componentOf(root, a);
-    const rb = componentOf(root, b);
-    if (ra != rb) root[@max(ra, rb)] = @min(ra, rb);
 }
 
 /// A cluster of vertices joined by short edges that go (`goes`, by edge), its members in

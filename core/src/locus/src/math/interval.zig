@@ -231,4 +231,3 @@ pub fn Box(comptime n: usize) type {
 
 pub const Box2 = Box(2);
 pub const Box3 = Box(3);
-pub const Box4 = Box(4);

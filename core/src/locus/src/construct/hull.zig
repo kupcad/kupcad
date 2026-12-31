@@ -29,6 +29,8 @@ const Diagnostics = diagnostics.Diagnostics;
 const Error = diagnostics.Error;
 
 const NONE: u32 = std.math.maxInt(u32);
+/// The faces of the least solid with planar faces, a tetrahedron.
+const LEAST_FACES = 4;
 
 const HalfEdge = struct {
     end: u32,
@@ -931,8 +933,13 @@ pub fn hullOf(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3
     defer loop_ranges.deinit(allocator);
     var face_loops: std.ArrayList([2]u32) = .empty;
     defer face_loops.deinit(allocator);
-    var next: std.AutoHashMapUnmanaged(u32, u32) = .empty;
-    defer next.deinit(allocator);
+    // Each point's successor along the boundary of the face at hand, none between faces: a map
+    // cleared for each face went over the room the largest had taken (a cone's base) for each side
+    const next = try allocator.alloc(u32, kept.items.len);
+    defer allocator.free(next);
+    @memset(next, NONE);
+    var starts: std.ArrayList(u32) = .empty;
+    defer starts.deinit(allocator);
     var cycle: std.ArrayList(u32) = .empty;
     defer cycle.deinit(allocator);
     var cycles: std.ArrayList([2]u32) = .empty;
@@ -940,39 +947,47 @@ pub fn hullOf(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3
     var points_of: std.ArrayList(u32) = .empty;
     defer points_of.deinit(allocator);
     var side: usize = 0;
+    var collapsed = false;
     for (faces.items, 0..) |key, g| {
         // The face's boundary as a successor map; a point with two successors is a face
         // touching itself
-        next.clearRetainingCapacity();
+        starts.clearRetainingCapacity();
         while (side < boundary.items.len and boundary.items[side].face == g) : (side += 1) {
             const s = boundary.items[side];
             work.add(.hull_steps, 1);
-            if ((try next.getOrPut(allocator, s.from)).found_existing) return diag.fail(error.Degenerate, .{ .code = .singular_vertex, .label = "a face of the hull touching itself" });
-            next.putAssumeCapacity(s.from, s.to);
+            if (next[s.from] != NONE) return diag.fail(error.Degenerate, .{ .code = .singular_vertex, .label = "a face of the hull touching itself" });
+            next[s.from] = s.to;
+            try starts.append(allocator, s.from);
         }
         // Its cycles, from the lowest point not yet used, without the dropped points
         cycles.clearRetainingCapacity();
         points_of.clearRetainingCapacity();
-        var starts: std.ArrayList(u32) = .empty;
-        defer starts.deinit(allocator);
-        var it = next.keyIterator();
-        while (it.next()) |k| try starts.append(allocator, k.*);
         std.mem.sort(u32, starts.items, {}, std.sort.asc(u32));
         for (starts.items) |start| {
-            if (drop[start] or next.get(start) == null) continue;
+            if (drop[start] or next[start] == NONE) continue;
             cycle.clearRetainingCapacity();
             var v = start;
-            const most = next.count();
-            var steps: usize = 0;
-            while (steps <= most) : (steps += 1) {
+            // Each side is taken off as it is gone over, so the walk ends
+            while (true) {
                 if (!drop[v]) try cycle.append(allocator, v);
-                const w = next.fetchRemove(v) orelse break;
-                v = w.value;
+                const to = next[v];
+                if (to == NONE) break;
+                next[v] = NONE;
+                v = to;
                 if (v == start) break;
             }
-            if (v != start or cycle.items.len < 3) return diag.fail(error.Degenerate, .{ .code = .loop_not_closed, .label = "a face of the hull" });
+            if (v != start) return diag.fail(error.Degenerate, .{ .code = .loop_not_closed, .label = "a face of the hull" });
+            // Between two points alone, the others each on their line within the tolerance: the
+            // face is no wider than that, and the faces along it meet in the one edge
+            if (cycle.items.len < 3) continue;
             try cycles.append(allocator, .{ @intCast(points_of.items.len), @intCast(cycle.items.len) });
             try points_of.appendSlice(allocator, cycle.items);
+        }
+        // Those of a cycle all of whose points are dropped
+        for (starts.items) |from| next[from] = NONE;
+        if (cycles.items.len == 0) {
+            collapsed = true;
+            continue;
         }
         // The outer cycle first: the one of the largest area about the face's outward normal
         const plane = b.body.geometry.planes.items[key.plane];
@@ -1008,6 +1023,8 @@ pub fn hullOf(allocator: std.mem.Allocator, tol: Tolerance, points: []const Vec3
         }
         try specs.append(allocator, .{ .surface = geometry.SurfaceRef.of(.plane, key.plane), .same_sense = key.same_sense, .loops = &.{}, .uv_box = uv, .off = groups.get(key).? });
     }
+    // Too few left to bound a solid: thinner than the tolerance all along
+    if (collapsed and specs.items.len < LEAST_FACES) return diag.fail(error.Degenerate, .{ .code = .sliver_face, .label = "the hull, its faces no wider than the tolerance," });
     for (loop_ranges.items) |range| try loop_specs.append(allocator, .{ .edges = edge_specs.items[range[0]..][0..range[1]] });
     for (specs.items, face_loops.items) |*spec, range| spec.loops = loop_specs.items[range[0]..][0..range[1]];
     return b.finish(specs.items, .outer);

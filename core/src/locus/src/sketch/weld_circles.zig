@@ -14,6 +14,7 @@ const std = @import("std");
 const vec = @import("../math/vec.zig");
 const canonical = @import("../geometry/canonical.zig");
 const geometry = @import("../geometry/types.zig");
+const union_find = @import("../math/union_find.zig");
 const Bvh = @import("../spatial/bvh.zig").Bvh;
 const weld_set = @import("../spatial/weld_set.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
@@ -40,7 +41,7 @@ pub fn weld(allocator: std.mem.Allocator, given: []const Round, tol: Tolerance, 
     // Each circle's set, by its least member; the sets' circles stand in `out` at that member
     const root = try allocator.alloc(u32, given.len);
     defer allocator.free(root);
-    for (root, 0..) |*r, i| r.* = @intCast(i);
+    union_find.alone(root);
     const members = try allocator.alloc(u32, given.len);
     defer allocator.free(members);
     const centres = try allocator.alloc(Vec3, given.len);
@@ -52,10 +53,10 @@ pub fn weld(allocator: std.mem.Allocator, given: []const Round, tol: Tolerance, 
     for (0..given.len) |i| sets.appendAssumeCapacity(@intCast(i));
     while (try joinAlike(allocator, sets.items, out, tol, root)) {
         for (members, 0..) |*m, i| {
-            root[i] = weld_set.componentOf(root, @intCast(i));
+            root[i] = union_find.rootOf(root, @intCast(i));
             m.* = @intCast(i);
         }
-        std.mem.sort(u32, members, root, weld_set.byRoot);
+        std.mem.sort(u32, members, root, union_find.byRoot);
         sets.clearRetainingCapacity();
         var refused: Refused = .{};
         var from: usize = 0;
@@ -113,7 +114,7 @@ fn joinAlike(allocator: std.mem.Allocator, sets: []const u32, circles: []const R
             const y = self.sets[j];
             switch (same(self.circles[x], self.circles[y], self.tol)) {
                 .same => {
-                    weld_set.unite(self.root, x, y);
+                    union_find.unite(self.root, x, y);
                     self.joined = true;
                 },
                 .at_tolerance => self.band.append(self.allocator, .{ x, y }) catch {
@@ -129,7 +130,7 @@ fn joinAlike(allocator: std.mem.Allocator, sets: []const u32, circles: []const R
     defer v.band.deinit(allocator);
     tree.selfPairs(&v, Visit.visit);
     if (v.failed) return error.OutOfMemory;
-    for (v.band.items) |pair| if (weld_set.componentOf(root, pair[0]) != weld_set.componentOf(root, pair[1])) return error.AtTolerance;
+    for (v.band.items) |pair| if (union_find.rootOf(root, pair[0]) != union_find.rootOf(root, pair[1])) return error.AtTolerance;
     return v.joined;
 }
 

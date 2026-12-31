@@ -186,8 +186,8 @@ must need no code change, which is why the package boundary is drawn now. KupCAD
 adapter (`core/src/kernel/engines/brep/driver.zig`) stays in KupCAD; KupCAD continues to
 import `locus.Resolution` for the shared curve-cutting rule.
 
-Locus is pure Zig. The two C++ files go: the Levenberg–Marquardt solver, 3×3/4×4
-determinants and the PCA normal are small Zig routines (Jacobi eigenvalues for a
+Locus is pure Zig. The two C++ files go: the Levenberg–Marquardt solver, 3×3
+determinants and the principal axes are small Zig routines (Jacobi eigenvalues for a
 symmetric 3×3 is ~60 lines); the exact predicates are a Zig port of Shewchuk's adaptive
 `orient2d`/`incircle`/`orient3d`; `parallelFor` becomes a `Parallel` interface the host
 implements (KupCAD's with oneTBB, the default serial). Removing Eigen and TBB from Locus
@@ -217,11 +217,11 @@ locus/
   build.zig  build.zig.zon
   src/
     root.zig          public API: Body, Tolerance, Resolution, ops, results, check, io
-    math/             vec.zig mat.zig predicates.zig (exact orient/incircle) ray_crossing.zig (point in a loop of lines and arcs) area.zig (a ring's signed area, about its first point, with its rounding) solve.zig (Newton, LM, Jacobi)
+    math/             vec.zig mat.zig predicates.zig (exact orient/incircle) ray_crossing.zig (point in a loop of lines and arcs) area.zig (a ring's signed area, about its first point, with its rounding) solve.zig (Newton, LM, Jacobi) union_find.zig (groups joined two by two) numbering.zig (some of a table numbered anew)
     tolerance.zig     Tolerance, Resolution
-    geometry/         types.zig curves.zig pcurves.zig surfaces.zig nurbs.zig arena.zig runs.zig (the fewest runs of a chain) meeting.zig (where a line and a circle, and two circles, cross)
-    topology/         types.zig body.zig euler.zig traverse.zig check.zig tags.zig bbox.zig integrals.zig smooth.zig (the vertices that decide nothing) winding.zig (how far a loop turns about a point)
-    spatial/          aabb.zig grid.zig (hashed welding grid) bvh.zig (preorder flat) treap.zig (ordered sequence, interval tree) scan.zig (the tests' reference scan)
+    geometry/         types.zig curves.zig pcurves.zig surfaces.zig nurbs.zig arena.zig runs.zig (the fewest runs of a chain) extract.zig (the records a part uses) meeting.zig (where a line and a circle, and two circles, cross)
+    topology/         types.zig body.zig euler.zig traverse.zig check.zig tags.zig bbox.zig integrals.zig smooth.zig (the vertices that decide nothing) winding.zig (how far a loop turns about a point) extract.zig (some shells as a body of their own)
+    spatial/          aabb.zig grid.zig (hashed welding grid) bvh.zig (preorder flat) treap.zig (ordered sequence, interval tree) collect.zig (what a search found, listed) scan.zig (the tests' reference scan)
     sketch/           region.zig overlay.zig offset.zig cells.zig (what each region of an offset is needed for) hull.zig contours.zig
     construct/        primitives.zig sweep.zig (extrude, revolve) loft.zig sew.zig
     intersect/        curve_surface.zig surface_surface.zig planar_faces.zig march.zig events.zig
@@ -346,7 +346,7 @@ bit-identical) is that record; a set of two or more records is a tie, the line t
 stretch's ends (through the group's farthest ends, its direction's first non-zero component
 positive, `canonical.unoriented`, for the interner), whether they are two lines (gk, hz),
 one line given from two origins or ways (S16), or one line only to the largest band
-(`canonical.oneLineOver`). Within the set the ends' distances summed, then the height, then
+(`canonical.largestBand`). Within the set the ends' distances summed, then the height, then
 the records' coordinates (the two feet in coordinate order, alike whichever way the
 stretch is walked) name a representative, what a caller measures a refusal against. A
 record holding a run only at the tolerance and as near refuses it unless it is a record of
@@ -3555,8 +3555,8 @@ importing only those before it, which the layering test holds):**
   there, so every cut the box in the plane's frame makes is made as before.
 - Parts (`construct/decompose.zig`): each outer shell with the voids it holds, a void given
   to the innermost outer shell around one of its vertices (`point_in_body` against a face
-  index of that shell alone, `FaceIndex.buildShell`); each part the body with the other
-  shells taken away, compacted. The mesh engine's `Decompose` keeps a void with its solid
+  index of that shell alone, `FaceIndex.buildShell`); each part what its shells use, geometry
+  and tags too, and no more (`topology/extract.zig`). The mesh engine's `Decompose` keeps a void with its solid
   too since Manifold 4.0 (`parity_test.zig` holds the two to the same parts).
 - KupCAD's driver (M4's fifth item): `supports(.boolean, .trim_by_plane, .decompose,
   .empty)`; its batch booleans are `chain`; a solid with curved faces in a boolean or a cut

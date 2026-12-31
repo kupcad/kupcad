@@ -70,24 +70,21 @@ pub fn offset(allocator: std.mem.Allocator, sheet: *const Body, delta: f64, join
     const lone = sheet.counts().faces == 1;
     var smooth = smooth_mod.Smooth.init(allocator, sheet) catch return error.OutOfMemory;
     defer smooth.deinit(allocator);
-    var shells = traverse.Shells.init(sheet);
-    while (shells.next() catch return corrupt(diag)) |s| {
-        var faces = traverse.Faces.init(sheet, s);
-        while (faces.next() catch return corrupt(diag)) |f| {
-            const face_down = try boolean.facesDown(sheet, f, diag);
-            const face_first = pieces.items.len;
-            var loops = traverse.Loops.init(sheet, f);
-            while (loops.next() catch return corrupt(diag)) |l| {
-                try options.checkCancel();
-                const first = pieces.items.len;
-                try loopPieces(allocator, sheet, &smooth, l, &pieces, diag);
-                if (face_down) turnAround(pieces.items[first..], @intCast(first));
-                // A hole grown shut
-                if (delta > 0 and join == .round and areaOf(pieces.items[first..]) < 0) try cover(allocator, &pieces, first, &covered, delta, tol);
-            }
-            // The face shrunk to nothing. Another join may reach past it into the next face
-            if (delta < 0 and (join == .round or lone and join != .bevel)) try cover(allocator, &pieces, face_first, &covered, -delta, tol);
+    var faces = traverse.BodyFaces.init(sheet);
+    while (faces.next() catch return corrupt(diag)) |f| {
+        const face_down = try boolean.facesDown(sheet, f, diag);
+        const face_first = pieces.items.len;
+        var loops = traverse.Loops.init(sheet, f);
+        while (loops.next() catch return corrupt(diag)) |l| {
+            try options.checkCancel();
+            const first = pieces.items.len;
+            try loopPieces(allocator, sheet, &smooth, l, &pieces, diag);
+            if (face_down) turnAround(pieces.items[first..], @intCast(first));
+            // A hole grown shut
+            if (delta > 0 and join == .round and areaOf(pieces.items[first..]) < 0) try cover(allocator, &pieces, first, &covered, delta, tol);
         }
+        // The face shrunk to nothing. Another join may reach past it into the next face
+        if (delta < 0 and (join == .round or lone and join != .bevel)) try cover(allocator, &pieces, face_first, &covered, -delta, tol);
     }
     // Or all of the sheet is covered, and no piece is left
     if (try nothingLeft(pieces.items, delta, join, tol, diag)) {

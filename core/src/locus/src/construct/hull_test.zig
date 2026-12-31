@@ -7,10 +7,10 @@
 //! whose middle triangle lies within the zone of a neighbour's plane, which once took that
 //! neighbour's plane record and left the face two triangles meeting at a point. The two
 //! other refusals, "a face of the hull touching itself" (`singular_vertex`) and a cycle that
-//! does not close or keeps fewer than three points (`loop_not_closed`), are guards no input
-//! was found to reach since: a face's triangles meet a point in one fan on a convex hull and
-//! take one plane record, asked for once, and a point dropped from a face is one of two
-//! sides along a line both its faces hold, so a face keeps its corners. A point
+//! does not close (`loop_not_closed`), are guards no input was found to reach since: a face's
+//! triangles meet a point in one fan on a convex hull and take one plane record, asked for
+//! once. A face no wider than the tolerance may lose all its points but two (`NARROW`), and is
+//! none then. A point
 //! within the zone of the hull of the others is a corner only as one of the initial
 //! tetrahedron's (quickhull keeps those whatever their height), which is how the tests
 //! below put a point on an edge.
@@ -100,6 +100,47 @@ const EDGE_WITHIN = 0.5;
 /// heights over the faces (0.78 and 0.85 zones): 8 vertices turned a quarter about z, 9 in
 /// place (2026-12-09).
 const OFF_EDGE = [_]f64{ 0.5, 0.9, 1.1, 1.2, 2 };
+/// A box's corner cut off by a facet 1.5 zones wide between two corners of its long side, each
+/// within the zone of the line between its ends (eq.zig's `box_run`, 2026-12-31), and a needle
+/// whose three faces are all so narrow: refused as a loop that did not close, the first is made.
+const NARROW = [_]Vec3{
+    .{ 0, 0, 0 },
+    .{ 0.0093578314227401, -0.0007028170721996806, -0.0034550020588420363 },
+    .{ -0.0016626657763407732, 0.007761613420487641, -0.006082178855236937 },
+    .{ 0.0023131437236110068, 0.004681746735230346, 0.005359846857353748 },
+    .{ 0.00038175358306392134, 0.0007969173820494521, 0.0009201865986730964 },
+    .{ 0.0001026270230001141, 0.00019811191666773342, 0.00025277429011857065 },
+    .{ 0.000021603388376101942, 0.00004986958091340257, 0.00007611471843106866 },
+};
+const NARROW_ALL = [_]Vec3{
+    .{ 4.945606050839555, 0.000015941489460542086, 0.000011012483417234137 },
+    .{ 1.8753316653903171, 0.0000036456799219423906, 0.000008763603891922394 },
+    .{ 0.3256159882538448, 0.000015142241889701772, 0.0000014381356208779535 },
+    .{ 0.43037886009034737, 0.0000074234809732616015, 0.000010129389436784088 },
+    .{ 1.1724544077489814, 0.000016794078096495256, 0.00001555645177331559 },
+};
+/// A needle none of whose faces is left, which came out an empty body, a success, without the count
+/// of faces (the review of 2026-12-31).
+const NARROW_NONE = [_]Vec3{
+    .{ -0.00001745782090283912, 4.610701501930123, 0.000011974477925570317 },
+    .{ -0.00002707693062745131, 1.0248705628907113, 0.000006593574421040556 },
+    .{ -0.00002851285617724877, 0.04328803834439256, 0.000004840842853967643 },
+    .{ -0.000020596385526492584, 4.963208975321212, 0.0000014529790466818472 },
+    .{ -0.00002430688593649564, 1.9687096767221108, 0.00000536203390254529 },
+    .{ -0.000028595462062904807, 2.89497369097999, 0.000015142214617128951 },
+};
+/// A thin triangle, a few faces of it left, folded over one another.
+const NARROW_FOLDED = [_]Vec3{
+    .{ 0, 0, 0 },
+    .{ 0.00012278103118007553, -0.0004039874272490666, 0.0009288289381349277 },
+    .{ 0.0010165211940177776, 0.00002855733717358779, -0.0007217748262766595 },
+    .{ 0.00025800349385314054, -0.00022718279043985952, 0.0003905155857838425 },
+    .{ 0.000013148928321713476, -0.000003601574851142275, 0.000012728464501192236 },
+    .{ 0.000009410593261240585, -0.000010805807013851545, 0.0000018312346653973315 },
+    .{ 0.000007583834920761068, -0.0000060433769096088325, 0.00002723338173321857 },
+    .{ 0.0000019280935306423646, -0.0000072144172309783645, 0.000004364323968444354 },
+    .{ -0.000003241511572149936, -0.00001543010897142408, 0.000020593527005041983 },
+};
 /// The moves of the points-off-an-edge family: the shared list, and turned about each
 /// axis, a quarter and 0.3, in place and far out.
 const TURNS = moves.AFFINES ++ [_]Affine{
@@ -1076,4 +1117,36 @@ test "hull: whether two facets are one is read at the size their corners were co
     try testing.expectEqual(6, made.counts().faces);
     try testing.expectError(error.Degenerate, hull.hullOf(talloc.allocator(), tol, &pts, &@as([pts.len]f64, @splat(1e6)), &diag));
     try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
+}
+
+test "hull: a face between two corners alone, the others each on their line, is no face, its neighbours meeting in that edge, in every order, turned, mirrored and far" {
+    talloc.begin();
+    defer talloc.end();
+    for (moves.MOVES) |move| {
+        errdefer std.debug.print("{s}\n", .{move.name});
+        var pts = NARROW;
+        for (&pts) |*p| p.* = move.affine.point(p.*);
+        for (0..pts.len) |_| {
+            std.mem.rotate(Vec3, &pts, 1);
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            var made = try soundHull(&pts, &diag);
+            defer made.deinit();
+            try testing.expectEqual(5, made.counts().vertices);
+            try testing.expectEqual(6, made.counts().faces);
+        }
+        var thin = NARROW_ALL;
+        for (&thin) |*p| p.* = move.affine.point(p.*);
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        try testing.expectError(error.Degenerate, hull.hull(talloc.allocator(), tol, &thin, &diag));
+        try testing.expectEqual(diagnostics.Code.sliver_face, diag.first().?.code);
+    }
+    // Fewer than four faces left: none, and a few
+    for ([_][]const Vec3{ &NARROW_NONE, &NARROW_FOLDED }) |thin| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        try testing.expectError(error.Degenerate, hull.hull(talloc.allocator(), tol, thin, &diag));
+        try testing.expectEqual(diagnostics.Code.sliver_face, diag.first().?.code);
+    }
 }

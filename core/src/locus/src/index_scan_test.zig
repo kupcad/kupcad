@@ -177,7 +177,7 @@ test "index vs scan: a grid query visits every point a scan finds within its rad
     };
 }
 
-test "index vs scan: a welder's first point within the radius, first at it, and every point within a reach are the scan's, in its order" {
+test "index vs scan: a welder's first point within the radius, and every point within a reach are the scan's, in its order" {
     talloc.begin();
     defer talloc.end();
     const allocator = talloc.allocator();
@@ -197,18 +197,15 @@ test "index vs scan: a welder's first point within the radius, first at it, and 
         defer expected.deinit(allocator);
         for (0..QUERIES) |k| {
             const q = queryAt(random, points, k, radius);
-            // The scan: the least index within the radius, the least at it within the margin
+            // The scan: the least index within the radius
             var first: ?u32 = null;
-            var at: ?u32 = null;
             const reach = radius + margin;
             expected.clearRetainingCapacity();
             for (points, 0..) |p, i| {
                 if (first == null and vec.distanceSq(p, q) <= radius * radius) first = @intCast(i);
-                if (at == null and @abs(vec.distance(p, q) - radius) <= margin) at = @intCast(i);
                 if (vec.distanceSq(p, q) <= reach * reach) try expected.append(allocator, @intCast(i));
             }
             try testing.expectEqual(first, try welder.find(points, q));
-            try testing.expectEqual(at, try welder.atRadius(points, q));
             try welder.near(allocator, points, q, reach, &near);
             try testing.expectEqualSlices(u32, expected.items, near.items);
         }

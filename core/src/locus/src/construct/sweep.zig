@@ -363,22 +363,19 @@ fn decideRevolved(b: *Builder, sheet: *const Body, along: []const bool, verts: [
     defer pieces.deinit(allocator);
     var generators: std.ArrayList(Builder.SweptLine) = .empty;
     defer generators.deinit(allocator);
-    var shells = traverse.Shells.init(sheet);
-    while (shells.next() catch return corrupt(b.diag)) |s| {
-        var faces = traverse.Faces.init(sheet, s);
-        while (faces.next() catch return corrupt(b.diag)) |f| {
-            var loops = traverse.Loops.init(sheet, f);
-            while (loops.next() catch return corrupt(b.diag)) |l| {
-                var it = traverse.Coedges.init(sheet, l);
-                while (it.next() catch return corrupt(b.diag)) |c| {
-                    const e = sheet.coedge(c).edge;
-                    if (sheet.geometry.curve(sheet.edge(e).curve) != .line and !along[@backingInt(e)]) continue;
-                    const ia = @backingInt(sheet.coedgeStart(c));
-                    const ib = @backingInt(sheet.coedgeEnd(c));
-                    for (0..splits) |k| {
-                        const piece: intern_set.Piece = .{ b.body.point(verts[k * n_vertices + ia]), b.body.point(verts[k * n_vertices + ib]) };
-                        if (along[@backingInt(e)]) try pieces.append(allocator, piece) else try generators.append(allocator, .{ .ends = piece, .line = sheet.edge(e).curve, .copy = @intCast(k) });
-                    }
+    var faces = traverse.BodyFaces.init(sheet);
+    while (faces.next() catch return corrupt(b.diag)) |f| {
+        var loops = traverse.Loops.init(sheet, f);
+        while (loops.next() catch return corrupt(b.diag)) |l| {
+            var it = traverse.Coedges.init(sheet, l);
+            while (it.next() catch return corrupt(b.diag)) |c| {
+                const e = sheet.coedge(c).edge;
+                if (sheet.geometry.curve(sheet.edge(e).curve) != .line and !along[@backingInt(e)]) continue;
+                const ia = @backingInt(sheet.coedgeStart(c));
+                const ib = @backingInt(sheet.coedgeEnd(c));
+                for (0..splits) |k| {
+                    const piece: intern_set.Piece = .{ b.body.point(verts[k * n_vertices + ia]), b.body.point(verts[k * n_vertices + ib]) };
+                    if (along[@backingInt(e)]) try pieces.append(allocator, piece) else try generators.append(allocator, .{ .ends = piece, .line = sheet.edge(e).curve, .copy = @intCast(k) });
                 }
             }
         }
@@ -508,13 +505,10 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, axis_origin: Ve
         const maps = [2]Affine{ Affine.rotate(z, turn.start), Affine.rotate(z, turn.end) };
         const per_end = CAP_HOLDS * counts.faces;
         var at: usize = 0;
-        var cap_shells = traverse.Shells.init(sheet);
-        while (cap_shells.next() catch return corrupt(diag)) |s| {
-            var faces = traverse.Faces.init(sheet, s);
-            while (faces.next() catch return corrupt(diag)) |f| : (at += CAP_HOLDS) {
-                const reach_f = try faceReach(sheet, f, frame, diag);
-                for (maps, 0..) |map, k| cap_holds[k * per_end + at ..][0..CAP_HOLDS].* = capHolds(frame, map, reach_f);
-            }
+        var faces = traverse.BodyFaces.init(sheet);
+        while (faces.next() catch return corrupt(diag)) |f| : (at += CAP_HOLDS) {
+            const reach_f = try faceReach(sheet, f, frame, diag);
+            for (maps, 0..) |map, k| cap_holds[k * per_end + at ..][0..CAP_HOLDS].* = capHolds(frame, map, reach_f);
         }
         var cap_faces: [2]intern_set.Face = undefined;
         for (maps, &cap_faces, 0..) |map, *cap, k| cap.* = .{ .frame = capFrame(frame, map, k == 1), .holds = cap_holds[k * per_end ..][0..per_end] };
@@ -2302,21 +2296,18 @@ const Counts = struct { faces: usize, loops: usize, coedges: usize };
 /// The sheet's faces (each on a plane, or `NotRepresentable`), loops and coedges.
 fn countSheet(sheet: *const Body, diag: *Diagnostics) Error!Counts {
     var counts = Counts{ .faces = 0, .loops = 0, .coedges = 0 };
-    var shells = traverse.Shells.init(sheet);
-    while (shells.next() catch return corrupt(diag)) |s| {
-        var faces = traverse.Faces.init(sheet, s);
-        while (faces.next() catch return corrupt(diag)) |f| {
-            if (sheet.face(f).surface.kind != .plane) return diag.fail(error.NotRepresentable, .{ .code = .not_implemented, .entity = .of(.face, @backingInt(f)), .label = "a curved profile face" });
-            counts.faces += 1;
-            var loops = traverse.Loops.init(sheet, f);
-            while (loops.next() catch return corrupt(diag)) |l| {
-                counts.loops += 1;
-                var it = traverse.Coedges.init(sheet, l);
-                var n: usize = 0;
-                while (it.next() catch return corrupt(diag)) |_| n += 1;
-                if (n == 0) return corrupt(diag);
-                counts.coedges += n;
-            }
+    var faces = traverse.BodyFaces.init(sheet);
+    while (faces.next() catch return corrupt(diag)) |f| {
+        if (sheet.face(f).surface.kind != .plane) return diag.fail(error.NotRepresentable, .{ .code = .not_implemented, .entity = .of(.face, @backingInt(f)), .label = "a curved profile face" });
+        counts.faces += 1;
+        var loops = traverse.Loops.init(sheet, f);
+        while (loops.next() catch return corrupt(diag)) |l| {
+            counts.loops += 1;
+            var it = traverse.Coedges.init(sheet, l);
+            var n: usize = 0;
+            while (it.next() catch return corrupt(diag)) |_| n += 1;
+            if (n == 0) return corrupt(diag);
+            counts.coedges += n;
         }
     }
     return counts;

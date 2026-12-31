@@ -107,6 +107,8 @@ exactly what it takes.
 | Is a face beside another one the side of a corner that opens, or a thin wall? | `query/overlap.zig`: `Parted.joined` by the features' distance, `Parted.endsSide` for the faces' rules |
 | Which triangles of a hull are one face, and in which of their planes? | `construct/hull_faces.zig`: `merge` |
 | Which points are one point? | `spatial/weld_set.zig` in 2D; `spatial/intern_set.zig` for what a construction builds |
+| Which things are one group, joined two by two? | `math/union_find.zig`, a group named by its least member |
+| What of a body do some of its shells use? | `topology/extract.zig`: `Extractor`, with `geometry/extract.zig` |
 | How do sketch edges cross, and what is inside? | `sketch/overlay.zig` |
 | How far does an arc bow from its chord, and does it run half its circle, less or more? Is it its chord, or another arc over it? | `sketch/overlay.zig`: `bulge`; `halfTurnsOf`, and `halfTurnsTo` where a reading changes at the half turn; `chordOf` and `oneToZone` |
 | What part of an offset's region can bound nothing? | `sketch/cells.zig`: `Cell.cut`, and `Cell.leanOver` at a tooth's tip |

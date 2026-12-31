@@ -127,16 +127,13 @@ pub fn slice(allocator: std.mem.Allocator, body: *const Body, height: f64, optio
     // its refusals gathered and the first by `Code.outranks` reported
     // (`diagnostics.Refusals`, architecture §4.1)
     var refusals: diagnostics.Refusals = .{};
-    var shells = traverse.Shells.init(body);
-    while (shells.next() catch return corrupt(diag)) |s| {
-        var faces = traverse.Faces.init(body, s);
-        while (faces.next() catch return corrupt(diag)) |f| {
-            if (section.gathered[@backingInt(f)]) continue;
-            try options.checkCancel();
-            const mark = diagnostics.Refusals.mark(diag);
-            try section.gather(f);
-            section.face(f) catch |err| try refusals.caught(diag, mark, err);
-        }
+    var faces = traverse.BodyFaces.init(body);
+    while (faces.next() catch return corrupt(diag)) |f| {
+        if (section.gathered[@backingInt(f)]) continue;
+        try options.checkCancel();
+        const mark = diagnostics.Refusals.mark(diag);
+        try section.gather(f);
+        section.face(f) catch |err| try refusals.caught(diag, mark, err);
     }
     try refusals.settle(diag);
     o.run() catch |e| return overlayError(diag, e);
@@ -533,15 +530,12 @@ const Section = struct {
                 .nurbs => {},
             }
         }
-        var shells = traverse.Shells.init(body);
-        while (shells.next() catch return corrupt(self.diag)) |s| {
-            var faces = traverse.Faces.init(body, s);
-            while (faces.next() catch return corrupt(self.diag)) |f| {
-                if (g.surface(body.face(f).surface) == .plane) size = @max(size, g.surface(body.face(f).surface).computedAt());
-                const p = farthestOf(g.surface(body.face(f).surface)) orelse continue;
-                const far = vec.length(p);
-                if (far > size and try in_face.byLoops(body, f, p, null, self.diag) != .outside) size = far;
-            }
+        var faces = traverse.BodyFaces.init(body);
+        while (faces.next() catch return corrupt(self.diag)) |f| {
+            if (g.surface(body.face(f).surface) == .plane) size = @max(size, g.surface(body.face(f).surface).computedAt());
+            const p = farthestOf(g.surface(body.face(f).surface)) orelse continue;
+            const far = vec.length(p);
+            if (far > size and try in_face.byLoops(body, f, p, null, self.diag) != .outside) size = far;
         }
         return size;
     }

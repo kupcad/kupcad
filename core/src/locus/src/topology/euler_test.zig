@@ -112,28 +112,25 @@ const Signature = struct {
     fn of(allocator: std.mem.Allocator, body: *const Body) !Signature {
         var sig = Signature{ .faces = .empty };
         errdefer sig.deinit(allocator);
-        var shells = traverse.Shells.init(body);
-        while (try shells.next()) |s| {
-            var faces = traverse.Faces.init(body, s);
-            while (try faces.next()) |f| {
-                var text: std.ArrayList(u8) = .empty;
-                errdefer text.deinit(allocator);
-                var loops = traverse.Loops.init(body, f);
-                while (try loops.next()) |l| {
-                    // The cycle of corner numbers, rotated to start at its least
-                    var cycle: std.ArrayList(u8) = .empty;
-                    defer cycle.deinit(allocator);
-                    var it = traverse.Coedges.init(body, l);
-                    while (try it.next()) |c| {
-                        try cycle.append(allocator, @intCast(@backingInt(body.vertex(body.coedgeStart(c)).point)));
-                    }
-                    if (cycle.items.len > 0) std.mem.rotate(u8, cycle.items, std.mem.indexOfMin(u8, cycle.items));
-                    try text.append(allocator, '[');
-                    for (cycle.items) |k| try text.print(allocator, "{d} ", .{k});
-                    try text.append(allocator, ']');
+        var faces = traverse.BodyFaces.init(body);
+        while (try faces.next()) |f| {
+            var text: std.ArrayList(u8) = .empty;
+            errdefer text.deinit(allocator);
+            var loops = traverse.Loops.init(body, f);
+            while (try loops.next()) |l| {
+                // The cycle of corner numbers, rotated to start at its least
+                var cycle: std.ArrayList(u8) = .empty;
+                defer cycle.deinit(allocator);
+                var it = traverse.Coedges.init(body, l);
+                while (try it.next()) |c| {
+                    try cycle.append(allocator, @intCast(@backingInt(body.vertex(body.coedgeStart(c)).point)));
                 }
-                try sig.faces.append(allocator, try text.toOwnedSlice(allocator));
+                if (cycle.items.len > 0) std.mem.rotate(u8, cycle.items, std.mem.indexOfMin(u8, cycle.items));
+                try text.append(allocator, '[');
+                for (cycle.items) |k| try text.print(allocator, "{d} ", .{k});
+                try text.append(allocator, ']');
             }
+            try sig.faces.append(allocator, try text.toOwnedSlice(allocator));
         }
         std.mem.sort([]u8, sig.faces.items, {}, lessThan);
         return sig;

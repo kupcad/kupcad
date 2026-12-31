@@ -236,7 +236,7 @@ pub const NearestLine = struct { index: usize, other: ?usize = null };
 /// record (every member bit-identical) is that record. A set of two or more records is a
 /// tie, whatever else tells them apart: two lines as near (gk, hz), records of one line to
 /// rounding from two origins or ways (S16, ju), or records one line only to the largest
-/// band (`oneLineOver`) and apart by more than this placement rounds (kf). Every such
+/// band (`largestBand`) and apart by more than this placement rounds (kf). Every such
 /// choice of one of them hung on a rounding: the heights of kf's two records were equal
 /// in exact geometry (mirror images about the middle plane of the run's faces) and were
 /// read 2e-16 apart one way as stored and the other way with the chain's operands
@@ -294,19 +294,6 @@ fn lineKeys(c: LineCandidate, ends: [2]Vec3) [LINE_KEYS]f64 {
     const f0 = if (first) a else b;
     const f1 = if (first) b else a;
     return .{ lineOffset(l, ends[0]) + lineOffset(l, ends[1]), c.height, f0[0], f0[1], f0[2], f1[0], f1[1], f1[2], l.o[0], l.o[1], l.o[2], l.d[0], l.d[1], l.d[2] };
-}
-
-/// Whether line `b` is line `a` over the stretch between `ends` to rounding: through
-/// `a`'s feet at both ends within `largestBand` (`tieToRounding`): one place to the
-/// rounding at the largest coordinate, as `simplify.hold` reads a record at the tolerance
-/// against the nearest and `pipeline.Provenance` a tied block's two lines. Which of two
-/// such records a run takes is still a tie (`nearestLine`): they lie apart by up to that
-/// band, more than this placement rounds by (find kf).
-pub fn oneLineOver(tol: Tolerance, a: curves.Line, b: curves.Line, ends: [2]Vec3) bool {
-    for (ends) |end| {
-        if (!tieToRounding(tol, lineOffset(b, a.eval(a.project(end))), 0)) return false;
-    }
-    return true;
 }
 
 /// Direction `d` of a line or a plane's normal where no way is the record's own (a line a

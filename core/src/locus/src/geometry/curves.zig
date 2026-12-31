@@ -476,10 +476,6 @@ pub const Curve = union(types.CurveKind) {
         };
     }
 
-    pub fn isPeriodic(self: Curve) bool {
-        return self.domain().periodic;
-    }
-
     /// The piece over `[t0, t1]` as a NURBS (exact: a line is degree 1, a circle or ellipse
     /// arc a rational quadratic by A7.1, a NURBS its own segment), for STEP's fallback and
     /// for parity tests. The NURBS form's parameter runs over `[t0, t1]` but is the curve's

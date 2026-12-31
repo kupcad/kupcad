@@ -527,25 +527,22 @@ fn revolutionFacesIn(body: *const Body, senses: []const bool) !usize {
     const traverse = @import("../topology/traverse.zig");
     var wrong: usize = 0;
     var k: usize = 0;
-    var shells = traverse.Shells.init(body);
-    while (try shells.next()) |s| {
-        var faces = traverse.Faces.init(body, s);
-        while (try faces.next()) |f| {
-            const face = body.face(f);
-            const r = switch (body.geometry.surface(face.surface)) {
-                .revolution => |r| r,
-                .plane, .cylinder, .cone, .sphere, .torus, .extrusion, .nurbs => continue,
-            };
-            const u = (face.uv_box.min[0] + face.uv_box.max[0]) / 2;
-            const v = (face.uv_box.min[1] + face.uv_box.max[1]) / 2;
-            const sample = r.sample(u, v);
-            const outward = vec.scale(r.normal(u, v), if (face.same_sense) 1 else -1);
-            const z = vec.normalized(r.frame.z).?;
-            const step_n = vec.cross(vec.cross(z, vec.sub(sample.p, r.frame.origin)), sample.dv);
-            const written = vec.scale(step_n, if (senses[k]) 1 else -1);
-            if (vec.dot(written, outward) <= 0) wrong += 1;
-            k += 1;
-        }
+    var faces = traverse.BodyFaces.init(body);
+    while (try faces.next()) |f| {
+        const face = body.face(f);
+        const r = switch (body.geometry.surface(face.surface)) {
+            .revolution => |r| r,
+            .plane, .cylinder, .cone, .sphere, .torus, .extrusion, .nurbs => continue,
+        };
+        const u = (face.uv_box.min[0] + face.uv_box.max[0]) / 2;
+        const v = (face.uv_box.min[1] + face.uv_box.max[1]) / 2;
+        const sample = r.sample(u, v);
+        const outward = vec.scale(r.normal(u, v), if (face.same_sense) 1 else -1);
+        const z = vec.normalized(r.frame.z).?;
+        const step_n = vec.cross(vec.cross(z, vec.sub(sample.p, r.frame.origin)), sample.dv);
+        const written = vec.scale(step_n, if (senses[k]) 1 else -1);
+        if (vec.dot(written, outward) <= 0) wrong += 1;
+        k += 1;
     }
     try testing.expectEqual(senses.len, k);
     return wrong;

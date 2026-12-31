@@ -175,20 +175,17 @@ fn turnAround(points: []Vec2, arcs: []?OutlineArc) void {
 /// end, was in it (the audit of 2026-11-22).
 pub fn contains(sheet: *const Body, p: Vec2, within: f64, diag: *Diagnostics) Error!bool {
     var inside = false;
-    var shells = traverse.Shells.init(sheet);
-    while (shells.next() catch return corrupt(diag)) |s| {
-        var faces = traverse.Faces.init(sheet, s);
-        while (faces.next() catch return corrupt(diag)) |f| {
-            _ = try boolean.facesDown(sheet, f, diag);
-            var loops = traverse.Loops.init(sheet, f);
-            while (loops.next() catch return corrupt(diag)) |l| {
-                var it = traverse.Coedges.init(sheet, l);
-                while (it.next() catch return corrupt(diag)) |c| {
-                    const edge = try boolean.inputEdge(sheet, c, diag);
-                    if (distanceTo(edge, p) <= within) return true;
-                    const crosses = if (edge.arc) |arc| ray_crossing.arc(edge.a, edge.b, arc.c, arc.r, arc.ccw, p) else ray_crossing.line(edge.a, edge.b, p);
-                    if (crosses) inside = !inside;
-                }
+    var faces = traverse.BodyFaces.init(sheet);
+    while (faces.next() catch return corrupt(diag)) |f| {
+        _ = try boolean.facesDown(sheet, f, diag);
+        var loops = traverse.Loops.init(sheet, f);
+        while (loops.next() catch return corrupt(diag)) |l| {
+            var it = traverse.Coedges.init(sheet, l);
+            while (it.next() catch return corrupt(diag)) |c| {
+                const edge = try boolean.inputEdge(sheet, c, diag);
+                if (distanceTo(edge, p) <= within) return true;
+                const crosses = if (edge.arc) |arc| ray_crossing.arc(edge.a, edge.b, arc.c, arc.r, arc.ccw, p) else ray_crossing.line(edge.a, edge.b, p);
+                if (crosses) inside = !inside;
             }
         }
     }
@@ -199,16 +196,13 @@ pub fn contains(sheet: *const Body, p: Vec2, within: f64, diag: *Diagnostics) Er
 /// loops, each edge's exact (a line's segment, an arc's), not its chords.
 pub fn boundaryDistance(sheet: *const Body, p: Vec2, diag: *Diagnostics) Error!f64 {
     var least = std.math.inf(f64);
-    var shells = traverse.Shells.init(sheet);
-    while (shells.next() catch return corrupt(diag)) |s| {
-        var faces = traverse.Faces.init(sheet, s);
-        while (faces.next() catch return corrupt(diag)) |f| {
-            _ = try boolean.facesDown(sheet, f, diag);
-            var loops = traverse.Loops.init(sheet, f);
-            while (loops.next() catch return corrupt(diag)) |l| {
-                var it = traverse.Coedges.init(sheet, l);
-                while (it.next() catch return corrupt(diag)) |c| least = @min(least, distanceTo(try boolean.inputEdge(sheet, c, diag), p));
-            }
+    var faces = traverse.BodyFaces.init(sheet);
+    while (faces.next() catch return corrupt(diag)) |f| {
+        _ = try boolean.facesDown(sheet, f, diag);
+        var loops = traverse.Loops.init(sheet, f);
+        while (loops.next() catch return corrupt(diag)) |l| {
+            var it = traverse.Coedges.init(sheet, l);
+            while (it.next() catch return corrupt(diag)) |c| least = @min(least, distanceTo(try boolean.inputEdge(sheet, c, diag), p));
         }
     }
     return least;

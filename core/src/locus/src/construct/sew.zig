@@ -14,6 +14,7 @@ const check = @import("../topology/check.zig");
 const types = @import("../topology/types.zig");
 const body_mod = @import("../topology/body.zig");
 const smooth = @import("../topology/smooth.zig");
+const union_find = @import("../math/union_find.zig");
 const Body = body_mod.Body;
 const VertexIndex = types.VertexIndex;
 const EdgeIndex = types.EdgeIndex;
@@ -193,14 +194,12 @@ fn splitComponents(body: *Body, shell: types.ShellIndex, kind: types.ShellKind) 
     // Union–find over the faces, joined across each edge with two coedges
     const parent = try allocator.alloc(u32, n);
     defer allocator.free(parent);
-    for (parent, 0..) |*p, i| p.* = @intCast(i);
+    union_find.alone(parent);
     for (body.edges.items) |e| {
         if (e.flags.tombstone or e.coedge == .none) continue;
         const partner = body.coedge(e.coedge).partner;
         if (partner == .none) continue;
-        const a = find(parent, @backingInt(body.loop(body.coedge(e.coedge).loop).face));
-        const b = find(parent, @backingInt(body.loop(body.coedge(partner).loop).face));
-        parent[a] = b;
+        union_find.unite(parent, @backingInt(body.loop(body.coedge(e.coedge).loop).face), @backingInt(body.loop(body.coedge(partner).loop).face));
     }
     // The faces of this shell, grouped by root; the first root keeps the shell
     const shell_of_root = try allocator.alloc(types.ShellIndex, n);
@@ -211,7 +210,7 @@ fn splitComponents(body: *Body, shell: types.ShellIndex, kind: types.ShellKind) 
     body.shell(shell).first_face = .none;
     while (f != .none) {
         const next = body.face(f).next_in_shell;
-        const root = find(parent, @backingInt(f));
+        const root = union_find.rootOf(parent, @backingInt(f));
         if (first_root == null) {
             first_root = root;
             shell_of_root[root] = shell;
@@ -223,16 +222,4 @@ fn splitComponents(body: *Body, shell: types.ShellIndex, kind: types.ShellKind) 
         body.appendFace(shell_of_root[root], f);
         f = next;
     }
-}
-
-fn find(parent: []u32, i: u32) u32 {
-    var root = i;
-    while (parent[root] != root) root = parent[root];
-    var at = i;
-    while (parent[at] != root) {
-        const next = parent[at];
-        parent[at] = root;
-        at = next;
-    }
-    return root;
 }

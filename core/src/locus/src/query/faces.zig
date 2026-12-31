@@ -45,19 +45,16 @@ pub fn byDirection(allocator: std.mem.Allocator, body: *const Body, direction: V
     const d = vec.normalized(direction) orelse return diag.fail(error.InvalidInput, .{ .code = .not_positive, .entity = .{ .kind = .argument }, .label = "the direction's length" });
     var out: std.ArrayList(Match) = .empty;
     errdefer out.deinit(allocator);
-    var shells = traverse.Shells.init(body);
-    while (shells.next() catch return corrupt(diag)) |s| {
-        var it = traverse.Faces.init(body, s);
-        while (it.next() catch return corrupt(diag)) |f| {
-            const face = body.face(f);
-            if (face.surface.kind != .plane) continue;
-            const plane = body.geometry.surface(face.surface).plane;
-            const n0 = plane.normal(0, 0);
-            const normal = if (face.same_sense) n0 else vec.neg(n0);
-            if (1 - vec.dot(normal, d) > body.tol.angle) continue;
-            const spread = try spreadOf(body, f, plane, diag) orelse continue;
-            try out.append(allocator, .{ .face = f, .normal = normal, .centroid = spread.centroid, .area = spread.area, .depth = vec.dot(spread.centroid, d), .tag = face.tag });
-        }
+    var it = traverse.BodyFaces.init(body);
+    while (it.next() catch return corrupt(diag)) |f| {
+        const face = body.face(f);
+        if (face.surface.kind != .plane) continue;
+        const plane = body.geometry.surface(face.surface).plane;
+        const n0 = plane.normal(0, 0);
+        const normal = if (face.same_sense) n0 else vec.neg(n0);
+        if (1 - vec.dot(normal, d) > body.tol.angle) continue;
+        const spread = try spreadOf(body, f, plane, diag) orelse continue;
+        try out.append(allocator, .{ .face = f, .normal = normal, .centroid = spread.centroid, .area = spread.area, .depth = vec.dot(spread.centroid, d), .tag = face.tag });
     }
     std.mem.sort(Match, out.items, {}, Match.farther);
     return out.toOwnedSlice(allocator);

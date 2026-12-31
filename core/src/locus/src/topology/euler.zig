@@ -744,11 +744,6 @@ fn link(body: *Body, a: CoedgeIndex, b: CoedgeIndex) void {
     body.coedge(b).prev = a;
 }
 
-/// The coedge of `coedge`'s edge that traverses it forward.
-fn forwardCoedge(body: *const Body, coedge: CoedgeIndex) CoedgeIndex {
-    return if (body.coedge(coedge).same_sense) coedge else body.coedge(coedge).partner;
-}
-
 fn fixLoopFirst(body: *Body, loop: LoopIndex, removed: CoedgeIndex, replacement: CoedgeIndex) void {
     if (body.loop(loop).first == removed) body.loop(loop).first = replacement;
 }

@@ -101,6 +101,23 @@ pub const Shells = struct {
     }
 };
 
+/// The faces of every shell of a body, shell by shell.
+pub const BodyFaces = struct {
+    shells: Shells,
+    faces: ?Faces = null,
+
+    pub fn init(body: *const Body) BodyFaces {
+        return .{ .shells = .init(body) };
+    }
+
+    pub fn next(self: *BodyFaces) Error!?FaceIndex {
+        while (true) {
+            if (self.faces) |*faces| if (try faces.next()) |f| return f;
+            self.faces = .init(self.shells.body, try self.shells.next() orelse return null);
+        }
+    }
+};
+
 /// The coedges leaving a vertex, around it: from `vertex.coedge`, each next one is the
 /// partner of the previous coedge in the loop (which ends at the vertex). On a sheet's
 /// boundary the walk stops where there is no partner; the caller may restart from the

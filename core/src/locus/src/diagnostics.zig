@@ -483,10 +483,6 @@ pub const Options = struct {
     pub fn checkCancel(self: *const Options) Error!void {
         if (self.cancel) |flag| if (flag.load(.acquire)) return error.Canceled;
     }
-
-    pub fn parallelOrSerial(self: *const Options) Parallel {
-        return self.parallel orelse Parallel.serial;
-    }
 };
 
 /// The checks at the boundary of every operation: a violation is `error.InvalidInput`
@@ -529,6 +525,14 @@ pub const input = struct {
 /// (`input.scale` refuses them).
 pub fn pastScale(magnitude: f64, tol: Tolerance) bool {
     return !(tol.zone >= magnitude * SCALE_GUARD);
+}
+
+/// A body's tables' errors as the operation's.
+pub fn tooMany(diag: *Diagnostics, err: error{ OutOfMemory, TooMany }) Error {
+    return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.TooMany => diag.fail(error.LimitExceeded, .{ .code = .limit_exceeded, .label = "entities" }),
+    };
 }
 
 /// `error.NotValid` with a finding, for a body whose lists a walk could not follow

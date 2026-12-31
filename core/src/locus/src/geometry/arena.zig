@@ -325,23 +325,32 @@ pub const Geometry = struct {
         return self.lines.items.len + self.circles.items.len + self.ellipses.items.len + self.nurbs_curves.items.len;
     }
 
-    pub fn surfaceCount(self: *const Geometry) usize {
-        return self.planes.items.len + self.cylinders.items.len + self.cones.items.len + self.spheres.items.len + self.tori.items.len +
-            self.extrusions.items.len + self.revolutions.items.len + self.nurbs_surfaces.items.len;
-    }
-
-    /// How many records of surface kind `kind` the arena holds: `SurfaceRef.of(kind, i)` for
-    /// `i` under it.
-    pub fn surfacesOfKind(self: *const Geometry, kind: types.SurfaceKind) usize {
-        return switch (kind) {
-            .plane => self.planes.items.len,
-            .cylinder => self.cylinders.items.len,
-            .cone => self.cones.items.len,
-            .sphere => self.spheres.items.len,
-            .torus => self.tori.items.len,
-            .extrusion => self.extrusions.items.len,
-            .revolution => self.revolutions.items.len,
-            .nurbs => self.nurbs_surfaces.items.len,
+    /// How many records of `kind` (a curve's, a surface's or a pcurve's) the arena holds: its
+    /// references are `.of(kind, i)` for `i` under it.
+    pub fn count(self: *const Geometry, kind: anytype) usize {
+        return switch (@TypeOf(kind)) {
+            types.CurveKind => switch (kind) {
+                .line => self.lines.items.len,
+                .circle => self.circles.items.len,
+                .ellipse => self.ellipses.items.len,
+                .nurbs => self.nurbs_curves.items.len,
+            },
+            types.SurfaceKind => switch (kind) {
+                .plane => self.planes.items.len,
+                .cylinder => self.cylinders.items.len,
+                .cone => self.cones.items.len,
+                .sphere => self.spheres.items.len,
+                .torus => self.tori.items.len,
+                .extrusion => self.extrusions.items.len,
+                .revolution => self.revolutions.items.len,
+                .nurbs => self.nurbs_surfaces.items.len,
+            },
+            types.PCurveKind => switch (kind) {
+                .line2 => self.lines2.items.len,
+                .circle2 => self.circles2.items.len,
+                .nurbs2 => self.nurbs_pcurves.items.len,
+            },
+            else => comptime unreachable,
         };
     }
 

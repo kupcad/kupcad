@@ -142,7 +142,7 @@ pub fn transform(allocator: std.mem.Allocator, body: *const Body, input: *const 
     var scales: std.EnumArray(geometry.SurfaceKind, []Scale) = .initFill(&.{});
     defer for (scales.values) |list| allocator.free(list);
     for (std.enums.values(geometry.SurfaceKind)) |kind| {
-        const list = try allocator.alloc(Scale, g.surfacesOfKind(kind));
+        const list = try allocator.alloc(Scale, g.count(kind));
         scales.set(kind, list);
         for (list, 0..) |*scale, i| scale.* = try mapSurface(allocator, body, g, geometry.SurfaceRef.of(kind, i), affine, shape, diag);
     }
