@@ -100,13 +100,6 @@ pub fn slice(allocator: std.mem.Allocator, body: *const Body, height: f64, optio
     @memset(section.exact_cuts, null);
     section.sides = try allocator.alloc(?Side, body.vertices.items.len);
     @memset(section.sides, null);
-    section.real_ends = try allocator.alloc(u32, body.vertices.items.len);
-    @memset(section.real_ends, 0);
-    for (body.edges.items, section.seams) |e, seam| {
-        if (e.flags.tombstone or e.flags.degenerate or seam) continue;
-        section.real_ends[@backingInt(e.start)] += 1;
-        section.real_ends[@backingInt(e.end)] += 1;
-    }
     section.gathered = try allocator.alloc(bool, body.faces.items.len);
     @memset(section.gathered, false);
     section.seen = try allocator.alloc(bool, body.coedges.items.len);
@@ -179,7 +172,7 @@ const Reading = enum { shared, exact };
 
 /// A place on an edge its crossings are read from: an end, on its vertex's side, or a turn
 /// of its curve's height.
-const Station = struct { t: f64, side: Side, height: f64, vertex: bool };
+const Station = struct { t: f64, p: Vec3, side: Side, height: f64, vertex: bool };
 
 /// An end of a piece of the section: its point, and what that was computed at
 /// (`types.Vertex.computed_at`), which the section's corner there keeps.
@@ -216,7 +209,7 @@ const Strand = struct {
         if (self.curve != .line) return self.curve.computedAt();
         const p = self.p;
         const rise = @abs(p[1][2] - p[0][2]);
-        const lean = if (rise > 0) vec.distance2(flat(p[0]), flat(p[1])) / rise else 0;
+        const lean = vec.distance2(flat(p[0]), flat(p[1])) / rise;
         return @max(self.computed_at[0], self.computed_at[1], vec.length2(flat(p[0])), vec.length2(flat(p[1])), lean * @max(@abs(p[0][2]), @abs(p[1][2])));
     }
 };
@@ -266,14 +259,15 @@ const Place = struct { t: f64, at: End, exact: ?usize = null };
 
 /// Where an edge meets the plane, one answer for every face that has the edge.
 const Cut = struct {
-    /// The edge lies in the plane: its ends on it, and no turn of it beyond the zone.
+    /// The edge lies in the plane: its ends on it, and no turn of it beyond the zone. A pole on it
+    /// does.
     lies_in: bool = false,
     /// Its first end is over the plane: with the crossings, which stretches of it are.
     starts_above: bool = false,
     sides: Sides = .{},
     count: u8 = 0,
     items: [MAX_CUTS]Crossing = undefined,
-    /// The stations the shared reading passes over, on the plane within the zone.
+    /// The stations on the plane, which the shared reading passes over within the zone of it.
     passed_count: u8 = 0,
     passed: [2 + curve_surface.MAX_TURNS]Passed = undefined,
 
@@ -376,7 +370,7 @@ const Mark = struct {
 
 /// A strand of a loop as the runs in the plane walk it: whether it lies in the plane, and its
 /// first and last marks where they stand at its two ends.
-const Step = struct { bound: usize, lies_in: bool, nothing: bool, first: ?usize = null, last: ?usize = null };
+const Step = struct { bound: usize, lies_in: bool, first: ?usize = null, last: ?usize = null };
 
 /// A circle of the plane's trace on a face, the way the section runs round it, and how far
 /// the surface's own trace lies from it (`surface_surface.Trace.aside`).
@@ -444,8 +438,6 @@ const Section = struct {
     diag: *Diagnostics,
     /// The edges that bound nothing: one curved surface on both sides (`smooth.seamsOf`).
     seams: []bool = &.{},
-    /// How many ends of other edges each vertex has.
-    real_ends: []u32 = &.{},
     /// Whether each face is in a patch already, and each coedge in a patch's loop (`gather`).
     gathered: []bool = &.{},
     seen: []bool = &.{},
@@ -459,12 +451,12 @@ const Section = struct {
     scale: f64 = 0,
     /// The solid's vertices where two arcs of one circle meet and nothing else but seams ends.
     smooth: Smooth = .{ .arriving = &.{}, .leaving = &.{} },
-    /// The current patch: its faces, its bounds loop by loop, where each loop's end, and the
-    /// vertices that are loops of their own; and a loop of coedges as it is walked.
+    /// The current patch: its faces, its bounds loop by loop, and where each loop's end; and a
+    /// loop of coedges as it is walked. A vertex that is a loop of its own is a point of its face
+    /// as any other, no higher than its bounds or its crowns are.
     faces: std.ArrayList(types.FaceIndex) = .empty,
     bounds: std.ArrayList(Bound) = .empty,
     loops: std.ArrayList(usize) = .empty,
-    lone: std.ArrayList(types.VertexIndex) = .empty,
     ring: std.ArrayList(types.CoedgeIndex) = .empty,
     /// The current patch's marks, those of one trace of it, and a loop's strands.
     marks: std.ArrayList(Mark) = .empty,
@@ -475,13 +467,11 @@ const Section = struct {
 
     fn deinit(self: *Section) void {
         self.allocator.free(self.seams);
-        self.allocator.free(self.real_ends);
         self.allocator.free(self.gathered);
         self.allocator.free(self.seen);
         self.faces.deinit(self.allocator);
         self.bounds.deinit(self.allocator);
         self.loops.deinit(self.allocator);
-        self.lone.deinit(self.allocator);
         self.ring.deinit(self.allocator);
         self.allocator.free(self.cuts);
         self.allocator.free(self.exact_cuts);
@@ -514,7 +504,7 @@ const Section = struct {
             if (!v.tombstone) size = @max(size, vec.length(g.point(v.point)));
         }
         for (body.edges.items) |e| {
-            if (e.flags.tombstone or e.flags.degenerate) continue;
+            if (e.flags.tombstone) continue;
             switch (g.curve(e.curve)) {
                 .circle => |circle| {
                     // The end of the diameter through the origin's foot, the far one
@@ -547,14 +537,12 @@ const Section = struct {
         self.faces.clearRetainingCapacity();
         self.bounds.clearRetainingCapacity();
         self.loops.clearRetainingCapacity();
-        self.lone.clearRetainingCapacity();
         self.gathered[@backingInt(f)] = true;
         try self.faces.append(self.allocator, f);
         var i: usize = 0;
         while (i < self.faces.items.len) : (i += 1) {
             var loops = traverse.Loops.init(body, self.faces.items[i]);
             while (loops.next() catch return corrupt(self.diag)) |l| {
-                if (body.loop(l).vertex != .none) try self.lone.append(self.allocator, body.loop(l).vertex);
                 var it = traverse.Coedges.init(body, l);
                 while (it.next() catch return corrupt(self.diag)) |c| {
                     if (!self.seams[@backingInt(body.coedge(c).edge)]) continue;
@@ -595,7 +583,6 @@ const Section = struct {
             if (self.seen[@backingInt(next)]) return corrupt(self.diag);
         }
         const ring = self.ring.items;
-        const before = self.bounds.items.len;
         // From a strand's first coedge, one no smooth vertex starts; none on a closed strand
         const from = for (ring, 0..) |x, i| {
             if (!self.smooth.at(body.coedgeStart(x))) break i;
@@ -606,12 +593,12 @@ const Section = struct {
             const coedge = body.coedge(x);
             const edge = body.edge(coedge.edge);
             const f = body.loop(coedge.loop).face;
-            // A ball's pole where nothing but seams end is a point of it as any other; an apex is
-            // a corner of the solid
-            if (edge.flags.degenerate and self.real_ends[@backingInt(edge.start)] == 0 and body.face(f).surface.kind == .sphere) continue;
+            // A ball's pole is a point of it as any other, and where a real edge ends at it that
+            // edge's end; an apex is a corner of the solid
+            if (edge.flags.degenerate and body.face(f).surface.kind == .sphere) continue;
             try self.bounds.append(self.allocator, .{ .strand = self.firstOf(coedge.edge), .ahead = coedge.same_sense, .f = f });
         }
-        if (self.bounds.items.len > before) try self.loops.append(self.allocator, self.bounds.items.len);
+        try self.loops.append(self.allocator, self.bounds.items.len);
     }
 
     /// The first edge of the strand edge `e` is in (`Strand.first`).
@@ -633,7 +620,8 @@ const Section = struct {
             if (last == i) break;
             t1 += edges[last].t1 - edges[last].t0;
         }
-        if (last != i or !self.smooth.at(edge.start)) return .{
+        // Of several edges its first starts at a corner, unless they close
+        if (!self.smooth.at(edge.start)) return .{
             .first = first,
             .curve = curve,
             .t = .{ edge.t0, t1 },
@@ -647,7 +635,7 @@ const Section = struct {
         const from = for (turns.slice()) |turn| {
             if (turn.highest) break turn.t;
         } else edge.t0;
-        const p = if (turns.count > 0) curve.eval(from) else body.point(edge.start);
+        const p = curve.eval(from);
         return .{ .first = first, .curve = curve, .t = .{ from, from + TWO_PI }, .p = .{ p, p }, .computed_at = .{ 0, 0 }, .ends = null, .degenerate = false };
     }
 
@@ -694,28 +682,27 @@ const Section = struct {
     /// The angles about its axis the patch, of `surface`, goes from and to; null where it
     /// goes all the way, or has no axis.
     fn roundOf(self: *const Section, surface: surfaces.Surface) ?[2]f64 {
-        if (surface != .cone and surface != .torus) return null;
         const joined = self.joinedBox(surface);
         if (joined.isEmpty()) return null;
         const span = joined.max[0] - joined.min[0];
-        return if (span >= TWO_PI or canonical.tieToRounding(self.tol, span * self.scale, TWO_PI * self.scale)) null else .{ joined.min[0], joined.max[0] };
+        return if ((TWO_PI - span) * self.scale <= canonical.largestBand(self.tol)) null else .{ joined.min[0], joined.max[0] };
     }
 
     /// The UV box of the patch, of `surface`: its faces' boxes joined across the seams between
     /// them, each turned to lie beside those so far. Each face is a neighbour of one before it
     /// (`gather`), so the turn is told.
     fn joinedBox(self: *const Section, surface: surfaces.Surface) geometry.Box2 {
-        const periodic: [2]bool = switch (surface) {
-            .cylinder, .cone, .sphere => .{ true, false },
-            .torus => .{ true, true },
-            .plane, .extrusion, .revolution, .nurbs => .{ false, false },
+        // How many of its two parameters are angles: none, the turn about the axis, the tube's too
+        const angles: usize = switch (surface) {
+            .plane, .extrusion, .revolution, .nurbs => 0,
+            .cylinder, .cone, .sphere => 1,
+            .torus => 2,
         };
         var out = geometry.Box2.empty;
         for (self.faces.items) |f| {
             var box = self.body.face(f).uv_box;
             if (box.isEmpty()) return .empty;
-            if (!out.isEmpty()) for (periodic, 0..) |turns, k| {
-                if (!turns) continue;
+            if (!out.isEmpty()) for (0..angles) |k| {
                 const by = @round((out.min[k] + out.max[k] - box.min[k] - box.max[k]) / (2 * TWO_PI)) * TWO_PI;
                 box.min[k] += by;
                 box.max[k] += by;
@@ -728,7 +715,6 @@ const Section = struct {
     /// The sides of the plane the patch's boundary has stations on.
     fn boundarySides(self: *Section) Error!Sides {
         var sides: Sides = .{};
-        for (self.lone.items) |v| sides.add(try self.sideOf(v));
         for (self.bounds.items) |b| sides.merge((try self.cutOf(b.strand)).sides);
         return sides;
     }
@@ -787,7 +773,7 @@ const Section = struct {
         for (self.bounds.items) |b| {
             const s = try self.strandOf(b.strand);
             if (self.tol.samePoint(s.p[0], p) or self.tol.samePoint(s.p[1], p)) return true;
-            if (s.degenerate or s.curve != .circle) continue;
+            if (s.curve != .circle) continue;
             const t = s.curve.circle.project(p);
             const on = t + @ceil((s.t[0] - t) / TWO_PI) * TWO_PI;
             if (on <= s.t[1] and self.tol.samePoint(s.curve.eval(on), p)) return true;
@@ -819,21 +805,12 @@ const Section = struct {
         return false;
     }
 
-    /// Whether the patch holds the torus's crown circle at `way` along its axis, no rim there.
-    fn crownInside(self: *Section, torus: surfaces.Torus, way: f64) Error!bool {
-        if (!self.holdsTubeAngle(torus, way * std.math.pi / 2.0)) return false;
-        for (self.bounds.items) |b| {
-            const v = tubeAngle(torus, (try self.strandOf(b.strand)).p[0]);
-            if (torus.minor * @abs(std.math.pi / 2.0 - way * v) <= self.tol.xsect) return false;
-        }
-        return true;
-    }
-
     /// Whether each of the two circles a plane along its axis cuts from a torus, the outer and
     /// the inner, is whole in the patch where no strand crosses it. Neither is in a patch part
     /// turned about the axis, whose ends cross both. In one whole round it, bounded by its rims
     /// alone, a circle is where the plane passes between two neighbours of the rims and the
-    /// crowns, in their order round the tube, on that side of the crowns. By the heights' signs,
+    /// crowns, in their order round the tube, on that side of the crowns; a crown the patch has
+    /// not only parts a stretch outside it in two. By the heights' signs,
     /// as the exact crossings are read (`exactly`), which draws a rim standing on the other side
     /// of the plane by them. Seams crossed the circles once for it, each at a height of its own.
     /// A hole's bounds have no place in that order, and a patch with one is refused: taken for a
@@ -847,7 +824,6 @@ const Section = struct {
         var list: [MAX_RIMS + 2]TubeStation = undefined;
         var count: usize = 0;
         for ([_]f64{ 1, -1 }) |way| {
-            if (!try self.crownInside(torus, way)) continue;
             list[count] = .{ .v = @mod(way * std.math.pi / 2.0, TWO_PI), .over = self.plane.height(torus.frame.origin) + way * up * torus.minor > 0 };
             count += 1;
         }
@@ -920,18 +896,14 @@ const Section = struct {
 
     /// The side of a corner in `ends` as high as a crown `height` over the plane to rounding, its
     /// `band`, as its vertex was decided: a crown the zone from the plane to rounding is on it.
-    /// Null where no end is so high. Of two, one on the plane and one not, on it, whichever way
-    /// the strand runs. That is a clean-up and changes no slice: between a corner on the plane and
-    /// one over it the strand crosses at the corner on it, and between one on it and one under it
-    /// not at all, whichever of the two sides the turn between them has.
+    /// Null where no end is so high. Of two, one on the plane and one not, either's: between a
+    /// corner on the plane and one over it the strand crosses at the corner on it, and between one
+    /// on it and one under it not at all, whichever of the two sides the turn between them has.
     fn cornerSide(self: *Section, height: f64, band: f64, ends: [2]types.VertexIndex) Error!?Side {
-        var out: ?Side = null;
         for (ends) |v| {
-            if (@abs(self.plane.height(self.body.point(v)) - height) > band) continue;
-            const side = try self.sideOf(v);
-            if (out == null or side == .on) out = side;
+            if (@abs(self.plane.height(self.body.point(v)) - height) <= band) return try self.sideOf(v);
         }
-        return out;
+        return null;
     }
 
     /// The side of the plane a point `height` over it lies on, its height rounded at
@@ -983,35 +955,33 @@ const Section = struct {
         if (s.ends) |ends| {
             for (ends, s.p, s.t, [_]usize{ 0, 1 }) |v, p, t, i| {
                 const height = self.plane.height(p);
-                stations[i] = .{ .t = t, .height = height, .vertex = true, .side = switch (reading) {
+                stations[i] = .{ .t = t, .p = p, .height = height, .vertex = true, .side = switch (reading) {
                     .shared => try self.sideOf(v),
                     .exact => signOf(height),
                 } };
             }
-            count = 2;
-            if (!s.degenerate) {
-                const last = stations[1];
-                const turns = try curve_surface.turns(s.curve, s.t[0], s.t[1], self.plane, self.diag);
-                count = 1;
-                for (turns.slice()) |turn| {
-                    const p = s.curve.eval(turn.t);
-                    if (self.tol.samePoint(p, s.p[0]) or self.tol.samePoint(p, s.p[1])) continue;
-                    stations[count] = .{ .t = turn.t, .height = turn.height, .vertex = false, .side = signOf(turn.height) };
-                    count += 1;
-                }
-                stations[count] = last;
+            const last = stations[1];
+            const turns = try curve_surface.turns(s.curve, s.t[0], s.t[1], self.plane, self.diag);
+            count = 1;
+            for (turns.slice()) |turn| {
+                const p = s.curve.eval(turn.t);
+                if (self.tol.samePoint(p, s.p[0]) or self.tol.samePoint(p, s.p[1])) continue;
+                stations[count] = .{ .t = turn.t, .p = p, .height = turn.height, .vertex = false, .side = signOf(turn.height) };
                 count += 1;
             }
+            stations[count] = last;
+            count += 1;
         } else {
             // From its highest point round to it again; all of a level circle is as high
             const turns = try curve_surface.turns(s.curve, s.t[0] - 1, s.t[1] + 1, self.plane, self.diag);
             for (turns.slice()) |turn| {
-                stations[count] = .{ .t = turn.t, .height = turn.height, .vertex = false, .side = signOf(turn.height) };
+                stations[count] = .{ .t = turn.t, .p = s.curve.eval(turn.t), .height = turn.height, .vertex = false, .side = signOf(turn.height) };
                 count += 1;
             }
             if (count == 0) for (s.t) |t| {
-                const height = self.plane.height(s.curve.eval(t));
-                stations[count] = .{ .t = t, .height = height, .vertex = false, .side = signOf(height) };
+                const p = s.curve.eval(t);
+                const height = self.plane.height(p);
+                stations[count] = .{ .t = t, .p = p, .height = height, .vertex = false, .side = signOf(height) };
                 count += 1;
             };
         }
@@ -1020,8 +990,7 @@ const Section = struct {
         };
         var cut: Cut = .{ .starts_above = stations[0].side == .above };
         for (stations[0..count]) |x| cut.sides.add(x.side);
-        cut.lies_in = !s.degenerate and !cut.sides.below and !cut.sides.above;
-        if (s.degenerate) return cut;
+        cut.lies_in = !cut.sides.below and !cut.sides.above;
         var from = stations[0];
         for (stations[1..count]) |to| {
             if (!to.vertex and to.side == .on) continue;
@@ -1030,13 +999,11 @@ const Section = struct {
             cut.items[cut.count] = try self.crossingOf(s, from, to);
             cut.count += 1;
         }
-        if (reading == .shared) for (stations[0..count], 0..) |x, i| {
-            // A closed strand's last station is its first
-            if (x.side != .on or (s.ends == null and i + 1 == count)) continue;
-            const p = if (x.vertex) s.p[@intFromBool(i > 0)] else s.curve.eval(x.t);
-            cut.passed[cut.passed_count] = .{ .p = p, .height = x.height, .over = !x.vertex and cut.overAt(x.t) };
+        for (stations[0..count]) |x| {
+            if (x.side != .on) continue;
+            cut.passed[cut.passed_count] = .{ .p = x.p, .height = x.height, .over = !x.vertex and cut.overAt(x.t) };
             cut.passed_count += 1;
-        };
+        }
         return cut;
     }
 
@@ -1057,13 +1024,13 @@ const Section = struct {
         }
         if (s.ends) |ends| if (try self.cornerSide(turn.height, near.band, ends)) |side| return side;
         var beside = false;
-        var level = false;
-        for ([_]?usize{ if (i > 0) i - 1 else null, if (i + 1 < stations.len) i + 1 else null }) |at| {
+        const side = for ([_]?usize{ if (i > 0) i - 1 else null, if (i + 1 < stations.len) i + 1 else null }) |at| {
             const next = stations[at orelse continue];
-            beside = beside or (if (next.vertex) next.side == .above else next.height > self.tol.zone);
-            level = level or (!next.vertex and @abs(next.height - turn.height) <= near.band);
-        }
-        if (!level) if (crownDecided(turn.height, beside)) |side| return side;
+            // No corner is as high (`cornerSide`), and one over the plane is past the zone of it
+            if (@abs(next.height - turn.height) <= near.band) break null;
+            beside = beside or next.height > self.tol.zone;
+        } else crownDecided(turn.height, beside);
+        if (side) |decided| return decided;
         return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, @backingInt(s.first)), .measured = near.measured, .threshold = near.limit, .label = "a curved edge turning the zone from the slicing plane to within rounding: a touch or a crossing, either could be computed" });
     }
 
@@ -1091,7 +1058,7 @@ const Section = struct {
             }
         }
         var out: Crossing = .{ .t = under.t, .at = .{ .p = undefined, .computed_at = s.crossedAt() }, .up = up, .within = (stretch[0] + stretch[1]) / 2 };
-        if (under.vertex and under.side == .on) {
+        if (under.side == .on) {
             out.at = s.end(if (under.t == s.t[0]) 0 else 1);
             return out;
         }
@@ -1108,7 +1075,7 @@ const Section = struct {
         out.t = try curve_surface.crossingBetween(curve, from.t, to.t, self.plane, up, self.diag) orelse
             if (@abs(self.plane.height(curve.eval(from.t))) <= @abs(self.plane.height(curve.eval(to.t)))) from.t else to.t;
         out.at.p = curve.eval(out.t);
-        if (s.ends != null) for (0..2) |i| if (self.tol.samePoint(out.at.p, s.p[i])) {
+        for (0..2) |i| if (self.tol.samePoint(out.at.p, s.p[i])) {
             out.at = s.end(i);
         };
         return out;
@@ -1187,15 +1154,13 @@ const Section = struct {
         for (self.bounds.items[begin..end], begin..) |b, at_bound| {
             const s = try self.strandOf(b.strand);
             const cut = if (reading == .exact) try self.exactCut(b.strand) else try self.cutOf(b.strand);
-            var step: Step = .{ .bound = at_bound, .lies_in = cut.lies_in, .nothing = s.degenerate };
+            var step: Step = .{ .bound = at_bound, .lies_in = cut.lies_in };
             for (0..cut.count) |i| {
                 const x = cut.items[if (b.ahead) i else cut.count - 1 - i];
                 const at = s.curve.eval(x.within);
                 const n = in_face.outwardNormal(body, b.f, in_face.uvOf(body, b.f, at));
-                if (s.ends != null) {
-                    if (i == 0 and x.t == s.t[if (b.ahead) 0 else 1]) step.first = self.marks.items.len;
-                    if (i + 1 == cut.count and x.t == s.t[if (b.ahead) 1 else 0]) step.last = self.marks.items.len;
-                }
+                if (x.t == s.t[if (b.ahead) 0 else 1]) step.first = self.marks.items.len;
+                if (x.t == s.t[if (b.ahead) 1 else 0]) step.last = self.marks.items.len;
                 try self.marks.append(self.allocator, .{ .p = x.at.p, .computed_at = x.at.computed_at, .start = x.up != b.ahead, .at = at, .way = vec.cross(self.plane.n, n), .ruling = s.curve == .line });
             }
             try self.steps.append(self.allocator, step);
@@ -1216,27 +1181,26 @@ const Section = struct {
         const steps = self.steps.items;
         const n = steps.len;
         for (steps, 0..) |step, i| {
-            if (!step.lies_in and !step.nothing) continue;
-            const before = steps[(i + n - 1) % n];
-            if (before.lies_in or before.nothing) continue;
-            const start = before.last orelse continue;
+            if (!step.lies_in) continue;
+            // The edge before comes down to the plane at its end, and the one after the run goes up
+            // from it: neither lies in it
+            const start = steps[(i + n - 1) % n].last orelse continue;
             var k: usize = 0;
-            while (k < n and (steps[(i + k) % n].lies_in or steps[(i + k) % n].nothing)) k += 1;
+            while (steps[(i + k) % n].lies_in) k += 1;
             const end = steps[(i + k) % n].first orelse continue;
             const marks = self.marks.items;
-            if (!marks[start].start or marks[end].start) continue;
             var along = vec.sub(marks[end].p, marks[start].p);
+            // A pole leaves its place no way, the edge after it does
             if (!lines) for (0..k) |j| {
-                if (steps[(i + j) % n].nothing) continue;
                 along = try self.leaving(self.bounds.items[steps[(i + j) % n].bound]);
-                break;
+                if (vec.dot(along, along) > 0) break;
             };
             if (vec.dot(along, marks[start].way) <= 0) continue;
-            for (0..k) |j| if (!steps[(i + j) % n].nothing) {
+            for (0..k) |j| {
                 const at = steps[(i + j) % n].bound;
                 self.bounds.items[at].risen = true;
                 try self.risen.append(self.allocator, at);
-            };
+            }
             marks[start].taken = true;
             marks[end].taken = true;
         }
@@ -1257,7 +1221,7 @@ const Section = struct {
     /// `dir` or back, that they balance. A generator crosses the plane only where the
     /// cylinder is tilted within the zone, one end of it on the plane and one over it, and
     /// beside the crown neither side of it is told from its normal: the line from there ends
-    /// where the end arc comes down on either side.
+    /// where the end arc comes down on either side. A plane's one line is balanced as it is.
     fn settleRulings(self: *Section, dir: Vec3) void {
         var open: i32 = 0;
         for (self.marks.items) |m| {
@@ -1281,30 +1245,29 @@ const Section = struct {
     /// (`strays`), between its edges' exact crossings, and along its edges from those to the
     /// shared ones (`exactMarks`).
     fn straightTrace(self: *Section, f: types.FaceIndex, dir: Vec3, radius: ?f64) Error!void {
-        const two = radius != null;
         const both = [2]Vec3{ dir, vec.neg(dir) };
-        const ways = both[0..if (two) 2 else 1];
-        if (two) self.settleRulings(dir);
+        const ways = both[0..if (radius != null) 2 else 1];
+        self.settleRulings(dir);
         const leaves = for (ways) |way| {
-            self.takeLine(way, two);
+            self.takeLine(way);
             if (try self.strays(.{ .line = .{ .dir = way, .of_two = radius } })) break true;
         } else false;
         if (leaves) {
             try self.exactMarks();
-            if (two) self.settleRulings(dir);
+            self.settleRulings(dir);
         } else try self.riseEdges();
         for (ways) |way| {
-            self.takeLine(way, two);
+            self.takeLine(way);
             try self.chain(f);
         }
     }
 
     /// The marks on a face's straight trace into `traced`, in order along `dir`: every mark,
-    /// or of a lying cylinder's `two` lines those the section runs that way at.
-    fn takeLine(self: *Section, dir: Vec3, two: bool) void {
+    /// or of a lying cylinder's two lines those the section runs that way at.
+    fn takeLine(self: *Section, dir: Vec3) void {
         self.traced.clearRetainingCapacity();
         for (self.marks.items) |mark| {
-            if (mark.taken or (two and vec.dot(mark.way, dir) <= 0)) continue;
+            if (mark.taken or vec.dot(mark.way, dir) <= 0) continue;
             var m = mark;
             m.s = vec.dot(dir, mark.p);
             self.traced.appendAssumeCapacity(m);
@@ -1436,7 +1399,8 @@ const Section = struct {
             if (times == 0) continue;
             const long = switch (along) {
                 .round => |r| gapBefore(marks, i) * r.along.r,
-                .line => if (i > 0) m.s - marks[i - 1].s else 0,
+                // Before the first mark no line is run
+                .line => m.s - marks[i - 1].s,
             };
             if (times != 1 and long > self.tol.zone) return true;
         }
@@ -1518,7 +1482,7 @@ const Section = struct {
         for (marks, 0..) |m, i| {
             const times = before + m.open;
             const from = marks[if (i == 0) marks.len - 1 else i - 1];
-            if (times != 0) try self.round(circle, along.aside, from.end(), m.end(), along.ccw, m.s - gapBefore(marks, i), m.s, times);
+            try self.round(circle, along.aside, from.end(), m.end(), along.ccw, m.s - gapBefore(marks, i), m.s, times);
         }
     }
 
@@ -1666,7 +1630,6 @@ const Section = struct {
     /// (`exactly`).
     fn between(self: *Section, b: Bound) Error!void {
         const strand = try self.strandOf(b.strand);
-        if (strand.degenerate) return;
         const shared = try self.cutOf(b.strand);
         const exact = try self.exactCut(b.strand);
         var walk: Walk = .of(&shared, &exact, strand);
@@ -1932,14 +1895,14 @@ fn tooNarrow(tol: Tolerance, diag: *Diagnostics, at: usize, err: Error) Error {
         if (f.severity != .failure) continue;
         // At one of those rules' limits to rounding it is refused at the tolerance still (D27),
         // without the sheet's entity: a sliver a hair wider is a face, and made
-        if (f.code == .at_tolerance and (f.entity.kind == .face or f.entity.kind == .edge or f.entity.kind == .vertex)) {
+        if (f.code == .at_tolerance) {
             f.* = .{ .code = .at_tolerance, .label = "a strip of the section, seen from over the plane, as wide as a face or as long as an edge must be to rounding,", .measured = f.measured, .threshold = f.threshold };
             continue;
         }
         // How wide the strip is: a sliver's area over half its perimeter, its limit over the zone
         const width = switch (f.code) {
             .edge_too_short, .vertices_too_close, .below_feature_size => f.measured,
-            .sliver_face => if (f.threshold > 0) f.measured / f.threshold * tol.zone else 0,
+            .sliver_face => f.measured / f.threshold * tol.zone,
             else => continue,
         };
         f.* = .{ .code = .below_feature_size, .label = "the sides or the ends of a strip of the section, seen from over the plane,", .measured = width, .threshold = check.shortest(tol) };
