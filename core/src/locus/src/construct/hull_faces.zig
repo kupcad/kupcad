@@ -432,9 +432,8 @@ const Merging = struct {
 
     /// Whether face `other` and faces `a` and `b` as one, facing opposite ways, lie on each other to
     /// the overlap rules: the middle between two corners they share, on both, is inside both, past
-    /// the tolerance from either's boundary. `planar_faces.meet` asks a made body so, but only of
-    /// corners next to each other along the faces' line where the two are not parallel within the
-    /// angular tolerance: every two are asked here, whatever the angle. A corner lies on both by the
+    /// the tolerance from either's boundary (as `planar_faces.meet` asks it of a made body, whose faces
+    /// need not be convex as these are: `planar_faces.acrossPlaces`). A corner lies on both by the
     /// zone, so the middle does. Corners they share few zones apart do not make them so, however far
     /// off one line for that. At the tolerance to rounding, and none clearly past it, is remembered
     /// (`Quickhull.shaped_at_band`).

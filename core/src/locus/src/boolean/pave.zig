@@ -700,7 +700,18 @@ pub const Paves = struct {
 /// The paves of `a` and `b` (solids with planar faces and straight edges) at `tol`;
 /// `stage` follows the interference classes as they are found, so a refusal's is there.
 pub fn run(allocator: std.mem.Allocator, a: *const Body, b: *const Body, tol: Tolerance, options: diagnostics.Options, diag: *Diagnostics, stage: *Stage) Error!Paves {
-    return runThrough(allocator, a, b, tol, options, diag, stage, .all);
+    return runFor(allocator, a, b, .opposite, tol, options, diag, stage);
+}
+
+/// How two faces of the operands lying on each other face for an operation to keep neither
+/// (`select.cancels`).
+pub const Facing = enum { opposite, alike };
+
+/// `run` for an operation that keeps neither of two faces lying on each other and facing as
+/// `cancels` says (`run`'s own is a union's): those are the faces it would keep lying back to back
+/// where they are not cut alike (`Filler.acrossPlaces`).
+pub fn runFor(allocator: std.mem.Allocator, a: *const Body, b: *const Body, cancels: Facing, tol: Tolerance, options: diagnostics.Options, diag: *Diagnostics, stage: *Stage) Error!Paves {
+    return runThrough(allocator, a, b, cancels, tol, options, diag, stage, .all);
 }
 
 /// `run` until each edge's paves are final and sorted (`Filler.collectIncidences`), before
@@ -708,11 +719,11 @@ pub fn run(allocator: std.mem.Allocator, a: *const Body, b: *const Body, tol: To
 /// the faces' merged loops are drawn through (`Filler.ringHolds`). For the tests, which
 /// read those loops where a later class refuses; `run` is this and the rest.
 pub fn edgePaves(allocator: std.mem.Allocator, a: *const Body, b: *const Body, tol: Tolerance, options: diagnostics.Options, diag: *Diagnostics, stage: *Stage) Error!Paves {
-    return runThrough(allocator, a, b, tol, options, diag, stage, .edge_paves);
+    return runThrough(allocator, a, b, .opposite, tol, options, diag, stage, .edge_paves);
 }
 
 /// `run` through every class, or until each edge's paves are final (`through`).
-fn runThrough(allocator: std.mem.Allocator, a: *const Body, b: *const Body, tol: Tolerance, options: diagnostics.Options, diag: *Diagnostics, stage: *Stage, through: Through) Error!Paves {
+fn runThrough(allocator: std.mem.Allocator, a: *const Body, b: *const Body, cancels: Facing, tol: Tolerance, options: diagnostics.Options, diag: *Diagnostics, stage: *Stage, through: Through) Error!Paves {
     const decide: incidence.Decider = .{ .tol = tol, .scale = @max(check.computedAt(a), check.computedAt(b)) };
     const rounding = decide.band();
     var p: Paves = .{ .allocator = allocator, .tol = tol, .operands = .{ a, b }, .decide = decide, .rounding = rounding, .cells = cellsFor(tol, rounding) };
@@ -726,7 +737,7 @@ fn runThrough(allocator: std.mem.Allocator, a: *const Body, b: *const Body, tol:
         p.sections[k] = try allocator.alloc(std.ArrayList([2]u32), body.faces.items.len);
         @memset(p.sections[k], .empty);
     }
-    var filler: Filler = .{ .p = &p, .allocator = allocator, .options = options, .diag = diag, .stage = stage };
+    var filler: Filler = .{ .p = &p, .cancels = cancels, .allocator = allocator, .options = options, .diag = diag, .stage = stage };
     defer filler.deinit();
     stage.* = .vertex_vertex;
     try filler.vertexVertex();
@@ -868,6 +879,8 @@ const Ball = struct {
 
 const Filler = struct {
     p: *Paves,
+    /// How two faces lying on each other face for the operation to keep neither (`runFor`).
+    cancels: Facing = .opposite,
     allocator: std.mem.Allocator,
     options: diagnostics.Options,
     diag: *Diagnostics,
@@ -3216,6 +3229,7 @@ const Filler = struct {
             const mark = diagnostics.Refusals.mark(self.diag);
             self.facePair(self.faces[0][pair[0]], self.faces[1][pair[1]], &scratch) catch |err| try refusals.caught(self.diag, mark, err);
         }
+        try self.askAcross(scratch.across.items, &refusals);
         return refusals.settle(self.diag);
     }
 
@@ -3227,13 +3241,20 @@ const Filler = struct {
         /// Where each place along a pair's line starts among its merged vertices
         /// (`Along.places`)
         starts: std.ArrayList(usize) = .empty,
+        /// Every pair's pieces past its neighbouring places, asked once all have theirs
+        across: std.ArrayList(AcrossPiece) = .empty,
 
         fn deinit(self: *FacePairScratch, allocator: std.mem.Allocator) void {
+            self.across.deinit(allocator);
             self.both.deinit(allocator);
             self.asked.deinit(allocator);
             self.starts.deinit(allocator);
         }
     };
+
+    /// A piece `acrossPlaces` found: the two faces, its merged vertices, and what it hangs on where
+    /// that is at its limit to rounding.
+    const AcrossPiece = struct { faces: [2]types.FaceIndex, ends: [2]u32, at: ?planar_faces.Band.Met };
 
     /// Face `fa` of `a` and `fb` of `b`, as `faceFace` decides a pair.
     fn facePair(self: *Filler, fa: types.FaceIndex, fb: types.FaceIndex, scratch: *FacePairScratch) Error!void {
@@ -3297,6 +3318,100 @@ const Filler = struct {
         // not make them a gap (`blocksOnBoth`)
         try self.blocksOnBoth(0, fa, fb, both.items, asked);
         try self.blocksOnBoth(1, fb, fa, both.items, asked);
+        try self.acrossPlaces(fa, fb, line, both.items, starts.items[0 .. groups + 1], &scratch.across);
+    }
+
+    /// The pieces between two of `both`, the merged vertices faces `fa` and `fb` hold, that no
+    /// neighbouring places along `line` give (`planar_faces.acrossPlaces`, the overlap rules' own
+    /// question): where the two share vertices off one line, they lie on each other between them.
+    /// A block taken from a solid whose slanted top ran along the block's front, the front's
+    /// corners 5 zones off one line, left the slant over the block's top between those corners,
+    /// where the cut along the segment past them leaves a twin of each to cancel (find vc). At a
+    /// limit to rounding refused (D27).
+    ///
+    /// Of faces whose twins the operation drops alone (`runFor`): of two facing the other way it
+    /// keeps one, which bounds the result with or without the cut, and the choice between their
+    /// planes, both within the tolerance of the region, can tie but by the operands' order
+    /// (`select.run`): a union would be refused for a cut it does not need.
+    fn acrossPlaces(self: *Filler, fa: types.FaceIndex, fb: types.FaceIndex, line: Vec3, both: []const u32, starts: []const usize, across: *std.ArrayList(AcrossPiece)) Error!void {
+        const alike = vec.dot(planar_faces.outward(self.body(0), fa), planar_faces.outward(self.body(1), fb)) > 0;
+        if (starts.len < 4 or alike != (self.cancels == .alike)) return;
+        const p = self.p;
+        const marks = try self.allocator.alloc(planar_faces.Mark, both.len);
+        defer self.allocator.free(marks);
+        for (both, marks) |v, *m| m.* = .{ .p = p.point(v), .gap = p.gaps.items[v], .in_both = true };
+        var found: std.ArrayList(planar_faces.Across) = .empty;
+        defer found.deinit(self.allocator);
+        const sides = [2]planar_faces.Side{
+            .{ .body = self.body(0), .f = fa, .read = p.boundaryOf(0), .index = try self.edgesOf(0, fa) },
+            .{ .body = self.body(1), .f = fb, .read = p.boundaryOf(1), .index = try self.edgesOf(1, fb) },
+        };
+        try planar_faces.acrossPlaces(self.allocator, sides, line, marks, starts, p.tol, &found, self.diag);
+        for (found.items) |piece| try across.append(self.allocator, .{ .faces = .{ fa, fb }, .ends = .{ both[piece.ends[0]], both[piece.ends[1]] }, .at = piece.at });
+    }
+
+    /// Each of `across` asked (`sectionOf`) where the pieces on its two faces leave it room, and the
+    /// others of `across` do (`besidePiece`), those of every pair of faces being known: one with none
+    /// would refuse the operation (`sectionsApart`), and what is made without it lies on itself or
+    /// does not, which the overlap rules say. A plate under a box's edge, its top and chamfer in the
+    /// box's top's plane, had such a piece across those the top left on the box, and its union with
+    /// the box, sound, was refused.
+    fn askAcross(self: *Filler, across: []const AcrossPiece, refusals: *diagnostics.Refusals) Error!void {
+        if (across.len == 0) return;
+        const beside = try self.allocator.alloc(bool, across.len);
+        defer self.allocator.free(beside);
+        for (across, beside, 0..) |x, *near, i| {
+            near.* = try self.besideOwn(x) or for (across, 0..) |y, j| {
+                if (i == j) continue;
+                const k: usize = for (0..2) |k| {
+                    if (x.faces[k] == y.faces[k]) break k;
+                } else continue;
+                if (self.besidePiece(k, x.faces[k], x.ends, y.ends)) break true;
+            } else false;
+        }
+        for (across, beside) |x, near| {
+            if (near) continue;
+            const mark = diagnostics.Refusals.mark(self.diag);
+            if (x.at) |met| {
+                try refusals.caught(self.diag, mark, self.atTolerance(met.comparison.measured, met.comparison.limit, .of(.face, @backingInt(met.face))));
+                continue;
+            }
+            self.sectionOf(x.faces[0], x.faces[1], x.ends[0], x.ends[1]) catch |err| try refusals.caught(self.diag, mark, err);
+        }
+    }
+
+    /// Whether a section of either of its faces, or a pave block of the face's own, comes too near
+    /// `x` in that face's plane (`besidePiece`).
+    fn besideOwn(self: *Filler, x: AcrossPiece) Error!bool {
+        for (x.faces, 0..) |f, k| {
+            for (self.p.sections[k][@backingInt(f)].items) |section| if (self.besidePiece(k, f, x.ends, section)) return true;
+            const operand = self.body(k);
+            var loops = traverse.Loops.init(operand, f);
+            while (loops.next() catch return corrupt(self.diag)) |l| {
+                var it = traverse.Coedges.init(operand, l);
+                while (it.next() catch return corrupt(self.diag)) |c| {
+                    const blocks = self.p.edge_paves[k][@backingInt(operand.coedge(c).edge)].items;
+                    for (blocks[0 .. blocks.len - 1], blocks[1..]) |from, to| if (self.besidePiece(k, f, x.ends, .{ from.vertex, to.vertex })) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /// Whether pieces `x` and `y` come within the tolerance of each other in the plane of face `f` of
+    /// operand `k` away from an end they share, or cross there: what `sectionsApart` would refuse of
+    /// the two.
+    fn besidePiece(self: *Filler, k: usize, f: types.FaceIndex, x: [2]u32, y: [2]u32) bool {
+        const p = self.p;
+        const shared: [2]bool = .{ x[0] == y[0] or x[0] == y[1], x[1] == y[0] or x[1] == y[1] };
+        if (shared[0] and shared[1]) return false;
+        const frame = planar_faces.frameOf(self.body(k), f).?;
+        var at: [2][2]Vec2 = undefined;
+        for ([2][2]u32{ x, y }, &at) |piece, *out| for (piece, out) |v, *q| {
+            q.* = planar_faces.flat(frame, p.point(v));
+        };
+        const gap = if (shared[0] or shared[1]) hingedGap(at[0], @intFromBool(shared[0]), at[1], @intFromBool(y[0] == x[0] or y[0] == x[1])) else segmentGap(at[0][0], at[0][1], at[1][0], at[1][1]);
+        return p.decide.within(gap, p.tol.xsect) == .same;
     }
 
     /// The piece between merged vertices `u` and `w` of the line of faces `fa` and `fb`,

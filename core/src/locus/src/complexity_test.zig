@@ -103,6 +103,8 @@ const TREE_BOXES = 1000;
 /// thirty at four times that.
 const STAR_OFFSET: f64 = 1;
 const COMB_TEETH = 100;
+/// The slope a comb is sharpened at, a little past the angular tolerance (`combSharpened`).
+const SHARP_SLOPE = 0.0145;
 /// Discs in a row, one hull.
 const DISC_ROW = 40;
 /// The star shrunk by most of its size (`starShrunk`): its tips' distance from its middle, its
@@ -936,6 +938,34 @@ fn combRules(n: usize) !void {
     try overlap.check(allocator, &body, .{}, &diag);
 }
 
+/// A comb of `n` teeth sharpened to an edge along its tips, a few zones off one line, and asked the
+/// overlap rules: its top and the slant beneath share every tip.
+fn combSharpened(n: usize) !void {
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    const points = try combOutline(allocator, n);
+    defer allocator.free(points);
+    for (0..n) |i| for (points[4 * i + 2 ..][0..2]) |*p| {
+        p[1] += (@as(f64, @floatFromInt(i % 7)) - 3) * 10 * tol.zone;
+    };
+    var sheet = try primitives.polygon(allocator, tol, points, &diag);
+    defer sheet.deinit();
+    var comb = try sweep.extrude(allocator, &sheet, .{ 0, 0, 1 }, .{}, &diag);
+    defer comb.deinit();
+    const size = 4 * @as(f64, @floatFromInt(n));
+    var block = try primitives.box(allocator, tol, size, size, size, true, &diag);
+    defer block.deinit();
+    const place = mat.Affine.translate(.{ 0, 2, 1 }).compose(&mat.Affine.rotate(vec.X3, SHARP_SLOPE)).compose(&mat.Affine.translate(.{ 0, 0, size / 2 }));
+    var over = try transform.transform(allocator, &block, &place, .{}, &diag);
+    defer over.deinit();
+    work.reset();
+    // What is over a plane that falls from the line of its tips: a wedge, its edge the tips
+    var made = try pipeline.boolean(allocator, &comb, &over, .intersection, .{}, &diag, null);
+    defer made.deinit();
+    try overlap.check(allocator, &made, .{}, &diag);
+}
+
 /// A comb of `n` teeth joined to a bar across every tooth, clear of its ends.
 fn combBarred(n: usize) !void {
     const allocator = talloc.allocator();
@@ -1419,6 +1449,12 @@ test "Complexity: a comb's overlap rules ask its top's marks on a tip's plane be
     talloc.begin();
     defer talloc.end();
     try expectGrowth(combRules, COMB_TEETH / 4, COMB_TEETH, &.{}, &.{.face_marks});
+}
+
+test "Complexity: a comb sharpened along its uneven tips takes no two of the points its top and its slant share across a gap between teeth (find vc)" {
+    talloc.begin();
+    defer talloc.end();
+    try expectNone(combSharpened, COMB_TEETH, .face_marks, &.{.shared_pairs});
 }
 
 test "Complexity: a region's inner points are measured from the edges beside them (find uy)" {

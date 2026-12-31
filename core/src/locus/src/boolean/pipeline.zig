@@ -275,7 +275,7 @@ pub fn boolean(allocator: std.mem.Allocator, a: *const Body, b: *const Body, op:
     const decide: incidence.Decider = .{ .tol = tol, .scale = @max(check.computedAt(a), check.computedAt(b)) };
     for ([2]*const Body{ a, b }, 0..) |operand, k| try featureSize(allocator, operand, decide, k, diag);
 
-    var paves = try pave.run(allocator, a, b, tol, common, diag, &stage);
+    var paves = try pave.runFor(allocator, a, b, select.cancels(op), tol, common, diag, &stage);
     defer paves.deinit();
     r.interferences = paves.found;
     try common.checkCancel();

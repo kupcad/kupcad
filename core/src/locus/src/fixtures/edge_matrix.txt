@@ -23560,8 +23560,8 @@ e5c074e78379	u:at_tolerance
 d9bcd338a967	u:below_feature_size
 cb21c8d69b60	u:below_feature_size
 0fcbebe11c81	u:below_feature_size
-39df085a8877	m	u:below_feature_size u:below_feature_size m
-d75feab60a6e	m	u:below_feature_size u:below_feature_size m
+39df085a8877	u:pinched
+d75feab60a6e	u:pinched
 90364e14d496	m	m m m
 91cec82e6b46	m	m m m
 9b88eddfbd19	u:at_tolerance
@@ -23576,8 +23576,8 @@ c875a2e935f2	m	m m m
 7976e9ad6679	u:below_feature_size
 60e16182930e	u:below_feature_size
 c367162b0613	u:below_feature_size
-80dda02267c7	m	m m m
-a80118af2ad3	m	m m m
+80dda02267c7	u:pinched
+a80118af2ad3	u:pinched
 72803f220d54	m	m m m
 afcdb1e4d534	m	m m m
 3f57d419e2e2	u:at_tolerance
@@ -23592,8 +23592,8 @@ acddc38ebf44	m	m m m
 c17e9a49fbae	u:below_feature_size
 7c74585d37c6	u:below_feature_size
 df6e700aed7d	u:below_feature_size
-eee8e35cec22	m	m m m
-90f0c326e3e3	m	m m m
+eee8e35cec22	u:pinched
+90f0c326e3e3	u:pinched
 991e47f506e5	m	m m m
 cc06fc81e09d	m	m m m
 7efff3cd14f4	u:at_tolerance
@@ -23728,8 +23728,8 @@ f2fb0fba48d4	m	u:below_feature_size u:below_feature_size m
 4d3a344e6fc1	u:below_feature_size
 173933c9b6b3	u:below_feature_size
 b118ca8158f2	u:below_feature_size
-c79eb08cf17f	m	u:below_feature_size u:below_feature_size m
-c7173870777a	m	u:below_feature_size u:below_feature_size m
+c79eb08cf17f	u:pinched
+c7173870777a	u:pinched
 5d691b9df493	m	m m m
 938acc58ff37	m	m m m
 86a2fd4f3dcc	m	m m m
@@ -23744,8 +23744,8 @@ e1cb32bf581f	m	m m m
 d9770e95e57b	u:below_feature_size
 74f148b3efca	u:below_feature_size
 c665d53116b8	u:below_feature_size
-46d9316f587a	m	m m m
-194eab58e693	m	m m m
+46d9316f587a	u:pinched
+194eab58e693	u:pinched
 78198b46bda5	m	m m m
 bc3001390862	m	m m m
 d8227de6b8b8	m	m m m
@@ -23760,8 +23760,8 @@ d744f2a82f8b	m	m m m
 781cd4802e13	u:below_feature_size
 7b3b93e1ccd9	u:below_feature_size
 e03575fe3054	u:below_feature_size
-7b9b2166978b	m	m m m
-f3c52208d0aa	m	m m m
+7b9b2166978b	u:pinched
+f3c52208d0aa	u:pinched
 2218c9f56d25	m	m m m
 23896e57d959	m	m m m
 ef9f185a254e	m	m m m
