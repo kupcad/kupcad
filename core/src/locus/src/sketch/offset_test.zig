@@ -137,6 +137,15 @@ const ASKED_OFTEN = [_]Vec2{
 const ASKED_BESIDE: f64 = 50;
 const ASKED_BY: f64 = -0.046880267300499316;
 const ASKED_MITER: f64 = 5;
+/// A pit in a plate, its bottom a dome of `DOME_RADIUS` that ends `DOME_ANGLE` either side of its top,
+/// where the pit's walls stand straight up `PIT_HIGH`; how far the plate is shrunk, past the dome's
+/// centre (0, 0); and how far below the centre, within that of the dome, the sheet is asked.
+const DOME_RADIUS: f64 = 1;
+const DOME_ANGLE: f64 = 1;
+const PIT_HIGH: f64 = 5;
+const DOME_PLATE: f64 = 20;
+const DOME_SHRUNK: f64 = 2.5;
+const DOME_BELOW = [_]f64{ 0.1, 0.5, 1, 1.4 };
 /// The fine circle's family (find se): a regular polygon's sides about `ROUND_RADIUS` and how far
 /// it is shrunk, each corner of whose band has two vertices within the zone of the corner's other
 /// side. The last's pairs lie a third of a side apart, and the other pairing of its vertices,
@@ -1934,6 +1943,32 @@ test "offset: small round teeth grown over several of them leave no hole between
         made += 1;
     };
     try testing.expect(made >= SMALL_MADE);
+}
+
+test "offset: a plate shrunk past the centre of a dome in it is gone as far beyond the centre as it is near the dome, with every join" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const right: Vec2 = .{ DOME_RADIUS * @sin(DOME_ANGLE), DOME_RADIUS * @cos(DOME_ANGLE) };
+    const left: Vec2 = .{ -right[0], right[1] };
+    const pit = [_]primitives.OutlineEdge{
+        .{ .a = right, .b = left, .arc = .{ .c = .{ 0, 0 }, .r = DOME_RADIUS, .ccw = true } },
+        .{ .a = left, .b = .{ left[0], PIT_HIGH } },
+        .{ .a = .{ left[0], PIT_HIGH }, .b = .{ right[0], PIT_HIGH } },
+        .{ .a = .{ right[0], PIT_HIGH }, .b = right },
+    };
+    const plate = boxOutline(.{ -DOME_PLATE, -DOME_PLATE }, .{ DOME_PLATE, DOME_PLATE });
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{ &plate, &pit }, &diag);
+    defer sheet.deinit();
+    for (JOINS) |join| {
+        errdefer std.debug.print("{t}: {f}\n", .{ join, &diag });
+        var moved = try grown(&sheet, -DOME_SHRUNK, join, &diag);
+        defer moved.deinit();
+        for (DOME_BELOW) |below| try testing.expect(!try query.contains(&moved, .{ 0, -below }, tol.zone, &diag));
+        try testing.expect(try query.contains(&moved, .{ 0, -3 * DOME_SHRUNK }, tol.zone, &diag));
+        try testing.expectEqual(@as(usize, 2), moved.counts().loops);
+    }
 }
 
 test "offset: how often one outline's cuts are asked after decides nothing about another's, far beside it (find sa: past eight times every region went in whole, and the sheet was refused)" {

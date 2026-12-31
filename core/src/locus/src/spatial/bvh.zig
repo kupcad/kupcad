@@ -399,7 +399,9 @@ pub const Bvh = struct {
     }
 
     /// The item nearest `p` by `measure(ctx, item)`, its distance, which is never less than its
-    /// box's; the least of those as near. Null when none is within `within`.
+    /// box's but for rounding; of those as near the one listed first. Null when none is within
+    /// `within`. An item whose box rounds farther than its distance may lose a tie to rounding
+    /// that the scan of every item (`scan.zig`) gives it: a caller must be right with either.
     pub fn nearestBy(self: *const Bvh, p: Vec3, within: f64, ctx: anytype, comptime measure: fn (@TypeOf(ctx), u32) f64) ?u32 {
         var best: ?u32 = null;
         var least = within;
