@@ -248,6 +248,22 @@ def test_without_the_library_the_import_fails_saying_what_to_do() -> None:
     assert "KUPCAD_LIBRARY" in imported.stderr
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="_ctypes has no dlclose there")
+def test_a_host_that_unloads_the_library_exits_cleanly() -> None:
+    # Ruby's ffi does so as Ruby exits: the C++ in it had left destructors behind, and the exit
+    # jumped to where they had been
+    script = """import _ctypes
+import kupcad
+from kupcad import _native
+kupcad.build("cube(10) - cylinder(r: 2, h: 20)")
+_ctypes.dlclose(_native.lib._handle)
+print("unloaded", flush=True)"""
+    done = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=False
+    )
+    assert (done.returncode, done.stdout) == (0, "unloaded\n"), done.stderr
+
+
 def test_format_formats_as_kupcad_fmt_does() -> None:
     assert kupcad.format("cube( 1 )") == "cube(1)\n"
     assert kupcad.format("") == ""
