@@ -86,8 +86,57 @@ const SMALL_ROOTS: f64 = 0.0428;
 const SMALL_OFF: f64 = 6e-5;
 const SMALL_BY: f64 = 0.0045;
 const SMALL_DRAWN = 12;
-/// How many of them, each drawn mirrored too, are made.
+/// How many of them, each drawn mirrored too, are made at least.
 const SMALL_MADE: usize = 8;
+/// Two outlines asked about together (find sa): `ASKED_ONCE`'s corners, the side from
+/// `ASKED_ARC_AT` an arc, clockwise, about `ASKED_CENTRE`, whose band is made with its cuts and refused below the
+/// feature size with every region whole; and `ASKED_OFTEN`'s, far beside it, whose cuts are asked
+/// after more than eight times until all are clear. Every digit counts: rounded, the first is
+/// made either way.
+const ASKED_ONCE = [_]Vec2{
+    .{ 0.056151812305962785, 0.0013184005947017574 },
+    .{ 0.06053183248414036, 0.021082910023138324 },
+    .{ 0.053404130462530515, 0.02260542039364116 },
+    .{ 0.04495699402717909, 0.023719524030539913 },
+    .{ 0.044290130981288145, -0.043507165726597796 },
+    .{ 0.048658821661789774, -0.03955874081460353 },
+    .{ 0.05521351052735456, -0.04142852029510725 },
+    .{ 0.04378096535704392, -0.0034748556110554157 },
+    .{ 0.05286923004776574, -0.0012352868559176416 },
+};
+const ASKED_ARC_AT = 4;
+const ASKED_CENTRE: Vec2 = .{ 0.05834697270147797, -0.05466914439627458 };
+const ASKED_RADIUS: f64 = 0.017949500465717385;
+const ASKED_OFTEN = [_]Vec2{
+    .{ 0.007500842768079891, 0.004500505660847935 },
+    .{ 0.0062507023067332424, 0.0037504213840399447 },
+    .{ 0.0249528036084791, -0.010031127061845509 },
+    .{ 0.005000561845386594, 0.003000337107231956 },
+    .{ 0.023727665956359386, -0.010766209653117337 },
+    .{ 0.07750870860349221, 0.021502415935162354 },
+    .{ 0.055006180299252534, 0.03300370817955152 },
+    .{ 0.038754354301746105, -0.001750196645885307 },
+    .{ 0.018752106920199726, 0.011251264152119834 },
+    .{ 0.01750196645885308, 0.010501179875311848 },
+    .{ 0.03625407337905281, -0.003250365199501286 },
+    .{ 0.016251825997506433, 0.009751095598503859 },
+    .{ 0.03500393291770616, -0.004000449476309272 },
+    .{ 0.015001685536159782, 0.00900101132169587 },
+    .{ 0.03372878964713258, -0.004765535438653423 },
+    .{ 0.013751545074813134, 0.00825092704488788 },
+    .{ 0.032453646376558995, -0.005530621400997571 },
+    .{ 0.012501404613466485, 0.007500842768079889 },
+    .{ 0.03125351153366621, -0.0062507023067332424 },
+    .{ 0.011251264152119838, 0.006750758491271902 },
+    .{ 0.030003371072319564, -0.00700078658354123 },
+    .{ 0.010001123690773188, 0.006000674214463912 },
+    .{ 0.028753230610972912, -0.0077508708603492215 },
+    .{ 0.00875098322942654, 0.005250589937655924 },
+    .{ 0.027503090149626267, -0.00850095513715721 },
+};
+const ASKED_BESIDE: f64 = 50;
+const ASKED_BY: f64 = -0.046880267300499316;
+const ASKED_MITER: f64 = 5;
 /// The fine circle's family (find se): a regular polygon's sides about `ROUND_RADIUS` and how far
 /// it is shrunk, each corner of whose band has two vertices within the zone of the corner's other
 /// side. The last's pairs lie a third of a side apart, and the other pairing of its vertices,
@@ -1841,8 +1890,9 @@ test "offset: small round teeth grown over several of them leave no hole between
     talloc.begin();
     defer talloc.end();
     const allocator = talloc.allocator();
-    // Some are refused, the bands' own edges a few zones from each other: with every region whole
-    // too, the same ones (2026-12-31)
+    // Some are refused, though each one's true outline has no edge under 300 zones: edges inside the
+    // band cross a few zones from each other, with every region whole too (2026-12-31). A limit of
+    // the overlay, not of the drawing: more of them made is better
     var made: usize = 0;
     for (0..SMALL_DRAWN) |seed| for ([_]bool{ false, true }) |mirrored| {
         errdefer std.debug.print("drawn {d}, mirrored {}\n", .{ seed, mirrored });
@@ -1883,5 +1933,28 @@ test "offset: small round teeth grown over several of them leave no hole between
         try testing.expectEqual(1, moved.counts().loops);
         made += 1;
     };
-    try testing.expectEqual(SMALL_MADE, made);
+    try testing.expect(made >= SMALL_MADE);
+}
+
+test "offset: how often one outline's cuts are asked after decides nothing about another's, far beside it (find sa: past eight times every region went in whole, and the sheet was refused)" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var once: [ASKED_ONCE.len]primitives.OutlineEdge = undefined;
+    for (&once, 0..) |*e, i| e.* = .{ .a = ASKED_ONCE[i], .b = ASKED_ONCE[(i + 1) % ASKED_ONCE.len] };
+    once[ASKED_ARC_AT].arc = .{ .c = ASKED_CENTRE, .r = ASKED_RADIUS, .ccw = false };
+    var often: [ASKED_OFTEN.len]primitives.OutlineEdge = undefined;
+    for (&often, 0..) |*e, i| {
+        const beside: Vec2 = .{ ASKED_BESIDE, 0 };
+        e.* = .{ .a = vec.add2(ASKED_OFTEN[i], beside), .b = vec.add2(ASKED_OFTEN[(i + 1) % ASKED_OFTEN.len], beside) };
+    }
+    for ([_][]const []const primitives.OutlineEdge{ &.{&once}, &.{&often}, &.{ &once, &often } }) |outlines| {
+        var diag = Diagnostics.init(allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("{d} outlines: {f}\n", .{ outlines.len, &diag });
+        var sheet = try primitives.outlines(allocator, tol, outlines, &diag);
+        defer sheet.deinit();
+        var moved = try offset.offset(allocator, &sheet, ASKED_BY, .miter, ASKED_MITER, .{}, &diag);
+        defer moved.deinit();
+    }
 }

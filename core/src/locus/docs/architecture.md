@@ -3661,8 +3661,8 @@ angles, one crossing to the overlay too (the sides on one line of a comb's teeth
 crosses them; `cells.findCrowded`). Every vertex of the overlay on it is then its
 crossing with one edge, or its end, and no weld, cut or order has anything else in reach there. A region
 with a crowded chord goes in whole; whole it has longer sides, so the rest are asked again, fewer cut
-each time, until all are clear; past eight times (`MOST_ASKED`) all go in whole, a question of cost alone,
-either answer being the same band. About a middle they all go in whole, and the overlay is the one without
+each time, until all are clear, however often. The band is the same either way, but not what the overlay can
+make of it: a whole region may be refused where a cut one is made. About a middle they all go in whole, and the overlay is the one without
 cells. It runs once, whichever is chosen.
 
 What keeps the chords of fine teeth clear, so that nearly every region is cut, is what no longer goes in.

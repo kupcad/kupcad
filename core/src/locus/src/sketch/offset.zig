@@ -44,9 +44,6 @@ pub const Join = enum { round, miter, bevel, square };
 pub const LEAST_MITER_LIMIT: f64 = 2;
 /// How small the cross of two unit directions is before they are taken as parallel.
 const PARALLEL: f64 = 1e-12;
-/// How often the regions' cuts are asked after before all go in whole (`Band.settleCuts`): two or
-/// three times is common, and past this one region's sides crowd the next one's cut all along a row.
-const MOST_ASKED: usize = 8;
 /// The overlay's input the sheet is, and the one the band is.
 const SHEET: u32 = 0;
 const BAND: u32 = 1;
@@ -644,7 +641,9 @@ const Band = struct {
     /// clear of everything else that goes in (`cells.findCrowded`). The chords are no part of the
     /// sketch, so nothing may hang on where one lies: a region with one that is not clear goes in
     /// whole. Whole it has longer sides and no chords, so the rest are asked again, until all are
-    /// clear; each time round fewer are cut, and past `MOST_ASKED` times none. Where a round
+    /// clear; each time round fewer are cut, so it ends. No limit on how often: a whole region can be
+    /// refused where a cut one is made, and what one outline of the sheet asks would decide
+    /// another's (the second review of find sa). Where a round
     /// outline is shrunk to its middle every region's cell ends there in a tip, hundreds within a
     /// few zones of each other, no weld holding them all, and all go in whole; and where the ends
     /// of a join's chord fell half a zone either side of two sweeps' sides crossing across from
@@ -666,8 +665,7 @@ const Band = struct {
         defer allocator.free(crowded);
         var placed = std.ArrayList(cells.Placed).empty;
         defer placed.deinit(allocator);
-        var asked: usize = 0;
-        while (true) : (asked += 1) {
+        while (true) {
             try options.checkCancel();
             for (rs) |*r| r.left_out = .{ false, false };
             if (!self.anyTrimmed()) return;
@@ -684,7 +682,7 @@ const Band = struct {
             }
             @memset(crowded, false);
             if (!try cells.findCrowded(allocator, placed.items, self.zone, rounding, crowded)) return;
-            for (rs, crowded) |*r, whole| if (whole or asked == MOST_ASKED) {
+            for (rs, crowded) |*r, whole| if (whole) {
                 r.trimmed = null;
             };
         }
