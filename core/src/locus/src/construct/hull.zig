@@ -471,7 +471,10 @@ pub const Quickhull = struct {
     fn noteEye(self: *Quickhull, face: u32, eye: u32) error{OutOfMemory}!void {
         if (!atBand(self.heightCmp(face, self.points[eye]))) return;
         self.over_of[eye] = face;
+        // It waits in `waiting`, whose order its distance as last measured is part of
+        const last = self.last_off[eye];
         const m = try self.measurePassed(eye);
+        self.last_off[eye] = last;
         self.noteBand(.{ .measured = m.off, .limit = self.epsilon, .band = self.band });
     }
 
