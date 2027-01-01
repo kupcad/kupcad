@@ -134,12 +134,17 @@ pub fn setUp(allocator: std.mem.Allocator, session: *ScriptSession, root: *const
     return source;
 }
 
-/// Runs the script `root` names, of `source`, and the modules it imports, dependencies
-/// first; false, the errors reported, when one doesn't parse, compile or run.
-fn evaluate(allocator: std.mem.Allocator, session: *ScriptSession, root: *const ScriptRoot, source: []const u8, reporter: Reporter) !bool {
+/// Gives `session` the script `root` names, of `source`, to evaluate.
+pub fn load(session: *ScriptSession, root: *const ScriptRoot, source: []const u8) !void {
     _ = try session.workspace.addModule(root.path, source);
     try session.workspace.linkDependencies();
     try session.buildReverseGraph();
+}
+
+/// Runs the script `root` names, of `source`, and the modules it imports, dependencies
+/// first; false, the errors reported, when one doesn't parse, compile or run.
+fn evaluate(allocator: std.mem.Allocator, session: *ScriptSession, root: *const ScriptRoot, source: []const u8, reporter: Reporter) !bool {
+    try load(session, root, source);
     session.evaluateWorkspace() catch |err| {
         try reportEvaluationFailure(allocator, session, err, root, reporter);
         return false;

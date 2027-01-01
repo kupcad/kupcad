@@ -1,0 +1,7 @@
+def twice(n)
+  doubled = n * 2
+  doubled
+end
+width = param(:width, default: 10)
+puts(twice(width))
+cube(width)

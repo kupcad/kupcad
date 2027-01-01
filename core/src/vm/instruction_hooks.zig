@@ -1,7 +1,7 @@
 //! `InstructionHooks`: what the dispatch loop does before an instruction besides running
 //! it, each off unless a host or a test turns it on: count it against a budget, check the
-//! time against a deadline, or collect garbage (to expose unrooted values). `active` says whether any is on, so the loop tests one flag;
-//! checking each on every instruction cost a quarter of a tight loop's time. A budget and a
+//! time against a deadline, or collect garbage (to expose unrooted values). `active` says
+//! whether any is on, so the loop tests one flag; checking each on every instruction cost a quarter of a tight loop's time. A budget and a
 //! deadline don't need the loop back before every instruction: it counts as it goes on and
 //! comes back when one is due (`VM.Onward`).
 

@@ -1,6 +1,7 @@
 // The extension's host side (Node, in VS Code's extension host): it starts the language server
 // for .kup documents (the kupcad found, or installed, by the binary manager), starts it again on
-// an update or a setting changed, and opens the viewer, a webview the server sends its models to.
+// an update or a setting changed, opens the viewer, a webview the server sends its models to, and
+// runs the debugger.
 
 import * as fs from 'node:fs';
 import { DEFAULT_MEMORY_LIMIT_GB, errorText, ScriptValues } from '@kupcad/protocol';
@@ -8,6 +9,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { BinaryManager, UPDATE_CLI_COMMAND } from './binary/manager.js';
 import { registerExportCommands } from './commands.js';
+import { registerDebugger } from './debug.js';
 import { registerTestCommands } from './tests.js';
 import { LanguageServer } from './server.js';
 import { NOT_RUNNING } from './scripts.js';
@@ -137,6 +139,13 @@ export async function activate(context) {
       log,
     }),
     ...registerTestCommands({ kupcad: () => server?.serverPath ?? null, log }),
+    ...registerDebugger({
+      // Debugging may be what started the extension: the first start finds the kupcad
+      kupcad: () => starting.then(() => server?.serverPath ?? null),
+      memoryLimit,
+      values,
+      log,
+    }),
   );
 
   if (!(await startServer())) return;

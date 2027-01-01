@@ -25,8 +25,7 @@ const Value = value.Value;
 const Compiler = compiler_mod.Compiler;
 const PausedScope = compiler_mod.PausedScope;
 
-/// The name a shape measured at a pause is read by (`compute`); no script's variable is
-/// shadowed, as nothing else is read there.
+/// The name a shape measured at a pause is read by (`compute`): the one name in reach there.
 const SUBJECT = "subject";
 
 /// Why an expression has no value.
@@ -60,6 +59,9 @@ pub const Paused = struct {
     /// What each slot kept is: a variable made at the pause, by its name (owned), or an
     /// expression's result (null).
     names: std.ArrayList(?[]u8) = .empty,
+    /// The names of top-level variables listed so far, each where it was listed first; the
+    /// run's own, which it forgets none of while it is paused.
+    listed: std.StringArrayHashMapUnmanaged(void) = .empty,
 
     pub fn init(vm: *VM) Paused {
         return .{ .vm = vm, .base = vm.stack_top };
@@ -70,6 +72,13 @@ pub const Paused = struct {
     pub fn deinit(self: *Paused) void {
         self.forgetFrom(0);
         self.names.deinit(self.vm.allocator);
+        self.listed.deinit(self.vm.allocator);
+    }
+
+    /// A number for the top-level variable `name` that stays its own while the run is paused,
+    /// whatever variables are made meanwhile.
+    pub fn stepOf(self: *Paused, name: []const u8) error{OutOfMemory}!usize {
+        return (try self.listed.getOrPut(self.vm.allocator, name)).index;
     }
 
     /// The value kept in `slot`, or null where there is none.
@@ -101,10 +110,16 @@ pub const Paused = struct {
     }
 
     /// Ends the evaluation going on, a kernel operation it is in too where that one hears.
-    /// From any thread, while `evaluate` or `compute` runs: its caller sees to that.
+    /// From any thread. Asked as one is about to begin it ends that one, and as one is over
+    /// it is left behind: a host that asks forgets it after (`forgetEnd`).
     pub fn end(vm: *VM) void {
         vm.attention.endEvaluation();
         vm.interrupt.request();
+    }
+
+    /// The evaluation is over, and an end asked of it with it. Once no thread can ask any more.
+    pub fn forgetEnd(vm: *VM) void {
+        Evaluation.forgetEnd(vm);
     }
 
     /// `evaluate`, `subject` read under the name SUBJECT.
@@ -128,6 +143,8 @@ pub const Paused = struct {
         try self.nameVariables(&scope, frame_index);
         if (subject) |held| {
             try self.keep(held);
+            // The variables keep their places but not their names: one may be called `subject`
+            @memset(scope.names.items, chunk.NO_NAME);
             try scope.names.append(scope.allocator, SUBJECT);
             scope.given();
         }
@@ -141,8 +158,7 @@ pub const Paused = struct {
         };
         const receiver = vm.frameSelf(&vm.frames.items[frame_index]);
         const result = vm.callMethodSync(receiver, closure, &.{}) catch |err| {
-            // Asked to end, it says nothing; out of time or memory, it does
-            const kind: Failure.Kind = if (err == error.ExecutionLimitExceeded) .limit else if (!vm.attention.ending()) .run else if (vm.pastDeadline()) .limit else if (vm.last_error == null) .ended else .run;
+            const kind = kindOf(vm, err);
             const message = vm.last_error orelse @errorName(err);
             const owned = try vm.allocator.dupe(u8, message);
             self.forgetAll(kept_before);
@@ -248,6 +264,15 @@ pub const Paused = struct {
         self.forgetFrom(kept_count);
     }
 };
+
+/// Why what ran at the pause failed with `err`. Asked to end, it has said nothing; out of time
+/// or memory, it has.
+fn kindOf(vm: *const VM, err: anyerror) Failure.Kind {
+    if (err == error.ExecutionLimitExceeded) return .limit;
+    if (!vm.attention.ending()) return .run;
+    if (vm.pastDeadline()) return .limit;
+    return if (vm.last_error == null) .ended else .run;
+}
 
 fn failed(kind: Failure.Kind, message: []u8) Result {
     return .{ .failed = .{ .kind = kind, .message = message } };

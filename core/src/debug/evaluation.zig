@@ -58,7 +58,6 @@ pub const Evaluation = struct {
         // It stops nowhere: the pause is a stop already
         vm.stop_within = 0;
         vm.evaluating = true;
-        _ = vm.attention.clearEvaluation();
         // Its errors are the debugger's to tell
         vm.mute_errors = true;
         // The host ends its process over a run that doesn't stop, not over what is typed at
@@ -66,6 +65,14 @@ pub const Evaluation = struct {
         vm.run_watch.overrun = null;
         if (limit_ms) |ms| vm.hooks.setDeadline(std.Io.Clock.now(.awake, vm.io).addDuration(.fromMilliseconds(@intCast(@min(ms, std.math.maxInt(i64))))), ms) else vm.hooks.setDeadline(null, 0);
         return self;
+    }
+
+    /// What was asked of an evaluation to end is asked no more. A kernel call was asked too,
+    /// and the run's next one is not to be: also where the evaluation ended between the two
+    /// (Paused.end), so whether or not the bit was there yet.
+    pub fn forgetEnd(vm: *VM) void {
+        _ = vm.attention.clearEvaluation();
+        if (!vm.attention.ending()) vm.interrupt.reset();
     }
 
     /// Puts the run back, its stack as the caller left it. A frame a failed expression left
@@ -89,8 +96,7 @@ pub const Evaluation = struct {
         vm.hooks.setDeadline(self.deadline, self.time_limit_ms);
         vm.stop_within = self.stop_within;
         vm.evaluating = self.evaluating;
-        // Asked to end: a kernel call was stopped too, and the run's next one is not to be
-        if (vm.attention.clearEvaluation() and !vm.attention.ending()) vm.interrupt.reset();
+        forgetEnd(vm);
         vm.run_watch.overrun = self.overrun;
         vm.mute_errors = self.mute_errors;
         self.* = undefined;

@@ -188,7 +188,7 @@ const Actions = struct {
             .value => |slot| _ = paused.kept(slot).?,
             .failed => try testing.expectEqual(kept, paused.names.items.len),
         }
-        _ = variables.named(paused, frame, source);
+        _ = try variables.named(paused, testing.allocator, frame, source);
     }
 
     fn changeBreakpoints(self: *Actions, debugging: *debugging_mod.Debugging) !void {
@@ -205,7 +205,7 @@ const Actions = struct {
 };
 
 /// Lists the stack, and reads and writes out the variables of its innermost frames.
-fn readStack(paused: *const Paused) !void {
+fn readStack(paused: *Paused) !void {
     for (0..stack.depth(paused.vm)) |from_top| _ = stack.frameAt(paused.vm, from_top).?;
     for (0..@min(stack.depth(paused.vm), MAX_FRAMES)) |from_top| {
         const frame = stack.depth(paused.vm) - 1 - from_top;
@@ -213,7 +213,7 @@ fn readStack(paused: *const Paused) !void {
     }
 }
 
-fn readChildren(paused: *const Paused, place: variables.Place) !void {
+fn readChildren(paused: *Paused, place: variables.Place) !void {
     const page = try variables.page(paused, testing.allocator, place, 0, MAX_CHILDREN) orelse return error.PlaceNotFound;
     defer page.deinit(testing.allocator);
     try testing.expect(page.total >= page.children.len);

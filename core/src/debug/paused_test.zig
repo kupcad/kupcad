@@ -199,7 +199,7 @@ test "debug evaluate: one ended by its cap, on request or by the memory limit le
             defer ended.deinit(testing.allocator);
             ender.await(testing.io);
             try testing.expectEqual(.ended, ended.failed.kind);
-            run.vm.interrupt.reset(); // the asking may end after what it ended (Paused.end)
+            Paused.forgetEnd(&run.vm);
             try expectUntouched(paused, before);
 
             run.vm.setMemoryLimit(run.vm.gc.bytes_allocated + 1024 * 1024);

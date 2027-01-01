@@ -5,6 +5,7 @@
   "private": true,
   "description": "KupCAD - code to CAD language",
   "categories": [
+    "Debuggers",
     "Formatters",
     "Linters",
     "Programming Languages",
@@ -31,7 +32,7 @@
     "build": "vite build --config vite.config.extension.js && vite build --config vite.config.webview.js",
     "watch": "concurrently \"vite build --config vite.config.extension.js --watch\" \"vite build --config vite.config.webview.js --watch\"",
     "test": "vitest run",
-    "test:integration": "node test/run.js",
+    "test:integration": "node --test test/debug-adapter.js && node test/run.js",
     "check": "svelte-check --tsconfig ./jsconfig.json --fail-on-warnings",
     "package": "vsce package --no-dependencies"
   },
@@ -46,6 +47,7 @@
     "@testing-library/svelte": "catalog:",
     "@types/node": "catalog:",
     "@types/vscode": "1.125.0",
+    "@vscode/debugadapter-testsupport": "^1.68.0",
     "@vscode/test-electron": "^4.0.0",
     "@vscode/vsce": "4.1.1",
     "concurrently": "^10.1.0",
@@ -156,12 +158,89 @@
         "scopeName": "source.kupcad",
         "path": "./syntaxes/kupcad.tmLanguage.json"
       }
+    ],
+    "breakpoints": [
+      {
+        "language": "kupcad"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "kupcad",
+        "label": "KupCAD",
+        "languages": [
+          "kupcad"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "required": [
+              "program"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "program": {
+                "type": "string",
+                "default": "${file}",
+                "description": "The script to debug: the path of a .kup file."
+              },
+              "params": {
+                "default": "viewer",
+                "markdownDescription": "The script's parameter values: `viewer` for those set in the viewer, `defaults` for the script's own, or an object of values, as `{ \"width\": 50 }`.",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "viewer",
+                      "defaults"
+                    ],
+                    "enumDescriptions": [
+                      "The values set in the viewer.",
+                      "The script's own defaults."
+                    ]
+                  },
+                  {
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "kupcad",
+            "request": "launch",
+            "name": "Debug the open script",
+            "program": "${file}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "KupCAD: Debug a script",
+            "description": "Run a .kup script in the debugger.",
+            "body": {
+              "type": "kupcad",
+              "request": "launch",
+              "name": "Debug the open script",
+              "program": "^\"\\${file}\""
+            }
+          }
+        ]
+      }
     ]
   },
-  "activationEvents": [],
+  "activationEvents": [
+    "onDebugResolve:kupcad"
+  ],
   "icon": "images/icon.png",
   "engines": {
     "vscode": "^1.125.0"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "KupCAD runs the scripts of the folder, in the preview and in the debugger."
+    }
   },
   "kupcad": {
     "core": ">=0.1.0 <0.2.0"

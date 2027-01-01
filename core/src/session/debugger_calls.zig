@@ -10,34 +10,34 @@ const Vfs = @import("../vfs/vfs.zig").Vfs;
 
 const CALL = "debugger";
 
-/// Whether the script at `path`, of `source`, or a module it imports, directly or not, calls
+/// Whether the script at `path`, parsed as `script`, or a module it imports, directly or not, calls
 /// `debugger`. A file that can't be read or parsed has none: its import says what is wrong.
-pub fn inRun(allocator: std.mem.Allocator, files: Vfs, path: []const u8, source: []const u8) error{OutOfMemory}!bool {
+pub fn inRun(allocator: std.mem.Allocator, files: Vfs, path: []const u8, script: *const Document) error{OutOfMemory}!bool {
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     var seen: std.StringHashMapUnmanaged(void) = .empty;
     var pending: std.ArrayList([]const u8) = .empty;
-    if (try inFile(arena, path, source, &pending)) return true;
+    if (try inFile(arena, path, script, &pending)) return true;
     while (pending.pop()) |module| {
         if ((try seen.getOrPut(arena, module)).found_existing) continue;
         const text = files.readFile(arena, module) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => continue,
         };
-        if (try inFile(arena, module, text, &pending)) return true;
+        const doc = Document.parseRaw(arena, text) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => continue,
+        };
+        if (try inFile(arena, module, &doc, &pending)) return true;
     }
     return false;
 }
 
 /// Whether the file calls it itself; the modules it imports go to `imports`.
-fn inFile(arena: std.mem.Allocator, path: []const u8, source: []const u8, imports: *std.ArrayList([]const u8)) error{OutOfMemory}!bool {
-    const doc = Document.parseRaw(arena, source) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return false,
-    };
+fn inFile(arena: std.mem.Allocator, path: []const u8, doc: *const Document, imports: *std.ArrayList([]const u8)) error{OutOfMemory}!bool {
     for (doc.tokens.tags, doc.tokens.starts, doc.tokens.lengths, 0..) |tag, start, length, i| {
-        if (tag != .ident or !std.mem.eql(u8, source[start..][0..length], CALL)) continue;
+        if (tag != .ident or !std.mem.eql(u8, doc.source[start..][0..length], CALL)) continue;
         if (i == 0 or doc.tokens.tags[i - 1] != .dot) return true; // not another object's method
     }
     for (doc.tree.nodes.items) |*node| {

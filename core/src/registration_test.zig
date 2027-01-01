@@ -1,5 +1,6 @@
 //! Every `*_test.zig` under src/ runs: each must be imported by root.zig (the module's test
-//! block) or main.zig (the executable's, for tests that need its dependencies), Locus's by
+//! block), main.zig (the executable's, for tests that need its dependencies) or
+//! cli_process_test.zig (those that run the built binary), Locus's by
 //! its own root (the `locus` package's, whose tests the build runs on their own), or be a
 //! test root of its own. Two files sat
 //! unregistered for months (the formatter's stability check and the visitor's tests),
@@ -29,8 +30,8 @@ fn sourcesOf(registries: []const []const u8) !std.ArrayList(u8) {
     return sources;
 }
 
-test "Tests: every *_test.zig under src/ is registered in root.zig, main.zig or Locus's root" {
-    var registered = try sourcesOf(&.{ "src/root.zig", "src/main.zig" });
+test "Tests: every *_test.zig under src/ is registered in root.zig, main.zig, cli_process_test.zig or Locus's root" {
+    var registered = try sourcesOf(&.{ "src/root.zig", "src/main.zig", "src/cli_process_test.zig" });
     defer registered.deinit(testing.allocator);
     var locus = try sourcesOf(&.{"src/" ++ LOCUS_TREE ++ "root.zig"});
     defer locus.deinit(testing.allocator);

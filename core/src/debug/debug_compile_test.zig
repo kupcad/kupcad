@@ -6,7 +6,7 @@ const testing = std.testing;
 const chunk = @import("../vm/chunk.zig");
 const verifier = @import("../vm/verifier.zig");
 const Document = @import("../frontend/document.zig").Document;
-const Compiler = @import("../compiler/compiler.zig").Compiler;
+const Debugging = @import("../vm/debugging.zig").Debugging;
 const fuzz_corpus = @import("../frontend/fuzz_corpus.zig");
 const support = @import("../test_support.zig");
 const debug_pair = @import("debug_pair.zig");
@@ -55,7 +55,7 @@ test "debug compile: a normal run's code has no stop, and a debug run's is that 
         var normal: chunk.Chunk = .init();
         defer normal.free(testing.allocator);
         try debug_pair.compile(&vm, &doc, &normal, null);
-        var debugging: @import("../vm/debugging.zig").Debugging = .init(testing.allocator, testing.io);
+        var debugging: Debugging = .init(testing.allocator, testing.io);
         defer debugging.deinit();
         var stopped: chunk.Chunk = .init();
         defer stopped.free(testing.allocator);
@@ -82,7 +82,6 @@ fn expectSameCode(normal: *const chunk.Chunk, stopped: *const chunk.Chunk) !void
         }
         try testing.expectEqual(normal.code.items[at], stopped.code.items[with]);
         try testing.expectEqual(normal.instructionSize(at), size);
-        try testing.expect(op != .op_stop);
         try testing.expectEqual(normal.getOffset(at), stopped.getOffset(with)); // an error is placed the same
         at += size;
     }

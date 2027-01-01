@@ -97,11 +97,11 @@ fn kupcadToFile(dir: std.Io.Dir, cwd: []const u8, args: []const []const u8, out_
 
 /// A temp dir holding `valid.kup` and one script per kind of error; tests run kupcad
 /// inside it.
-const Sandbox = struct {
+pub const Sandbox = struct {
     tmp: testing.TmpDir,
     path: [:0]u8,
 
-    fn init() !Sandbox {
+    pub fn init() !Sandbox {
         var tmp = testing.tmpDir(.{});
         errdefer tmp.cleanup();
         try tmp.dir.writeFile(testing.io, .{ .sub_path = "valid.kup", .data = VALID_SCRIPT });
@@ -119,7 +119,7 @@ const Sandbox = struct {
         return .{ .tmp = tmp, .path = path };
     }
 
-    fn deinit(self: *Sandbox) void {
+    pub fn deinit(self: *Sandbox) void {
         testing.allocator.free(self.path);
         self.tmp.cleanup();
     }
@@ -181,6 +181,9 @@ test "kupcad: help, version and unknown commands" {
         .{ .args = &.{ "watch", "valid.kup" }, .code = 1, .contains = "Unknown command 'watch'" },
         .{ .args = &.{ "pkg", "--help" }, .code = 0, .contains = "add <alias>=<url>" },
         .{ .args = &.{ "pkg", "add", "--help" }, .code = 0, .contains = "Usage: kupcad pkg" },
+        .{ .args = &.{ "dap", "--help" }, .code = 0, .contains = "Usage: kupcad dap" },
+        .{ .args = &.{ "dap", "--port" }, .code = 1, .contains = "Unknown option '--port'" },
+        .{ .args = &.{ "dap", "--trace", "all" }, .code = 1, .contains = "--trace takes requests or values, got 'all'" },
         .{ .args = &.{ "lsp", "--help" }, .code = 0, .contains = "Usage: kupcad lsp" },
         .{ .args = &.{ "lsp", "--tcp" }, .code = 1, .contains = "Unknown option '--tcp'" },
         .{ .args = &.{ "lsp", "--viewport-origin" }, .code = 1, .contains = "--viewport-origin takes an origin (scheme://host[:port]), got ''" },
@@ -1082,7 +1085,7 @@ test "kupcad: run --watch runs the script again on each change, an import's incl
     try testing.expectError(error.FileNotFound, sb.tmp.dir.access(testing.io, "main.stl", .{}));
 }
 
-const Conversation = struct {
+pub const Conversation = struct {
     child: std.process.Child,
     in_buf: [64 * 1024]u8 = undefined,
     out_buf: [4096]u8 = undefined,
@@ -1090,12 +1093,17 @@ const Conversation = struct {
     writer: std.Io.File.Writer = undefined,
 
     /// In place: the reader and writer point into it.
-    fn start(self: *Conversation, cwd: []const u8, args: []const []const u8) !void {
-        return self.startWith(cwd, args, &.{});
+    pub fn start(self: *Conversation, cwd: []const u8, args: []const []const u8) !void {
+        return self.startWith(cwd, args, &.{}, .ignore);
+    }
+
+    /// `start`, what it says on stderr written to `log`.
+    pub fn startLogged(self: *Conversation, cwd: []const u8, args: []const []const u8, log: std.Io.File) !void {
+        return self.startWith(cwd, args, &.{}, .{ .file = log });
     }
 
     /// `start` with the variables `set` (name, value) in its environment.
-    fn startWith(self: *Conversation, cwd: []const u8, args: []const []const u8, set: []const [2][]const u8) !void {
+    fn startWith(self: *Conversation, cwd: []const u8, args: []const []const u8, set: []const [2][]const u8, stderr: std.process.SpawnOptions.StdIo) !void {
         const exe = try kupcadPath();
         defer testing.allocator.free(exe);
         var argv: std.ArrayList([]const u8) = .empty;
@@ -1106,13 +1114,13 @@ const Conversation = struct {
         defer env.deinit();
         stripKupcadEnv(&env);
         for (set) |variable| try env.put(variable[0], variable[1]);
-        self.* = .{ .child = try std.process.spawn(testing.io, .{ .argv = argv.items, .cwd = .{ .path = cwd }, .environ_map = &env, .stdin = .pipe, .stdout = .pipe, .stderr = .ignore }) };
+        self.* = .{ .child = try std.process.spawn(testing.io, .{ .argv = argv.items, .cwd = .{ .path = cwd }, .environ_map = &env, .stdin = .pipe, .stdout = .pipe, .stderr = stderr }) };
         self.reader = self.child.stdout.?.readerStreaming(testing.io, &self.in_buf);
         self.writer = self.child.stdin.?.writerStreaming(testing.io, &self.out_buf);
     }
 
     /// Closes its stdin and waits for it to end.
-    fn finish(self: *Conversation) !std.process.Child.Term {
+    pub fn finish(self: *Conversation) !std.process.Child.Term {
         self.child.stdin.?.close(testing.io);
         self.child.stdin = null;
         return self.child.wait(testing.io);
@@ -1153,13 +1161,13 @@ const Conversation = struct {
 
     // The language server's messages: a Content-Length header, then JSON.
 
-    fn sendJson(self: *Conversation, json: []const u8) !void {
+    pub fn sendJson(self: *Conversation, json: []const u8) !void {
         try self.writer.interface.print("Content-Length: {d}\r\n\r\n{s}", .{ json.len, json });
         try self.writer.interface.flush();
     }
 
     /// The next message from the server (caller frees); fails past READ_DEADLINE.
-    fn receiveJson(self: *Conversation) ![]u8 {
+    pub fn receiveJson(self: *Conversation) ![]u8 {
         var dog: Watchdog = undefined;
         try dog.arm(&self.child, READ_DEADLINE);
         const body = self.readJson();
@@ -1360,7 +1368,7 @@ test "kupcad: lsp gives a document values with kupcad.setParams, a new worker is
 /// Starts `kupcad lsp args...` (with `set` in its environment) and initializes it with `sb` as
 /// its folder; the messages it sent meanwhile go to `seen`.
 fn startServer(server: *Conversation, sb: *const Sandbox, args: []const []const u8, set: []const [2][]const u8, seen: *std.ArrayList(u8)) !void {
-    try server.startWith(sb.path, args, set);
+    try server.startWith(sb.path, args, set, .ignore);
     errdefer server.child.kill(testing.io);
     var msg_buf: [2048]u8 = undefined;
     try server.sendJson(try std.mem.print(&msg_buf, "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"capabilities\":{{}},\"rootUri\":\"file://{s}\"}}}}", .{sb.path}));
@@ -1464,4 +1472,8 @@ test "kupcad: lsp runs scripts in a worker, and a worker that dies is replaced" 
     try server.sendJson("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
     try testing.expect(std.mem.find(u8, seen.items, "the worker process running scripts for the preview and hovers crashed") != null);
     try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try server.finish());
+}
+
+test {
+    _ = @import("dap_process_test.zig");
 }

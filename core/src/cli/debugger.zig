@@ -10,7 +10,6 @@ const builtin = @import("builtin");
 const Paused = @import("../debug/paused.zig").Paused;
 const stack = @import("../debug/stack.zig");
 const variables = @import("../debug/variables.zig");
-const NO_NAME = @import("../vm/chunk.zig").NO_NAME;
 const VM = @import("../vm/vm.zig").VM;
 const progress = @import("progress.zig");
 
@@ -216,22 +215,29 @@ fn readLine(vm: *VM, prompt: []const u8, history: *History) !?[]const u8 {
     }
 }
 
-fn printLocals(paused: *const Paused, out: *std.Io.Writer) !void {
-    const vm = paused.vm;
+fn printLocals(paused: *Paused, frame: usize, out: *std.Io.Writer) !void {
     try out.writeAll("--- Locals ---\n");
-    const frame = &vm.frames.items[vm.frames.items.len - 1];
-    for (stack.localNames(frame), 0..) |name, i| {
-        if (std.mem.eql(u8, name, NO_NAME)) continue;
-        try out.print("{s}: ", .{name});
-        try vm.stack[frame.base_slot + i].stringify(true, out);
-        try out.writeAll("\n");
-    }
-    for (paused.names.items, 0..) |name, slot| {
-        try out.print("{s}: ", .{name orelse continue});
-        try paused.kept(slot).?.stringify(true, out);
-        try out.writeAll("\n");
-    }
+    for ([_]variables.Scope{ .locals, .kept }) |scope| try printScope(paused, scope, frame, out);
     try out.writeAll("--------------\n");
+}
+
+fn printGlobals(paused: *Paused, frame: usize, out: *std.Io.Writer) !void {
+    try out.writeAll("--- User Globals ---\n");
+    try printScope(paused, .globals, frame, out);
+    try out.writeAll("--------------------\n");
+}
+
+/// The variables of `scope`, each whole, in a line.
+fn printScope(paused: *Paused, scope: variables.Scope, frame: usize, out: *std.Io.Writer) !void {
+    const allocator = paused.vm.allocator;
+    const all = try variables.page(paused, allocator, .{ .scope = scope, .frame = frame }, 0, std.math.maxInt(usize)) orelse return;
+    defer all.deinit(allocator);
+    for (all.children) |variable| {
+        try variable.name.write(out);
+        try out.writeAll(": ");
+        try variable.content.value.stringify(true, out);
+        try out.writeAll("\n");
+    }
 }
 
 fn printStack(vm: *VM, out: *std.Io.Writer) !void {
@@ -244,20 +250,6 @@ fn printStack(vm: *VM, out: *std.Io.Writer) !void {
         try out.writeAll("\n");
     }
     try out.writeAll("----------------\n");
-}
-
-fn printGlobals(paused: *const Paused, frame: usize, out: *std.Io.Writer) !void {
-    try out.writeAll("--- User Globals ---\n");
-
-    const globals = try variables.page(paused, paused.vm.allocator, .{ .scope = .globals, .frame = frame }, 0, std.math.maxInt(usize)) orelse return;
-    defer globals.deinit(paused.vm.allocator);
-    for (globals.children) |global| {
-        try global.name.write(out);
-        try out.writeAll(": ");
-        try global.content.value.stringify(true, out);
-        try out.writeAll("\n");
-    }
-    try out.writeAll("--------------------\n");
 }
 
 /// `input` evaluated in the paused frame; the value, or why there is none, on `out`. It may
@@ -322,6 +314,7 @@ pub fn session(vm: *VM, lines: anytype, out: *std.Io.Writer) void {
 
     var paused: Paused = .init(vm);
     defer paused.deinit();
+    const innermost = stack.depth(vm) - 1;
     // The pause takes the run's limit off the clock (PauseClock), and leaves how long it is
     const limit_ms: ?u64 = if (vm.hooks.time_limit_ms > 0) vm.hooks.time_limit_ms else null;
 
@@ -350,11 +343,11 @@ pub fn session(vm: *VM, lines: anytype, out: *std.Io.Writer) void {
             break;
         }
         const answered = if (isCommand(trimmed, ".l", ".locals"))
-            printLocals(&paused, out)
+            printLocals(&paused, innermost, out)
         else if (isCommand(trimmed, ".st", ".stack"))
             printStack(vm, out)
         else if (isCommand(trimmed, ".g", ".globals"))
-            printGlobals(&paused, stack.depth(vm) - 1, out)
+            printGlobals(&paused, innermost, out)
         else if (isCommand(trimmed, ".h", ".help"))
             out.writeAll(HELP)
         else

@@ -1,5 +1,5 @@
 // The extension in a real VS Code (downloaded once into .vscode-test/), on the real kupcad lsp:
-// the core's build, `zig build`, or the one KUPCAD names. VS Code runs test/suite.cjs in its
+// (kupcad.js). VS Code runs test/suite.cjs in its
 // extension host, on a copy of test/workspace/, with settings of its own; on Linux it needs a
 // display (CI runs it under xvfb-run).
 
@@ -8,10 +8,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runTests } from '@vscode/test-electron';
+import { KUPCAD } from './kupcad.js';
 
 const EXTENSION = fileURLToPath(new URL('..', import.meta.url));
-const KUPCAD =
-  process.env.KUPCAD ?? fileURLToPath(new URL('../../../core/zig-out/bin/kupcad', import.meta.url));
 
 // Run from a process VS Code started (a task, an extension's terminal), Electron would run as
 // Node, and take the workspace for a script

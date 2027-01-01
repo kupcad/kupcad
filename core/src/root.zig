@@ -145,6 +145,11 @@ test {
     _ = @import("cli/time_flag_test.zig");
     _ = @import("cli/watch_test.zig");
     _ = @import("cli/debugger_test.zig");
+    _ = @import("cli/dap_protocol_test.zig");
+    _ = @import("cli/dap_output_test.zig");
+    _ = @import("cli/dap_paths_test.zig");
+    _ = @import("cli/dap_adapter_test.zig");
+    _ = @import("cli/dap_fuzz_test.zig");
     _ = @import("cli/run_cmd_test.zig");
     _ = @import("cli/test_cmd_test.zig");
     _ = @import("cli/lsp_definition_test.zig");
