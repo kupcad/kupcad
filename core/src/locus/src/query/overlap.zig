@@ -3006,9 +3006,11 @@ const PairRule = struct {
     diag: *Diagnostics,
     refusals: diagnostics.Refusals = .{},
     pieces: std.ArrayList(Piece) = .empty,
+    outlines: Outlines = .{},
 
     fn deinit(self: *PairRule) void {
         self.pieces.deinit(self.allocator);
+        self.outlines.deinit(self.allocator);
     }
 
     /// Faces `f` and `g` asked: on each other or passing into each other is `err` with
@@ -3016,7 +3018,7 @@ const PairRule = struct {
     fn ask(self: *PairRule, f: types.FaceIndex, g: types.FaceIndex, err: Error, intersect: diagnostics.Finding) Error!void {
         work.add(.pair_rules, 1);
         const mark = diagnostics.Refusals.mark(self.diag);
-        const finding = pairFinding(self.allocator, self.body, f, g, self.solids, self.smooth, self.parted, self.near, self.tol, &self.pieces, self.diag) catch |e| return self.refusals.caught(self.diag, mark, e);
+        const finding = pairFinding(self.allocator, self.body, f, g, self.solids, self.smooth, self.parted, self.near, self.tol, &self.pieces, &self.outlines, self.diag) catch |e| return self.refusals.caught(self.diag, mark, e);
         switch (finding) {
             .none => {},
             .pinched => self.refusals.add(error.Degenerate, pinchFinding(self.body.face(f).shell, g)),
@@ -3037,7 +3039,7 @@ pub const Finding = enum { none, pinched, intersect };
 /// second, two faces whose angle and a chord of whose shared corners were both at their limits
 /// showed nothing either way, and lay on each other with the angle taken as parallel and the
 /// chord by the loops: made, where the same faces a hair less apart were refused.
-fn pairFinding(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g: types.FaceIndex, solids: *const Solids, smooth: *const Smooth, parted: *Parted, near: bool, tol: Tolerance, pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!Finding {
+fn pairFinding(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g: types.FaceIndex, solids: *const Solids, smooth: *const Smooth, parted: *Parted, near: bool, tol: Tolerance, pieces: *std.ArrayList(Piece), outlines: *Outlines, diag: *Diagnostics) Error!Finding {
     const Reader = struct {
         allocator: std.mem.Allocator,
         body: *const Body,
@@ -3049,12 +3051,13 @@ fn pairFinding(allocator: std.mem.Allocator, body: *const Body, f: types.FaceInd
         near: bool,
         tol: Tolerance,
         pieces: *std.ArrayList(Piece),
+        outlines: *Outlines,
 
         pub fn read(self: @This(), band: *planar_faces.Band, of: *Diagnostics) Error!Finding {
-            return pairIn(self.allocator, self.body, self.f, self.g, self.solids, self.smooth, self.parted, self.near, self.tol, band, self.pieces, of);
+            return pairIn(self.allocator, self.body, self.f, self.g, self.solids, self.smooth, self.parted, self.near, self.tol, band, self.pieces, self.outlines, of);
         }
     };
-    return agreed(Reader{ .allocator = allocator, .body = body, .f = f, .g = g, .solids = solids, .smooth = smooth, .parted = parted, .near = near, .tol = tol, .pieces = pieces }, diag);
+    return agreed(Reader{ .allocator = allocator, .body = body, .f = f, .g = g, .solids = solids, .smooth = smooth, .parted = parted, .near = near, .tol = tol, .pieces = pieces, .outlines = outlines }, diag);
 }
 
 /// The finding every reading of a pair agrees on, `reader.read(band, diag)` one of them in
@@ -3085,8 +3088,9 @@ pub fn agreed(reader: anytype, diag: *Diagnostics) Error!Finding {
 }
 
 /// The finding of faces `f` and `g` with a point at a face's boundary to rounding, and their
-/// angle at the angular tolerance to rounding, taken in `band`'s worlds; `pieces` scratch.
-fn pairIn(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g: types.FaceIndex, solids: *const Solids, smooth: *const Smooth, parted: *Parted, near: bool, tol: Tolerance, band: *planar_faces.Band, pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!Finding {
+/// angle at the angular tolerance to rounding, taken in `band`'s worlds; `pieces` scratch, `outlines`
+/// the faces' met so far.
+fn pairIn(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g: types.FaceIndex, solids: *const Solids, smooth: *const Smooth, parted: *Parted, near: bool, tol: Tolerance, band: *planar_faces.Band, pieces: *std.ArrayList(Piece), outlines: *Outlines, diag: *Diagnostics) Error!Finding {
     pieces.clearRetainingCapacity();
     const relation = try planar_faces.meet(allocator, body, smooth, f, body, smooth, g, tol, band, pieces, diag);
     const shell_f = body.face(f).shell;
@@ -3117,7 +3121,7 @@ fn pairIn(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g
         },
         .coplanar => |holds| {
             if ((!holds.second or try parted.isSide(smooth, f, g)) and (!holds.first or try parted.isSide(smooth, g, f))) return .none;
-            if (!try coplanarOverlap(allocator, body, f, g, holds, tol, diag)) return .none;
+            if (!try coplanarOverlap(allocator, body, f, g, holds, outlines, tol, diag)) return .none;
             return if (!near and backToBack(body, f, g, solids)) .pinched else .intersect;
         },
     }
@@ -3214,13 +3218,15 @@ fn onBoundary(body: *const Body, f: types.FaceIndex, at: At, tol: Tolerance, ban
 /// and two curves the zone apart to rounding were read so one way and not the other: a
 /// union refused forward and made the other way round (finds hi and hr, 2026-12-04/05). A
 /// reading refused refuses the pair; readings that differ hang on rounding (D27).
-fn coplanarOverlap(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g: types.FaceIndex, holds: planar_faces.Holder, tol: Tolerance, diag: *Diagnostics) Error!bool {
+fn coplanarOverlap(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g: types.FaceIndex, holds: planar_faces.Holder, outlines: *Outlines, tol: Tolerance, diag: *Diagnostics) Error!bool {
+    var near: std.ArrayList(types.LoopIndex) = .empty;
+    defer near.deinit(allocator);
     var reading: ?bool = null;
     for ([2]bool{ holds.first, holds.second }, [2]types.FaceIndex{ f, g }) |holding, holder| {
         if (!holding) continue;
         const frame = planar_faces.frameOf(body, holder).?;
         for ([2][2]types.FaceIndex{ .{ f, g }, .{ g, f } }) |order| {
-            const overlap = try overlapIn(allocator, body, order, frame, tol, diag);
+            const overlap = try overlapIn(allocator, body, order, frame, outlines, &near, tol, diag);
             if (reading) |earlier| {
                 if (earlier != overlap) return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(f)), .label = "two faces in one plane covering a region together in one plane or order and not in another, their curves the zone apart to within rounding" });
             }
@@ -3231,13 +3237,17 @@ fn coplanarOverlap(allocator: std.mem.Allocator, body: *const Body, f: types.Fac
 }
 
 /// Whether the overlay of `faces`, in that order, in `frame`'s plane has a face both wind
-/// about.
-fn overlapIn(allocator: std.mem.Allocator, body: *const Body, faces: [2]types.FaceIndex, frame: geometry.Frame, tol: Tolerance, diag: *Diagnostics) Error!bool {
+/// about: of each face the loops near the other alone (`Outlines.near`, in `near`).
+fn overlapIn(allocator: std.mem.Allocator, body: *const Body, faces: [2]types.FaceIndex, frame: geometry.Frame, outlines: *Outlines, near: *std.ArrayList(types.LoopIndex), tol: Tolerance, diag: *Diagnostics) Error!bool {
     var o = overlay_mod.Overlay.init(allocator, tol);
     defer o.deinit();
-    for (faces) |face| {
+    for (faces, [2]types.FaceIndex{ faces[1], faces[0] }) |face, other| {
         _ = o.addInput() catch |e| return planar_faces.overlayError(diag, e);
-        try planar_faces.addFace(&o, body, face, frame, diag);
+        // The size the whole face's corners were computed at, whichever loops are asked
+        o.source_size = @max(o.source_size, try outlines.near(allocator, body, face, other, tol, near, diag));
+        if (near.items.len == 0) return false;
+        work.add(.pair_loops, near.items.len);
+        for (near.items) |l| try planar_faces.addLoop(&o, body, l, frame, diag);
     }
     o.run() catch |e| return planar_faces.overlayError(diag, e);
     for (0..o.faces.items.len) |k| {
@@ -3245,6 +3255,82 @@ fn overlapIn(allocator: std.mem.Allocator, body: *const Body, faces: [2]types.Fa
     }
     return false;
 }
+
+/// The loops of the planar faces a set of pairs asks of, each face's in a tree by their boxes, found
+/// once: a plate with an inlay in each of its 200 pockets, in another material, overlaid its whole
+/// top with each inlay's, 5.6 s of a union's 5.7.
+const Outlines = struct {
+    of: std.AutoHashMapUnmanaged(types.FaceIndex, Outline) = .empty,
+
+    const Outline = struct {
+        loops: []types.LoopIndex,
+        tree: bvh_mod.Bvh,
+        /// All of them, and the largest gap and the largest size (`Vertex.computed_at`) of their corners.
+        box: geometry.Box3,
+        gap: f64,
+        computed_at: f64,
+    };
+
+    fn deinit(self: *Outlines, allocator: std.mem.Allocator) void {
+        var all = self.of.valueIterator();
+        while (all.next()) |outline| {
+            allocator.free(outline.loops);
+            outline.tree.deinit(allocator);
+        }
+        self.of.deinit(allocator);
+    }
+
+    /// The loops of face `f` whose boxes come within reach of face `other`'s, in `out` in `f`'s order,
+    /// and the size `f`'s corners were computed at. What the two cover together lies in `other`'s
+    /// box, and a loop clear of that box winds alike about all of it: nought times, as one around it
+    /// has a box that holds it. So the loops left out say nothing of what is covered.
+    fn near(self: *Outlines, allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, other: types.FaceIndex, tol: Tolerance, out: *std.ArrayList(types.LoopIndex), diag: *Diagnostics) Error!f64 {
+        // Both found before either is held: the map moves as it grows
+        for ([_]types.FaceIndex{ f, other }) |face| {
+            if (!self.of.contains(face)) try self.find(allocator, body, face, diag);
+        }
+        const outline = self.of.getPtr(f).?;
+        const beside = self.of.getPtr(other).?;
+        var items: std.ArrayList(u32) = .empty;
+        defer items.deinit(allocator);
+        var gathered: collect.Items = .{ .allocator = allocator, .out = &items };
+        const box = if (scan.scanning()) outline.box else beside.box.inflated(nearReach(tol) + outline.gap + beside.gap);
+        outline.tree.query(box, &gathered, collect.Items.visit);
+        try gathered.done();
+        std.sort.pdq(u32, items.items, {}, std.sort.asc(u32));
+        out.clearRetainingCapacity();
+        for (items.items) |i| try out.append(allocator, outline.loops[i]);
+        return outline.computed_at;
+    }
+
+    fn find(self: *Outlines, allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, diag: *Diagnostics) Error!void {
+        try self.of.ensureUnusedCapacity(allocator, 1);
+        var found: std.ArrayList(types.LoopIndex) = .empty;
+        defer found.deinit(allocator);
+        var boxes: std.ArrayList(geometry.Box3) = .empty;
+        defer boxes.deinit(allocator);
+        var all: geometry.Box3 = .empty;
+        var gap: f64 = 0;
+        var computed_at: f64 = 0;
+        var loops = traverse.Loops.init(body, f);
+        while (loops.next() catch return corrupt(diag)) |l| {
+            var box: geometry.Box3 = .empty;
+            var it = traverse.Coedges.init(body, l);
+            while (it.next() catch return corrupt(diag)) |c| {
+                const start = body.vertex(body.coedgeStart(c));
+                box = .merge(box, bbox.edgeBounds(body, body.coedge(c).edge));
+                gap = @max(gap, start.gap);
+                computed_at = @max(computed_at, start.computed_at);
+            }
+            try found.append(allocator, l);
+            try boxes.append(allocator, box);
+            all = .merge(all, box);
+        }
+        var tree = try bvh_mod.Bvh.build(allocator, boxes.items);
+        errdefer tree.deinit(allocator);
+        self.of.putAssumeCapacity(f, .{ .loops = try found.toOwnedSlice(allocator), .tree = tree, .box = all, .gap = gap, .computed_at = computed_at });
+    }
+};
 
 /// The second rule: each shell where the others put no material, or a void's one. A shell
 /// is counted at a point of one of its faces clear of every other shell: on a face of

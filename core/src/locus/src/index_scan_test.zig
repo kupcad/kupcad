@@ -595,6 +595,66 @@ test "index vs scan: booleans of boxes overlapping, touching, within the toleran
     };
 }
 
+/// Holes along a side of the inlaid plate below, with its outline enough edges for its top's trees.
+const INLAY_HOLES = 3;
+/// How far an inlay lies off its hole, in zones, along x and over the plate's top: within the zone,
+/// the tolerance, and past both.
+const INLAY_OFFS = [_]f64{ 0, 0.6, 1.5, 2, 2.6 };
+
+/// A plate with square holes, a unit each, and an inlay of another material put in each, `wide` wide
+/// and `off` zones off its hole along x and over the plate's top.
+const Inlaid = struct {
+    off: [2]f64,
+    wide: f64,
+    move: usize,
+    op: pipeline.Op,
+    swapped: bool,
+
+    fn run(self: Inlaid, allocator: std.mem.Allocator, diag: *Diagnostics) anyerror!Body {
+        const place = test_moves.MOVES[self.move].affine;
+        const side = 2 * INLAY_HOLES + 1;
+        var rings: [2][INLAY_HOLES * INLAY_HOLES + 1][4]Vec2 = undefined;
+        for (&rings, [2]f64{ 1, self.wide }, [2]f64{ 0, self.off[0] * tol.zone }) |*set, wide, off| {
+            set[0] = .{ .{ 0, 0 }, .{ side, 0 }, .{ side, side }, .{ 0, side } };
+            for (set[1..], 0..) |*ring, i| {
+                const x = @as(f64, @floatFromInt(2 * (i % INLAY_HOLES) + 1)) + off;
+                const y: f64 = @floatFromInt(2 * (i / INLAY_HOLES) + 1);
+                ring.* = .{ .{ x, y }, .{ x + wide, y }, .{ x + wide, y + 1 }, .{ x, y + 1 } };
+            }
+        }
+        var bodies: [2]Body = undefined;
+        var made: usize = 0;
+        defer for (bodies[0..made]) |*b| b.deinit();
+        for (&bodies, 0..) |*b, i| {
+            var contours: [INLAY_HOLES * INLAY_HOLES + 1][]const Vec2 = undefined;
+            for (&contours, &rings[i]) |*c, *ring| c.* = ring;
+            var sheet = try primitives.polygonsEvenOdd(allocator, tol, contours[i..], diag);
+            defer sheet.deinit();
+            var level = try sweep.extrude(allocator, &sheet, .{ 0, 0, if (i == 0) 1 else 1 + self.off[1] * tol.zone }, .{}, diag);
+            defer level.deinit();
+            b.* = try transform.transform(allocator, &level, &place, .{}, diag);
+            made += 1;
+        }
+        for (bodies[1].faces.items) |*f| f.attribute = 2;
+        var inlaid = try pipeline.boolean(allocator, &bodies[@intFromBool(self.swapped)], &bodies[1 - @intFromBool(self.swapped)], self.op, .{}, diag, null);
+        errdefer inlaid.deinit();
+        try overlap.check(allocator, &inlaid, .{}, diag);
+        return inlaid;
+    }
+};
+
+test "index vs scan: inlays in a plate's holes, in another material, are the scan's, flush with it or off it about the zone and the tolerance, as wide as their holes or through the next ones, under every move" {
+    talloc.begin();
+    defer talloc.end();
+    for (INLAY_OFFS) |x| for (INLAY_OFFS) |z| for ([_]f64{ 1, 2.5 }) |wide| for (0..test_moves.MOVES.len) |move| {
+        // One order and one operation a case, each met with each of the others
+        const turn = move + @intFromBool(wide > 1);
+        const case: Inlaid = .{ .off = .{ x, z }, .wide = wide, .move = move, .op = if (turn % 3 == 2) .difference else .@"union", .swapped = turn % 2 == 1 };
+        errdefer std.debug.print("inlays {d} wide, {d} and {d} zones off, {s}\n", .{ wide, x, z, test_moves.MOVES[move].name });
+        try expectScanAlike(case, Inlaid.run);
+    };
+}
+
 /// How many corners the front of the roof below bends at, past those whose faces are asked in trees,
 /// and how far out they go, in zones.
 const FRONT_CORNERS = 39;

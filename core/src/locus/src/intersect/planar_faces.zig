@@ -1917,29 +1917,32 @@ fn seenPieces(circle: curves.Circle, range: [2]f64, off: f64, arcs: []?overlay_m
 /// as an arc running the way the coedge does.
 pub fn addFace(o: *overlay_mod.Overlay, body: *const Body, f: types.FaceIndex, frame: Frame, diag: *Diagnostics) Error!void {
     var loops = traverse.Loops.init(body, f);
-    while (loops.next() catch return corrupt(diag)) |l| {
-        var it = traverse.Coedges.init(body, l);
-        while (it.next() catch return corrupt(diag)) |c| {
-            const coedge = body.coedge(c);
-            const e = body.edge(coedge.edge);
-            if (e.flags.degenerate) continue;
-            // Each corner is some coedge's start
-            o.source_size = @max(o.source_size, body.vertex(body.coedgeStart(c)).computed_at);
-            const pa = flatInto(o, frame, body.point(body.coedgeStart(c)));
-            const pb = flatInto(o, frame, body.point(body.coedgeEnd(c)));
-            const edge: overlay_mod.InputEdge = switch (body.geometry.curve(e.curve)) {
-                .line => .{ .a = pa, .b = pb },
-                .circle => |circle| arc: {
-                    if (!o.tol.parallel(circle.normal(), frame.z)) {
-                        try addSeen(o, circle, .{ e.t0, e.t1 }, coedge.same_sense, .{ pa, pb }, frame, diag);
-                        continue;
-                    }
-                    break :arc .{ .a = pa, .b = pb, .arc = .{ .c = flatInto(o, frame, circle.c), .r = circle.r, .ccw = circle.ccwAbout(frame.turn(), coedge.same_sense) } };
-                },
-                else => return diagnostics.notImplemented(diag, "a planar face's edge that is neither a line nor an arc, overlaid", 5),
-            };
-            o.addEdge(edge) catch |err| return overlayError(diag, err);
-        }
+    while (loops.next() catch return corrupt(diag)) |l| try addLoop(o, body, l, frame, diag);
+}
+
+/// `addFace` of one loop.
+pub fn addLoop(o: *overlay_mod.Overlay, body: *const Body, l: types.LoopIndex, frame: Frame, diag: *Diagnostics) Error!void {
+    var it = traverse.Coedges.init(body, l);
+    while (it.next() catch return corrupt(diag)) |c| {
+        const coedge = body.coedge(c);
+        const e = body.edge(coedge.edge);
+        if (e.flags.degenerate) continue;
+        // Each corner is some coedge's start
+        o.source_size = @max(o.source_size, body.vertex(body.coedgeStart(c)).computed_at);
+        const pa = flatInto(o, frame, body.point(body.coedgeStart(c)));
+        const pb = flatInto(o, frame, body.point(body.coedgeEnd(c)));
+        const edge: overlay_mod.InputEdge = switch (body.geometry.curve(e.curve)) {
+            .line => .{ .a = pa, .b = pb },
+            .circle => |circle| arc: {
+                if (!o.tol.parallel(circle.normal(), frame.z)) {
+                    try addSeen(o, circle, .{ e.t0, e.t1 }, coedge.same_sense, .{ pa, pb }, frame, diag);
+                    continue;
+                }
+                break :arc .{ .a = pa, .b = pb, .arc = .{ .c = flatInto(o, frame, circle.c), .r = circle.r, .ccw = circle.ccwAbout(frame.turn(), coedge.same_sense) } };
+            },
+            else => return diagnostics.notImplemented(diag, "a planar face's edge that is neither a line nor an arc, overlaid", 5),
+        };
+        o.addEdge(edge) catch |err| return overlayError(diag, err);
     }
 }
 

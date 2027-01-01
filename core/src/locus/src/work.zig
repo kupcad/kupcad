@@ -90,6 +90,8 @@ pub const Counter = enum {
     /// The overlap rules (query/overlap.zig's `PairRule`): pairs of planar faces asked whether
     /// they meet away from their boundaries.
     pair_rules,
+    /// The overlap rules: loops of two faces in one plane overlaid (`overlapIn`).
+    pair_loops,
     /// The near features' search (query/overlap.zig, `nearestOf`): the pairs of edges it measures.
     near_pairs,
     /// The pieces a boolean keeps of one operand that may lie on each other (boolean/pipeline.zig,
@@ -124,6 +126,9 @@ pub const Counter = enum {
     shared_near,
     /// The merged vertices of one face looked for among another's (boolean/pave.zig, `facePair`).
     pave_shared,
+    /// The edges of a face whose blocks are asked whether they lie in a face of the other operand in
+    /// its plane (boolean/pave.zig, `blocksInside`).
+    pave_blocks,
     /// The edges of a face at a merged vertex gone through (boolean/pave.zig, `PavedEdges`).
     paved_edges,
     /// The faces about an edge where solids touch put in one order (boolean/about_edge.zig, `Merge`): the

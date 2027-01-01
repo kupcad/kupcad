@@ -3258,7 +3258,7 @@ const Filler = struct {
         for (pairs.items) |pair| {
             try self.options.checkCancel();
             const mark = diagnostics.Refusals.mark(self.diag);
-            self.facePair(self.faces[0][pair[0]], self.faces[1][pair[1]], &scratch, &refusals) catch |err| try refusals.caught(self.diag, mark, err);
+            self.facePair(pair, &scratch, &refusals) catch |err| try refusals.caught(self.diag, mark, err);
         }
         try self.askAcross(scratch.across.items, &refusals);
         return refusals.settle(self.diag);
@@ -3287,11 +3287,13 @@ const Filler = struct {
     /// that is at its limit to rounding.
     const AcrossPiece = struct { faces: [2]types.FaceIndex, ends: [2]u32, at: ?planar_faces.Band.Met };
 
-    /// Face `fa` of `a` and `fb` of `b`, as `faceFace` decides a pair, each piece's refusal
+    /// The faces `pair` lists, `fa` of `a` and `fb` of `b`, as `faceFace` decides a pair, each piece's refusal
     /// gathered with the pairs' (`refusals`): the pieces of the first face's own edges are asked
     /// before the second's, which the operands' order sets.
-    fn facePair(self: *Filler, fa: types.FaceIndex, fb: types.FaceIndex, scratch: *FacePairScratch, refusals: *diagnostics.Refusals) Error!void {
+    fn facePair(self: *Filler, pair: [2]u32, scratch: *FacePairScratch, refusals: *diagnostics.Refusals) Error!void {
         const p = self.p;
+        const fa = self.faces[0][pair[0]];
+        const fb = self.faces[1][pair[1]];
         const both = &scratch.both;
         const asked = &scratch.asked;
         const starts = &scratch.starts;
@@ -3309,12 +3311,12 @@ const Filler = struct {
         const a_in_b = try self.liesIn(0, fa, frame_b);
         const b_in_a = try self.liesIn(1, fb, frame_a);
         if (try self.settle(canonical.either(a_in_b, b_in_a), if (a_in_b == .at_tolerance) .of(.face, @backingInt(fa)) else .of(.face, @backingInt(fb)))) {
-            return self.inOnePlane(fa, fb);
+            return self.inOnePlane(pair);
         }
         if (both.items.len < 2) return;
         const line = switch (try self.meetingLine(frame_a, frame_b, both.items, .of(.face, @backingInt(fb)))) {
             .line => |d| d,
-            .one_plane => return self.inOnePlane(fa, fb),
+            .one_plane => return self.inOnePlane(pair),
         };
         const order = planar_faces.Along.init(line, planar_faces.outward(self.body(0), fa), planar_faces.outward(self.body(1), fb), 0, p.tol);
         // Two whose separation lies across the line within the angle are at one place
@@ -3999,15 +4001,17 @@ const Filler = struct {
         return refusals.settle(self.diag);
     }
 
-    /// Faces `fa` of `a` and `fb` of `b`, in one plane: recorded so, and the blocks of each inside
+    /// The faces `pair` lists, of `a` and of `b`, in one plane: recorded so, and the blocks of each inside
     /// the other its imprint (`blocksInside`). A set no order ranks, as `faceFace`'s pairs are, so
     /// every refusal is gathered: where the first one was reported, the same two faces were refused
     /// `at_tolerance` or `below_feature_size` by which was the first operand's (2027-01-01).
-    fn inOnePlane(self: *Filler, fa: types.FaceIndex, fb: types.FaceIndex) Error!void {
+    fn inOnePlane(self: *Filler, pair: [2]u32) Error!void {
+        const fa = self.faces[0][pair[0]];
+        const fb = self.faces[1][pair[1]];
         try self.p.coplanar.append(self.allocator, .{ @backingInt(fa), @backingInt(fb) });
         var refusals: diagnostics.Refusals = .{};
-        try self.blocksInside(1, fb, 0, fa, &refusals);
-        try self.blocksInside(0, fa, 1, fb, &refusals);
+        try self.blocksInside(1, fb, 0, fa, self.face_boxes[0][pair[0]], &refusals);
+        try self.blocksInside(0, fa, 1, fb, self.face_boxes[1][pair[1]], &refusals);
         return refusals.settle(self.diag);
     }
 
@@ -4024,24 +4028,24 @@ const Filler = struct {
     /// `imprint_unmatched`). Within the tolerance is not transitive there, and no decision
     /// of it is consistent: refused (`below_feature_size`), naming `f`. So is a block that
     /// comes within the tolerance of one of `g`'s own pieces in that plane where the paves
-    /// did not join them (`apartInPlane`).
-    fn blocksInside(self: *Filler, k: usize, f: types.FaceIndex, other: usize, g: types.FaceIndex, refusals: *diagnostics.Refusals) Error!void {
+    /// did not join them (`apartInPlane`). `box` is `g`'s: a block of an edge beyond reach of it
+    /// is outside `g` whole and ends nothing of it, so only those of the edges near it are asked.
+    /// A plate's top of 200 pockets had its every edge asked of each inlay's top.
+    fn blocksInside(self: *Filler, k: usize, f: types.FaceIndex, other: usize, g: types.FaceIndex, box: Box3, refusals: *diagnostics.Refusals) Error!void {
         const p = self.p;
-        const body_k = self.body(k);
         var crossing: std.ArrayList(Leaving) = .empty;
         defer crossing.deinit(self.allocator);
         var imprinted: std.ArrayList(u32) = .empty;
         defer imprinted.deinit(self.allocator);
-        var loops = traverse.Loops.init(body_k, f);
-        while (loops.next() catch return corrupt(self.diag)) |l| {
-            var it = traverse.Coedges.init(body_k, l);
-            while (it.next() catch return corrupt(self.diag)) |c| {
-                const e = body_k.coedge(c).edge;
-                const list = p.edge_paves[k][@backingInt(e)].items;
-                for (list[0 .. list.len - 1], list[1..]) |x, y| {
-                    const mark = diagnostics.Refusals.mark(self.diag);
-                    self.blockInside(k, f, e, .{ x.vertex, y.vertex }, other, g, &crossing, &imprinted) catch |err| try refusals.caught(self.diag, mark, err);
-                }
+        var edges: std.ArrayList(types.EdgeIndex) = .empty;
+        defer edges.deinit(self.allocator);
+        try self.edgesNear(k, f, box, &edges);
+        for (edges.items) |e| {
+            work.add(.pave_blocks, 1);
+            const list = p.edge_paves[k][@backingInt(e)].items;
+            for (list[0 .. list.len - 1], list[1..]) |x, y| {
+                const mark = diagnostics.Refusals.mark(self.diag);
+                self.blockInside(k, f, e, .{ x.vertex, y.vertex }, other, g, &crossing, &imprinted) catch |err| try refusals.caught(self.diag, mark, err);
             }
         }
         // A block leaving `g` from the end of one imprinted on it: the imprint ends there,
@@ -4049,6 +4053,26 @@ const Filler = struct {
         for (crossing.items) |c| {
             const mark = diagnostics.Refusals.mark(self.diag);
             self.leavingFrom(k, f, c, other, g, imprinted.items) catch |err| try refusals.caught(self.diag, mark, err);
+        }
+    }
+
+    /// The edges of face `f` of operand `k`, in its loops' order, that `placeIn` may put anything of
+    /// on or in a face with the box `box`: a face of many those its trees find, which reach as far
+    /// as that reading does past each edge's own ends (`edgesOf`), the merged ones up to the zone off
+    /// them; a face of few all.
+    fn edgesNear(self: *Filler, k: usize, f: types.FaceIndex, box: Box3, out: *std.ArrayList(types.EdgeIndex)) Error!void {
+        if (!scan.scanning()) if (try self.edgesOf(k, f)) |trees| {
+            var items: std.ArrayList(u32) = .empty;
+            defer items.deinit(self.allocator);
+            try itemsNear(self.allocator, &trees.near, box.inflated(self.p.tol.zone), &items);
+            for (items.items) |i| try out.append(self.allocator, trees.edges[i]);
+            return;
+        };
+        const body_k = self.body(k);
+        var loops = traverse.Loops.init(body_k, f);
+        while (loops.next() catch return corrupt(self.diag)) |l| {
+            var it = traverse.Coedges.init(body_k, l);
+            while (it.next() catch return corrupt(self.diag)) |c| try out.append(self.allocator, body_k.coedge(c).edge);
         }
     }
 

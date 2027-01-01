@@ -378,6 +378,39 @@ fn platePegs(side: usize) !void {
     u.deinit();
 }
 
+/// The plate with a pocket for each of its pegs and an inlay of another material in each, flush with
+/// its top: put in, and then a box joined far from all of them.
+fn plateInlaid(side: usize) !void {
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var base = try plate(side, false);
+    defer base.deinit();
+    const rings = try squares(side);
+    defer freeRings(rings);
+    var sheet = try primitives.polygonsEvenOdd(allocator, tol, @ptrCast(rings), &diag);
+    defer sheet.deinit();
+    var bodies: [2]Body = undefined;
+    for (&bodies, [2]f64{ 2, 0.5 }) |*b, height| {
+        var level = try sweep.extrude(allocator, &sheet, .{ 0, 0, height }, .{}, &diag);
+        defer level.deinit();
+        b.* = try transform.transform(allocator, &level, &mat.Affine.translate(.{ 0, 0, 0.5 }), .{}, &diag);
+    }
+    defer for (&bodies) |*b| b.deinit();
+    for (bodies[1].faces.items) |*f| f.attribute = 2;
+    var pocketed = try pipeline.boolean(allocator, &base, &bodies[0], .difference, .{}, &diag, null);
+    defer pocketed.deinit();
+    var beside = try pipeline_test.box(.{ -3, -3, 0 }, .{ -2, -2, 1 });
+    defer beside.deinit();
+    work.reset();
+    var inlaid = try pipeline.boolean(allocator, &pocketed, &bodies[1], .@"union", .{}, &diag, null);
+    defer inlaid.deinit();
+    // The plate's six faces, and each inlay's top
+    try testing.expectEqual(6 + side * side, inlaid.faces.items.len);
+    var with = try pipeline.boolean(allocator, &inlaid, &beside, .@"union", .{}, &diag, null);
+    with.deinit();
+}
+
 /// `side²` boxes in one list, joined: apart (`reach` 1), or each across its neighbours along
 /// both ways.
 fn listJoined(comptime reach: f64) fn (usize) anyerror!void {
@@ -1346,6 +1379,12 @@ test "Complexity: a plate joined to a sheet of pegs" {
     talloc.begin();
     defer talloc.end();
     try expectGrowth(platePegs, GRID_SIDE, 2 * GRID_SIDE, &.{ .canary_pairs, .pave_pairs, .pave_merges, .overlay_passes, .overlay_pairs, .overlay_faces, .overlay_nest, .weld_near, .bvh_visits, .walk_steps, .check_pairs }, &.{});
+}
+
+test "Complexity: many small inlays in a plate, in another material, are each asked of the plate's top beside them alone" {
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(plateInlaid, GRID_SIDE, 2 * GRID_SIDE, &.{ .pair_loops, .pave_blocks, .fold_pairs, .pair_rules, .overlay_pairs, .overlay_nest, .pave_pairs, .bvh_visits }, &.{});
 }
 
 test "Complexity: a list of solids joined, apart or each across its neighbours, takes few steps" {
