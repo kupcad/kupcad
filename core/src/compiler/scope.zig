@@ -241,7 +241,9 @@ pub fn isScriptGlobal(self: *Compiler, name_id: ast.StringId) bool {
 
     // Use pure string lookup to bypass integer ID caching discrepancies
     const name_str = self.tree.getString(name_id);
-    return root.script_globals.contains(name_str);
+    if (root.script_globals.contains(name_str)) return true;
+    const document = root.document orelse return false;
+    return document.earlier.isVariable(name_str);
 }
 
 /// True when compiling a `def` body, or a block/lambda nested inside one.

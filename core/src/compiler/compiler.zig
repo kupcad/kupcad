@@ -616,11 +616,12 @@ pub const Compiler = struct {
 
         const is_special_or_const = name_str.len == 0 or identifier.kindOf(name_str) != .local;
 
-        // A built-in function is called by name like a def, so a bare `cube` is `cube()`
-        // (unless a script variable shadows it). Other VM globals are variables.
+        // A function is called by its name, so a bare `cube` is `cube()` (unless a script
+        // variable shadows it): a built-in one, or a def the VM has already, which a line of
+        // a session or of a debugger finds there. Other VM globals are variables.
         const is_script_variable = is_local or is_upvalue or is_script_global;
-        const is_builtin_function = !is_script_variable and !is_special_or_const and vm_global != null and vm_global.?.isNative();
-        const is_variable = !is_builtin_function and (is_script_variable or is_special_or_const or vm_global != null);
+        const is_function = !is_script_variable and !is_special_or_const and vm_global != null and (vm_global.?.isNative() or vm_global.?.isDef());
+        const is_variable = !is_function and (is_script_variable or is_special_or_const or vm_global != null);
 
         if (!is_variable) {
             // Bare identifier that is not a known variable or constant:
@@ -1024,7 +1025,8 @@ pub const Compiler = struct {
                 try self.addLocal(pair.alias, slot);
                 try self.emitVariableStore(pair.alias, .local);
             } else {
-                if (self.isScriptGlobal(pair.alias) or self.imported_symbols.contains(alias_str)) {
+                // Set by this source itself: one of a session's line before is imported over
+                if (self.script_globals.contains(alias_str) or self.imported_symbols.contains(alias_str)) {
                     return self.fail(error.VariableAlreadyDeclared, "import '{s}' collides with a variable of the same name", .{alias_str});
                 }
 

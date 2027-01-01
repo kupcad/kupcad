@@ -437,7 +437,7 @@ pub const Chunk = struct {
     constants: value.ValueArray,
     max_stack_slots: usize,
     local_count: usize,
-    local_names: std.ArrayList([]const u8), // For REPL introspection
+    local_names: std.ArrayList([]const u8), // For the debugger, which shows them
     /// What a debugger needs of it; null but in a debug run.
     debug: ?*stops.DebugInfo = null,
     /// A def's keyword parameters, which the VM checks a call's keywords against; any

@@ -74,7 +74,7 @@ pub const WHOLE =
 ;
 
 /// A run that would never end, paused, looked at, and ended by the client.
-pub const TERMINATED =
+const TERMINATED =
     \\> {"seq":1,"type":"request","command":"initialize","arguments":{"supportsInvalidatedEvent":true}}
     \\< "request_seq":1,"success":true
     \\> {"seq":2,"type":"request","command":"launch","arguments":{"program":"$DIR/endless.kup"}}
@@ -103,7 +103,7 @@ pub const TERMINATED =
 ;
 
 /// The client leaves while the script runs.
-pub const DISCONNECTED =
+const DISCONNECTED =
     \\> {"seq":1,"type":"request","command":"initialize"}
     \\< "request_seq":1,"success":true
     \\> {"seq":2,"type":"request","command":"launch","arguments":{"program":"$DIR/endless.kup","noDebug":true}}

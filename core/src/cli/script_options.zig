@@ -1,4 +1,4 @@
-//! What `kupcad build` and `run` read from their arguments: the script, the parameters'
+//! What `kupcad build`, `run` and `repl` read from their arguments: the script, the parameters'
 //! values (`-p`, `-P`), the memory limit (`--memory-limit`, else `KUPCAD_MEMORY_LIMIT` in
 //! `environ`), the time limit (`--timeout`, else `KUPCAD_TIMEOUT`), how a failure is told
 //! (`--errors`), whether it runs again on every change (`--watch`) and, for a command that
@@ -30,11 +30,19 @@ pub const ERRORS_USAGE =
     \\
 ;
 
-/// What a command takes of the export options: none (`run`), or all of them, settled
-/// whatever is given (`build`, which writes the model always).
-pub const Exports = enum { none, always };
+/// What a command takes besides the values and the limits.
+pub const Takes = enum {
+    /// A script, `--errors` and `--watch` (`run`).
+    script,
+    /// And the export options, settled whatever is given (`build`, which writes the model
+    /// always).
+    exports,
+    /// A script or none (`repl`).
+    session,
+};
 
 pub const ScriptOptions = struct {
+    /// Empty for none, where the command takes that.
     input_path: []const u8,
     /// The values `-p` and `-P` give, in order: the later of two for one parameter wins.
     params: api.ParamValues = .{},
@@ -58,9 +66,9 @@ pub const ScriptOptions = struct {
         self.params.deinit(allocator);
     }
 
-    /// The options in `args` (`next() ?[]const u8`) of a command taking `exports`, whose
+    /// The options in `args` (`next() ?[]const u8`) of a command that takes `takes`, whose
     /// help is `usage`; null, the refusal reported.
-    pub fn parse(allocator: std.mem.Allocator, args: anytype, environ: *const std.process.Environ.Map, reporter: Reporter, comptime exports: Exports, comptime usage: []const u8) !?ScriptOptions {
+    pub fn parse(allocator: std.mem.Allocator, args: anytype, environ: *const std.process.Environ.Map, reporter: Reporter, comptime takes: Takes, comptime usage: []const u8) !?ScriptOptions {
         var options: ScriptOptions = .{ .input_path = "" };
         errdefer options.deinit(allocator);
         var given = false;
@@ -80,7 +88,7 @@ pub const ScriptOptions = struct {
                 .refused => return options.refuse(allocator),
                 .other => {},
             }
-            if (std.mem.eql(u8, arg, ERRORS_FLAG)) {
+            if (takes != .session and std.mem.eql(u8, arg, ERRORS_FLAG)) {
                 const how = args.next() orelse "";
                 options.errors = std.meta.stringToEnum(reporter_mod.ErrorsFormat, how) orelse {
                     reporter.err("Error: {s} takes text or json, got '{s}'\n", .{ ERRORS_FLAG, how });
@@ -88,11 +96,11 @@ pub const ScriptOptions = struct {
                 };
                 continue;
             }
-            if (std.mem.eql(u8, arg, WATCH_FLAG)) {
+            if (takes != .session and std.mem.eql(u8, arg, WATCH_FLAG)) {
                 options.watch = true;
                 continue;
             }
-            if (exports != .none) switch (try options.exports.take(allocator, arg, args, reporter)) {
+            if (takes == .exports) switch (try options.exports.take(allocator, arg, args, reporter)) {
                 .taken => {
                     options.writes = true;
                     continue;
@@ -111,11 +119,11 @@ pub const ScriptOptions = struct {
             options.input_path = arg;
             given = true;
         }
-        if (!given) {
+        if (!given and takes != .session) {
             reporter.err("Error: Missing input file path.\n\n" ++ usage, .{});
             return options.refuse(allocator);
         }
-        if (exports == .always and !try options.exports.settle(allocator, reporter)) return options.refuse(allocator);
+        if (takes == .exports and !try options.exports.settle(allocator, reporter)) return options.refuse(allocator);
         options.memory_limit = memory_flag.given(options.memory_limit, environ, reporter) catch return options.refuse(allocator);
         options.timeout_ms = time_flag.given(options.timeout_ms, environ, reporter) catch return options.refuse(allocator);
         return options;

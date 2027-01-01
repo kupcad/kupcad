@@ -15,6 +15,7 @@ const ast = @import("ast.zig");
 const visitor = @import("visitor.zig");
 const errors = @import("errors.zig");
 const token = @import("token.zig");
+const EarlierNames = @import("earlier_names.zig").EarlierNames;
 const identifier = @import("identifier.zig");
 
 pub const ScopeKind = enum(u8) {
@@ -67,6 +68,8 @@ pub const Resolver = struct {
     /// Reads and exports that came before their names were set, an error if the file sets
     /// them later.
     early_uses: std.ArrayList(EarlyUse) = .empty,
+    /// The names set before the source: a use of one is never too early.
+    earlier: *const EarlierNames = &.none,
 
     pub fn init(allocator: std.mem.Allocator, tree: *const ast.Tree, token_starts: []const u32, token_lengths: []const u32, diagnostics: *errors.Diagnostics) !Resolver {
         const symbols = try allocator.alloc(ScopeKind, tree.nodes.items.len);
@@ -136,9 +139,10 @@ pub const Resolver = struct {
     fn reportEarlyUses(self: *Resolver) void {
         for (self.early_uses.items) |early| {
             if (!self.top_level_names.contains(early.name)) continue;
+            const name = self.tree.getString(early.name);
+            if (self.earlier.contains(name)) continue;
             const node = self.tree.getNode(early.node).?;
             const at: token.Location = .{ .offset = self.token_starts[node.main_token], .length = self.token_lengths[node.main_token], .file_id = 0 };
-            const name = self.tree.getString(early.name);
             switch (early.use) {
                 .read => self.diagnostics.add(at, .@"used-before-definition", "Cannot use '{s}' before it is defined; it is set further down", .{name}),
                 .@"export" => self.diagnostics.add(at, .@"export-before-definition", "Cannot export '{s}' before it is defined; move the export below where '{s}' is set", .{ name, name }),

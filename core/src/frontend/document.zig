@@ -11,6 +11,7 @@ const ast = @import("../core/ast.zig");
 const resolver = @import("../core/resolver.zig");
 const parent_map = @import("../core/parent_map.zig");
 const limits = @import("../core/limits.zig");
+pub const EarlierNames = @import("../core/earlier_names.zig").EarlierNames;
 
 pub const LineIndex = @import("../core/line_index.zig").LineIndex;
 
@@ -26,6 +27,8 @@ pub const Document = struct {
     comments: []const common_token.Comment,
     diagnostics: []const common_errors.Diagnostic,
     line_index: LineIndex,
+    /// The names set before the source (`parseAfter`), borrowed.
+    earlier: *const EarlierNames,
     /// Per node: what a name is, a local, an upvalue, a global or an instance variable (the
     /// resolver's).
     symbols: []resolver.ScopeKind,
@@ -33,7 +36,7 @@ pub const Document = struct {
     declarations: []ast.NodeIndex,
     parents: []ast.NodeIndex,
 
-    fn parseInternal(allocator: std.mem.Allocator, source: []const u8, resolve_semantics: bool) !Document {
+    fn parseInternal(allocator: std.mem.Allocator, source: []const u8, earlier: *const EarlierNames, resolve_semantics: bool) !Document {
         // The CLI caps file size before reading, but LSP/WASM hand us buffers directly
         if (source.len > limits.MAX_SOURCE_BYTES) return error.SourceTooLarge;
 
@@ -51,6 +54,7 @@ pub const Document = struct {
         const tokens = try lexer.lexAll(arena_alloc);
 
         var parser = try parser_mod.Parser.init(tokens, lexed, arena_alloc);
+        parser.earlier = earlier;
         const root_index = parser.parseProgram() catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => .none,
@@ -70,6 +74,7 @@ pub const Document = struct {
 
         if (resolve_semantics) {
             var res = try resolver.Resolver.init(arena_alloc, &tree, tokens.starts, tokens.lengths, &parser.diagnostics);
+            res.earlier = earlier;
             try res.resolve(root_index);
             symbols = res.symbols;
             declarations = res.declarations;
@@ -90,6 +95,7 @@ pub const Document = struct {
             .comments = parser.comments.items,
             .diagnostics = parser.diagnostics.list.items,
             .line_index = line_index,
+            .earlier = earlier,
             .symbols = symbols,
             .declarations = declarations,
             .parents = parents,
@@ -97,7 +103,13 @@ pub const Document = struct {
     }
 
     pub fn parse(allocator: std.mem.Allocator, source: []const u8) !Document {
-        return parseInternal(allocator, source, true);
+        return parseAfter(allocator, source, &.none);
+    }
+
+    /// `parse` of a source typed into a run that has set the names `earlier`, which outlives
+    /// the document.
+    pub fn parseAfter(allocator: std.mem.Allocator, source: []const u8, earlier: *const EarlierNames) !Document {
+        return parseInternal(allocator, source, earlier, true);
     }
 
     /// The offset of the first byte that isn't part of a well-formed UTF-8 sequence, if any.
@@ -115,7 +127,7 @@ pub const Document = struct {
     /// Only runs the Lexer and Parser. Does NOT run semantic resolution.
     /// This allows the Workspace to build the module graph before resolving symbols.
     pub fn parseRaw(allocator: std.mem.Allocator, source: []const u8) !Document {
-        return parseInternal(allocator, source, false);
+        return parseInternal(allocator, source, &.none, false);
     }
 
     pub fn deinit(self: *Document) void {

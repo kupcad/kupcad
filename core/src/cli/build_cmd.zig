@@ -67,7 +67,7 @@ pub fn execute(init: std.process.Init, allocator: std.mem.Allocator, args_iter: 
 /// in `environ`. User-facing failures are reported and return `.failure`; unexpected errors
 /// propagate.
 pub fn run(allocator: std.mem.Allocator, args_iter: anytype, environ: *const std.process.Environ.Map, given: Reporter) !Outcome {
-    var options = try ScriptOptions.parse(allocator, args_iter, environ, given, .always, USAGE) orelse return .failure;
+    var options = try ScriptOptions.parse(allocator, args_iter, environ, given, .exports, USAGE) orelse return .failure;
     defer options.deinit(allocator);
     var reporter = given;
     reporter.errors = options.errors;
@@ -115,6 +115,19 @@ pub fn setUp(allocator: std.mem.Allocator, session: *ScriptSession, root: *const
         return null;
     };
     errdefer allocator.free(source);
+    if (try applySettings(allocator, session, root, options, default_memory_limit, reporter)) {
+        if (exports) |e| try e.prepare(&session.vm);
+        return source;
+    }
+    allocator.free(source);
+    return null;
+}
+
+/// `setUp` but for the script's source and its exports: false, the failure reported, when the
+/// project's settings can't be read.
+pub fn applySettings(allocator: std.mem.Allocator, session: *ScriptSession, root: *const ScriptRoot, options: *ScriptOptions, default_memory_limit: ?usize, reporter: Reporter) !bool {
+    const io = reporter.io;
+    const input_path = root.input;
     session.setParams(&options.params);
     session.vm.debugger_handler = debugger.terminalDebugger(io);
     var failure: ?ProjectConfig.Failure = null;
@@ -125,13 +138,11 @@ pub fn setUp(allocator: std.mem.Allocator, session: *ScriptSession, root: *const
         const said = try std.fmt.allocPrint(allocator, "{f}", .{f});
         defer allocator.free(said);
         reporter.fail(.{ .kind = "settings", .message = said, .file = f.path, .line = if (f.where.line > 0) @intCast(f.where.line) else null, .column = if (f.where.line > 0) @intCast(f.where.column) else null });
-        allocator.free(source);
-        return null;
+        return false;
     };
     session.vm.setMemoryLimit(memory_flag.limitFor(config.vm_memory_limit, options.memory_limit, default_memory_limit));
     session.vm.setTimeLimit(options.timeout_ms);
-    if (exports) |e| try e.prepare(&session.vm);
-    return source;
+    return true;
 }
 
 /// Gives `session` the script `root` names, of `source`, to evaluate.
@@ -143,7 +154,7 @@ pub fn load(session: *ScriptSession, root: *const ScriptRoot, source: []const u8
 
 /// Runs the script `root` names, of `source`, and the modules it imports, dependencies
 /// first; false, the errors reported, when one doesn't parse, compile or run.
-fn evaluate(allocator: std.mem.Allocator, session: *ScriptSession, root: *const ScriptRoot, source: []const u8, reporter: Reporter) !bool {
+pub fn evaluate(allocator: std.mem.Allocator, session: *ScriptSession, root: *const ScriptRoot, source: []const u8, reporter: Reporter) !bool {
     try load(session, root, source);
     session.evaluateWorkspace() catch |err| {
         try reportEvaluationFailure(allocator, session, err, root, reporter);

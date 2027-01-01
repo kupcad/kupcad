@@ -32,6 +32,7 @@ const Stop = @import("stops.zig").Stop;
 const Debugging = @import("debugging.zig").Debugging;
 const Vfs = @import("../vfs/vfs.zig").Vfs;
 const LineIndex = @import("../core/line_index.zig").LineIndex;
+const EarlierNames = @import("../core/earlier_names.zig").EarlierNames;
 const EngineConfig = @import("../core/engine_config.zig").EngineConfig;
 const sequence = @import("sequence.zig");
 const owned_keys = @import("../core/owned_keys.zig");
@@ -2138,6 +2139,24 @@ pub const VM = struct {
         for (self.owned_global_keys.items) |key| self.allocator.free(key);
         self.owned_global_keys.clearRetainingCapacity();
         self.globalsChanged();
+    }
+
+    /// The top-level names code of `namespace` (null for the main script's) has set so far,
+    /// borrowed until it sets another: `names` are told them.
+    pub fn nameTopLevel(self: *const VM, namespace: ?*const value.Namespace, allocator: std.mem.Allocator, names: *EarlierNames) error{OutOfMemory}!void {
+        if (namespace) |ns| {
+            var entries = ns.globals.iterator();
+            while (entries.next()) |entry| try names.put(allocator, entry.key_ptr.*, kindOfGlobal(entry.value_ptr.*));
+            return;
+        }
+        var set = self.script_defined_globals.keyIterator();
+        while (set.next()) |name| {
+            if (self.globals.get(name.*)) |held| try names.put(allocator, name.*, kindOfGlobal(held));
+        }
+    }
+
+    fn kindOfGlobal(held: value.Value) EarlierNames.Kind {
+        return if (held.isDef()) .function else .variable;
     }
 
     /// A new generation of the global tables' layout: every site looks its name up again.
