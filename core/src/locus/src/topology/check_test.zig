@@ -2510,3 +2510,27 @@ fn poleSheet(diag: *Diagnostics) !Body {
     }
     return sheet;
 }
+
+test "structural rules: a coedge's pcurve and the curve a surface is swept from, past their tables, are named and not read" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const sweep = @import("../construct/sweep.zig");
+    var spline = try poleSheet(&diag);
+    defer spline.deinit();
+    for ([_]bool{ false, true }) |turned| {
+        var body = if (turned)
+            try sweep.revolve(testing.allocator, &spline, vec.ZERO3, vec.Y3, 2, .{}, &diag)
+        else
+            try sweep.extrude(testing.allocator, &spline, .{ 0, 0, 1 }, .{}, &diag);
+        defer body.deinit();
+        var lost = try body.clone(testing.allocator);
+        defer lost.deinit();
+        for (lost.coedges.items) |*c| {
+            if (!c.pcurve.isNone()) c.pcurve.index = 99;
+        }
+        try expectRule(&lost, .geometric, .index_out_of_range);
+        const from = if (turned) &body.geometry.revolutions.items[0].curve else &body.geometry.extrusions.items[0].curve;
+        from.index = 99;
+        try expectRule(&body, .geometric, .index_out_of_range);
+    }
+}

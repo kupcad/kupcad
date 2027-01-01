@@ -574,7 +574,7 @@ const Checker = struct {
         }
         for (b.coedges.items, 0..) |c, i| {
             if (!live(types.Coedge, c)) continue;
-            if (!self.liveEdge(c.edge) or !self.liveLoop(c.loop) or !self.liveCoedge(c.next, false) or !self.liveCoedge(c.prev, false) or !self.liveCoedge(c.partner, true)) try self.add(.index_out_of_range, .of(.coedge, i), 0, 0);
+            if (!self.liveEdge(c.edge) or !self.liveLoop(c.loop) or !self.liveCoedge(c.next, false) or !self.liveCoedge(c.prev, false) or !self.liveCoedge(c.partner, true) or !self.livePcurve(c.pcurve)) try self.add(.index_out_of_range, .of(.coedge, i), 0, 0);
         }
         for (b.loops.items, 0..) |l, i| {
             if (!live(types.Loop, l)) continue;
@@ -844,7 +844,21 @@ const Checker = struct {
             .revolution => g.revolutions.items.len,
             .nurbs => g.nurbs_surfaces.items.len,
         };
-        return r.index < n;
+        if (r.index >= n) return false;
+        // And the curve it is swept from
+        return switch (r.kind) {
+            .extrusion => self.liveCurve(g.extrusions.items[r.index].curve),
+            .revolution => self.liveCurve(g.revolutions.items[r.index].curve),
+            .plane, .cylinder, .cone, .sphere, .torus, .nurbs => true,
+        };
+    }
+    fn livePcurve(self: *const Checker, r: geometry.PCurveRef) bool {
+        const g = &self.body.geometry;
+        return r.isNone() or r.index < switch (r.kind) {
+            .line2 => g.lines2.items.len,
+            .circle2 => g.circles2.items.len,
+            .nurbs2 => g.nurbs_pcurves.items.len,
+        };
     }
 
     // --- orientation ---
