@@ -844,7 +844,7 @@ pub const Side = struct {
     }
 
     /// Where `p`, reaching `gap`, lies in the face (`in_face.placeWithin`).
-    fn placeWithin(self: *const Side, decide: incidence.Decider, p: Vec3, gap: f64, diag: *Diagnostics) Error!in_face.Placed {
+    pub fn placeWithin(self: *const Side, decide: incidence.Decider, p: Vec3, gap: f64, diag: *Diagnostics) Error!in_face.Placed {
         if (self.joined == null) return in_face.placeWithin(decide, self.read, self.body, self.f, p, gap, self.index, diag);
         var on: canonical.Verdict = .apart;
         if (self.index) |i| on = i.boundaryVerdict(decide, self.read, self.body, p, gap) else {
@@ -862,7 +862,7 @@ pub const Side = struct {
     }
 
     /// The distance from `p` to the face's boundary (`in_face.boundaryDistance`).
-    fn fromBoundary(self: *const Side, p: Vec3, diag: *Diagnostics) Error!f64 {
+    pub fn fromBoundary(self: *const Side, p: Vec3, diag: *Diagnostics) Error!f64 {
         if (self.joined == null) return in_face.boundaryDistance(self.body, self.f, p, diag);
         var nearest = std.math.inf(f64);
         var it = self.parts();

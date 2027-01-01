@@ -24,6 +24,8 @@ const overlay_mod = @import("../sketch/overlay.zig");
 const overlap = @import("../query/overlap.zig");
 const test_moves = @import("../test_moves.zig");
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
+const face_edges = @import("../query/face_edges.zig");
+const in_face = @import("../query/in_face.zig");
 const planar_faces = @import("planar_faces.zig");
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
@@ -391,4 +393,53 @@ test "planar faces: the segments two faces lie on each other along past their ne
             if (f.ends[0] == w.ends[0] and f.ends[1] == w.ends[1] and (f.at != null) == w.at_limit) break;
         } else return error.TestUnexpectedResult;
     };
+}
+
+test "planar faces: a box's top in two triangles read as one face: a point in either or on the edge between them is inside, one past the outline outside, one on it on the boundary, indexed or not, mirrored and far (the condition sweep)" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    const corners = [8]Vec3{ .{ 0, 0, 0 }, .{ 2, 0, 0 }, .{ 2, 1, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 1 }, .{ 2, 0, 1 }, .{ 2, 1, 1 }, .{ 0, 1, 1 } };
+    const triangles = [12][3]u32{ .{ 4, 5, 6 }, .{ 4, 6, 7 }, .{ 0, 2, 1 }, .{ 0, 3, 2 }, .{ 0, 1, 5 }, .{ 0, 5, 4 }, .{ 1, 2, 6 }, .{ 1, 6, 5 }, .{ 2, 3, 7 }, .{ 2, 7, 6 }, .{ 3, 0, 4 }, .{ 3, 4, 7 } };
+    // Places on the top, whether each is in it, and how far its outline is
+    const asked = [_]struct { at: Vec2, place: std.meta.Tag(in_face.Placed), off: f64 }{
+        .{ .at = .{ 1.5, 0.25 }, .place = .inside, .off = 0.25 },
+        .{ .at = .{ 0.5, 0.75 }, .place = .inside, .off = 0.25 },
+        .{ .at = .{ 1, 0.5 }, .place = .inside, .off = 0.5 },
+        .{ .at = .{ 2.5, 0.5 }, .place = .outside, .off = 0.5 },
+        .{ .at = .{ -0.25, 0.5 }, .place = .outside, .off = 0.25 },
+        .{ .at = .{ 1, 1.25 }, .place = .outside, .off = 0.25 },
+        .{ .at = .{ 1, 0 }, .place = .boundary, .off = 0 },
+        .{ .at = .{ 0, 0.5 }, .place = .boundary, .off = 0 },
+    };
+    for (test_moves.MOVES) |move| {
+        errdefer std.debug.print("{s}\n", .{move.name});
+        var drawn = try primitives.polyhedron(allocator, tol, &corners, &triangles, &diag);
+        defer drawn.deinit();
+        var solid = try transform.transform(allocator, &drawn, &move.affine, .{}, &diag);
+        defer solid.deinit();
+        const up = vec.normalized(vec.sub(move.affine.point(vec.Z3), move.affine.point(vec.ZERO3))).?;
+        var faces: std.ArrayList(types.FaceIndex) = .empty;
+        defer faces.deinit(allocator);
+        var set = try std.DynamicBitSetUnmanaged.initEmpty(allocator, solid.faces.items.len);
+        defer set.deinit(allocator);
+        for (0..solid.faces.items.len) |i| if (vec.dot(planar_faces.outward(&solid, .of(i)), up) > 0.5) {
+            try faces.append(allocator, .of(i));
+            set.set(i);
+        };
+        try testing.expectEqual(2, faces.items.len);
+        var index = try face_edges.FaceEdges.buildJoined(allocator, &solid, faces.items, &set, tol.xsect, &diag);
+        defer index.deinit(allocator);
+        const scale = canonical.magnitude(&.{ move.affine.point(corners[0]), move.affine.point(corners[6]) });
+        const decide: incidence.Decider = .{ .tol = solid.tol, .scale = scale };
+        for ([_]?*const face_edges.FaceEdges{ null, &index }) |indexed| for (asked) |q| {
+            errdefer std.debug.print("  {any}, indexed {}\n", .{ q.at, indexed != null });
+            const side: planar_faces.Side = .{ .body = &solid, .f = faces.items[0], .index = indexed, .joined = .{ .faces = faces.items, .set = &set } };
+            const p = move.affine.point(.{ q.at[0], q.at[1], 1 });
+            try testing.expectEqual(q.place, std.meta.activeTag(try side.placeWithin(decide, p, 0, &diag)));
+            try testing.expectApproxEqAbs(q.off, try side.fromBoundary(p, &diag), tol.zone);
+        };
+    }
 }
