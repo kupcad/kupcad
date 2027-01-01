@@ -158,6 +158,5 @@ test "even-odd fill: a fine ring drawn at random, stepped and doubled back in pl
             if (count) |n| try testing.expectEqual(n, corners.len) else count = corners.len;
         }
     }
-    if (std.c.getenv("SAY") != null) std.debug.print("made {d} merged {d}\n", .{ made, merged });
     try testing.expect(made * MADE_LEAST > 4 * CASES and merged * 2 > made);
 }
