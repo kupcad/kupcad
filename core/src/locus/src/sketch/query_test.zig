@@ -14,6 +14,7 @@ const boolean = @import("boolean.zig");
 const query = @import("query.zig");
 const hull = @import("hull.zig");
 const offset = @import("offset.zig");
+const Body = @import("../topology/body.zig").Body;
 const Vec2 = vec.Vec2;
 
 const tol = tolerance.Tolerance.fromZone(1e-5);
@@ -32,6 +33,8 @@ const OUTLINE_CLEAR: f64 = 1e-9;
 /// `dent` as a sine, within the angular tolerance's 1 − cos (9.7e-5), past it and within
 /// its sine (0.014), and past that; each in place and 3e5 out.
 const DENTS = [_]struct { dent: f64, convex: bool }{ .{ .dent = 5e-5, .convex = true }, .{ .dent = 1e-3, .convex = true }, .{ .dent = 1e-2, .convex = true }, .{ .dent = 5e-2, .convex = false } };
+/// How far from the centre of a disc of radius 1.5 the line lies that cuts it.
+const CUT_DISTANCES = [_]f64{ -0.7, 0, 0.9 };
 const DENT_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } };
 
 /// The hull test of audit W's W4: a convex side of ten points 1 apart, these many zones
@@ -391,6 +394,15 @@ test "query: a sheet that faces down (mirrored in z, turned over) has the outlin
     var together = try hull.hull(allocator, &.{ &plate, &beside }, .{}, &diag);
     defer together.deinit();
     const want = (try mass.mass(&together, .{}, &diag)).area;
+    // Discs cut by a line: an arc, or a chain of them over the circle's seam, and no whole circle
+    var cuts: [CUT_DISTANCES.len]Body = undefined;
+    for (&cuts, CUT_DISTANCES, 0..) |*cut, at, k| {
+        errdefer for (cuts[0..k]) |*c| c.deinit();
+        var half = try transform.transform(allocator, &plate, &mat.Affine.translate(.{ at + side / 2, 0, 0 }), .{}, &diag);
+        defer half.deinit();
+        cut.* = try boolean.boolean(allocator, &.{ &disc, &half }, .intersection, .{}, &diag);
+    }
+    defer for (&cuts) |*c| c.deinit();
     const over = [_]mat.Affine{ .identity, mat.Affine.mirror(vec.Z3), mat.Affine.rotate(vec.X3, PI), mat.Affine.rotate(vec.Y3, PI).compose(&mat.Affine.rotate(vec.Z3, 0.3)) };
     for (over, 0..) |move, m| {
         errdefer std.debug.print("move {d}: {f}\n", .{ m, diag });
@@ -412,6 +424,15 @@ test "query: a sheet that faces down (mirrored in z, turned over) has the outlin
         var joined = try hull.hull(allocator, &.{ &plate_moved, &beside_moved }, .{}, &diag);
         defer joined.deinit();
         try testing.expectApproxEqAbs(want, (try mass.mass(&joined, .{}, &diag)).area, 1e-9);
+        for (&cuts, CUT_DISTANCES) |*cut, at| {
+            var cut_moved = try transform.transform(allocator, cut, &move, .{}, &diag);
+            defer cut_moved.deinit();
+            var hulled = try hull.hull(allocator, &.{&cut_moved}, .{}, &diag);
+            defer hulled.deinit();
+            // The circle's part past the line `at` from its centre, which is convex
+            const half_turn = std.math.acos(at / r);
+            try testing.expectApproxEqAbs(r * r * half_turn - at * @sqrt(r * r - at * at), (try mass.mass(&hulled, .{}, &diag)).area, 1e-9);
+        }
         // Corners turning the other way are told as they are facing up
         for (DENTS) |case| {
             var house = try primitives.polygon(allocator, tol, &.{ .{ 0, 0 }, .{ 4, 0 }, .{ 4, 3 }, .{ 2, 3 - case.dent }, .{ 0, 3 } }, &diag);
