@@ -389,7 +389,7 @@ test "fans: a side of one solid in the crack between two wedges of the other, it
     }
 }
 
-test "fans: a hull past a side of a thin wedge, its farther face within the tolerance of the side where the nearer is too, leaves both whole, and so does the hull's cast around the wedge" {
+test "fans: a hull past a side of a thin wedge, its farther face within the tolerance of the side where the nearer is too, leaves both whole and joins neither, and so does the hull's cast around the wedge" {
     talloc.begin();
     defer talloc.end();
     // The side and the farther face, cut alike over the triangle where the nearer face is on the side
@@ -421,6 +421,18 @@ test "fans: a hull past a side of a thin wedge, its farther face within the tole
             .{ .first = &cast, .second = &thin, .op = .intersection, .volume = of_thin },
             .{ .first = &thin, .second = &cast, .op = .@"union", .volume = of_cast },
             .{ .first = &cast, .second = &thin, .op = .@"union", .volume = of_cast },
+        };
+        // The film the hull is there over the side is no solid of its own: its farther face lies on
+        // the side (find 8)
+        for (test_moves.AFFINES) |move| for ([2][2]*const Body{ .{ &thin, &hull }, .{ &hull, &thin } }) |operands| {
+            var a = try transform.transform(talloc.allocator(), operands[0], &move, .{}, &diag);
+            defer a.deinit();
+            var b = try transform.transform(talloc.allocator(), operands[1], &move, .{}, &diag);
+            defer b.deinit();
+            var refused = Diagnostics.init(talloc.allocator());
+            defer refused.deinit();
+            try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), &a, &b, .@"union", .{}, &refused, null));
+            try testing.expectEqual(diagnostics.Code.below_feature_size, refused.first().?.code);
         };
         for (test_moves.AFFINES, 0..) |move, m| for (asked, 0..) |it, i| {
             errdefer std.debug.print("{d} zones out, move {d}, case {d}\n", .{ by, m, i });

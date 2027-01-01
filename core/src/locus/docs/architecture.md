@@ -1867,12 +1867,15 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   whose sides lay in its base's plane, a transform squashed one so). `refuseNear` runs the
   rules on two signs: a pair of features nearer than the minimum (`nearest`), and a face
   folded back over one it shares corners with (`foldsBack`; finds nt and nx, 2026-12-27):
-  two planar faces facing opposite ways and sharing corners off one line, whatever the angle
+  two planar faces sharing corners off one line, whatever the angle
   between them (over a hinge a few zones wide three corners within the tolerance of both planes
   leave a wide one, find ol). Each corner is on both faces, so over the region the
   corners span the two lie within the tolerance of each other (being within it is not
   transitive, Segal and Séquin's R1), and `nearest` measures nothing there, every corner
-  being both faces' own. A plate's top and a chamfer 8e-5 wide along its end lay the
+  being both faces' own. Facing one way or opposite ways: until 2027-01-01 the opposite alone,
+  as a solid has a face of the other way between two that face alike, and a union of a wedge and
+  a film of a hull on its side was made whose face between shared fewer corners (find 8 of the
+  conditions' audit). A plate's top and a chamfer 8e-5 wide along its end lay the
   tolerance less two bands over and under a box's bottom and both took its plane (D28); the
   plate's own bottom, 0.0085 rad off it, ran to their corner, and the union was made with
   the bottom on the one face they became over a triangle 4.7e-3 long, away from the box.

@@ -104,7 +104,7 @@ const LEANING_STEPS = 64;
 const FOLD_REACH: f64 = 0.5;
 /// What a pair of faces folded back (`foldsBack`) is refused as, its faces' rule finding them on
 /// each other: the measured value how far off one line their corners lie.
-const FOLDED_LABEL = "a face of the solid made and one folded back over it, the corners they share this far off one line,";
+const FOLDED_LABEL = "a face of the solid made and one lying over it, the corners they share this far off one line,";
 
 /// What a pair of features of one solid is refused as by its distance (`Parted`).
 pub const PARTED_LABEL = "two features of one solid that do not meet, this far apart,";
@@ -396,7 +396,7 @@ pub fn warnTouching(allocator: std.mem.Allocator, body: *const Body, diag: *Diag
 /// Where the rules find nothing, two features of one solid nearer than the intersection
 /// tolerance are refused by that distance alone (`Parted`).
 ///
-/// With no two features near, the faces' own rule on each pair of faces folded back over
+/// With no two features near, the faces' own rule on each pair of faces that may lie over
 /// each other alone (`foldsBack`, `refuseFolded`): what it finds there is refused alike, null
 /// when it finds nothing. The one place it is asked, of the finished body, whose faces are those
 /// its maker joined: a boolean's coplanar faces are one only after its simplification,
@@ -473,13 +473,13 @@ pub fn mayRefuseMade(body: *const Body, apart: f64, options: diagnostics.Options
     return apart < nearReach(tol) + 2 * gap + 2 * nearBand(body, tol);
 }
 
-/// Two planar faces folded back over each other (`foldsBack`): their places in its list, the
+/// Two planar faces that may lie over each other (`foldsBack`): their places in its list, the
 /// lesser first, and how far off the line of the two farthest apart the corners they share lie.
 pub const Fold = struct { faces: [2]u32, off: f64 };
 
-/// The pairs of planar faces of `body`, `faces` all of them, that may lie back over
+/// The pairs of planar faces of `body`, `faces` all of them, that may lie over
 /// each other where they share corners, features no nearer than the minimum feature size,
-/// appended to `folds`: two faces facing opposite ways that share corners off one line,
+/// appended to `folds`: two faces that share corners off one line,
 /// whatever the angle between them: three such corners put each in the other's plane within
 /// the tolerance, and over a face a few zones wide that is a wide angle (a hinge 2.5
 /// tolerances wide, 1.1 in 1, was made with its faces through each other while the angle
@@ -501,8 +501,11 @@ pub const Fold = struct { faces: [2]u32, off: f64 };
 /// pass either side of it), so is every chord between them of the chain. Of that kind of pair
 /// alone: two faces that pass through each other from corners on one line, or from one, or from
 /// none, away from any near feature, are none of its: a polyhedron's alone can be so, which
-/// looks for them itself (`refuseCrossing`). Two facing one way are no
-/// pair: a solid has a face of the other way between them. Planar faces with straight edges, as
+/// looks for them itself (`refuseCrossing`). Two facing one way are as much a pair: between
+/// them lies a face of the other way, but it need not share the corners. A hull 3.6e-6 thick at
+/// its edge touched a wedge's side along it, its farther face within the tolerance of the side
+/// over a triangle whose corners both had, and a ridge of its nearer two faces between: the union
+/// was made, and the rules refused it (find 8 of the conditions' audit, 2027-01-01). Planar faces with straight edges, as
 /// the rules are until M5.
 ///
 /// The faces about each corner are paired, so a body whose faces meet few to a corner costs
@@ -516,9 +519,6 @@ pub const Fold = struct { faces: [2]u32, off: f64 };
 pub fn foldsBack(allocator: std.mem.Allocator, body: *const Body, faces: []const types.FaceIndex, as_one: ?[]const u32, decide: incidence.Decider, folds: *std.ArrayList(Fold), diag: *Diagnostics) Error!void {
     var corners = try Corners.init(allocator, body, faces, as_one, diag);
     defer corners.deinit(allocator);
-    const outward = try allocator.alloc(Vec3, faces.len);
-    defer allocator.free(outward);
-    for (faces, outward) |f, *n| n.* = if (planar_faces.frameOf(body, f) == null) vec.ZERO3 else planar_faces.outward(body, f);
     // The last face each was asked against, itself for none
     const asked = try allocator.alloc(u32, faces.len);
     defer allocator.free(asked);
@@ -535,7 +535,6 @@ pub fn foldsBack(allocator: std.mem.Allocator, body: *const Body, faces: []const
                 work.add(.fold_pairs, 1);
                 if (j <= i or asked[j] == i) continue;
                 asked[j] = @intCast(i);
-                if (vec.dot(outward[i], outward[j]) >= 0) continue;
                 shared.clearRetainingCapacity();
                 const other = corners.of(j);
                 const fewer, const more = if (own.len < other.len) .{ own, other } else .{ other, own };
