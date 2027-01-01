@@ -192,6 +192,8 @@ const BETWEEN = [_]struct { op: Op, boxes: []const [2]Vec3 }{
     .{ .op = .difference, .boxes = &.{ .{ .{ 0, 0, 0 }, .{ 5, 5, 1 } }, .{ .{ 1, 1, 0 }, .{ 1, 2, 2 } }, .{ .{ 2, 1, 0 }, .{ 1, 2, 2 } }, .{ .{ 2, 0, 0 }, .{ 1, 1, 2 } }, .{ .{ 3, 0, 0 }, .{ 1, 1, 2 } } } },
     .{ .op = .difference, .boxes = &.{ .{ .{ 0, 0, 0 }, .{ 5, 5, 1 } }, .{ .{ 0, 2, 0 }, .{ 2, 1, 2 } }, .{ .{ 0, 3, 1 }, .{ 2, 1, 1 } }, .{ .{ 2, 2, 0 }, .{ 1, 2, 2 } }, .{ .{ 2, 1, 0 }, .{ 2, 1, 1 } } } },
     .{ .op = .@"union", .boxes = &.{ .{ .{ 1, 2, 1 }, .{ 1, 2, 2 } }, .{ .{ 2, 2, 0 }, .{ 2, 1, 1 } }, .{ .{ 2, 2, 0 }, .{ 1, 1, 2 } }, .{ .{ 3, 1, 1 }, .{ 1, 2, 2 } } } },
+    // The last but one near two of the boxes before it, the one in the later group not the last the tree finds
+    .{ .op = .@"union", .boxes = &.{ .{ .{ 2, 0, 1 }, .{ 1, 2, 1 } }, .{ .{ 1, 1, 2 }, .{ 1, 1, 1 } }, .{ .{ 2, 0, 1 }, .{ 2, 1, 1 } }, .{ .{ 2, 1, 1 }, .{ 2, 2, 2 } }, .{ .{ 2, 1, 0 }, .{ 2, 2, 1 } } } },
 };
 
 test "chain: what one boolean at a time makes is made, whichever way round the groups take two near operands" {
