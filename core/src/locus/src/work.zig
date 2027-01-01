@@ -46,6 +46,9 @@ pub const Counter = enum {
     weld_near,
     /// The chain programme (geometry/runs.zig): runs asked whether a line holds them.
     runs_holds,
+    /// A solid's chains (boolean/simplify.zig): the vertices and edges of a run asked against a
+    /// line, and its edges against its two ends'.
+    run_steps,
     /// Rays cast by point classification (query/point_in_body.zig).
     rays,
     /// Faces a ray's segment query handed out (query/raycast.zig).
