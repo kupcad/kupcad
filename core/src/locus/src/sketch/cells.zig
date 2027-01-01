@@ -204,6 +204,8 @@ pub const Boundary = struct {
 /// diagonal is covered, distance changing no faster than place; one clear of the outline with its
 /// middle outside holds nothing of the region; any other is asked in quarters. False where a middle
 /// is not covered, and where too many are asked, which says nothing: the regions say it then.
+/// An arc is measured where it runs. By its two ends, as the cells' witnesses are, a ring shrunk past
+/// its middle was not covered at a point of its own arc, and was refused beside two discs that were.
 pub fn coversAll(allocator: std.mem.Allocator, edges: []const InputEdge, zone: f64, reach: f64) error{OutOfMemory}!bool {
     var area: f64 = 0;
     var around: f64 = 0;
@@ -217,26 +219,23 @@ pub fn coversAll(allocator: std.mem.Allocator, edges: []const InputEdge, zone: f
     }
     // Wider than that somewhere: a plate grown or shrunk by a little is asked nothing more
     if (@abs(area) > around * reach) return false;
-    var boundary = try Boundary.init(allocator, edges, zone, reach);
-    defer boundary.deinit(allocator);
-    if (boundary.of.len == 0) return false;
+    const margin = MARGIN * zone;
+    if (!(reach > margin)) return false;
     const Square = struct { middle: Vec2, half: f64 };
     var squares: std.ArrayList(Square) = .empty;
     defer squares.deinit(allocator);
     const size = vec.sub(box.max, box.min);
     try squares.append(allocator, .{ .middle = .{ (box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2 }, .half = @max(size[0], size[1]) / 2 });
-    const none: [2]Vec2 = @splat(@splat(std.math.nan(f64)));
     var asked: usize = 0;
     while (squares.pop()) |square| {
         const out = square.half * std.math.sqrt2;
-        const within = reach - boundary.margin - out;
-        if (within > 0 and boundary.nearest(square.middle, none, within, false) != null) continue;
+        const inside, const off = lies(edges, square.middle);
+        if (off < reach - margin - out) continue;
         asked += 1;
-        if (asked > MOST_SQUARES or out < boundary.margin) return false;
+        if (asked > MOST_SQUARES or out < margin) return false;
         work.add(.offset_cuts, 1);
-        const inside, const clear = lies(edges, square.middle);
-        if (!inside and clear > out) continue;
-        if (inside and boundary.nearest(square.middle, none, reach, false) == null) return false;
+        if (!inside and off > out) continue;
+        if (inside and !(off < reach)) return false;
         const half = square.half / 2;
         for ([_]Vec2{ .{ -half, -half }, .{ half, -half }, .{ -half, half }, .{ half, half } }) |to| {
             try squares.append(allocator, .{ .middle = vec.add2(square.middle, to), .half = half });
@@ -246,22 +245,22 @@ pub fn coversAll(allocator: std.mem.Allocator, edges: []const InputEdge, zone: f
 }
 
 /// Whether `p` is inside the closed outlines `edges`, by the ray from it along x, an arc's bulge past
-/// its chord counted by its disc, and a distance they surely keep from it: an arc's circle's. Said
-/// only of a point farther from them than any rounding.
+/// its chord counted by its disc, and how far it is from them. Said only of a point farther from them
+/// than any rounding; a chord is no part of them, and which side of it `p` lies is read once.
 fn lies(edges: []const InputEdge, p: Vec2) struct { bool, f64 } {
     var inside = false;
     var clear = std.math.inf(f64);
     for (edges) |e| {
-        const along = vec.sub2(e.b, e.a);
-        const from = vec.sub2(p, e.a);
-        if ((e.a[1] > p[1]) != (e.b[1] > p[1]) and from[0] < from[1] * along[0] / along[1]) inside = !inside;
+        const left = vec.cross2(vec.sub2(e.b, e.a), vec.sub2(p, e.a)) > 0;
+        if ((e.a[1] > p[1]) != (e.b[1] > p[1]) and left == (e.b[1] > e.a[1])) inside = !inside;
         const arc = e.arc orelse {
             clear = @min(clear, incidence.segmentDistance2(e.a, e.b, p));
             continue;
         };
         const off = vec.distance2(p, arc.c) - arc.r;
-        clear = @min(clear, @abs(off));
-        if (off < 0 and (vec.cross2(along, from) < 0) == arc.ccw) inside = !inside;
+        // Past its ends its circle is none of the outline
+        clear = @min(clear, if (overlay_mod.onArcStrictly(e.a, e.b, arc, p)) @abs(off) else @min(vec.distance2(e.a, p), vec.distance2(e.b, p)));
+        if (off < 0 and left != arc.ccw) inside = !inside;
     }
     return .{ inside, clear };
 }

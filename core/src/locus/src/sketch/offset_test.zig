@@ -29,6 +29,7 @@ const test_moves = @import("../test_moves.zig");
 const areaOf = test_helpers.areaOf;
 const movedPoint = test_helpers.movedPoint;
 
+const InputEdge = @import("overlay.zig").InputEdge;
 const tol = Tolerance.fromZone(1e-5);
 const PI = std.math.pi;
 const Vec2 = vec.Vec2;
@@ -2110,6 +2111,41 @@ const GONE = [_][3]Vec2{
 const GONE_PAST = [_]f64{ 0.001, 0.1, 0.5, 1, 2, 5 };
 const GONE_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -2e5 } };
 const GONE_SIZES = [_]f64{ 1e-2, 1, 1e4 };
+
+test "offset: a ring shrunk past its middle beside two slivers of its square is nothing, each measured to its arcs where they run" {
+    const allocator = testing.allocator;
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    errdefer std.debug.print("{f}\n", .{diag});
+    // Even-odd: a disc, two smaller about its centre, and a square from the left end of the middle
+    // one to just past the centre, the outer disc's arc within the zone of 60 degrees at its corner.
+    // Shrunk by how far the arc's own point at 30 degrees is from the square
+    const middle: f64 = 0.5 * 32.961672007917414;
+    const radii = [_]f64{ 2 * middle, middle, middle / 4 };
+    const delta = 28.545645310066902;
+    for ([_]f64{ 1, -1 }) |way| for ([_]f64{ 0, 1 }) |turned| {
+        var arcs: [3][3]InputEdge = undefined;
+        for (radii, &arcs) |r, *its| for (its, 0..) |*e, i| {
+            var ends: [2]Vec2 = undefined;
+            for (&ends, i..) |*p, k| {
+                const angle = (2 * PI * @as(f64, @floatFromInt(k % 3)) + turned) / 3;
+                p.* = .{ r * @cos(angle), r * @sin(angle) };
+            }
+            e.* = .{ .a = ends[0], .b = ends[1], .arc = .{ .c = .{ 0, 0 }, .r = r, .ccw = true } };
+        };
+        const corners = [4]Vec2{ .{ -way * middle, 2 * middle }, .{ -way * middle, 0 }, .{ way * 2 * tol.zone, 0 }, .{ way * 2 * tol.zone, 2 * middle } };
+        var square: [4]InputEdge = undefined;
+        for (&square, 0..) |*e, i| e.* = .{ .a = corners[i], .b = corners[(i + 1) % 4] };
+        var sheet = try boolean.evenOddEdges(allocator, tol, &.{ &arcs[0], &arcs[1], &arcs[2], &square }, &diag);
+        defer sheet.deinit();
+        for ([_]f64{ delta, delta + 1, 40 }) |by| {
+            errdefer std.debug.print("way {d}, turned {d}, by {d}\n", .{ way, turned, by });
+            var gone = try offset.offset(allocator, &sheet, -by, .round, 2, .{}, &diag);
+            defer gone.deinit();
+            try testing.expectEqual(0, gone.counts().faces);
+        }
+    };
+}
 
 test "offset: a triangle shrunk by more than its middle is deep is nothing, by a side's length and the zone less too, where the joins of its corners meet at a limit" {
     const allocator = testing.allocator;

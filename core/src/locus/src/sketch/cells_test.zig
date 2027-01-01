@@ -356,6 +356,12 @@ test "cells: a chord among edges drawn at random is crowded where two are near i
     try testing.expect(wary * CROWD_WARY < told[0]);
 }
 
+/// Whether `edges` are all lines: the regions' cells ask an arc at its ends alone.
+fn allLines(edges: []const InputEdge) bool {
+    for (edges) |e| if (e.arc != null) return false;
+    return true;
+}
+
 /// An outline drawn about the origin: corners at angles in turn, a side here and there an arc that
 /// bulges out or in.
 fn drawOutline(random: std.Random, out: *[16]InputEdge) []const InputEdge {
@@ -407,20 +413,13 @@ test "cells: an outline is covered where every point in it is nearer than the re
             if (deepest > COVER_SURELY[1] * reach) {
                 try testing.expect(!covered);
                 told[0] += 1;
-            } else if (deepest < COVER_SURELY[0] * reach and allLines(edges)) {
+            } else if (deepest < COVER_SURELY[0] * reach) {
                 try testing.expect(covered);
                 told[1] += 1;
             }
         }
     }
     for (told) |n| try testing.expect(n > COVER_CASES / 10);
-}
-
-/// Whether `edges` are all lines. An arc is asked at its ends alone, and a point outside by its whole
-/// circle: what that says of an outline with one errs on the side of not covered.
-fn allLines(edges: []const InputEdge) bool {
-    for (edges) |e| if (e.arc != null) return false;
-    return true;
 }
 
 test "cells: two edges are one where their ends are, either way round, and both straight or of one circle run one way" {
