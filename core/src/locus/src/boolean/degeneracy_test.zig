@@ -7898,3 +7898,27 @@ test "degeneracy: a box on another's top turned a hair about its corner, each fa
         try expectRefused(operands[0], operands[1], .below_feature_size);
     }
 }
+
+test "degeneracy: two boxes in one plane to within the tolerance, with a corner in common, the one turned a hair about it, are refused below the feature size at each corner: their bottoms' edges from it end nearer each other than two pieces of one face may" {
+    const transform = @import("../construct/transform.zig").transform;
+    talloc.begin();
+    defer talloc.end();
+    // The turned box stands 1.9e-5 above the other's bottom, in one plane with it by the tolerance.
+    // Its shorter bottom edge, 0.5 long, turned 6e-5 rad into it, ends 3e-5 from the other's edge in
+    // that plane: off it, and under the reach (2e-5) and the gap between the two planes together.
+    // Each of the four quadrants, so the two edges meet at the first end of either or at the second
+    for ([4][2]f64{ .{ 1, 1 }, .{ -1, 1 }, .{ -1, -1 }, .{ 1, -1 } }) |q| {
+        var wide = try box(.{ @min(0, 5 * q[0]), @min(0, 2 * q[1]), 0 }, .{ @max(0, 5 * q[0]), @max(0, 2 * q[1]), 1 });
+        defer wide.deinit();
+        var long = try box(.{ @min(0, 0.5 * q[0]), @min(0, 14 * q[1]), 0 }, .{ @max(0, 0.5 * q[0]), @max(0, 14 * q[1]), 1.5 });
+        defer long.deinit();
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const turn = mat.Affine.translate(.{ 0, 0, 1.9e-5 }).compose(&mat.Affine.rotateAbout(vec.ZERO3, vec.Z3, 6e-5 * q[0] * q[1]));
+        var swung = try transform(talloc.allocator(), &long, &turn, .{}, &diag);
+        defer swung.deinit();
+        for ([2][2]*const Body{ .{ &wide, &swung }, .{ &swung, &wide } }) |operands| {
+            try expectRefused(operands[0], operands[1], .below_feature_size);
+        }
+    }
+}
