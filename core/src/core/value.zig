@@ -989,8 +989,9 @@ pub const Value = packed struct {
         return self.isObject() and self.asObj().obj_type == .closure;
     }
 
-    /// Whether it is a `def`, which its bare name calls; a lambda or a block is a value. No
-    /// script gets hold of one: only the name it is stored under gives it.
+    /// Whether it is a `def`, which its bare name calls; a lambda or a block is a value. So
+    /// is a def's own, held by another name (`step = make`): what a name is isn't said by this
+    /// alone (VM.nameTopLevel).
     pub fn isDef(self: Value) bool {
         return self.isClosure() and self.asClosure().function.is_method;
     }

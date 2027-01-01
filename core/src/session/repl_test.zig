@@ -119,8 +119,10 @@ test "repl: a bare name calls the function of an input before, as in a script" {
         .{ "[3].map { |f| f }", "[3]" },
         .{ "f = 2", "2" },
         .{ "f", "2" },
+        // ... for good: a script's bare `f` after both is the variable, a def in it or not
         .{ "def f = 4", "nil" },
-        .{ "f", "4" },
+        .{ "f", "#<Proc>" },
+        .{ "f()", "4" },
     });
 }
 
@@ -309,12 +311,16 @@ const CUT_SCRIPTS = [_][]const u8{
     "$g = 1\ndef bump = $g += 1\nbump\nx = $g\n",
     "t = <<~TEXT\n  one\n\n    two\nTEXT\nu = [\n  1,\n\n  2\n]\nv = { a: 1,\n  \"b\" => 2 }\n",
     "x = [3, 1, 2]\n  .sort\n  # the largest first\n  .reverse\n  &.first\ny = case x\nwhen 3 then \"three\"\nelse \"other\"\nend\n",
+    "def make\n  def inc(n = 0) = n + 1\n  inc\nend\nstep = make\na = step.call(1)\nb = step\n",
+    "x = 5\ndef x(a) = a\ny = x\nz = x -1 rescue \"a variable\"\n",
+    "def f = 8\nf, g = 1, 2\nh = f\n",
+    "def f = 8\nf ||= 1\ng = f\n",
     "x = if false\n  1\nelsif true\n  2\nelse\n  3\nend\ny = x unless x == 2\na, *c = 1, 3, 4\n",
 };
 
 fn ignorePrint(_: *VM, _: []const u8) void {}
 
-/// The top-level variables of `vm`, each as `inspect` shows it, in the order of their names.
+/// The top-level names of `vm`, each as `inspect` shows it, in the order of their names.
 fn variablesOf(vm: *VM) ![]u8 {
     var names: EarlierNames = .{};
     defer names.deinit(testing.allocator);
@@ -322,7 +328,7 @@ fn variablesOf(vm: *VM) ![]u8 {
     var sorted: std.ArrayList([]const u8) = .empty;
     defer sorted.deinit(testing.allocator);
     var all = names.kinds.iterator();
-    while (all.next()) |entry| if (entry.value_ptr.* == .variable) try sorted.append(testing.allocator, entry.key_ptr.*);
+    while (all.next()) |entry| try sorted.append(testing.allocator, entry.key_ptr.*);
     std.mem.sort([]const u8, sorted.items, {}, struct {
         fn before(_: void, a: []const u8, b: []const u8) bool {
             return std.mem.lessThan(u8, a, b);
@@ -427,6 +433,29 @@ test "repl: generated programs typed a line at a time leave what they do run who
         if (try expectSameTyped(source)) compared += 1;
     }
     try testing.expect(compared > PLAIN_PROGRAMS / 4);
+}
+
+test "repl: a step out of one input's end doesn't stop in the next" {
+    var begun: Begun = undefined;
+    try begun.begin("");
+    defer begun.deinit();
+    const vm = &begun.session.vm;
+    const Pauses = struct {
+        var count: usize = 0;
+        fn step(paused: *VM) void {
+            count += 1;
+            paused.debugging.?.goOn(paused, .step_in, .line);
+        }
+    };
+    Pauses.count = 0;
+    vm.debugger_handler = Pauses.step;
+    // Stepped from its call on, as a script's is
+    try begun.expect(&.{.{ "def f\n  debugger\n  1\n  2\nend", "nil" }});
+    try begun.expect(&.{.{ "f", "2" }});
+    const stepped = Pauses.count;
+    try testing.expect(stepped >= 3);
+    try begun.expect(&.{.{ "1 + 1", "2" }});
+    try testing.expectEqual(stepped, Pauses.count);
 }
 
 test "repl: an input past the memory limit fails, and the next one runs" {

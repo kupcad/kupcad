@@ -2103,6 +2103,7 @@ pub const Compiler = struct {
 
         if (sc.implicit_args) {
             // Only a method knows its own parameters; a block's would be forwarded instead.
+            if (self.paused_scope != null) return self.fail(error.OutsideMethod, "super without arguments can't forward the method's from here; write super(...) with the arguments", .{});
             if (!self.is_method) return self.fail(error.OutsideMethod, "super without arguments can't forward a block's; write super(...) with the arguments", .{});
             const func = self.function orelse return error.UnknownNode;
             const arity = func.arity;
