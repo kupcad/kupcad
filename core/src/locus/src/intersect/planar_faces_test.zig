@@ -497,3 +497,48 @@ test "planar faces: two faces in one plane asked along a segment the tolerance f
         }
     }
 }
+
+test "planar faces: a segment past a bend of two faces' front, over a shallow round bite of it, is theirs where the bite's crown is under the tolerance past the segment and not where it is over, mirrored and far (the condition sweep)" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    // The front dips 12 tolerances from (0, 0) to (1, -12) and comes back at (2, 0), and has a bite
+    // in its first half between 0.3 and 0.6, along a circle that passes the segment from end to end
+    // on both its sides: its own ends are on one side of it, its crown on the other
+    const dip = 12 * tol.xsect;
+    const p: Vec2 = .{ 0.3, -0.3 * dip };
+    const q: Vec2 = .{ 0.6, -0.6 * dip };
+    for (test_moves.MOVES) |move| for ([_]f64{ 0.5, 1.25 }) |over| {
+        errdefer std.debug.print("{s}, {d}\n", .{ move.name, over });
+        const crown = over * tol.xsect;
+        // The parabola with that crown through both, and the circle that is it to rounding
+        const halves = [2]f64{ @sqrt(crown - p[1]), @sqrt(crown - q[1]) };
+        const steep = (halves[0] + halves[1]) / (q[0] - p[0]);
+        const r = 1 / (2 * steep * steep);
+        const arc: primitives.OutlineArc = .{ .c = .{ p[0] + halves[0] / steep, crown - r }, .r = r, .ccw = false };
+        var drawn = try primitives.outlines(allocator, tol, &.{&.{
+            .{ .a = .{ 0, 0 }, .b = p },
+            .{ .a = p, .b = q, .arc = arc },
+            .{ .a = q, .b = .{ 1, -dip } },
+            .{ .a = .{ 1, -dip }, .b = .{ 2, 0 } },
+            .{ .a = .{ 2, 0 }, .b = .{ 2, 1 } },
+            .{ .a = .{ 2, 1 }, .b = .{ 0, 1 } },
+            .{ .a = .{ 0, 1 }, .b = .{ 0, 0 } },
+        }}, &diag);
+        defer drawn.deinit();
+        var sheet = try transform.transform(allocator, &drawn, &move.affine, .{}, &diag);
+        defer sheet.deinit();
+        const from = move.affine.point(vec.ZERO3);
+        const line = vec.normalized(vec.sub(move.affine.point(vec.X3), from)).?;
+        var points: [3]planar_faces.Mark = undefined;
+        for (&points, [3]Vec2{ .{ 0, 0 }, .{ 1, -dip }, .{ 2, 0 } }) |*m, c| m.* = .{ .p = move.affine.point(.{ c[0], c[1], 0 }), .gap = 0, .in_both = true };
+        const side: planar_faces.Side = .{ .body = &sheet, .f = .of(0) };
+        var found: std.ArrayList(planar_faces.Across) = .empty;
+        defer found.deinit(allocator);
+        try planar_faces.acrossPlaces(allocator, .{ side, side }, line, &points, &.{ 0, 1, 2, 3 }, .shared, tol, &found, &diag);
+        try testing.expectEqual(@as(usize, if (over < 1) 1 else 0), found.items.len);
+        if (over < 1) try testing.expectEqual([2]usize{ 0, 2 }, found.items[0].ends);
+    };
+}
