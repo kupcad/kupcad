@@ -2175,6 +2175,29 @@ test "revolve: a disc reaching past the axis by part of the zone is turned partw
     };
 }
 
+test "revolve: a disc reaching past the axis by more than half the zone is refused where its turn lays its caps in one plane, over each other, and made where by less or turned otherwise (the review of m5-hold3, its open find A: made, and faces_intersect by the overlap rules)" {
+    const overlap = @import("../query/overlap.zig");
+    for ([_]f64{ 1e-3, 1, 1e3 }) |r| for ([_]f64{ -0.9, 0.3, 0.6, 0.95 }) |over| for ([_]f64{ std.math.pi, -std.math.pi, 2.7, 4 }) |angle| for ([_]usize{ 0, 4, 11, 20 }) |k| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("radius {e}, {d} zones past, angle {d}, frame {d}: {f}\n", .{ r, over, angle, k, diag });
+        const halves = circleHalves(.{ r - over * tol.zone, 0 }, r, 0.85, true);
+        var profile = try drawnSheet(tol, &.{&halves}, &diag);
+        defer profile.deinit();
+        if (over > 0.5 and @abs(angle) == std.math.pi) {
+            try testing.expectError(error.Degenerate, revolvedInFrame(&profile, k, angle, &diag));
+            const found = diag.first().?;
+            try testing.expectEqual(.below_feature_size, found.code);
+            try testing.expectApproxEqAbs(2 * over * tol.zone, found.measured, 1e-3 * tol.zone);
+            continue;
+        }
+        var solid = try revolvedInFrame(&profile, k, angle, &diag);
+        defer solid.deinit();
+        try test_helpers.expectValidAt(&solid, .global);
+        try overlap.check(talloc.allocator(), &solid, .{}, &diag);
+    };
+}
+
 test "revolve: where a disc touching the axis has its vertices decides nothing: turned fully refused, pinched, turned partway made, a vertex beside the touch, on the axis or off it, or one on either side (find mh: made fully or refused edge_too_short partway, by the vertex)" {
     const Code = @import("../diagnostics.zig").Code;
     // A vertex within the zone of the axis is on it, and the arc between two such, or between
@@ -5847,6 +5870,35 @@ test "revolve: a flat arc along the axis beside one that leaves it is a side of 
         defer solid.deinit();
         try expectValid(&solid);
         try testing.expectApproxEqAbs(volume * angle / (2 * std.math.pi), (try mass.mass(&solid, .{}, &diag)).volume, 2 * tol.zone);
+    };
+}
+
+test "revolve: a flat arc along the axis that goes on where a flank's line would is no piece of it: made, the line in its place a touch" {
+    const z = tol.zone;
+    const lean = 1e-3;
+    // A bore narrowing to the axis, 0.9 zones of its line on past where it first is on it
+    const low: vec.Vec2 = .{ 0.5 * z, 0 };
+    const high: vec.Vec2 = .{ -0.4 * z, 0.9 * z / lean };
+    const bore: vec.Vec2 = .{ low[0] + lean, -1 };
+    for ([_]bool{ false, true }) |flat| for ([_]usize{ 0, 4, 20 }) |k| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("flat {}, frame {d}: {f}\n", .{ flat, k, diag });
+        const between: primitives.OutlineEdge = if (flat) bulgingArc(high, low, 0.05 * z) else .{ .a = high, .b = low };
+        const outline = [_]primitives.OutlineEdge{ .{ .a = bore, .b = .{ 1, -1 } }, .{ .a = .{ 1, -1 }, .b = .{ 1, 0.5 } }, .{ .a = .{ 1, 0.5 }, .b = high }, between, .{ .a = low, .b = bore } };
+        var profile = try drawnSheet(tol, &.{&outline}, &diag);
+        defer profile.deinit();
+        if (!flat) {
+            try testing.expectError(error.Degenerate, revolvedInFrame(&profile, k, 2 * std.math.pi, &diag));
+            try testing.expectEqual(.pinched, diag.first().?.code);
+            continue;
+        }
+        var solid = try revolvedInFrame(&profile, k, 2 * std.math.pi, &diag);
+        defer solid.deinit();
+        try expectValid(&solid);
+        // A cylinder less the cone over it, and the bore, a thousandth of its radius
+        const top = 0.5 - high[1];
+        try testing.expectApproxEqAbs(std.math.pi * (1.5 - top / 3.0 - lean * lean / 3.0), (try mass.mass(&solid, .{}, &diag)).volume, 20 * z);
     };
 }
 
