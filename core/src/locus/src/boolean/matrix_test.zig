@@ -227,7 +227,7 @@ const FAST_LIP_ACROSS = [_]f64{0.5};
 const LIP_FROM_END = [_]f64{ -0.5, 0, 0.5 };
 const FAST_LIP_FROM_END = [_]f64{0};
 /// Turns of a prism's face about its ridge from the face of the other solid the ridge
-/// lies in (the targeted review's lead 2, `classify.wedgeSide` and `pipeline.pairByWedges`),
+/// lies in (the targeted review's lead 2, `classify.wedgeSide` and `about_edge.pair`),
 /// either way: a hair, plain shallow ones, the angular tolerance straddled with the
 /// fuzzer's turn at it, and past it; the turns two prisms take together; and a strip's,
 /// 1e-3 wide, its far edge within the tolerance of the face (0.018 at a tolerance of
@@ -1804,7 +1804,7 @@ test "edge matrix: a prism's ridge in a face, its face beside shallow to that fa
     // block notched down to the ridge (a concave edge there), and a wedge whose shallow
     // face is a strip 1e-3 wide, in the plate's plane by its far edge's distance or not
     // (the targeted review's lead 2: `classify.wedgeSide` takes "in one plane" from the
-    // angle, `pipeline.pairByWedges` orders the faces about the ridge)
+    // angle, `about_edge.pair` orders the faces about the ridge)
     var tally: Tally = .{ .family = "ridge in a face, shallow to it" };
     const others = [_]struct { name: []const u8, lo: Vec3, hi: Vec3 }{ .{ .name = "a plate", .lo = .{ -5, -2, -1 }, .hi = .{ 5, 0, 3 } }, .{ .name = "a box under the shallow face", .lo = .{ 0, -2, -1 }, .hi = .{ 5, 0, 3 } }, .{ .name = "a box beside the ridge", .lo = .{ -5, -2, -1 }, .hi = .{ 0, 0, 3 } } };
     const prisms = [_]struct { name: []const u8, profile: []const vec.Vec2, turns: []const f64 }{ .{ .name = "wedge", .profile = &drawn.RIDGE_WEDGE, .turns = pick(&RIDGE_TURNS, &FAST_RIDGE_TURNS) }, .{ .name = "notched block", .profile = &drawn.RIDGE_NOTCHED, .turns = pick(&RIDGE_TURNS, &FAST_RIDGE_TURNS) }, .{ .name = "strip", .profile = &drawn.RIDGE_STRIPPED, .turns = pick(&STRIP_TURNS, &FAST_STRIP_TURNS) } };

@@ -3319,8 +3319,8 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         "solids 3 0 5 4 2 3 4 2 3 1 0 3 2 7 13 7 1 2 9 1 2 3 0 4 1 0 4 4 3 4 1 1 2 3 0 9 12 3 0",
         // The locus_solids session on 4e969adf (ef): a box's bottom 2e-5 over a hull's top,
         // turned 1e-6 along the edge they touch along, ordered about it by a turn of 1.8e-17,
-        // the bottom under the top, four coedges in the union (pipeline.pairByWedges: as the
-        // corners lie, classify.cornersSide)
+        // the bottom under the top, four coedges in the union (about_edge.pair: as the
+        // classes have them)
         "solids 1 4 0 3 3 3 3 1 4 4 3 3 4 3 1 2 1 1 0 2 1 2 0 1 3 3 4 3 4 0 1 7 1 10 3 7 8 2",
         // The locus session on 4e969adf (eg): a hull's face at the angular tolerance to a
         // box's top, turned about their edge against where the corners lie, four coedges
@@ -4239,7 +4239,7 @@ test "Fuzz finds: the finds of 2026-11-13 replay clean, the local sessions' and 
         // on the wall's top to the top's front edge kept twice (a slit of the top, the
         // hull's edge), the hull's bottom 0.0034 rad under the top about it: the next
         // boolean ordered the two faces of one operand by their turn, four coedges
-        // (`edge_coedge_count`; as the operand has them, `pipeline.Sides.byOperandEdges`)
+        // (`edge_coedge_count`; as the operand has them, `about_edge.Fans`)
         "solids 3 1 3 3 1 2 0 1 4 0 0 2 0 2 5 13 12 7 7 3 3 1 8 1 0 0 3 3 4 2 0 1 1 4 4 3 3 1 3 1 2 2 1 0 3 3 0 0 3 8 2 7 1 7 10 0 3 1 7 3 1 2 3 1 2 2 2 4 2 2 2 1 2 2 3 4 4 3 0 2 0 3 5 0 1 0 1 13 6 9 7 0 2 3 0 3 3 3 4 2 1 4 1 0 2 2 -1 6 5 3 0",
         // kh (the locus_solids session on 69e5705e, run 238183): ((plate ∪ turned plate) −
         // plate) ∪ plate, two bottoms 1.45e-12 apart one plane to rounding, the group given

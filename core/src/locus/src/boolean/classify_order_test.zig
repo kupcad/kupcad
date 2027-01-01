@@ -30,6 +30,7 @@ const check = @import("../topology/check.zig");
 const pave = @import("pave.zig");
 const imprint = @import("imprint.zig");
 const classify = @import("classify.zig");
+const about_edge = @import("about_edge.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const Vec3 = vec.Vec3;
 const Op = pipeline.Op;
@@ -243,8 +244,10 @@ fn classifiedShuffled(a: *const Body, b: *const Body, other: ?*const Body, seed:
         for (fragments.items.items, from) |*item, f| item.* = items[f];
     }
     if (other) |o| paves.operands[1] = o;
+    var fans = try about_edge.Fans.build(talloc.allocator(), &paves);
+    defer fans.deinit(talloc.allocator());
     var stats: classify.Stats = .{};
-    const classes = classify.run(talloc.allocator(), &paves, &fragments, .{}, true, &diag, &stats) catch |err| {
+    const classes = classify.run(talloc.allocator(), &paves, &fans, &fragments, .{}, true, &diag, &stats) catch |err| {
         if (err == error.OutOfMemory) return err;
         const f = diag.first().?;
         return .{ .code = f.code, .label = f.label };

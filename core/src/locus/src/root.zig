@@ -116,6 +116,7 @@ pub const boolean = struct {
     pub const section = @import("boolean/section.zig");
     pub const pave = @import("boolean/pave.zig");
     pub const imprint = @import("boolean/imprint.zig");
+    pub const about_edge = @import("boolean/about_edge.zig");
     pub const classify = @import("boolean/classify.zig");
     pub const select = @import("boolean/select.zig");
     pub const simplify = @import("boolean/simplify.zig");
@@ -239,6 +240,7 @@ test {
     _ = @import("boolean/degeneracy_test.zig");
     _ = @import("boolean/ties_test.zig");
     _ = @import("boolean/fans_test.zig");
+    _ = @import("boolean/about_edge_test.zig");
     _ = @import("boolean/band_test.zig");
     _ = @import("boolean/corpus_test.zig");
     _ = @import("boolean/coverage_test.zig");

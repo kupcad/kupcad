@@ -1108,7 +1108,7 @@ test "ties: a box's bottom over a hull's top within the tolerance at their edge,
     // bottom and its side: the four faces about the edge ordered by the bottom's turn from
     // the top, 1.8e-17, which put it under the top, the box's wedge taking in the hull's
     // face: four coedges, the union NotValid. Ordered as the corners lie
-    // (`pipeline.pairByWedges`), the union is two solids touching along the edge
+    // (`about_edge.pair`), the union is two solids touching along the edge
     const t = Tolerance.fromZone(1e-5);
     var box = try helpers.fuzzPlaced(t, EF_BOX.size, EF_BOX.lo, vec.Y3, EF_BOX.turn, vec.ZERO3, EF_BOX.nudge);
     defer box.deinit();
@@ -1181,7 +1181,7 @@ test "ties: a hull's face at the angular tolerance to a box's top, turned from i
     // each face's corners all on one side of the other's plane, and their turn about the
     // edge, 3.7e-3, the other way. The classification read them by their corners, the
     // order about the edge by the turn: four coedges, NotValid. Ordered as the corners
-    // lie (`pipeline.pairByWedges`), made
+    // lie (`about_edge.pair`), made
     var joined = try egJoined();
     defer joined.deinit();
     var cut = try helpers.fuzzPlaced(Tolerance.fromZone(1e-5), EG_CUT.size, EG_CUT.lo, vec.Z3, 0, EG_CUT.move, EG_CUT.nudge);

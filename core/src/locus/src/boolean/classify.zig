@@ -45,6 +45,7 @@ const face_edges = @import("../query/face_edges.zig");
 const geometry = @import("../geometry/types.zig");
 const pave = @import("pave.zig");
 const imprint = @import("imprint.zig");
+const about_edge = @import("about_edge.zig");
 const union_find = @import("../math/union_find.zig");
 const Body = @import("../topology/body.zig").Body;
 const Paves = pave.Paves;
@@ -118,7 +119,7 @@ pub const Stats = struct {
 /// other's boundary, no seam deciding) takes its component's class, and is refused only in
 /// a component none read. Without `contagion` every fragment is a component of its own
 /// (each its own ray).
-pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const Fragments, options: diagnostics.Options, contagion: bool, diag: *Diagnostics, stats: *Stats) Error![]Classified {
+pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fans: *const about_edge.Fans, fragments: *const Fragments, options: diagnostics.Options, contagion: bool, diag: *Diagnostics, stats: *Stats) Error![]Classified {
     var indexes: [2]index_mod.FaceIndex = undefined;
     indexes[0] = try index_mod.FaceIndex.build(allocator, paves.operands[0], diag);
     defer indexes[0].deinit(allocator);
@@ -205,7 +206,7 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const 
 
     // Each fragment's seams first: the side its pieces on the other operand leave it
     // toward, a component's agreeing (one side of the other, as contagion takes it)
-    var seams = try Seams.build(allocator, paves);
+    var seams: Seams = .{ .fans = fans };
     defer seams.deinit(allocator);
     const NO_CLASS: u8 = std.math.maxInt(u8);
     const seam_of = try allocator.alloc(u8, n);
@@ -430,81 +431,20 @@ fn operandsOn(allocator: std.mem.Allocator, paves: *const Paves) Error![]u2 {
     return on;
 }
 
-/// The pieces of each operand the paves made (consecutive paves of an edge, and section
-/// segments), by their merged vertices: where a fragment's boundary lies on the other
-/// operand, found without a scan of its edges. A section along an edge is the edge's piece.
-/// A piece of edges is every edge of the operand over it: solids of one operand touching
-/// along a line have an edge each there (`pipeline.pairTouching`), and the operand's
-/// material about the piece is all of theirs.
+/// Where a fragment's boundary lies on the other operand: the wedges about each piece the paves made
+/// (`about_edge.Fans`), and the faces a seam is placed on.
 const Seams = struct {
-    /// `edges`: `Seams.edges[start..][0..count]`.
-    const Piece = union(enum) { edges: [2]u32, section: types.FaceIndex };
-    const Key = struct { operand: u1, lo: u32, hi: u32 };
     const FaceKey = struct { operand: u1, face: u32 };
-    pieces: std.AutoHashMapUnmanaged(Key, Piece) = .empty,
-    /// The edges of the pieces of edges, each piece's together.
-    edges: std.ArrayList(types.EdgeIndex) = .empty,
+    fans: *const about_edge.Fans,
     /// Each face's edges in trees, built the first time a section on a face with many
     /// (`face_edges.INDEXED_AT_LEAST`) is placed, as the paves keep them; null for a face
     /// scanned edge by edge.
     indexed: std.AutoHashMapUnmanaged(FaceKey, ?face_edges.FaceEdges) = .empty,
 
-    const Block = struct {
-        key: Key,
-        edge: u32,
-        fn lessThan(_: void, a: Block, b: Block) bool {
-            if (a.key.operand != b.key.operand) return a.key.operand < b.key.operand;
-            if (a.key.lo != b.key.lo) return a.key.lo < b.key.lo;
-            if (a.key.hi != b.key.hi) return a.key.hi < b.key.hi;
-            return a.edge < b.edge;
-        }
-    };
-
-    fn build(allocator: std.mem.Allocator, paves: *const Paves) Error!Seams {
-        var self: Seams = .{};
-        errdefer self.deinit(allocator);
-        // Every pave block, then each piece's edges together
-        var blocks: std.ArrayList(Block) = .empty;
-        defer blocks.deinit(allocator);
-        for (0..2) |k| {
-            const operand: u1 = @intCast(k);
-            for (paves.edge_paves[k], 0..) |list, e| {
-                if (list.items.len < 2) continue;
-                for (list.items[0 .. list.items.len - 1], list.items[1..]) |u, w| {
-                    try blocks.append(allocator, .{ .key = .{ .operand = operand, .lo = @min(u.vertex, w.vertex), .hi = @max(u.vertex, w.vertex) }, .edge = @intCast(e) });
-                }
-            }
-        }
-        std.mem.sort(Block, blocks.items, {}, Block.lessThan);
-        var start: usize = 0;
-        while (start < blocks.items.len) {
-            var end = start + 1;
-            while (end < blocks.items.len and std.meta.eql(blocks.items[end].key, blocks.items[start].key)) end += 1;
-            const first: u32 = @intCast(self.edges.items.len);
-            for (blocks.items[start..end]) |block| try self.edges.append(allocator, types.EdgeIndex.of(block.edge));
-            try self.pieces.put(allocator, blocks.items[start].key, .{ .edges = .{ first, @intCast(end - start) } });
-            start = end;
-        }
-        for (0..2) |k| {
-            const operand: u1 = @intCast(k);
-            for (paves.sections[k], 0..) |list, g| for (list.items) |segment| {
-                const entry = try self.pieces.getOrPut(allocator, .{ .operand = operand, .lo = segment[0], .hi = segment[1] });
-                if (!entry.found_existing) entry.value_ptr.* = .{ .section = types.FaceIndex.of(g) };
-            };
-        }
-        return self;
-    }
-
     fn deinit(self: *Seams, allocator: std.mem.Allocator) void {
-        self.pieces.deinit(allocator);
-        self.edges.deinit(allocator);
         var it = self.indexed.valueIterator();
         while (it.next()) |entry| if (entry.*) |*index| index.deinit(allocator);
         self.indexed.deinit(allocator);
-    }
-
-    fn edgesOfPiece(self: *const Seams, range: [2]u32) []const types.EdgeIndex {
-        return self.edges.items[range[0]..][0..range[1]];
     }
 
     /// Face `g` of operand `k`'s edges in trees when it has many, reaching as far as a
@@ -525,10 +465,6 @@ const Seams = struct {
             if (count >= face_edges.INDEXED_AT_LEAST) entry.value_ptr.* = try face_edges.FaceEdges.build(allocator, body, g, paves.tol.xsect + 3 * paves.tol.zone + paves.decide.band(), diag);
         }
         return if (entry.value_ptr.*) |*index| index else null;
-    }
-
-    fn of(self: *const Seams, operand: u1, x: u32, y: u32) ?Piece {
-        return self.pieces.get(.{ .operand = operand, .lo = @min(x, y), .hi = @max(x, y) });
     }
 };
 
@@ -568,12 +504,12 @@ fn bySeam(allocator: std.mem.Allocator, paves: *const Paves, seams: *Seams, frag
         const vertices = fragments.loopVertices(loop);
         for (vertices, 0..) |x, k| {
             const y = vertices[(k + 1) % vertices.len];
-            const piece = seams.of(other, x, y) orelse continue;
+            if (seams.fans.of(other, x, y).len == 0) continue;
             // A spur, run back the other way in the fragment's loops, has the fragment on
             // both sides and bounds no region of it
             if (fragments.steps(i, y, x)) continue;
             const into = vec.normalized(vec.cross(normal, vec.sub(paves.point(y), paves.point(x)))) orelse continue;
-            const side = (try pieceSide(allocator, paves, seams, fragments, i, other, piece, x, y, normal, into, diag)) orelse continue;
+            const side = (try pieceSide(allocator, paves, seams, fragments, i, other, x, y, normal, into, diag)) orelse continue;
             if (clear_only and !side.clear) continue;
             if (found) |c| {
                 if (c == side.class) continue;
@@ -600,11 +536,12 @@ fn bySeam(allocator: std.mem.Allocator, paves: *const Paves, seams: *Seams, frag
 /// a tetrahedron's tip edges, are rightly inside (the tip through a box's top).
 const Side = struct { class: Class, clear: bool };
 
-/// The side of operand `other` that direction `into` leaves `piece` (from merged vertex
-/// `x` to `y`) towards, in a face of normal `normal`: by the material between the two faces
-/// of `other`'s edges the piece is a piece of (`wedgeSide`; inside any solid's wedge where
-/// solids touch along it, clearly where one shows it clearly, outside clearly only where
-/// every one does), else behind the face `g` of `other` it is a section with (clear when
+/// The side of operand `other` that direction `into` leaves the piece from merged vertex
+/// `x` to `y` towards, in a face of normal `normal`: by the two wedges of `other`'s material
+/// about the piece that it leaves between (`about_edge.Fans.beside`; of one wedge, by it). Of
+/// an edge, by the material between its two faces (`wedgeSide`; inside either where solids
+/// touch along the piece, clearly where one shows it clearly, outside clearly only where both
+/// do); of a section, behind the face `g` it is with (`sectionSide`; clear when
 /// its middle lies in `g` beyond reach of `g`'s boundary, `in_face.placeWithin`, the paves'
 /// decision, and the fragment leaves it past the tolerance of `g` over `g`, `departs`). Null for a face there in
 /// one plane with the fragment's face `face`, as the paves decided it (`Paves.inOnePlane`:
@@ -632,46 +569,47 @@ const Side = struct { class: Class, clear: bool };
 /// (`unclassified`; the ReleaseSafe session on a1444371, ci, 2026-11-22). With corners
 /// either side the fragment crosses the plane, and the turn says which way it leaves the
 /// piece (bl).
-fn pieceSide(allocator: std.mem.Allocator, paves: *const Paves, seams: *Seams, fragments: *const Fragments, i: usize, other: u1, piece: Seams.Piece, x: u32, y: u32, normal: Vec3, into: Vec3, diag: *Diagnostics) Error!?Side {
-    const face = fragments.items.items[i].face;
-    const body = paves.operands[other];
-    switch (piece) {
-        .edges => |range| {
-            // In the material of any solid whose edge it is (the operand's solids do not
-            // overlap): a box's back face holding the line a hull's edge touched it along
-            // read the fragment in front of it, outside, though inside the hull's wedge (the
-            // nightly, 2026-11-18)
-            // Inside clearly by any; outside clearly only by every one, each clear. Every
-            // edge is read, whatever their order (S12)
-            var read = false;
-            var inside_clear = false;
-            var inside = false;
-            var clear = true;
-            const at: Reading = .{ .middle = vec.lerp(paves.point(x), paves.point(y), 0.5), .gap = @max(paves.gaps.items[x], paves.gaps.items[y]), .into = into };
-            for (seams.edgesOfPiece(range)) |e| {
-                const side = (try wedgeSide(allocator, paves, seams, fragments, i, other, e, normal, at, diag)) orelse continue;
-                read = true;
-                if (side.class == .inside and side.clear) inside_clear = true;
-                if (side.class == .inside) inside = true;
-                clear = clear and side.clear;
-            }
-            if (!read) return null;
-            if (inside_clear) return .{ .class = .inside, .clear = true };
-            return .{ .class = if (inside) .inside else .outside, .clear = clear and !inside };
-        },
-        .section => |g| {
-            if (paves.inOnePlane(1 - other, face, @backingInt(g))) return null;
-            const n_g = in_face.outwardNormal(body, g, .{ 0, 0 });
-            const leave = sectionInto(paves, x, y, normal, n_g, into) orelse return null;
-            const across = vec.dot(leave.into, n_g);
-            if (@abs(across) <= SIDE_ROUNDING) return null;
-            const at: Reading = .{ .middle = vec.lerp(paves.point(x), paves.point(y), 0.5), .gap = @max(paves.gaps.items[x], paves.gaps.items[y]), .into = leave.into };
-            const edges = try seams.edgesOf(allocator, paves, other, g, diag);
-            const clear = leave.clear and try in_face.placeWithin(paves.decide, paves.boundaryOf(other), body, g, at.middle, at.gap, edges, diag) == .inside and
-                try departs(allocator, paves, seams, fragments, i, other, g, n_g, at, across, diag);
-            return .{ .class = faceSide(paves, fragments, i, body, g, n_g, across), .clear = clear };
-        },
+fn pieceSide(allocator: std.mem.Allocator, paves: *const Paves, seams: *Seams, fragments: *const Fragments, i: usize, other: u1, x: u32, y: u32, normal: Vec3, into: Vec3, diag: *Diagnostics) Error!?Side {
+    // In the material of any solid whose edge it is (the operand's solids do not
+    // overlap): a box's back face holding the line a hull's edge touched it along
+    // read the fragment in front of it, outside, though inside the hull's wedge (the
+    // nightly, 2026-11-18)
+    // Inside clearly by either; outside clearly only by both, each clear. Both
+    // are read, whatever their order (S12)
+    var read = false;
+    var inside_clear = false;
+    var inside = false;
+    var clear = true;
+    const at: Reading = .{ .middle = vec.lerp(paves.point(x), paves.point(y), 0.5), .gap = @max(paves.gaps.items[x], paves.gaps.items[y]), .into = into };
+    for (seams.fans.beside(paves, other, x, y, into)) |found| {
+        const wedge = found orelse continue;
+        const side = (if (wedge.edge == .none)
+            try sectionSide(allocator, paves, seams, fragments, i, other, wedge.faces[0], x, y, normal, at, diag)
+        else
+            try wedgeSide(allocator, paves, seams, fragments, i, other, wedge, normal, at, diag)) orelse continue;
+        read = true;
+        if (side.class == .inside and side.clear) inside_clear = true;
+        if (side.class == .inside) inside = true;
+        clear = clear and side.clear;
     }
+    if (!read) return null;
+    if (inside_clear) return .{ .class = .inside, .clear = true };
+    return .{ .class = if (inside) .inside else .outside, .clear = clear and !inside };
+}
+
+/// `pieceSide` by face `g` of `other`, which the piece is a section with.
+fn sectionSide(allocator: std.mem.Allocator, paves: *const Paves, seams: *Seams, fragments: *const Fragments, i: usize, other: u1, g: types.FaceIndex, x: u32, y: u32, normal: Vec3, of: Reading, diag: *Diagnostics) Error!?Side {
+    const body = paves.operands[other];
+    if (paves.inOnePlane(1 - other, fragments.items.items[i].face, @backingInt(g))) return null;
+    const n_g = in_face.outwardNormal(body, g, .{ 0, 0 });
+    const leave = sectionInto(paves, x, y, normal, n_g, of.into) orelse return null;
+    const across = vec.dot(leave.into, n_g);
+    if (@abs(across) <= SIDE_ROUNDING) return null;
+    const at: Reading = .{ .middle = of.middle, .gap = of.gap, .into = leave.into };
+    const edges = try seams.edgesOf(allocator, paves, other, g, diag);
+    const clear = leave.clear and try in_face.placeWithin(paves.decide, paves.boundaryOf(other), body, g, at.middle, at.gap, edges, diag) == .inside and
+        try departs(allocator, paves, seams, fragments, i, other, g, n_g, at, across, diag);
+    return .{ .class = faceSide(paves, fragments, i, body, g, n_g, across), .clear = clear };
 }
 
 /// Where a seam is read: the piece's `middle`, the larger `gap` of its ends, and the way
@@ -807,18 +745,16 @@ fn faceSide(paves: *const Paves, fragments: *const Fragments, i: usize, body: *c
 /// against the corner 3e-5 under it). The one reading of which side of a face a fragment
 /// lies on, the turn's only where it is null (ew): the
 /// classification's (`faceSide`), whose class orders the result's faces about an edge
-/// where solids touch (`pipeline.Sides`), and that order for two faces of one operand.
+/// where solids touch (`about_edge.pair`).
 /// A corner off the plane only by rounding is on it, a choice that refuses nothing: by
 /// the rounding at the largest coordinate the tolerance takes (`canonical.tieToRounding`),
 /// the same wherever the model lies, never by the paves' own band, which grows with the
 /// model's distance from the origin (`canonical.sameToRounding`'s rule; the audit of
 /// 2026-12-14, O3-c).
-pub fn cornersSide(paves: *const Paves, fragments: *const Fragments, i: usize, body: *const Body, g: types.FaceIndex, n_g: Vec3) ?Class {
+fn cornersSide(paves: *const Paves, fragments: *const Fragments, i: usize, body: *const Body, g: types.FaceIndex, n_g: Vec3) ?Class {
     const origin = planar_faces.frameOf(body, g).?.origin;
     var front = false;
     var behind = false;
-    // `g`'s operand: the other's in the classification, either in the result's order
-    // about an edge (`pipeline.Sides`)
     const of: u1 = if (body == paves.operands[0]) 0 else 1;
     const on = paves.onFaceOf(of, @backingInt(g));
     // A few corners from all about a fragment of many first: of one that crosses the plane they
@@ -840,7 +776,7 @@ pub fn cornersSide(paves: *const Paves, fragments: *const Fragments, i: usize, b
     return if (front) .outside else .inside;
 }
 
-/// The side of operand `other` that the fragment leaves its edge `e` towards (at `at`, in a
+/// The side of operand `other` that the fragment leaves the edge of its `wedge` towards (at `at`, in a
 /// face of normal `normal`), and whether it shows it clearly: in the material between the
 /// edge's two faces, behind both at a convex
 /// edge and behind either at a concave one. A face of the two in one plane with the
@@ -886,35 +822,24 @@ pub fn cornersSide(paves: *const Paves, fragments: *const Fragments, i: usize, b
 /// face): near the edge's end a third face of the operand may bound the material within
 /// reach of the piece, its edges with the two faces running there across the fragment's
 /// plane, and the wedge alone then reads a sliver of the fragment (fk).
-fn wedgeSide(allocator: std.mem.Allocator, paves: *const Paves, seams: *Seams, fragments: *const Fragments, i: usize, other: u1, e: types.EdgeIndex, normal: Vec3, at: Reading, diag: *Diagnostics) Error!?Side {
+fn wedgeSide(allocator: std.mem.Allocator, paves: *const Paves, seams: *Seams, fragments: *const Fragments, i: usize, other: u1, wedge: *const about_edge.Wedge, normal: Vec3, at: Reading, diag: *Diagnostics) Error!?Side {
     const into = at.into;
     const face = fragments.items.items[i].face;
     const body = paves.operands[other];
-    const edge = body.edge(e);
-    const line = switch (body.geometry.curve(edge.curve)) {
-        .line => |l| l,
-        .circle, .ellipse, .nurbs => return null,
-    };
-    switch (canonical.verdict(&.{canonical.Comparison.lineInPlane(line.d, normal, paves.tol.angle)})) {
+    switch (canonical.verdict(&.{canonical.Comparison.lineInPlane(wedge.along, normal, paves.tol.angle)})) {
         .same => {},
         .apart => return null,
-        .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, @backingInt(e)), .label = "an edge of the other operand on a fragment's face, in its plane or across it, the angle between them the angular tolerance to rounding", .measured = c.measured, .threshold = c.limit }),
+        .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, @backingInt(wedge.edge)), .label = "an edge of the other operand on a fragment's face, in its plane or across it, the angle between them the angular tolerance to rounding", .measured = c.measured, .threshold = c.limit }),
     }
-    const first = edge.coedge;
-    const second = body.coedge(first).partner;
-    if (first == .none or second == .none) return corrupt(diag);
-    const f1 = body.loop(body.coedge(first).loop).face;
-    const f2 = body.loop(body.coedge(second).loop).face;
+    const f1, const f2 = wedge.faces;
     const n1 = in_face.outwardNormal(body, f1, .{ 0, 0 });
     const n2 = in_face.outwardNormal(body, f2, .{ 0, 0 });
-    // Along the first face's loop, each face lying to the left of its own coedge
-    const along = vec.scale(line.d, if (body.coedge(first).same_sense) 1 else -1);
     const in_plane = [2]bool{ paves.inOnePlane(1 - other, face, @backingInt(f1)), paves.inOnePlane(1 - other, face, @backingInt(f2)) };
     if (in_plane[0] and in_plane[1]) return null;
     if (in_plane[0] or in_plane[1]) {
         const face_n = if (in_plane[0]) n1 else n2;
         const other_n = if (in_plane[0]) n2 else n1;
-        const onto = vec.cross(face_n, if (in_plane[0]) along else vec.scale(along, -1));
+        const onto = vec.cross(face_n, if (in_plane[0]) vec.neg(wedge.along) else wedge.along);
         if (vec.dot(into, onto) > 0) return null;
         // In the plane the paves put the fragment in, which holds the edge, the other face
         // meets it along the edge: past the edge the fragment is on the side the turn
@@ -927,11 +852,9 @@ fn wedgeSide(allocator: std.mem.Allocator, paves: *const Paves, seams: *Seams, f
     // Along a face to rounding, no side (as a section's, `pieceSide`)
     const across = [2]f64{ vec.dot(into, n1), vec.dot(into, n2) };
     if (@abs(across[0]) <= SIDE_ROUNDING or @abs(across[1]) <= SIDE_ROUNDING) return null;
-    // Convex when the second face turns behind the first along the first's loop
-    const convex = vec.dot(vec.cross(n1, n2), along) > 0;
     const behind_first = faceSide(paves, fragments, i, body, f1, n1, across[0]) == .inside;
     const behind_second = faceSide(paves, fragments, i, body, f2, n2, across[1]) == .inside;
-    const inside = if (convex) behind_first and behind_second else behind_first or behind_second;
+    const inside = if (wedge.convex()) behind_first and behind_second else behind_first or behind_second;
     const clear = try departs(allocator, paves, seams, fragments, i, other, f1, n1, at, across[0], diag) and
         try departs(allocator, paves, seams, fragments, i, other, f2, n2, at, across[1], diag);
     return .{ .class = if (inside) .inside else .outside, .clear = clear };

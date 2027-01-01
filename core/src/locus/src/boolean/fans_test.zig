@@ -297,7 +297,7 @@ test "fans: a knife of one solid along a side of the other's, its second side dr
     talloc.begin();
     defer talloc.end();
     // The faces about the axis are paired by their turn about it, two along each other by
-    // their classes (`pipeline.pairByWedges`). A face outside the other solid is in front
+    // their classes (`about_edge.pair`). A face outside the other solid is in front
     // of both sides of a knife of it, and one side told where it lay as if the knife were
     // not there when the other side was dropped; and where every face lay along the others
     // the last was compared with the first, the whole turn about the axis apart, and passed
@@ -322,7 +322,7 @@ test "fans: a hull touching a thin wedge along a short edge of it alone is joine
     talloc.begin();
     defer talloc.end();
     // Each solid's faces pair among themselves where all are outside the other
-    // (`pipeline.Sides.splitApart`): by the turn alone one solid's face lay between the
+    // (`about_edge.pair`): by the turn alone one solid's face lay between the
     // other's two
     for (TOUCHING, 0..) |case, i| {
         errdefer std.debug.print("case {d}\n", .{i});
