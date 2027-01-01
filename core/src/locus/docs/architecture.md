@@ -3325,6 +3325,9 @@ importing only those before it, which the layering test holds):**
   lie past each other and touch: `classify.partTwins` takes the sections about them out of the
   paves and the faces are imprinted again, whole (find 6 of the conditions' audit, 2027-01-01: a
   hull 3.6e-6 thick along a wedge's side, each difference `unclassified`).
+  The paves of a merged vertex are kept face by face (`Filler.paved`), so two fans of 256 wedges
+  about one line, each two of whose faces meet there, take 7 s, 44 before the record and the lists
+  by face: every pair went through every edge at the line's ends (2027-01-01).
 - `select.zig`: Mäntylä's table, a coincident face kept once: from `a` where the two faces
   are in one plane (one record, D28, so either copy merges alike), else the copy whose face's
   plane holds the region more closely, a tie to the rounding at the largest coordinate the

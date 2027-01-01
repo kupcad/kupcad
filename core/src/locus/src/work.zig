@@ -124,6 +124,8 @@ pub const Counter = enum {
     shared_near,
     /// The merged vertices of one face looked for among another's (boolean/pave.zig, `facePair`).
     pave_shared,
+    /// The edges of a face at a merged vertex gone through (boolean/pave.zig, `PavedEdges`).
+    paved_edges,
     /// The faces about an edge where solids touch put in one order (boolean/about_edge.zig, `Merge`): the
     /// states its path went through.
     merge_about,

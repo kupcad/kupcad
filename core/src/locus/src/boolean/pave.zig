@@ -220,10 +220,6 @@ const Rim = struct {
         allocator.free(self.lone);
     }
 
-    fn has(self: Rim, e: u32) bool {
-        return std.sort.binarySearch(u32, self.edges, e, orderU32) != null;
-    }
-
     /// Edge `e`'s first place in the walk of the face's loops, null for an edge not the
     /// face's.
     fn place(self: Rim, e: u32) ?u32 {
@@ -237,10 +233,10 @@ const Rim = struct {
     }
 };
 
-/// An edge whose paves a merged vertex is among (`Filler.paved`), the next of that
-/// vertex's after it.
+/// An edge of a face whose paves a merged vertex is among (`Filler.paved`), the next of that
+/// face's and vertex's after it.
 const Paved = struct {
-    operand: u1,
+    const Key = struct { operand: u1, face: u32, vertex: u32 };
     edge: u32,
     next: u32,
 };
@@ -893,10 +889,11 @@ const Filler = struct {
     /// The largest `types.Vertex.computed_at` of each face's corners, by face, built the first time
     /// a crossing asks (`computedOn`); empty for an operand all of whose corners are given.
     face_computed: [2]?[]f64 = .{ null, null },
-    /// Each merged vertex's first entry in `paved` (`NONE` for none; a vertex past the end
-    /// has none), and the entries: every edge whose paves hold the vertex, linked vertex by
-    /// vertex. `appendPave` adds to both with each pave, so the two say the same.
-    paved_first: std.ArrayList(u32) = .empty,
+    /// The first entry in `paved` of each face and merged vertex that have one, and the entries:
+    /// every edge of the face whose paves hold the vertex, linked. By the face too, as solids with
+    /// many edges on one line have as many at its vertices, asked of each pair of their faces
+    /// (two fans of 256 wedges). `appendPave` adds to both with each pave, so the two say the same.
+    paved_first: std.AutoHashMapUnmanaged(Paved.Key, u32) = .empty,
     paved: std.ArrayList(Paved) = .empty,
     /// How many paves `appendPave` has added.
     paves_added: usize = 0,
@@ -1613,21 +1610,34 @@ const Filler = struct {
     }
 
     /// Whether merged vertex `v` is a pave of an edge of face `f` of operand `k` (or the
-    /// vertex of one of its loops without edges): the edges whose paves hold `v` (`paved`)
-    /// looked up among the face's (`rimOf`), not the face's every edge's paves scanned. A
+    /// vertex of one of its loops without edges): by the record (`paved`), not the face's every
+    /// edge's paves scanned. A
     /// face of a 1000-sided prism has 1000 edges, and every vertex–face question asks this
     /// first (`faceVerdict`): scanning took 60 of the 330 ms of the union of two such prisms.
     fn paveOfFace(self: *Filler, k: usize, f: types.FaceIndex, v: u32) Error!bool {
         const rim = try self.rimOf(k, f);
         for (rim.lone) |w| if (self.p.vertex_of[k][@backingInt(w)] == v) return true;
-        if (v >= self.paved_first.items.len) return false;
-        var i = self.paved_first.items[v];
-        while (i != NONE) : (i = self.paved.items[i].next) {
-            const entry = self.paved.items[i];
-            if (entry.operand == k and rim.has(entry.edge)) return true;
-        }
-        return false;
+        return self.pavedOf(k, f, v).at != NONE;
     }
+
+    /// The edges of face `f` of operand `k` whose paves hold merged vertex `v` (`paved`), the last
+    /// paved first.
+    fn pavedOf(self: *const Filler, k: usize, f: types.FaceIndex, v: u32) PavedEdges {
+        return .{ .entries = self.paved.items, .at = self.paved_first.get(.{ .operand = @intCast(k), .face = @backingInt(f), .vertex = v }) orelse NONE };
+    }
+
+    const PavedEdges = struct {
+        entries: []const Paved,
+        at: u32,
+
+        fn next(self: *PavedEdges) ?u32 {
+            if (self.at == NONE) return null;
+            work.add(.paved_edges, 1);
+            const entry = self.entries[self.at];
+            self.at = entry.next;
+            return entry.edge;
+        }
+    };
 
     /// Face `f` of operand `k`'s `Rim`, built on first asking: its loops and their coedges
     /// in order.
@@ -1674,17 +1684,25 @@ const Filler = struct {
         return rim;
     }
 
-    /// Adds `pave` to edge `e` of operand `k`, and the edge to the pave's vertex's `paved`.
+    /// Adds `pave` to edge `e` of operand `k`, and the edge to its faces' `paved` at the vertex.
     fn appendPave(self: *Filler, k: usize, e: types.EdgeIndex, pave: Pave) Error!void {
         try self.p.edge_paves[k][@backingInt(e)].append(self.allocator, pave);
         self.paves_added += 1;
         const v = pave.vertex;
         // No question asks of no merged vertex
         if (v == NONE) return;
-        const first = &self.paved_first;
-        if (v >= first.items.len) try first.appendNTimes(self.allocator, NONE, v + 1 - first.items.len);
-        try self.paved.append(self.allocator, .{ .operand = @intCast(k), .edge = @backingInt(e), .next = first.items[v] });
-        first.items[v] = @intCast(self.paved.items.len - 1);
+        const body_k = self.body(k);
+        var before: types.FaceIndex = .none;
+        for (traverse.coedgesOfEdge(body_k, e)) |c| {
+            if (c == .none) continue;
+            const f = body_k.loop(body_k.coedge(c).loop).face;
+            // An edge the face has twice, once
+            if (f == before) continue;
+            before = f;
+            const first = try self.paved_first.getOrPut(self.allocator, .{ .operand = @intCast(k), .face = @backingInt(f), .vertex = v });
+            try self.paved.append(self.allocator, .{ .edge = @backingInt(e), .next = if (first.found_existing) first.value_ptr.* else NONE });
+            first.value_ptr.* = @intCast(self.paved.items.len - 1);
+        }
     }
 
     /// Whether edge `ea` of the first operand and edge `eb` of the second have a merged
@@ -2263,7 +2281,8 @@ const Filler = struct {
         x.queryPairs(y, &found, collect.Pairs.visit);
         try found.done();
         work.add(.pave_pairs, out.items.len);
-        std.mem.sort([2]u32, out.items, {}, vec.pairBefore);
+        // Each pair once, so an unstable sort gives the items' order too
+        std.sort.pdq([2]u32, out.items, {}, vec.pairBefore);
         return out;
     }
 
@@ -2450,20 +2469,17 @@ const Filler = struct {
     /// operand; OCCT's buc60801 as a chain, 2026-11-14), or the merged vertex of a vertex both
     /// use. Measured again (`m` within reach of the edge or the vertex), a second decision of
     /// the same could disagree with the first (D28). Asked of the edges whose paves hold `m`
-    /// (`paved`) and the operand's vertices merged into it (`members`), each looked up in
-    /// the faces' `Rim`s.
+    /// (`paved`) and the operand's vertices merged into it (`members`), looked up in the faces'
+    /// `Rim`s.
     fn meetAt(self: *Filler, k: usize, a: types.FaceIndex, b: types.FaceIndex, m: u32, members: *const Members) Error!bool {
         const body_k = self.body(k);
         const rim_a = try self.rimOf(k, a);
         const rim_b = try self.rimOf(k, b);
         // A vertex of both
         for (members.of(m)) |v| if (rim_a.hasCorner(v) and rim_b.hasCorner(v)) return true;
-        if (m >= self.paved_first.items.len) return false;
-        var i = self.paved_first.items[m];
-        while (i != NONE) : (i = self.paved.items[i].next) {
-            const entry = self.paved.items[i];
-            if (entry.operand != k or !rim_a.has(entry.edge)) continue;
-            const e = types.EdgeIndex.of(entry.edge);
+        var paved = self.pavedOf(k, a, m);
+        while (paved.next()) |i| {
+            const e = types.EdgeIndex.of(i);
             // An edge of both: its coedge in `a`, the other in `b`
             for (traverse.coedgesOfEdge(body_k, e)) |c| {
                 if (c == .none or body_k.loop(body_k.coedge(c).loop).face != a) continue;
@@ -2471,22 +2487,21 @@ const Filler = struct {
                 if (partner != .none and body_k.loop(body_k.coedge(partner).loop).face == b) return true;
             }
             // Or an edge of `b` its copy
-            if (self.copyIn(k, rim_b, e, m)) return true;
+            if (self.copyIn(k, b, e, m)) return true;
         }
         return false;
     }
 
-    /// Whether the face whose `Rim` is `rim_f` (of operand `k`) has an edge, not `e`,
+    /// Whether face `f` of operand `k` has an edge, not `e`,
     /// between the same two vertices as `e` (its copy: another solid of the operand
     /// touching along it) with `m` a pave of it: among the edges whose paves hold `m`.
-    fn copyIn(self: *const Filler, k: usize, rim_f: Rim, e: types.EdgeIndex, m: u32) bool {
+    fn copyIn(self: *const Filler, k: usize, f: types.FaceIndex, e: types.EdgeIndex, m: u32) bool {
         const body_k = self.body(k);
         const edge = body_k.edge(e);
-        var i = self.paved_first.items[m];
-        while (i != NONE) : (i = self.paved.items[i].next) {
-            const entry = self.paved.items[i];
-            if (entry.operand != k or entry.edge == @backingInt(e) or !rim_f.has(entry.edge)) continue;
-            const o = body_k.edge(types.EdgeIndex.of(entry.edge));
+        var paved = self.pavedOf(k, f, m);
+        while (paved.next()) |i| {
+            if (i == @backingInt(e)) continue;
+            const o = body_k.edge(types.EdgeIndex.of(i));
             if ((o.start == edge.start and o.end == edge.end) or (o.start == edge.end and o.end == edge.start)) return true;
         }
         return false;
@@ -3454,7 +3469,7 @@ const Filler = struct {
         const mid = middle(p.point(u), p.point(w));
         // A pave block of either face's own edges is on that face's boundary by the paves'
         // record (`ownBlock`), and `lies` holds its line to the other face (`runOnPlane`)
-        const own = [2]bool{ try self.ownBlock(0, fa, u, w), try self.ownBlock(1, fb, u, w) };
+        const own = [2]bool{ self.ownBlock(0, fa, u, w), self.ownBlock(1, fb, u, w) };
         // Outside either face it is no part of where the two meet, whatever the other
         const in_a, const in_b = try self.placeInBoth(fa, fb, mid, own) orelse return;
         const segment: [2]u32 = .{ @min(u, w), @max(u, w) };
@@ -3527,14 +3542,8 @@ const Filler = struct {
         var edges: std.ArrayList([2]u32) = .empty;
         defer edges.deinit(self.allocator);
         for (both) |v| {
-            if (v >= self.paved_first.items.len) continue;
-            var i = self.paved_first.items[v];
-            while (i != NONE) : (i = self.paved.items[i].next) {
-                const entry = self.paved.items[i];
-                if (entry.operand != k) continue;
-                const at = rim.place(entry.edge) orelse continue;
-                try edges.append(self.allocator, .{ at, entry.edge });
-            }
+            var paved = self.pavedOf(k, f, v);
+            while (paved.next()) |e| try edges.append(self.allocator, .{ rim.place(e).?, e });
         }
         sortUnique([2]u32, &edges, vec.pairBefore);
         for (edges.items) |placed| {
@@ -3567,15 +3576,11 @@ const Filler = struct {
     /// is held to the hull's face as any such run is (`runOnPlane`; bx, Leo 2026-11-24: the
     /// same configuration decided on every path), by its ends' gaps since O3-d (Leo,
     /// 2026-12-18), within which it lies, and the union is made on every path.
-    /// Asked of the edges whose paves hold `u` (`paved`), looked up among the face's.
-    fn ownBlock(self: *Filler, k: usize, f: types.FaceIndex, u: u32, w: u32) Error!bool {
-        const rim = try self.rimOf(k, f);
-        if (u >= self.paved_first.items.len) return false;
-        var i = self.paved_first.items[u];
-        while (i != NONE) : (i = self.paved.items[i].next) {
-            const entry = self.paved.items[i];
-            if (entry.operand != k or !rim.has(entry.edge)) continue;
-            const list = self.p.edge_paves[k][entry.edge].items;
+    /// Asked of the face's edges whose paves hold `u` (`paved`).
+    fn ownBlock(self: *const Filler, k: usize, f: types.FaceIndex, u: u32, w: u32) bool {
+        var paved = self.pavedOf(k, f, u);
+        while (paved.next()) |e| {
+            const list = self.p.edge_paves[k][e].items;
             for (list[0 .. list.len - 1], list[1..]) |x, y| {
                 if ((x.vertex == u and y.vertex == w) or (x.vertex == w and y.vertex == u)) return true;
             }
@@ -4365,8 +4370,10 @@ fn orderBlock(key: [2]u32, block: [3]u32) std.math.Order {
     return std.mem.order(u32, &key, block[0..2]);
 }
 
+/// Each of `list` once, in order; `lessThan` tells any two apart that differ, so an unstable sort
+/// gives one order.
 fn sortUnique(comptime T: type, list: *std.ArrayList(T), comptime lessThan: fn (void, T, T) bool) void {
-    std.mem.sort(T, list.items, {}, lessThan);
+    std.sort.pdq(T, list.items, {}, lessThan);
     var kept: usize = 0;
     for (list.items) |item| {
         if (kept > 0 and !lessThan({}, list.items[kept - 1], item)) continue;

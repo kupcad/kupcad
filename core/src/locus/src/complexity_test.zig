@@ -55,8 +55,12 @@ const NEAR_LINEAR: f64 = 8;
 /// for quadratic, and a quarter for the sizes' lower terms), so it grows no worse. The
 /// loops, measured on 2026-12-07 (ratios at these sizes), are findings left open for a fix
 /// of their own: the Lawson flips on a polygon's points near one circle (7.8, the
-/// textbook worst case).
+/// textbook worst case). But for the faces about one line of two fans, each two of which meet
+/// there (`fansJoined`, 16).
 const QUADRATIC: f64 = 20;
+/// The fewer wedges of the fans about one line, and how far they reach: clear of each other there.
+const FAN_WEDGES = 12;
+const FAN_RADIUS: f64 = 100;
 /// The sizes of the cases: sides of a prism, pegs and holes along a side of a square
 /// grid, rings along a side, points of a hull and of a polygon, boxes of a tree, bands of
 /// a sphere's facets.
@@ -1067,6 +1071,37 @@ fn combBarred(n: usize) !void {
     made.deinit();
 }
 
+/// `n` wedges about one line, each a third of its share of the turn, turned `turn` shares.
+fn wedgesAbout(allocator: std.mem.Allocator, n: usize, turn: f64, diag: *Diagnostics) !Body {
+    const points = try allocator.alloc([3]Vec2, n);
+    defer allocator.free(points);
+    const contours = try allocator.alloc([]const Vec2, n);
+    defer allocator.free(contours);
+    const share = 2 * std.math.pi / @as(f64, @floatFromInt(n));
+    for (points, contours, 0..) |*p, *c, i| {
+        const at = share * (@as(f64, @floatFromInt(i)) + turn);
+        p.* = .{ .{ 0, 0 }, .{ FAN_RADIUS * @cos(at), FAN_RADIUS * @sin(at) }, .{ FAN_RADIUS * @cos(at + share / 3), FAN_RADIUS * @sin(at + share / 3) } };
+        c.* = p;
+    }
+    var sheet = try primitives.polygonsEvenOdd(allocator, tol, contours, diag);
+    defer sheet.deinit();
+    return sweep.extrude(allocator, &sheet, .{ 0, 0, 1 }, .{}, diag);
+}
+
+/// Two fans of `n` wedges about one line, each wedge between two of the other's, joined.
+fn fansJoined(n: usize) !void {
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var a = try wedgesAbout(allocator, n, 0, &diag);
+    defer a.deinit();
+    var b = try wedgesAbout(allocator, n, 0.5, &diag);
+    defer b.deinit();
+    work.reset();
+    var made = try pipeline.boolean(allocator, &a, &b, .@"union", .{}, &diag, null);
+    made.deinit();
+}
+
 /// The hull of a polygon of `n` points on a circle, each a corner of it, or of `n` discs in a row.
 fn sketchHull(comptime discs: bool) fn (usize) anyerror!void {
     return struct {
@@ -1570,6 +1605,14 @@ test "Complexity: a bar across a comb's teeth looks up each side's vertices alon
     talloc.begin();
     defer talloc.end();
     try expectGrowth(combBarred, COMB_TEETH / 2, 2 * COMB_TEETH, &.{ .pave_shared, .touch_steps }, &.{});
+}
+
+test "Complexity: wedges about one line take a step for each two of their faces, not one for each edge there too" {
+    // Each two of the fans' faces went through every edge at the line's ends, and each face's side was
+    // read by every wedge there: 256 wedges a fan took 44 s (the conditions' audit, 2027-01-01)
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(fansJoined, FAN_WEDGES, 4 * FAN_WEDGES, &.{.merge_about}, &.{.paved_edges});
 }
 
 test "Complexity: a polygon's hull goes from corner to corner, and discs are asked of those they reach (find uw)" {
