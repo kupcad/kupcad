@@ -208,7 +208,10 @@ fn outsideTriangle(a: Vec2, q: Vec2, b: Vec2) bool {
     return false;
 }
 
-/// The signed angle from `a` to `b` about the origin, in (−π, π].
+/// The signed angle from `a` to `b` about the origin, in (−π, π], its sign exact: by the rounded
+/// product alone two places opposite to rounding were half a turn apart the wrong way, though
+/// the piece between them was certified, and the middle of a quarter ellipse's chord was outside
+/// the ellipse.
 fn angleBetween(a: Vec2, b: Vec2) f64 {
-    return trig.atan2(vec.cross2(a, b), vec.dot2(a, b));
+    return trig.atan2(predicates.orient2d(a, b, .{ 0, 0 }), vec.dot2(a, b));
 }
