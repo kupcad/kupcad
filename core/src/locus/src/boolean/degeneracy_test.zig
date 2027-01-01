@@ -7859,3 +7859,23 @@ test "degeneracy: a roof in triangles whose front's corners are out alike is lef
         }
     }
 }
+
+test "degeneracy: a corner a hair past a step's, near a plane its own edges' ends are on, is made with the volume of its boxes" {
+    talloc.begin();
+    defer talloc.end();
+    // Three boxes drawn a hair apart: a vertex already on a group of faces in one plane is no
+    // feature near that plane (`pipeline.Provenance`'s near features); taken for one, it
+    // refuses the union below the feature size
+    var top = try box(.{ 1, 1, 1.9999999999873963 }, .{ 2.0000000000958043, 3, 4 });
+    defer top.deinit();
+    var step = try box(.{ 2, -0.000000000019866587541568093, 1 }, .{ 3, 1.9999999999081, 1.99998 });
+    defer step.deinit();
+    var stepped = try sound(&top, &step, .@"union");
+    defer stepped.deinit();
+    var beside = try box(.{ 1.9999923881938375, 2.000015, 0.99997 }, .{ 3, 4, 1.999974190347209 });
+    defer beside.deinit();
+    try helpers.expectIdentitiesAtTolerance(&stepped, &beside);
+    var joined = try sound(&stepped, &beside, .@"union");
+    defer joined.deinit();
+    try testing.expectApproxEqAbs(8, try volume(&joined), 1e-4);
+}

@@ -802,6 +802,37 @@ test "report: the result's faces carry their input faces' tags, split and merged
     try testing.expect(std.mem.indexOfScalar(u32, names.items, 200 + facing(&b, vec.Z3)) != null);
 }
 
+test "report: a face cut in two has a tag to each part, one left whole its own" {
+    // A bar standing across the plate's middle, out past both its sides and under it
+    var plate = try box(.{ 0, 0, 0 }, .{ 3, 1, 1 });
+    defer plate.deinit();
+    var bar = try box(.{ 1, -1, -1 }, .{ 2, 2, 2 });
+    defer bar.deinit();
+    for (plate.faces.items, 0..) |*f, i| f.tag = try plate.tags.named(talloc.allocator(), 1, @intCast(i));
+    var r = pipeline.Report.init(talloc.allocator());
+    defer r.deinit();
+    var u = try reported(&plate, &bar, .@"union", .{}, &r);
+    defer u.deinit();
+    for ([_]Vec3{ vec.Y3, vec.Z3, vec.X3 }) |n| for ([_]Vec3{ n, vec.neg(n) }) |way| {
+        const face = facing(&plate, way);
+        var tags: [2]@import("../topology/types.zig").Tag = undefined;
+        var count: usize = 0;
+        for (r.faces.items) |m| {
+            if (m.operand != 0 or m.input != face) continue;
+            tags[count] = u.face(@import("../topology/types.zig").FaceIndex.of(m.result)).tag;
+            count += 1;
+        }
+        const own = plate.face(@import("../topology/types.zig").FaceIndex.of(face)).tag;
+        if (n[0] != 0) {
+            try testing.expectEqual(@as(usize, 1), count);
+            try testing.expectEqual(own, tags[0]);
+            continue;
+        }
+        try testing.expectEqual(@as(usize, 2), count);
+        try testing.expect(tags[0] != tags[1] and tags[0] != own and tags[1] != own);
+    };
+}
+
 /// A trace sink keeping the phases' names, and the report's text.
 const Sink = struct {
     var phases: [16][32]u8 = undefined;
