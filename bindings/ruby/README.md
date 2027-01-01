@@ -69,7 +69,8 @@ US-ASCII one as UTF-8, which is what libkupcad reads); a file's content is passe
 ## Threads and processes
 
 A build releases the GVL while it runs, so other threads go on, and builds on several threads
-run at once: libkupcad's calls share nothing. A process may fork between builds (Puma's or
+run at once: libkupcad's calls share nothing. Each call does its work on a thread of its own
+with a 16 MiB stack, so a thread of yours with a small one builds as the main thread does. A process may fork between builds (Puma's or
 Unicorn's `preload_app`), whatever threads built before: the last build to end ends the worker
 threads the builds started, and each process starts its own; but not while a build runs on
 another thread. The core runs in your process, so a bug it stops on stops the process too.

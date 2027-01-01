@@ -28,6 +28,15 @@ pub const std_options: std.Options = .{ .logFn = logNothing };
 /// returns NULL, and never freed.
 const out_of_memory: Result = .{ .status = .out_of_memory, .message = "out of memory" };
 
+/// The native stack a call runs on: what the CLI's main thread has (Zig links an executable
+/// with it and gives it to each thread it starts), and what the depth limits are held to
+/// (MAX_AST_DEPTH of the parser, VM.MAX_NESTED_RUNS of the runs nested in built-ins: the
+/// deepest script takes between 1 and 2 MiB of it in a release build). A host's thread
+/// often has less: 1 MiB for a Ruby thread, and for any thread on Windows; 512 KiB for a
+/// thread on macOS unless the host asks for more. A script nested deep enough overflowed
+/// such a stack and took the host's process with it.
+const CALL_STACK_BYTES = 16 * 1024 * 1024;
+
 /// kupcad_status, as the header numbers it.
 pub const Status = enum(c_int) {
     ok = 0,
@@ -86,6 +95,21 @@ comptime {
     }
 }
 
+/// `call(args)` on a thread of its own, whose stack is CALL_STACK_BYTES whatever the
+/// host's thread has, waited for: every call that parses or runs a script goes through it.
+fn onOwnStack(comptime call: anytype, args: std.meta.ArgsTuple(@TypeOf(call))) *kupcad_result {
+    const Run = struct {
+        fn run(out: **kupcad_result, call_args: std.meta.ArgsTuple(@TypeOf(call))) void {
+            out.* = @call(.auto, call, call_args);
+        }
+    };
+    var result: *kupcad_result = undefined;
+    const thread = std.Thread.spawn(.{ .stack_size = CALL_STACK_BYTES }, Run.run, .{ &result, args }) catch
+        return failed(.internal_error, "the call's thread could not be started (the process is out of threads or of memory)", null);
+    thread.join();
+    return result;
+}
+
 fn handle(result: *const Result) *kupcad_result {
     return @ptrCast(@constCast(result));
 }
@@ -141,9 +165,13 @@ pub export fn kupcad_version() *kupcad_result {
 }
 
 pub export fn kupcad_format(source: ?[*]const u8, source_len: usize) *kupcad_result {
+    return onOwnStack(format, .{bytesOf(source, source_len)});
+}
+
+fn format(source: []const u8) *kupcad_result {
     var diagnostic: embed.Diagnostic = .{};
     defer diagnostic.deinit(allocator);
-    const formatted = embed.format(allocator, bytesOf(source, source_len), &diagnostic) catch |err| return switch (err) {
+    const formatted = embed.format(allocator, source, &diagnostic) catch |err| return switch (err) {
         error.OutOfMemory => handle(&out_of_memory),
         error.SyntaxError => failed(.script_error, diagnostic.message orelse "the script doesn't parse", null),
         // The formatter checks that its output means the same program; when it doesn't, it
@@ -155,12 +183,20 @@ pub export fn kupcad_format(source: ?[*]const u8, source_len: usize) *kupcad_res
 }
 
 pub export fn kupcad_check(source: ?[*]const u8, source_len: usize) *kupcad_result {
-    const findings = embed.check(allocator, io(), bytesOf(source, source_len)) catch |err| return internal(err);
+    return onOwnStack(check, .{bytesOf(source, source_len)});
+}
+
+fn check(source: []const u8) *kupcad_result {
+    const findings = embed.check(allocator, io(), source) catch |err| return internal(err);
     return succeeded(findings, null);
 }
 
 pub export fn kupcad_params(source: ?[*]const u8, source_len: usize) *kupcad_result {
-    const schema = embed.params(allocator, bytesOf(source, source_len)) catch |err| return internal(err);
+    return onOwnStack(params, .{bytesOf(source, source_len)});
+}
+
+fn params(source: []const u8) *kupcad_result {
+    const schema = embed.params(allocator, source) catch |err| return internal(err);
     return succeeded(schema, null);
 }
 
@@ -171,7 +207,22 @@ fn internal(err: anyerror) *kupcad_result {
 pub export fn kupcad_build(
     source: ?[*]const u8,
     source_len: usize,
-    format: ?[*:0]const u8,
+    format_name_z: ?[*:0]const u8,
+    params_json: ?[*]const u8,
+    params_json_len: usize,
+    files: ?[*]const u8,
+    files_len: usize,
+    memory_limit: u64,
+    timeout_ms: u64,
+    draco: bool,
+) *kupcad_result {
+    return onOwnStack(build, .{ source, source_len, format_name_z, params_json, params_json_len, files, files_len, memory_limit, timeout_ms, draco });
+}
+
+fn build(
+    source: ?[*]const u8,
+    source_len: usize,
+    format_name_z: ?[*:0]const u8,
     params_json: ?[*]const u8,
     params_json_len: usize,
     files: ?[*]const u8,
@@ -182,7 +233,7 @@ pub export fn kupcad_build(
 ) *kupcad_result {
     // A host that loads the library may fork between builds (a preforking web server)
     defer manifold.releaseWorkers();
-    const format_name = std.mem.span(format orelse return failed(.invalid_argument, "no format: one of " ++ api.ExportFormat.NAMES, null));
+    const format_name = std.mem.span(format_name_z orelse return failed(.invalid_argument, "no format: one of " ++ api.ExportFormat.NAMES, null));
     var diagnostic: embed.Diagnostic = .{};
     defer diagnostic.deinit(allocator);
     var report: api.RunReport = .{};
