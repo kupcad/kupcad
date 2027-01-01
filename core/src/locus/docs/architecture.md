@@ -4841,10 +4841,11 @@ their ends too. OpenGeometry's two pcurve rules
 (research/opengeometry.md §6, 2026-11-11): every coedge's pcurve, at nine parameters from
 the edge's start to its end, lifts onto the edge's curve within `approx` (level 2; level 1
 asks it at seven between the ends) and, at level 1, lies in its face's UV box within the zone over the surface's metric there (`pcurve_outside_box`), and consecutive coedges of a loop join
-in UV within that slack, a period apart counting as joined (`pcurves_disjoint`). Where the
+in UV within that slack (`pcurves_disjoint`); a period apart is no joint, for every maker's loops
+close in UV and a piece of a seam drawn at the other end of the turn measured a cylinder at half
+its volume (2027-01-01). Where the
 face is a point, from side to side of its box within the zone (a pole, an apex: the metric
-vanishes), the slack is the zone over the metric where the face is widest, and a period
-apart is no joint (`check.Slack`): every parameter is one place in space there, so the lift
+vanishes), the slack is the zone over the metric where the face is widest (`check.slackAt`): every parameter is one place in space there, so the lift
 says nothing of a degenerate edge's pcurve, but the face is measured and meshed by it. With
 no limit there a sphere's pole moved a turn along measured half its volume, and a sphere
 without its degenerate edges nothing, both valid (find nq, 2026-12-27). Not the parametric

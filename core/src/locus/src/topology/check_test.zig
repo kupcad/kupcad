@@ -1254,6 +1254,65 @@ test "geometric rules: a pole's pcurve run round the other way to its neighbour'
     try testing.expectEqual(2, named);
 }
 
+test "geometric rules: a piece of a seam drawn at the surface's other end of its turn is named, the face's box the whole turn (nq's rule away from a pole: a cylinder so drawn passed and measured 3.14 for 6.28)" {
+    // Half a cylinder or a quarter of a torus, its box widened to the whole turn, one edge at the
+    // seam split and a piece of it drawn a turn on: on its edge, in its box, a period from its
+    // neighbours, and too short to turn the loop over
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const primitives = @import("../construct/primitives.zig");
+    const transform = @import("../construct/transform.zig");
+    const turn = 2 * std.math.pi;
+    var cylinder = try primitives.cylinder(testing.allocator, tol, 1, 2, false, &diag);
+    defer cylinder.deinit();
+    var torus = try primitives.torus(testing.allocator, tol, 5, 1, &diag);
+    defer torus.deinit();
+    var named: usize = 0;
+    for ([_]*const Body{ &cylinder, &torus }) |body| for (body.faces.items, 0..) |face, fi| for (0..2) |k| for ([_]f64{ 0.1, 0.9 }) |share| {
+        const surface = body.geometry.surface(face.surface);
+        if (!(if (k == 0) surface.domainU() else surface.domainV()).periodic) continue;
+        for (0..body.coedges.items.len) |at| {
+            const c = body.coedges.items[at];
+            if (body.loop(c.loop).face != types.FaceIndex.of(fi)) continue;
+            const line = body.geometry.lines2.items[c.pcurve.index];
+            // Along the other direction, at 0 or a turn
+            const shift: f64 = if (line.d[k] != 0) continue else if (line.o[k] == 0) turn else if (line.o[k] == turn) -turn else continue;
+            errdefer std.debug.print("face {d} of {d}, direction {d}, coedge {d}, share {d}: {f}\n", .{ fi, body.faces.items.len, k, at, share, diag });
+            var astray = try body.clone(testing.allocator);
+            defer astray.deinit();
+            const e = astray.edge(c.edge).*;
+            const t = e.t0 + share * (e.t1 - e.t0);
+            const point = try astray.geometry.addPoint(testing.allocator, astray.geometry.curve(e.curve).eval(t));
+            _ = try euler.mevSplitEdge(&astray, .of(at), t, point);
+            const box = &astray.faces.items[fi].uv_box;
+            box.min[k] = 0;
+            box.max[k] = turn;
+            {
+                var sound = try check.run(testing.allocator, &astray, .global);
+                defer sound.deinit(testing.allocator);
+                try testing.expect(sound.ok());
+            }
+            // The shorter of the two pieces
+            const piece = for (astray.coedges.items) |*other| {
+                if (other.pcurve.isNone() or !std.meta.eql(other.pcurve, c.pcurve) or other.loop != c.loop) continue;
+                const part = astray.edge(other.edge);
+                if (part.t1 - part.t0 < 0.5 * (e.t1 - e.t0)) break other;
+            } else return error.TestNoPiece;
+            var moved = line;
+            moved.o[k] += shift;
+            piece.pcurve = try astray.geometry.addLine2(testing.allocator, moved);
+            var report = try check.run(testing.allocator, &astray, .geometric);
+            defer report.deinit(testing.allocator);
+            try testing.expectEqual(check.Rule.pcurves_disjoint, (report.first() orelse return error.TestNothingNamed).code);
+            diag.clear();
+            try testing.expectError(error.NotValid, transform.transform(testing.allocator, &astray, &Affine.translate(.{ 1, 2, 3 }), .{}, &diag));
+            named += 1;
+        }
+    };
+    // Each side of the cylinder has one edge at the seam, each of the torus's four one a direction
+    try testing.expectEqual(@as(usize, 2 * (2 + 4 * 2)), named);
+}
+
 test "geometric rules: a pole or an apex holds its pcurve to its neighbours', drawn off the axis or its face's own apex beside it, by part of the zone, though the zone is a radian or more there (find nw: from 1/π of the zone on, a pcurve moved or shortened by most of a radian passed)" {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
