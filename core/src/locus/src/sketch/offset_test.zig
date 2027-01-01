@@ -2097,3 +2097,44 @@ test "offset: a bevel as short as a zone or two is held by its side wherever the
         };
     };
 }
+
+/// Triangles shrunk to nothing: their corners, and how deep their middle is, by area over half the way
+/// round.
+const GONE = [_][3]Vec2{
+    .{ .{ 0, 0 }, .{ 4.70271, 9 }, .{ 0, 9 } },
+    .{ .{ 0, 0 }, .{ 3, 0 }, .{ 0, 4 } },
+    .{ .{ -2, 0 }, .{ 2, 0 }, .{ 0, 5 } },
+};
+/// By how much of its depth more than its depth each is shrunk; and by a side's length, and the zone
+/// less or more, half of one, and a height, where the joins of its corners touch or meet at a limit.
+const GONE_PAST = [_]f64{ 0.001, 0.1, 0.5, 1, 2, 5 };
+const GONE_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -2e5 } };
+const GONE_SIZES = [_]f64{ 1e-2, 1, 1e4 };
+
+test "offset: a triangle shrunk by more than its middle is deep is nothing, by a side's length and the zone less too, where the joins of its corners meet at a limit" {
+    const allocator = testing.allocator;
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    for (GONE, 0..) |corners, t| for (GONE_SIZES) |size| for (GONE_SHIFTS) |shift| for ([_]bool{ false, true }) |mirrored| {
+        errdefer std.debug.print("triangle {d} of size {e} moved by {any}, mirrored {}: {f}\n", .{ t, size, shift, mirrored, diag });
+        var points: [3]Vec2 = undefined;
+        for (corners, 0..) |p, i| points[if (mirrored) 2 - i else i] = .{ shift[0] + size * (if (mirrored) -p[0] else p[0]), shift[1] + size * p[1] };
+        var lengths: [3]f64 = undefined;
+        for (&lengths, 0..) |*l, i| l.* = vec.distance2(points[i], points[(i + 1) % 3]);
+        const twice = @abs(vec.cross2(vec.sub2(points[1], points[0]), vec.sub2(points[2], points[0])));
+        const depth = twice / (lengths[0] + lengths[1] + lengths[2]);
+        var by: [GONE_PAST.len + 15]f64 = undefined;
+        for (GONE_PAST, by[0..GONE_PAST.len]) |past, *d| d.* = depth * (1 + past);
+        for (lengths, 0..) |l, i| by[GONE_PAST.len + 5 * i ..][0..5].* = .{ l, l - tol.zone, l + tol.zone, l / 2, twice / l };
+        var sheet = try primitives.polygon(allocator, tol, &points, &diag);
+        defer sheet.deinit();
+        for (by) |d| {
+            // Within a few zones of its depth the last of it is under the minimum feature size
+            if (d < depth + 10 * tol.zone) continue;
+            errdefer std.debug.print("shrunk by {d}, its depth {d}\n", .{ d, depth });
+            var gone = try offset.offset(allocator, &sheet, -d, .round, 2, .{}, &diag);
+            defer gone.deinit();
+            try testing.expectEqual(0, gone.counts().faces);
+        }
+    };
+}

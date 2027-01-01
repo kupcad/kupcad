@@ -75,9 +75,6 @@ const MOST_EDGES: usize = MOST_GIVEN + MOST_CUTS;
 /// slanted edge in parts, its one box holding everything beside it (a star's sides).
 const PARTS: usize = 8;
 
-/// The fewest pieces an outline has that is asked whether the band covers it (`coversAll`): with
-/// fewer, its regions cost no more than the asking.
-const FEWEST_COVERED: usize = 16;
 /// The most squares asked of the outline itself before it is left to its regions (`coversAll`).
 const MOST_SQUARES: usize = 512;
 
@@ -198,14 +195,16 @@ pub const Boundary = struct {
 /// band holds all of the region they bound, by a margin: a sheet shrunk to nothing, a hole grown shut.
 /// Its regions are then not wanted, only that it is covered. Where they all meet, at a round outline's
 /// middle, each lies over every other and no chord is clear, and a star of 1,600 points took a minute
-/// and gigabytes to say that nothing is left (find un).
+/// and gigabytes to say that nothing is left (find un). Nor is a distance between the regions of a
+/// covered outline asked: a triangle shrunk by more than its middle is deep, two corners' joins
+/// meeting to rounding outside of it, was refused `at_tolerance`, as long as only outlines of 16
+/// pieces or more were asked.
 ///
 /// No judgement: a square whose middle has a point of the outline nearer than `reach` less half its
 /// diagonal is covered, distance changing no faster than place; one clear of the outline with its
 /// middle outside holds nothing of the region; any other is asked in quarters. False where a middle
 /// is not covered, and where too many are asked, which says nothing: the regions say it then.
 pub fn coversAll(allocator: std.mem.Allocator, edges: []const InputEdge, zone: f64, reach: f64) error{OutOfMemory}!bool {
-    if (edges.len < FEWEST_COVERED) return false;
     var area: f64 = 0;
     var around: f64 = 0;
     var box: Box3 = .empty;
