@@ -24,7 +24,7 @@ const MIN_MITER_LIMIT = 2.0;
 /// Sketches.
 pub fn meshHull(vm: *VM, receiver: value.Value, args: []const value.Value) !value.Value {
     var scratch = std.ArrayList(u32).empty;
-    const alloc = vm.scratch_arena.allocator();
+    const alloc = vm.scratch();
 
     const is_3d = receiver.isGeometry();
     try scratch.append(alloc, if (is_3d) receiver.asGeometry().dag_idx else receiver.asCrossSection().dag_idx);
@@ -244,7 +244,7 @@ pub fn meshOnFace(vm: *VM, receiver: *value.ObjGeometry, dir_arg: value.Value) !
 
     const tolerance = vm.settingsOf(receiver).tolerance;
 
-    const faces = kernel.queryFaces(vm.scratch_arena.allocator(), handle, direction, tolerance) orelse {
+    const faces = kernel.queryFaces(vm.scratch(), handle, direction, tolerance) orelse {
         return vm.fail(.RuntimeError, "Could not find a coplanar face matching the requested direction", .{});
     };
 

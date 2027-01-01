@@ -763,3 +763,47 @@ test "VM: globals read and written in a loop, through a warm cache and a cold on
         .{ .src = test_support.rescued("i = 0\nwhile i < 3\n  i += 1\n  missing if i == 2\nend"), .expected = .{ .str = "NameError: Undefined variable 'missing'" } },
     });
 }
+
+test "VM: captured variables, `==`, `&.` and instance variables in a loop, with and without hooks" {
+    // Their instructions go straight on to the next one in the dispatch loop; with a hook
+    // before every instruction they come back through its checks. Both give the same.
+    const src =
+        \\class Box
+        \\  def initialize
+        \\    @n = 0
+        \\    @none = nil
+        \\  end
+        \\
+        \\  def fill(k)
+        \\    i = 0
+        \\    while i < k
+        \\      @n = @n + 1 if i == 2 || i == 4
+        \\      x = @none&.size
+        \\      @n = @n + 10 if x == nil
+        \\      i += 1
+        \\    end
+        \\    @n
+        \\  end
+        \\end
+        \\
+        \\def counter
+        \\  c = 0
+        \\  ->(n) {
+        \\    i = 0
+        \\    while i < n
+        \\      c += i
+        \\      i += 1
+        \\    end
+        \\    c
+        \\  }
+        \\end
+        \\
+        \\add = counter
+        \\add.call(4)
+        \\r = [Box.new.fill(6), add.call(5), nil&.size == nil ? 1 : 0, "a"&.size]
+    ;
+    try test_support.expectScripts(&.{
+        .{ .src = src, .expected = .{ .nums = &.{ 62, 16, 1, 1 } } },
+        .{ .src = src, .expected = .{ .nums = &.{ 62, 16, 1, 1 } }, .gc_stress = true },
+    });
+}

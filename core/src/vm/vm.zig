@@ -344,6 +344,9 @@ pub const VM = struct {
 
     // DOD Memory Fields
     scratch_arena: std.heap.ArenaAllocator,
+    /// The scratch arena's allocator was handed out (`scratch`) since a loop last looked at
+    /// how much the arena holds: only then can it hold more, and recycleScratch looks again.
+    scratch_asked: bool = true,
     /// How many runUntil calls are active (more than one while a native runs a block).
     run_depth: u32 = 0,
     /// The VM runs script after script (a session: the editor's worker, the REPL), so after
@@ -947,6 +950,8 @@ pub const VM = struct {
             if (outer_scratch) |outer| {
                 self.scratch_arena.deinit();
                 self.scratch_arena = outer;
+                // The native that made this run may have filled its arena since it asked
+                self.scratch_asked = true;
             } else _ = self.scratch_arena.reset(.retain_capacity);
         }
 
@@ -1101,9 +1106,12 @@ pub const VM = struct {
                     }
                 },
                 .op_equal => {
-                    const b = self.pop();
-                    const a = self.pop();
-                    self.push(value.Value.initBool(self.valuesEqual(a, b)));
+                    const b = self.popAt(stack, &top);
+                    stack[top - 1] = value.Value.initBool(self.valuesEqual(stack[top - 1], b));
+                    if (onward.take(self)) {
+                        op = nextOp(frame, code, &ip);
+                        continue :dispatch op;
+                    }
                 },
                 .op_case_equal => {
                     const case_val = self.pop();
@@ -1136,23 +1144,26 @@ pub const VM = struct {
                     }
                     self.push(cache.slot.*);
                 },
-                .op_define_global, .op_define_global_wide => {
+                .op_define_global, .op_define_global_wide, .op_set_global, .op_set_global_wide => {
+                    const is_wide = op == .op_define_global_wide or op == .op_set_global_wide;
+                    // op_set_global leaves the value on the stack
+                    const pops = op == .op_define_global or op == .op_define_global_wide;
                     // A warm cache and no class to name: the slot is written and the run goes on
-                    const cached_at = ip + @as(usize, if (op == .op_define_global_wide) 2 else 1);
+                    const cached_at = ip + @as(usize, if (is_wide) 2 else 1);
                     const warm = &exec_chunk.global_caches.items[chunk.readU16(code, cached_at)];
                     if (warm.generation == self.global_generation and !stack[top - 1].isClass()) {
                         ip = cached_at + 2;
                         frame.ip = ip;
-                        warm.slot.* = self.popAt(stack, &top);
+                        warm.slot.* = if (pops) self.popAt(stack, &top) else stack[top - 1];
                         if (onward.take(self)) {
                             op = nextOp(frame, code, &ip);
                             continue :dispatch op;
                         }
                         continue;
                     }
-                    const name_str = self.readStringOperand(exec_chunk, frame, op == .op_define_global_wide);
+                    const name_str = self.readStringOperand(exec_chunk, frame, is_wide);
                     const cache = readGlobalCache(exec_chunk, frame);
-                    const val = self.pop();
+                    const val = if (pops) self.pop() else self.stack[self.stack_top - 1];
                     if (cache.generation == self.global_generation) {
                         cache.slot.* = val;
                     } else {
@@ -1198,8 +1209,11 @@ pub const VM = struct {
                 .op_build_map, .op_build_map_wide => if (ended(self.executeBuildMap(frame, exec_chunk, op == .op_build_map_wide))) |res| return res,
                 .op_build_range => if (ended(self.executeBuildRange(frame, exec_chunk))) |res| return res,
                 .op_is_nil => {
-                    const val = self.pop();
-                    self.push(value.Value.initBool(val.isNil()));
+                    stack[top - 1] = value.Value.initBool(stack[top - 1].isNil());
+                    if (onward.take(self)) {
+                        op = nextOp(frame, code, &ip);
+                        continue :dispatch op;
+                    }
                 },
                 .op_interpolate => {
                     const count = exec_chunk.code.items[frame.ip];
@@ -1249,27 +1263,26 @@ pub const VM = struct {
                         continue :dispatch op;
                     }
                 },
-                .op_jump_if_false => {
+                .op_jump_if_false, .op_pop_jump_if_false => {
                     const offset = chunk.readU32(code, ip);
                     ip += chunk.JUMP_OPERAND_SIZE;
-                    if (stack[top - 1].isFalsey()) ip += offset;
+                    const condition = if (op == .op_pop_jump_if_false) self.popAt(stack, &top) else stack[top - 1];
+                    if (condition.isFalsey()) ip += offset;
                     frame.ip = ip;
                     if (onward.take(self)) {
                         op = nextOp(frame, code, &ip);
                         continue :dispatch op;
                     }
                 },
-                .op_jump_if_nil => {
-                    const offset = self.readJumpOffset(exec_chunk, frame);
-                    // Peek at the receiver. If it is nil, take the jump
-                    if (self.stack[self.stack_top - 1].isNil()) {
-                        frame.ip += offset;
-                    }
-                },
-                .op_jump_if_not_nil => {
-                    const offset = self.readJumpOffset(exec_chunk, frame);
-                    if (!self.stack[self.stack_top - 1].isNil()) {
-                        frame.ip += offset;
+                .op_jump_if_nil, .op_jump_if_not_nil => {
+                    const offset = chunk.readU32(code, ip);
+                    ip += chunk.JUMP_OPERAND_SIZE;
+                    // The receiver stays on the stack either way
+                    if (stack[top - 1].isNil() == (op == .op_jump_if_nil)) ip += offset;
+                    frame.ip = ip;
+                    if (onward.take(self)) {
+                        op = nextOp(frame, code, &ip);
+                        continue :dispatch op;
                     }
                 },
                 .op_loop => {
@@ -1302,14 +1315,24 @@ pub const VM = struct {
                     if (self.executeImport(frame, exec_chunk, op == .op_import_wide)) |out| return out;
                 },
                 .op_get_upvalue => {
-                    const slot = exec_chunk.code.items[frame.ip];
-                    frame.ip += 1;
-                    self.push(frame.closure.upvalues[slot].?.location.*);
+                    const slot = code[ip];
+                    ip += 1;
+                    frame.ip = ip;
+                    self.pushAt(&stack, &top, frame.closure.upvalues[slot].?.location.*);
+                    if (onward.take(self)) {
+                        op = nextOp(frame, code, &ip);
+                        continue :dispatch op;
+                    }
                 },
                 .op_set_upvalue => {
-                    const slot = exec_chunk.code.items[frame.ip];
-                    frame.ip += 1;
-                    frame.closure.upvalues[slot].?.location.* = self.stack[self.stack_top - 1];
+                    const slot = code[ip];
+                    ip += 1;
+                    frame.ip = ip;
+                    frame.closure.upvalues[slot].?.location.* = stack[top - 1];
+                    if (onward.take(self)) {
+                        op = nextOp(frame, code, &ip);
+                        continue :dispatch op;
+                    }
                 },
                 .op_closure, .op_closure_wide => if (ended(self.executeClosure(frame, exec_chunk, op == .op_closure_wide))) |res| return res,
                 .op_return => {
@@ -1338,13 +1361,18 @@ pub const VM = struct {
                     // the variable: `@v` inside `def v` was the method itself.
                     const name_val = self.readValueOperand(exec_chunk, frame, op == .op_get_ivar_wide);
                     const ic = self.readInlineCache(exec_chunk, frame);
-                    const receiver = self.stack[self.stack_top - 1];
-                    self.stack[self.stack_top - 1] = if (receiver.isInstance())
+                    const receiver = stack[top - 1];
+                    stack[top - 1] = if (receiver.isInstance())
                         self.getPropertyCached(receiver.asInstance(), name_val, ic) orelse value.Value.initNil()
                     else if (receiver.isClass())
                         receiver.asClass().class_fields.get(name_val) orelse value.Value.initNil()
                     else
                         value.Value.initNil();
+                    if (onward.take(self)) {
+                        ip = frame.ip; // the operands were read through the frame
+                        op = nextOp(frame, code, &ip);
+                        continue :dispatch op;
+                    }
                 },
                 .op_get_property, .op_get_property_wide => {
                     if (self.executeGetProperty(frame, exec_chunk, op == .op_get_property_wide)) |out| return out;
@@ -1379,12 +1407,21 @@ pub const VM = struct {
         return .ok;
     }
 
+    /// Memory for what lasts no longer than the instruction that asks (a native's working
+    /// lists, a message being built), from the run's scratch arena.
+    pub fn scratch(self: *VM) std.mem.Allocator {
+        self.scratch_asked = true;
+        return self.scratch_arena.allocator();
+    }
+
     /// Frees what the run's scratch arena holds once it passes SCRATCH_RECYCLE_BYTES, as one
     /// of its loops goes round (op_loop): between instructions nothing of the run holds
     /// scratch memory, and the arena is the run's alone (runUntil). It was freed only as the
     /// outermost run ended, so a loop that rescued errors kept every message, a million of
     /// them outside the memory limit.
     inline fn recycleScratch(self: *VM) void {
+        if (!self.scratch_asked) return;
+        self.scratch_asked = false;
         if (self.scratch_arena.queryCapacity() <= SCRATCH_RECYCLE_BYTES) return;
         _ = self.scratch_arena.reset(.{ .retain_with_limit = SCRATCH_RECYCLE_BYTES });
     }
@@ -5056,7 +5093,7 @@ pub const VM = struct {
     /// scratch arena, like an error's message.
     pub fn listNames(self: *VM, names: []const value.Value) []const u8 {
         var list: std.ArrayList(u8) = .empty;
-        const arena = self.scratch_arena.allocator();
+        const arena = self.scratch();
         for (names[0..@min(names.len, MAX_NAMES_LISTED)], 0..) |name, i| {
             const chars = name.nameChars() orelse "?";
             list.print(arena, "{s}{s}", .{ if (i > 0) ", " else "", chars }) catch return "";
@@ -5066,6 +5103,6 @@ pub const VM = struct {
     }
 
     pub fn fmtScratch(self: *VM, comptime fmt: []const u8, args: anytype) ![]const u8 {
-        return self.scratch_arena.allocator().print(fmt, args);
+        return self.scratch().print(fmt, args);
     }
 };

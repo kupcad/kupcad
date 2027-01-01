@@ -114,6 +114,10 @@ pub const OpCode = enum(u8) {
     op_get_global_wide,
     op_define_global,
     op_define_global_wide,
+    /// op_define_global that leaves the value on the stack: an assignment's, whose value
+    /// the statement goes on with. (It was op_dup before op_define_global.)
+    op_set_global,
+    op_set_global_wide,
 
     // Math
     op_add,
@@ -147,6 +151,9 @@ pub const OpCode = enum(u8) {
     // Control Flow
     op_jump,
     op_jump_if_false,
+    /// op_jump_if_false that pops the condition either way: `if`, `while` and `? :`, which
+    /// have no use for it. (They popped it with an op_pop on each branch.)
+    op_pop_jump_if_false,
     op_jump_if_nil,
     op_jump_if_not_nil,
     op_switch,
@@ -246,14 +253,14 @@ pub fn operandsOf(op: OpCode) Operands {
         .op_call, .op_yield, .op_super_invoke => .call,
         .op_extract_kwarg => .kwarg,
         .op_extract_kwarg_wide => .kwarg_wide,
-        .op_get_global, .op_define_global => .global,
-        .op_get_global_wide, .op_define_global_wide => .global_wide,
+        .op_get_global, .op_define_global, .op_set_global => .global,
+        .op_get_global_wide, .op_define_global_wide, .op_set_global_wide => .global_wide,
         .op_get_property, .op_set_property, .op_get_ivar => .property,
         .op_get_property_wide, .op_set_property_wide, .op_get_ivar_wide => .property_wide,
         .op_invoke => .invoke,
         .op_invoke_wide => .invoke_wide,
         .op_for_next => .for_next,
-        .op_jump, .op_jump_if_false, .op_jump_if_nil, .op_jump_if_not_nil, .op_setup_rescue, .op_ensure_enter => .jump,
+        .op_jump, .op_jump_if_false, .op_pop_jump_if_false, .op_jump_if_nil, .op_jump_if_not_nil, .op_setup_rescue, .op_ensure_enter => .jump,
         .op_loop => .loop,
         .op_switch => .switch_table,
         .op_switch_wide => .switch_table_wide,

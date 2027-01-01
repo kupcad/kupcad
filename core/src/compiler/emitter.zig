@@ -70,6 +70,12 @@ pub fn emitDefineGlobal(self: *Compiler, name_idx: usize) CompileError!void {
     try emitGlobalCacheIndex(self);
 }
 
+/// `op_set_global name` and its site's GlobalCache index: the value stays on the stack.
+pub fn emitSetGlobal(self: *Compiler, name_idx: usize) CompileError!void {
+    try self.emitOpWithOperand(.op_set_global, .op_set_global_wide, name_idx);
+    try emitGlobalCacheIndex(self);
+}
+
 fn emitGlobalCacheIndex(self: *Compiler) CompileError!void {
     const idx = self.current_chunk.addGlobalCache(self.allocator) catch return error.OutOfMemory;
     try emitCacheIndex(self, idx, error.TooManyGlobalCaches);
@@ -283,7 +289,7 @@ pub fn getStaticStackEffect(op: chunk.OpCode) ?i32 {
 
         // --- Pops 1 (Net: -1) ---
         // These operations consume exactly one value from the stack without pushing anything back.
-        .op_pop, .op_return, .op_throw, .op_array_push, .op_array_spread, .op_map_spread, .op_switch, .op_switch_wide, .op_inherit, .op_class_method, .op_class_method_wide, .op_mixin, .op_method, .op_method_wide, .op_define_global, .op_define_global_wide, .op_bitwise_and, .op_bitwise_or, .op_bitwise_xor, .op_shift_left, .op_shift_right, .op_break_block, .op_ensure_leave => -1,
+        .op_pop, .op_pop_jump_if_false, .op_return, .op_throw, .op_array_push, .op_array_spread, .op_map_spread, .op_switch, .op_switch_wide, .op_inherit, .op_class_method, .op_class_method_wide, .op_mixin, .op_method, .op_method_wide, .op_define_global, .op_define_global_wide, .op_bitwise_and, .op_bitwise_or, .op_bitwise_xor, .op_shift_left, .op_shift_right, .op_break_block, .op_ensure_leave => -1,
 
         // --- Pops 2 (Net: -2) ---
         // Consumes two values (e.g. key and value) without replacing them.
@@ -308,7 +314,7 @@ pub fn getStaticStackEffect(op: chunk.OpCode) ?i32 {
 
         // --- Doesn't pop or push (Net: 0) ---
         // Pure side-effects or control flow jumps that leave the stack exactly as they found it.
-        .op_set_local, .op_set_local_wide, .op_keyword_rest, .op_jump_if_not_nil, .op_jump_if_false, .op_jump_if_nil, .op_jump, .op_loop, .op_setup_rescue, .op_pop_rescue, .op_get_class_var, .op_get_class_var_wide, .op_set_upvalue => 0,
+        .op_set_local, .op_set_local_wide, .op_set_global, .op_set_global_wide, .op_keyword_rest, .op_jump_if_not_nil, .op_jump_if_false, .op_jump_if_nil, .op_jump, .op_loop, .op_setup_rescue, .op_pop_rescue, .op_get_class_var, .op_get_class_var_wide, .op_set_upvalue => 0,
 
         // --- Dynamic Ops (Requires manual tracking) ---
         // These operations consume a variable number of arguments based on bytecode operands.
