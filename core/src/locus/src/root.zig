@@ -225,6 +225,7 @@ test {
     _ = @import("query/distance_test.zig");
     _ = @import("query/faces_test.zig");
     _ = @import("query/overlap_test.zig");
+    _ = @import("query/overlap_pairs_test.zig");
     _ = @import("query/near_profile_test.zig");
     _ = @import("query/face_edges_test.zig");
     _ = @import("query/in_face_test.zig");

@@ -280,10 +280,7 @@ fn refuseCrossing(allocator: std.mem.Allocator, body: *const Body, index: *const
         var loops = traverse.Loops.init(body, f);
         const loop = (loops.next() catch return corrupt(diag)) orelse return corrupt(diag);
         var it = traverse.Coedges.init(body, loop);
-        for (&t.corners, &t.p) |*v, *p| {
-            v.* = body.coedgeStart((it.next() catch return corrupt(diag)) orelse return corrupt(diag));
-            p.* = body.point(v.*);
-        }
+        for (&t.p) |*p| p.* = body.point(body.coedgeStart((it.next() catch return corrupt(diag)) orelse return corrupt(diag)));
     }
     const decide: incidence.Decider = .{ .tol = options.tolerance orelse body.tol, .scale = checker.extentOf(body) };
     var pairs: Collect = .{ .allocator = allocator, .triangles = triangles, .band = decide.band() };
@@ -308,9 +305,8 @@ fn refuseCrossing(allocator: std.mem.Allocator, body: *const Body, index: *const
     return rule.refusals.settle(diag);
 }
 
-/// A triangular face as `crossTriangles` reads it: its corners, their points and its plane.
+/// A triangular face as `crossTriangles` reads it: its corners' points and its plane.
 const Triangle = struct {
-    corners: [3]types.VertexIndex = undefined,
     p: [3]Vec3 = undefined,
     n: Vec3,
     d: f64,
@@ -345,19 +341,16 @@ const Triangle = struct {
     }
 };
 
-/// Whether triangles `a` and `b`, sharing one corner at most, may pass through each other: each
-/// has corners clearly, by `band`, on both sides of the other's plane, and an edge of one passes
-/// through the other. Two that share an edge meet along it or lie in one plane. The two meet
+/// Whether triangles `a` and `b` may pass through each other: each has corners clearly, by `band`, on
+/// both sides of the other's plane, and an edge of one passes through the other. Two that share an
+/// edge never do: of three corners two are on the other's plane. The two meet
 /// along a segment whose ends are such places, or a shared corner and one; where both are not,
 /// a corner lies on the other triangle to rounding, and where a corner is on the plane to
 /// rounding and its edge passes through the triangle, that edge and the triangle's boundary come
 /// as near: features near each other, which `refuseNear` has seen.
 fn crossTriangles(a: *const Triangle, b: *const Triangle, band: f64) bool {
-    var shared: u32 = 0;
-    for (a.corners) |v| {
-        for (b.corners) |w| shared += @intFromBool(v == w);
-    }
-    if (shared > 1 or !a.parts(b, band) or !b.parts(a, band)) return false;
+    // The planes first, which costs less than the turns and is enough for most
+    if (!a.parts(b, band) or !b.parts(a, band)) return false;
     return a.pierced(b) or b.pierced(a);
 }
 
@@ -527,7 +520,6 @@ pub fn foldsBack(allocator: std.mem.Allocator, body: *const Body, faces: []const
     defer shared.deinit(allocator);
     for (0..faces.len) |i| {
         const own = corners.of(i);
-        if (own.len < 3) continue;
         const left_out = corners.busiest(own);
         for (own, 0..) |v, k| {
             if (k == left_out[0] or k == left_out[1]) continue;
@@ -643,7 +635,8 @@ const Corners = struct {
         return self.faces[self.faces_from[v]..self.faces_from[v + 1]];
     }
 
-    /// The places in `own` (three or more corners) of the two with the most faces about them.
+    /// The places in `own` of the two corners with the most faces about them, all of it when they are two or
+    /// fewer.
     fn busiest(self: *const Corners, own: []const u32) [2]usize {
         var first: usize = 0;
         for (own, 0..) |v, k| {

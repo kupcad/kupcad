@@ -143,3 +143,28 @@ test "faces: a long thin face's centroid is its corners' to rounding, on the fac
         try expectVec(exact.centroid(points), found[0].centroid, CENTROID_ULPS * std.math.floatEps(f64) * long);
     };
 }
+
+test "faces: a slab with one round end out and one in has the same area and centroid on top and below, where its arcs run the other way" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const Arc = primitives.OutlineArc;
+    // Half a disc off its left end and on its right, so its area is the rectangle's, and each half
+    // disc's moves the centroid alike
+    const outline = [_]primitives.OutlineEdge{
+        .{ .a = .{ 0, -1 }, .b = .{ 4, -1 } },
+        .{ .a = .{ 4, -1 }, .b = .{ 4, 1 }, .arc = Arc{ .c = .{ 4, 0 }, .r = 1, .ccw = true } },
+        .{ .a = .{ 4, 1 }, .b = .{ 0, 1 } },
+        .{ .a = .{ 0, 1 }, .b = .{ 0, -1 }, .arc = Arc{ .c = .{ 0, 0 }, .r = 1, .ccw = false } },
+    };
+    var sheet = try primitives.outlines(testing.allocator, tol, &.{&outline}, &diag);
+    defer sheet.deinit();
+    var slab = try sweep.extrude(testing.allocator, &sheet, .{ 0, 0, 2 }, .{}, &diag);
+    defer slab.deinit();
+    for ([_]f64{ 1, -1 }) |up| {
+        const found = try faces.byDirection(testing.allocator, &slab, .{ 0, 0, up }, &diag);
+        defer testing.allocator.free(found);
+        try testing.expectEqual(1, found.len);
+        try testing.expectApproxEqAbs(8, found[0].area, CLOSE);
+        try expectVec(.{ 2 + PI / 4.0, 0, 1 + up }, found[0].centroid, CLOSE);
+    }
+}

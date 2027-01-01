@@ -897,6 +897,41 @@ test "overlap: a square with a hole far out has its interior points in the regio
     };
 }
 
+test "overlap: a region's interior points are its mirror image's mirrored, in their order, the first as far from its edges and from what cuts it as any centroid after it" {
+    const ell = [_]vec.Vec2{ .{ 0, 0 }, .{ 5, 0 }, .{ 5, 1 }, .{ 2, 1.5 }, .{ 1, 4 }, .{ 0, 3 }, .{ 1, 1 }, .{ 1, 2 }, .{ 1.5, 1 } };
+    const starts = [_]u32{ 0, 6, 9 };
+    const slit = [_]vec.Vec2{ .{ 2, 0 }, .{ 2.5, 1 } };
+    var told: [2]std.ArrayList(Vec3) = .{ .empty, .empty };
+    defer for (&told) |*each| each.deinit(testing.allocator);
+    var mirrored: [2][2]vec.Vec2 = undefined;
+    for (&told, &mirrored, 0..) |*out, *cut, way| {
+        const sign: f64 = if (way == 0) 1 else -1;
+        var points = ell;
+        for (&points) |*p| p[1] *= sign;
+        for (cut, slit) |*q, p| q.* = .{ p[0], sign * p[1] };
+        try overlap.interiorPoints(testing.allocator, geometry.Frame.world, &points, &starts, &.{cut.*}, out);
+    }
+    try testing.expect(told[0].items.len > 0 and told[0].items.len == told[1].items.len);
+    for (told[0].items, told[1].items) |p, q| {
+        try testing.expectApproxEqAbs(p[0], q[0], 1e-12);
+        try testing.expectApproxEqAbs(p[1], -q[1], 1e-12);
+    }
+    // Each triangle gives its centroid, its incenter and six points more
+    var least: f64 = std.math.inf(f64);
+    for (told[1].items[0 .. told[1].items.len / 8]) |p| {
+        var clear = incidence.segmentDistance2(mirrored[1][0], mirrored[1][1], .{ p[0], p[1] });
+        for (0..starts.len - 1) |r| {
+            const ring = ell[starts[r]..starts[r + 1]];
+            for (ring, 0..) |a, i| {
+                const b = ring[(i + 1) % ring.len];
+                clear = @min(clear, incidence.segmentDistance2(.{ a[0], -a[1] }, .{ b[0], -b[1] }, .{ p[0], p[1] }));
+            }
+        }
+        try testing.expect(clear <= least + 1e-12);
+        least = clear;
+    }
+}
+
 test "overlap: a ring of no area, a slit out and back, has no interior point, near or far" {
     for (INTERIOR_FAR) |far| {
         var points = [_]vec.Vec2{ .{ far, far }, .{ far + 1, far }, .{ far + 2, far }, .{ far + 1, far } };

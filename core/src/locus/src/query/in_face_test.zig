@@ -15,6 +15,7 @@ const face_edges = @import("face_edges.zig");
 const incidence = @import("../geometry/incidence.zig");
 const canonical = @import("../geometry/canonical.zig");
 const planar_faces = @import("../intersect/planar_faces.zig");
+const sweep = @import("../construct/sweep.zig");
 const Vec2 = vec.Vec2;
 
 const tol = Tolerance.fromZone(1e-5);
@@ -275,4 +276,103 @@ test "in face: a point at its reach of an edge cut from a long one is at the tol
             try testing.expectEqual(want, std.meta.activeTag(got));
         };
     };
+}
+
+test "in face: of two parts of a boundary at the tolerance the same is told whichever comes first: the nearer, then the one of the least limit, then of the widest band" {
+    const shares = [_]f64{ 1, 2, 3 };
+    for (0..27 * 27) |k| {
+        var two: [2]canonical.Verdict = undefined;
+        var rest = k;
+        for (&two) |*v| {
+            const measured = shares[rest % 3];
+            const limit = shares[rest / 3 % 3];
+            const band = shares[rest / 9 % 3];
+            v.* = .{ .at_tolerance = .{ .measured = measured, .limit = limit, .band = band } };
+            rest /= 27;
+        }
+        const told = in_face.onEither(two[0], two[1]).at_tolerance;
+        try testing.expectEqual(told, in_face.onEither(two[1], two[0]).at_tolerance);
+        for (two) |v| {
+            const c = v.at_tolerance;
+            const before = if (c.measured != told.measured) c.measured < told.measured else if (c.limit != told.limit) c.limit < told.limit else c.band > told.band;
+            try testing.expect(!before);
+        }
+    }
+}
+
+test "in face: a point on a straight piece of a loop is held by no loop, on any side or corner, whichever way the loop runs and however it lies" {
+    const square = [_]Vec2{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 2 }, .{ 0, 2 } };
+    const readings = [_]in_face.OnLoops{ .exact, .{ .to_rounding = tol } };
+    for (readings) |read_on| for (0..2) |way| for (0..4) |first| for (0..5) |i| for (0..5) |j| {
+        const at: Vec2 = .{ @as(f64, @floatFromInt(i)) / 2, @as(f64, @floatFromInt(j)) / 2 };
+        var count: in_face.Crossings = .{ .at = at, .read_on = read_on };
+        for (0..4) |k| {
+            const a = square[(first + k) % 4];
+            const b = square[(first + k + 1) % 4];
+            count.add(if (way == 0) .{ .a = a, .b = b } else .{ .a = b, .b = a });
+        }
+        const inner = i > 0 and i < 4 and j > 0 and j < 4;
+        try testing.expectEqual(inner, count.holds());
+    };
+}
+
+test "in face: a ray's place on a face is its boundary within the zone of an edge, inside it or out, by the face's edges in trees as without" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var sheet = try disc(DISC_CENTRE, 0.7, 1, false, &diag);
+    defer sheet.deinit();
+    const f = types.FaceIndex.of(0);
+    var index = try face_edges.FaceEdges.buildForRays(talloc.allocator(), &sheet, f, tol.zone, &diag);
+    defer index.deinit(talloc.allocator());
+    for ([_]f64{ -3, -1.01, -0.99, -0.5, 0, 0.5, 0.99, 1.01, 3 }) |zones| for (0..POINT_ANGLES) |k| {
+        const angle = 2 * std.math.pi * @as(f64, @floatFromInt(k)) / POINT_ANGLES;
+        const r = DISC_RADIUS + zones * tol.zone;
+        const p: vec.Vec3 = .{ DISC_CENTRE[0] + r * @cos(angle), DISC_CENTRE[1] + r * @sin(angle), 0 };
+        const place: in_face.Place = if (@abs(zones) < 1) .boundary else if (zones < 0) .inside else .outside;
+        for ([_]?*const face_edges.FaceEdges{ null, &index }) |edges| {
+            try testing.expectEqual(place, try in_face.meeting(&sheet, f, p, in_face.uvOf(&sheet, f, p), edges, &diag));
+        }
+    };
+}
+
+test "in face: every place between an edge and the side its face is drawn with is the face's boundary, the two however far apart, and the chord of a round edge is no side of it" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    // A quarter of a disc, its top's plane lifted off its edges, as a boolean leaves one
+    const ring = [_]primitives.OutlineEdge{
+        .{ .a = .{ 0, 0 }, .b = .{ 2, 0 } },
+        .{ .a = .{ 2, 0 }, .b = .{ 0, 2 }, .arc = .{ .c = .{ 0, 0 }, .r = 2, .ccw = true } },
+        .{ .a = .{ 0, 2 }, .b = .{ 0, 0 } },
+    };
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&ring}, &diag);
+    defer sheet.deinit();
+    for ([_]f64{ 1.5, 3, 5 }) |lifted| {
+        var body = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, 1 }, .{}, &diag);
+        defer body.deinit();
+        const top: types.FaceIndex = for (body.faces.items, 0..) |face, i| {
+            if (face.surface.kind != .plane) continue;
+            const plane = &body.geometry.planes.items[face.surface.index];
+            if (@abs(plane.frame.z[2]) < 0.5 or plane.frame.origin[2] < 0.5) continue;
+            plane.frame.origin[2] += lifted * tol.zone;
+            break types.FaceIndex.of(i);
+        } else return error.TestUnexpectedResult;
+        // How near either a place between is at least: the zone, or half the way between
+        const reach = @max(1, lifted / 2);
+        for (0..41) |k| {
+            const over = -reach - 1 + (lifted + 2 * reach + 2) * @as(f64, @floatFromInt(k)) / 40;
+            const past = @max(-over, over - lifted) - reach;
+            // At the reach itself the rounding says
+            if (@abs(past) < 1e-3) continue;
+            const on = past < 0;
+            errdefer std.debug.print("lifted {d}, over {d}\n", .{ lifted, over });
+            try testing.expectEqual(on, try in_face.atEdge(&body, top, .{ 1, 0, 1 + over * tol.zone }, tol.zone, &diag));
+        }
+        const inner: vec.Vec3 = .{ 1, 1, 1 + lifted * tol.zone };
+        try testing.expect(!try in_face.atEdge(&body, top, inner, tol.zone, &diag));
+        try testing.expectEqual(in_face.Place.inside, try in_face.meeting(&body, top, inner, in_face.uvOf(&body, top, inner), null, &diag));
+    }
 }
