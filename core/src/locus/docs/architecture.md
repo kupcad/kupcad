@@ -1017,7 +1017,11 @@ with its own argument, `BOPAlgo_AlertAcquiredSelfIntersection`): a hull's edge 2
 1e-9 under a box's side, its ends on two of the box's edges that far from the box's
 corners, past the end strips and within the collapse's margin, the pieces collapsed laid the
 hull's edge in the side, and the difference was made pinched along it, now refused
-`pinched` as hull − box is (find in, 2026-12-10). What they find there is refused as below
+`pinched` as hull − box is (find in, 2026-12-10).
+A collapse joins corners and the edges between them too, so the assembly's pinch test is asked
+again of such a result (`overlap.refusePinched`; two boxes held together by a strip of their
+sides 2e-5 high, its short edges collapsed, were made one solid touching itself along a line,
+2027-01-01). What the rules find there is refused as below
 the feature size, not called invalid: a feature under the minimum may lie within the tolerance of every plane about
 it, as a hull's tip a plate cut off, a tetrahedron as high as the tolerance, whose faces
 all read coplanar, which no decision of the tolerance keeps apart (`overlap.nearRules`,
@@ -1204,13 +1208,11 @@ result) and find ag (2026-11-16, a hull's top along a flat tetrahedron 2.1 toler
 thick, `unclassified`), until find qy (2026-12-30): a box's side through the tip of a
 star's point is within the tolerance of both its sides whatever their angle, over the
 tolerance divided by its sine, and the rule refused it at 0.0141 rad and not at 0.0142,
-for a notch as for a point. One reader does change at that angle, the assembly's order of
-the faces about an edge where the two solids touch (`pipeline.pairByWedges`): outside a
-knife a face is in front of both its sides, over the one and under the other, and inside a
-solid behind both sides of a crack, so its class against either tells nothing (whether the
-other side is in the result or dropped), and the knife's sides are read against the face, or each
-solid's faces pair among their own where all are outside the other (the review of
-2026-12-30: a hull's edge 5e-5 long along a wedge's edge through its tip, `NotValid`). A
+for a notch as for a point. No reader changes at that angle: the order of the faces about an
+edge where the two solids touch takes a knife's two sides, and a crack's, as the solid has them
+(`about_edge.pair`; until 2027-01-01 the assembly had a rule of its own within the angle, and the
+review of 2026-12-30 found a hull's edge 5e-5 long along a wedge's edge through its tip,
+`NotValid`). A
 feature thinner than twice the tolerance where its faces do not meet is the operand
 precondition's (the nightly's plate); a merged vertex within reach of two such faces
 that meet nowhere near it is `pave.featureSize`'s; and a cut that leaves a band of an
@@ -1876,12 +1878,15 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   whose sides lay in its base's plane, a transform squashed one so). `refuseNear` runs the
   rules on two signs: a pair of features nearer than the minimum (`nearest`), and a face
   folded back over one it shares corners with (`foldsBack`; finds nt and nx, 2026-12-27):
-  two planar faces facing opposite ways and sharing corners off one line, whatever the angle
+  two planar faces sharing corners off one line, whatever the angle
   between them (over a hinge a few zones wide three corners within the tolerance of both planes
   leave a wide one, find ol). Each corner is on both faces, so over the region the
   corners span the two lie within the tolerance of each other (being within it is not
   transitive, Segal and Séquin's R1), and `nearest` measures nothing there, every corner
-  being both faces' own. A plate's top and a chamfer 8e-5 wide along its end lay the
+  being both faces' own. Facing one way or opposite ways: until 2027-01-01 the opposite alone,
+  as a solid has a face of the other way between two that face alike, and a union of a wedge and
+  a film of a hull on its side was made whose face between shared fewer corners (find 8 of the
+  conditions' audit). A plate's top and a chamfer 8e-5 wide along its end lay the
   tolerance less two bands over and under a box's bottom and both took its plane (D28); the
   plate's own bottom, 0.0085 rad off it, ran to their corner, and the union was made with
   the bottom on the one face they became over a triangle 4.7e-3 long, away from the box.
@@ -3300,30 +3305,38 @@ importing only those before it, which the layering test holds):**
   the edge's first 1.1e-4 across the side's plane, and the fragment behind the bottom, inside
   as its section read, was read outside by the wedge of the two faces alone, the feet of its
   departures behind the bottom and off both: `unclassified`, the session on c3df3d81, fk,
-  2026-11-29). The
-  result's faces about an edge where solids touch are ordered by what it decided
-  (`pipeline.pairByWedges`): two neighbours about it parallel within the angular
-  tolerance and on one side of it, each on the side of the other's operand its class
-  says (`pipeline.Sides`), two faces of one operand along two copies of its edge there
-  (two of its solids touching along it) as the operand has them, each outside the other
-  (`pipeline.Sides.byOperandEdges`, the owner of that order; an operand is a valid solid,
-  and OCCT intersects no two sub-shapes of one argument; along one edge the edge does not
-  tell a knife's wedge of material from a crack's empty sliver, a V-notch's two sides,
-  and the corners decide), other faces of one operand each on the side of the
-  other its corners lie on, the turn only where neither tells (read by corners, a union's
-  edge from a hull's corner on a wall's top to the top's front edge, kept as a slit of the
-  top and as the hull's edge, the hull's bottom 0.0034 rad under the top about it, told
-  nothing, each face crossing the other's plane away from the edge, and the turn put the
-  bottom under the top in the union's next boolean, even with a box far from it: four
-  coedges, the session on 69e5705e, ki, 2026-12-16; ordered by the turn alone, a box's
-  bottom 2e-5 over a hull's top, turned 1.8e-17 about their edge, came under it, and a
-  hull's face at the angular tolerance to a box's top, turned 3.7e-3 against its corners,
-  the other way: four coedges; the sessions on 4e969adf, ef, eg; read by corners alone, a
-  hull's face hinged on a plate's end, its corners either side of the end's plane beyond
-  the end, was left to its turn 0.0067 rad into the plate where a ray had read it
-  outside: four coedges, the session on 35e1aa5e, ha, as OCCT reads both by `GetFaceOff`). The
-  report counts fragments by seam (`by_seam`); rays fell,
+  2026-11-29). Of an operand whose
+  solids touch along the piece, the two wedges the fragment leaves between are read, not every
+  one (`about_edge.Fans.beside`). The report counts fragments by seam (`by_seam`); rays fell,
   and a union of two 1000-sided prisms took 18% less time.
+- `about_edge.zig`: the order of the faces about a piece of an edge, the one owner of it. Each
+  operand's wedges of material about a piece (between the two faces of an edge of it, or a
+  section's face's two sides), built once from the paves, sorted by their middles (`Fans`): a
+  valid solid's wedges share no material, so that is its own order however thin a wedge (a
+  knife) or the space between two (a crack). The classification reads a fragment's side by them,
+  and the assembly pairs by them the faces about an edge where solids touch (`pair`): the two
+  operands' faces merged, each operand's in its own order, each face in the other's material or
+  out of it as its class says, a twin with its twin, the dropped as well as the kept; of the
+  orders that hold to all that, the one that turns the faces least from their own angles (a
+  shortest path), two as near to rounding that pair the faces differently refused
+  (`at_tolerance`). Any order that holds pairs every kept face, so a knife, a crack, solids
+  apart and voids apart need no rule of their own. There were six, each from a find the last did
+  not hold: by the turn alone, a box's bottom 2e-5 over a hull's top, turned 1.8e-17 about their
+  edge, came under it (ef, eg); by corners, a hull's face hinged on a plate's end and crossing
+  its plane beyond the end was left to its turn, 0.0067 rad into the plate (ha), and two faces of
+  one operand along two copies of its edge, 0.0034 rad apart, to theirs (ki); two whose turn is
+  past the angular tolerance were never asked (sn, 0.0115 rad); a knife's side told where a face
+  was with its other side dropped, and two knives each told of the other (2027-01-01). Each was
+  four coedges. OCCT orders them by a point of each face off the edge (`GetFaceOff`) and
+  classifies by the same reading (`IsInternalFace`).
+  Two fragments over the same pieces are one region only if what lies behind each does too. Where
+  one's edge is a knife (or a crack) and its other face lies wholly past the twin's face, the two
+  lie past each other and touch: `classify.partTwins` takes the sections about them out of the
+  paves and the faces are imprinted again, whole (find 6 of the conditions' audit, 2027-01-01: a
+  hull 3.6e-6 thick along a wedge's side, each difference `unclassified`).
+  The paves of a merged vertex are kept face by face (`Filler.paved`), so two fans of 256 wedges
+  about one line, each two of whose faces meet there, take 7 s, 44 before the record and the lists
+  by face: every pair went through every edge at the line's ends (2027-01-01).
 - `select.zig`: Mäntylä's table, a coincident face kept once: from `a` where the two faces
   are in one plane (one record, D28, so either copy merges alike), else the copy whose face's
   plane holds the region more closely, a tie to the rounding at the largest coordinate the
@@ -3435,7 +3448,8 @@ importing only those before it, which the layering test holds):**
   tangent, the direction into it across the cross-section, as OCCT's `GetFaceDir` reads
   every face: a hull's face at 24° to a plate's corner edge 5e-5 long, the plate's corner
   and a wedge of two hulls touching along it; the ReleaseSafe session on a1444371, bz;
-  both did not pair before, 2026-11-21); a shell of negative volume
+  both did not pair before, 2026-11-21), with the other side of its wedge, kept or dropped
+  (`about_edge.Fans.needed`: a wedge is in the order whole or not at all); a shell of negative volume
   a void (`primitives.markVoids`). Shells of one solid touch nowhere (`overlap.Solids`: a
   void the innermost outer shell around a point inside one of its faces): a touch point
   whose face piece and faces about the vertex are of one solid, or where the body touches
