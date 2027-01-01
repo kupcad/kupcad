@@ -1236,3 +1236,25 @@ test "sketch booleans: a disc round a hole it touches to rounding, about one cen
         }
     };
 }
+
+test "even-odd fill: two circles about one centre whose points a circle is split at lie within the zone of each other are each split at their own" {
+    // The point opposite a whole circle's seam was welded as a corner is: the second circle took
+    // the first's, half a zone off its own line, and the fill was no valid sheet
+    // (`vertex_off_curve`) where the touch lay aslant, and made elsewhere
+    const r = ROUND_RADII[1];
+    const s = 3 * r;
+    for (ROUND_AT) |at| for (0..ROUND_TURNS) |k| for ([_]bool{ false, true }) |larger_first| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("at {any}, touching at {d} of {d}, the larger first {}: {f}\n", .{ at, k, ROUND_TURNS, larger_first, &diag });
+        const two = touchingRound(r, at, 2 * PI * @as(f64, @floatFromInt(k)) / ROUND_TURNS, 0.55, 0);
+        const corners = [4]Vec2{ .{ at[0] - s, at[1] - s }, .{ at[0] + s, at[1] - s }, .{ at[0] + s, at[1] + s }, .{ at[0] - s, at[1] + s } };
+        var plate: [4]overlay.InputEdge = undefined;
+        for (&plate, corners, 0..) |*e, p, i| e.* = .{ .a = p, .b = corners[(i + 1) % 4] };
+        var made = try boolean.evenOddEdges(talloc.allocator(), tol, &.{ &plate, &two[@intFromBool(larger_first)], &two[@intFromBool(!larger_first)] }, &diag);
+        defer made.deinit();
+        try testing.expectEqual(@as(usize, 2), made.counts().faces);
+        try testing.expectApproxEqAbs(4 * s * s, try areaOf(&made), 2 * 2 * PI * r * tol.zone);
+        try overlap.check(talloc.allocator(), &made, &diag);
+    };
+}

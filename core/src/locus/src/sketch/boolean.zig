@@ -1124,7 +1124,7 @@ fn arcSpecs(b: *Builder, pts: *const Points, piece: Piece, start: types.VertexIn
     }
     // A whole circle from a vertex another passage of the boundary also uses, on the seam:
     // two halves, as `wholeCircle` makes them
-    if (piece.a == piece.b and from <= slack) return twoHalves(arc, ref, from, start, try b.vertex(.{ arc.c[0] - arc.r, arc.c[1], 0 }), out);
+    if (piece.a == piece.b and from <= slack) return twoHalves(arc, ref, from, start, try b.seamVertex(.{ arc.c[0] - arc.r, arc.c[1], 0 }), out);
     if (to <= geometry.TWO_PI + slack) {
         out[0] = .{ .start = start, .end = end, .curve = ref, .t0 = from, .t1 = to, .forward = arc.ccw };
         return 1;
@@ -1173,10 +1173,12 @@ fn seamOf(b: *Builder, arc: overlay_mod.Arc, ref: geometry.CurveRef, seams: *std
 /// directions, and the merge kept whichever two its walk ended at, a quarter turn apart or
 /// one a hair from the seam, its short arc refused `edge_too_short` at one turn about z and
 /// made at another (a 45° cone sliced 1.1e-5 under its apex; one of radius 1 turned 3e-5
-/// rad and sliced through its middle; the audit of 2026-12-06, batch 4's open item).
+/// rad and sliced through its middle; the audit of 2026-12-06, batch 4's open item). The point
+/// opposite is no more a feature than the seam: welded onto another circle's, half a zone off its
+/// own line, it left the sheet invalid (`vertex_off_curve`).
 fn wholeCircle(b: *Builder, arc: overlay_mod.Arc, circles: *Circles, seams: *std.AutoHashMapUnmanaged(u32, types.VertexIndex), out: *[2]sew.EdgeSpec) Error!usize {
     const ref = try circleRecord(b, arc, circles);
-    return twoHalves(arc, ref, 0, try seamOf(b, arc, ref, seams), try b.vertex(.{ arc.c[0] - arc.r, arc.c[1], 0 }), out);
+    return twoHalves(arc, ref, 0, try seamOf(b, arc, ref, seams), try b.seamVertex(.{ arc.c[0] - arc.r, arc.c[1], 0 }), out);
 }
 
 /// The two halves of circle record `ref` from `seam`, its vertex at parameter `from`, at the
