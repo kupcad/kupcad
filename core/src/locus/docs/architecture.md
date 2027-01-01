@@ -3317,6 +3317,11 @@ importing only those before it, which the layering test holds):**
   Solids of an operand that touch along a line have their edges there wedge by wedge; one whose
   edges join its faces across the line instead, its wedges past a whole turn together, is read by
   the turns (`Fans.partCrossed`).
+  Two fragments over the same pieces are one region only if what lies behind each does too. Where
+  one's edge is a knife (or a crack) and its other face lies wholly past the twin's face, the two
+  lie past each other and touch: `classify.partTwins` takes the sections about them out of the
+  paves and the faces are imprinted again, whole (find 6 of the conditions' audit, 2027-01-01: a
+  hull 3.6e-6 thick along a wedge's side, each difference `unclassified`).
 - `select.zig`: Mäntylä's table, a coincident face kept once: from `a` where the two faces
   are in one plane (one record, D28, so either copy merges alike), else the copy whose face's
   plane holds the region more closely, a tie to the rounding at the largest coordinate the

@@ -5,7 +5,8 @@
 //! `overlap.interiorPoints`: a fragment's every interior point has its class). A fragment
 //! of a face lying in one plane with faces of the other operand is decided first by those:
 //! a fragment of one of them over the same pieces between merged vertices is its twin
-//! (OCCT's same-domain faces, splits with identical edge sets; architecture §7.4), the same
+//! (OCCT's same-domain faces, splits with identical edge sets; architecture §7.4; but for two
+//! whose solids lie past each other there, whose cut is taken away first, `partTwins`), the same
 //! domain, `on_same` when their outward normals agree and `on_opposite` when they are
 //! opposed, never by a ray; one with no twin that its samples put inside a partner face is
 //! the two imprints disagreeing, refused. The others are inside or outside the other
@@ -92,6 +93,8 @@ pub const NONE: u32 = std.math.maxInt(u32);
 const SIDE_ROUNDING: f64 = canonical.roundingAt(1);
 /// The corners of each loop of a fragment `cornersSide` reads before all of them, about.
 const FEW_CORNERS = 16;
+/// A right angle: a narrower wedge is a knife, and one wider than three of them a crack (`partTwins`).
+const QUARTER: f64 = std.math.pi / 2.0;
 
 /// What classification did, for the result report: the fragments read by a ray (or beyond
 /// the other's box), the fragments their component decided without a reading of their own,
@@ -119,7 +122,7 @@ pub const Stats = struct {
 /// other's boundary, no seam deciding) takes its component's class, and is refused only in
 /// a component none read. Without `contagion` every fragment is a component of its own
 /// (each its own ray).
-pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fans: *const about_edge.Fans, fragments: *const Fragments, options: diagnostics.Options, contagion: bool, diag: *Diagnostics, stats: *Stats) Error![]Classified {
+pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fans: *const about_edge.Fans, fragments: *const Fragments, twin_of: []const u32, options: diagnostics.Options, contagion: bool, diag: *Diagnostics, stats: *Stats) Error![]Classified {
     var indexes: [2]index_mod.FaceIndex = undefined;
     indexes[0] = try index_mod.FaceIndex.build(allocator, paves.operands[0], diag);
     defer indexes[0].deinit(allocator);
@@ -142,23 +145,6 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fans: *const about
     var corners: std.ArrayList(Vec3) = .empty;
     defer corners.deinit(allocator);
 
-    // Every fragment's pieces, sorted: a fragment of the other operand over the same pieces
-    // between merged vertices is its twin, the same region within the tolerance whatever
-    // planes the two faces lie in (OCCT's same-domain faces, by their edges): a strip of a
-    // face in the band where another face rising at 26.6° stays within the tolerance of it
-    // was imprinted alike on both, and no sample of it was clear of the other (the 10K fuzz
-    // session, 2026-11-14)
-    var pieces: std.ArrayList([2]u32) = .empty;
-    defer pieces.deinit(allocator);
-    const ranges = try allocator.alloc([2]u32, n);
-    defer allocator.free(ranges);
-    for (ranges, 0..) |*range, i| {
-        const start: u32 = @intCast(pieces.items.len);
-        try piecesOf(allocator, fragments, i, &pieces);
-        range.* = .{ start, @intCast(pieces.items.len) };
-    }
-    const twin_of = try twins(allocator, fragments, pieces.items, ranges);
-    defer allocator.free(twin_of);
     // The fragments are asked in the operands' order and their faces', which ranks nothing:
     // each pass over them gathers its refusals (`diagnostics.Refusals`)
     var refusals: diagnostics.Refusals = .{};
@@ -1074,10 +1060,25 @@ fn planeOfFragment(paves: *const Paves, fragments: *const Fragments, i: usize) g
 }
 
 /// Each fragment's twin (`NONE` for none): the one fragment of the other operand over the
-/// same pieces (`ranges` into `pieces`, each fragment's sorted), when the pieces are one
-/// fragment's of each operand.
-fn twins(allocator: std.mem.Allocator, fragments: *const Fragments, pieces: []const [2]u32, ranges: []const [2]u32) Error![]u32 {
-    const n = ranges.len;
+/// same pieces between merged vertices, when the pieces are one fragment's of each operand.
+/// The two are the same region within the tolerance whatever
+/// planes the two faces lie in (OCCT's same-domain faces, by their edges): a strip of a
+/// face in the band where another face rising at 26.6° stays within the tolerance of it
+/// was imprinted alike on both, and no sample of it was clear of the other (the 10K fuzz
+/// session, 2026-11-14). Of two whose solids lie past each other there, `partTwins` takes the
+/// cut away first.
+pub fn twins(allocator: std.mem.Allocator, fragments: *const Fragments) Error![]u32 {
+    const n = fragments.items.items.len;
+    // Every fragment's pieces, sorted (`ranges[i]` into `pieces`)
+    var pieces: std.ArrayList([2]u32) = .empty;
+    defer pieces.deinit(allocator);
+    const ranges = try allocator.alloc([2]u32, n);
+    defer allocator.free(ranges);
+    for (ranges, 0..) |*range, i| {
+        const start: u32 = @intCast(pieces.items.len);
+        try piecesOf(allocator, fragments, i, &pieces);
+        range.* = .{ start, @intCast(pieces.items.len) };
+    }
     const twin_of = try allocator.alloc(u32, n);
     errdefer allocator.free(twin_of);
     @memset(twin_of, NONE);
@@ -1098,7 +1099,7 @@ fn twins(allocator: std.mem.Allocator, fragments: *const Fragments, pieces: []co
             };
         }
     };
-    const ctx: ByPieces = .{ .pieces = pieces, .ranges = ranges };
+    const ctx: ByPieces = .{ .pieces = pieces.items, .ranges = ranges };
     std.mem.sort(u32, order, ctx, ByPieces.lessThan);
     var start: usize = 0;
     while (start < n) {
@@ -1114,6 +1115,94 @@ fn twins(allocator: std.mem.Allocator, fragments: *const Fragments, pieces: []co
     }
     return twin_of;
 }
+
+/// Takes out of the paves the sections about each pair of `twin_of` whose two regions are not one
+/// but lie past each other, and says whether it took any: the faces are then imprinted again.
+///
+/// Two faces within the tolerance of each other over a region are one there only if what lies behind
+/// each does too. Along an edge of its operand a fragment's wedge says what does
+/// (`about_edge.Wedge`): the edge's other face, leaving it the same way, is behind the fragment at a
+/// knife and in front of it at a crack, and so on the same side of the twin's face, or on the other
+/// where the two face apart. Where every corner of it off that face (`cornersSide`) lies on the
+/// contrary side, the knife lies wholly past the twin: the two faces touch there and do not cross,
+/// and what was cut along their band bounds no region of either.
+///
+/// A hull 3.6e-6 thick at its edge lay against a thin wedge's side from outside. Its farther face,
+/// 0.024 rad from the nearer, was within the tolerance of the side over a triangle, both were cut
+/// there, and the two, facing alike, were one region to drop in a difference, with the hull's nearer
+/// face left outside: no class of the rest held to that (`unclassified`, either way round; find 6 of
+/// the conditions' audit, 2027-01-01). Classified apart but left cut, the hull's triangle counted as
+/// a band the cut had left on its own (`pipeline.refuseLyingOnOwn`). The same hull's kin with the
+/// nearer face in the wedge is one with the side there, and made.
+pub fn partTwins(allocator: std.mem.Allocator, paves: *Paves, fans: *const about_edge.Fans, fragments: *const Fragments, twin_of: []const u32) Error!bool {
+    var runs: Runs = .{};
+    defer runs.deinit(allocator);
+    var parted = false;
+    for (twin_of, 0..) |twin, i| {
+        if (twin == NONE or !try past(allocator, paves, fans, fragments, twin_of, &runs, i)) continue;
+        for ([2]usize{ i, twin }) |j| {
+            const fragment = fragments.items.items[j];
+            const sections = &paves.sections[fragment.operand][fragment.face];
+            for (fragments.loopsOf(j)) |loop| {
+                const vertices = fragments.loopVertices(loop);
+                for (vertices, 0..) |u, k| {
+                    const w = vertices[(k + 1) % vertices.len];
+                    const found = for (sections.items, 0..) |section, at| {
+                        if (section[0] == @min(u, w) and section[1] == @max(u, w)) break at;
+                    } else continue;
+                    _ = sections.orderedRemove(found);
+                    parted = true;
+                }
+            }
+        }
+    }
+    return parted;
+}
+
+/// Whether fragment `i` and its twin lie past each other (`partTwins`), as an edge about `i` shows.
+fn past(allocator: std.mem.Allocator, paves: *const Paves, fans: *const about_edge.Fans, fragments: *const Fragments, twin_of: []const u32, runs: *Runs, i: usize) error{OutOfMemory}!bool {
+    const x = fragments.items.items[i];
+    const y = fragments.items.items[twin_of[i]];
+    const other = paves.operands[y.operand];
+    const n_y = in_face.outwardNormal(other, .of(y.face), .{ 0, 0 });
+    const alike = vec.dot(in_face.outwardNormal(paves.operands[x.operand], .of(x.face), .{ 0, 0 }), n_y) > 0;
+    for (fragments.loopsOf(i)) |loop| {
+        const vertices = fragments.loopVertices(loop);
+        for (vertices, 0..) |u, k| {
+            const w = vertices[(k + 1) % vertices.len];
+            for (fans.of(x.operand, u, w)) |wedge| {
+                const side: usize = @intFromBool(u < w);
+                if (wedge.edge == .none or @backingInt(wedge.faces[side]) != x.face) continue;
+                const knife = wedge.width < QUARTER;
+                if (!knife and wedge.width <= 3 * QUARTER) continue;
+                const behind = try runs.of(allocator, fragments, .{ .operand = x.operand, .face = @backingInt(wedge.faces[1 - side]), .from = w, .to = u }) orelse continue;
+                if (twin_of[behind] != NONE) continue;
+                const found = cornersSide(paves, fragments, behind, other, .of(y.face), n_y) orelse continue;
+                if ((found == .inside) != (knife == alike)) return true;
+            }
+        }
+    }
+    return false;
+}
+
+/// The fragment of a face that runs from one merged vertex to the next, by the three: gathered at
+/// the first asking.
+const Runs = struct {
+    const Key = struct { operand: u1, face: u32, from: u32, to: u32 };
+    fragment_of: std.AutoHashMapUnmanaged(Key, u32) = .empty,
+
+    fn of(self: *Runs, allocator: std.mem.Allocator, fragments: *const Fragments, key: Key) error{OutOfMemory}!?u32 {
+        if (self.fragment_of.count() == 0) for (fragments.items.items, 0..) |fragment, i| for (fragments.loopsOf(i)) |loop| {
+            const vertices = fragments.loopVertices(loop);
+            for (vertices, 0..) |u, k| try self.fragment_of.put(allocator, .{ .operand = fragment.operand, .face = fragment.face, .from = u, .to = vertices[(k + 1) % vertices.len] }, @intCast(i));
+        };
+        return self.fragment_of.get(key);
+    }
+
+    fn deinit(self: *Runs, allocator: std.mem.Allocator) void {
+        self.fragment_of.deinit(allocator);
+    }
+};
 
 /// Two fragments' sorted pieces in lexicographic order.
 pub fn comparePieces(a: []const [2]u32, b: []const [2]u32) std.math.Order {

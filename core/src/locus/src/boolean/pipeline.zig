@@ -298,8 +298,24 @@ pub fn boolean(allocator: std.mem.Allocator, a: *const Body, b: *const Body, op:
     stage = .classify;
     var fans = try about_edge.Fans.build(allocator, &paves);
     defer fans.deinit(allocator);
+    var twin_of: []u32 = if (table) &.{} else try classify.twins(allocator, &fragments);
+    defer allocator.free(twin_of);
+    // Each round takes sections out of the paves, so there is a last one
+    while (try classify.partTwins(allocator, &paves, &fans, &fragments, twin_of)) {
+        stage = .imprint;
+        const again = try imprint.run(allocator, &paves, common, diag);
+        fragments.deinit();
+        fragments = again;
+        stage = .classify;
+        const fans_again = try about_edge.Fans.build(allocator, &paves);
+        fans.deinit(allocator);
+        fans = fans_again;
+        const twins_again = try classify.twins(allocator, &fragments);
+        allocator.free(twin_of);
+        twin_of = twins_again;
+    }
     var stats: classify.Stats = .{};
-    const classes = if (table) try classify.byShell(allocator, &paves, &fragments, common, diag, &stats) else try classify.run(allocator, &paves, &fans, &fragments, common, options.contagion, diag, &stats);
+    const classes = if (table) try classify.byShell(allocator, &paves, &fragments, common, diag, &stats) else try classify.run(allocator, &paves, &fans, &fragments, twin_of, common, options.contagion, diag, &stats);
     r.rays = stats.rays;
     r.by_seam = stats.by_seam;
     r.by_contagion = stats.by_contagion;

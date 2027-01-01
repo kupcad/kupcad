@@ -246,8 +246,10 @@ test "paves: two boxes at a corner, sixteen vertices and six crossings, two sect
     // Classified: of each box, the three unit squares inside the other
     var fans = try about_edge.Fans.build(testing.allocator, &p);
     defer fans.deinit(testing.allocator);
+    const twin_of = try classify.twins(testing.allocator, &fragments);
+    defer testing.allocator.free(twin_of);
     var stats: classify.Stats = .{};
-    const classes = try classify.run(testing.allocator, &p, &fans, &fragments, .{}, true, &diag, &stats);
+    const classes = try classify.run(testing.allocator, &p, &fans, &fragments, twin_of, .{}, true, &diag, &stats);
     defer testing.allocator.free(classes);
     var inside = [2]usize{ 0, 0 };
     for (fragments.items.items, classes) |f, c| {
@@ -272,8 +274,10 @@ test "paves: boxes on one plane pair their faces there, and the shared part is t
     defer fragments.deinit();
     var fans = try about_edge.Fans.build(testing.allocator, &p);
     defer fans.deinit(testing.allocator);
+    const twin_of = try classify.twins(testing.allocator, &fragments);
+    defer testing.allocator.free(twin_of);
     var stats: classify.Stats = .{};
-    const classes = try classify.run(testing.allocator, &p, &fans, &fragments, .{}, true, &diag, &stats);
+    const classes = try classify.run(testing.allocator, &p, &fans, &fragments, twin_of, .{}, true, &diag, &stats);
     defer testing.allocator.free(classes);
     // Each top and bottom: the shared unit square, on the other's face facing the same way
     var same: usize = 0;
@@ -302,8 +306,10 @@ test "paves: a box resting on another meets it face to face, the same domain fac
     defer fragments.deinit();
     var fans = try about_edge.Fans.build(testing.allocator, &p);
     defer fans.deinit(testing.allocator);
+    const twin_of = try classify.twins(testing.allocator, &fragments);
+    defer testing.allocator.free(twin_of);
     var stats: classify.Stats = .{};
-    const classes = try classify.run(testing.allocator, &p, &fans, &fragments, .{}, true, &diag, &stats);
+    const classes = try classify.run(testing.allocator, &p, &fans, &fragments, twin_of, .{}, true, &diag, &stats);
     defer testing.allocator.free(classes);
     var opposite: usize = 0;
     for (classes) |c| opposite += @intFromBool(c.class == .on_opposite);

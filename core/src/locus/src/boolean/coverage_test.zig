@@ -481,8 +481,10 @@ fn coplanarForgotten(cov: *Coverage) !void {
     }
     var fans = try about_edge.Fans.build(talloc.allocator(), &paves);
     defer fans.deinit(talloc.allocator());
+    const twin_of = try classify.twins(talloc.allocator(), &fragments);
+    defer talloc.allocator().free(twin_of);
     var stats: classify.Stats = .{};
-    const classes = classify.run(talloc.allocator(), &paves, &fans, &fragments, .{}, true, &diag, &stats);
+    const classes = classify.run(talloc.allocator(), &paves, &fans, &fragments, twin_of, .{}, true, &diag, &stats);
     if (classes) |c| {
         talloc.allocator().free(c);
         return error.TestUnexpectedResult;

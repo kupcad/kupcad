@@ -246,8 +246,10 @@ fn classifiedShuffled(a: *const Body, b: *const Body, other: ?*const Body, seed:
     if (other) |o| paves.operands[1] = o;
     var fans = try about_edge.Fans.build(talloc.allocator(), &paves);
     defer fans.deinit(talloc.allocator());
+    const twin_of = try classify.twins(talloc.allocator(), &fragments);
+    defer talloc.allocator().free(twin_of);
     var stats: classify.Stats = .{};
-    const classes = classify.run(talloc.allocator(), &paves, &fans, &fragments, .{}, true, &diag, &stats) catch |err| {
+    const classes = classify.run(talloc.allocator(), &paves, &fans, &fragments, twin_of, .{}, true, &diag, &stats) catch |err| {
         if (err == error.OutOfMemory) return err;
         const f = diag.first().?;
         return .{ .code = f.code, .label = f.label };
