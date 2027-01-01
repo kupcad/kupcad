@@ -236,17 +236,22 @@ pub fn shellSense(body: *const Body, s: types.ShellIndex, options: diagnostics.O
     return .{ .none = if (measured.area > measured.area_error) measured.area else 0 };
 }
 
+/// Whether the curved face `f` of shell `s` runs the other way round than its `same_sense` says: its
+/// area, measured with that sense, is less than nothing by more than its error. For a face with an
+/// edge without an image, whose place only the measure tells; one it cannot tell is not backwards.
+pub fn runsBackwards(body: *const Body, s: types.ShellIndex, f: types.FaceIndex, diag: *Diagnostics) Error!bool {
+    var total = try started(body, s, false, &.{}, diag);
+    var scratch: Scratch = .{};
+    defer scratch.deinit(body.allocator);
+    total.begin(body, f);
+    try curvedFace(AREA_AND_FLUX, body, f, &total, &scratch, diag);
+    return total.area.value() < -total.area_off;
+}
+
 /// The sums over shell `s`'s faces, its first moments' too where `with_moments`.
 fn sums(body: *const Body, s: types.ShellIndex, with_moments: bool, options: diagnostics.Options, diag: *Diagnostics) Error!Totals {
     try options.checkCancel();
-    const field = try Field.of(body, s, diag);
-    var total: Totals = .{
-        .field = field,
-        .with_moments = with_moments,
-        .slack = SHARE * SLACK * body.tol.zone + SAME_ULPS * std.math.floatEps(f64) * field.reach,
-        .budget = .{ .left = 0, .depth = @min(MAX_HALVINGS, options.limits.subdivision_depth) },
-        .options = &options,
-    };
+    var total = try started(body, s, with_moments, &options, diag);
     var scratch: Scratch = .{};
     defer scratch.deinit(body.allocator);
     var faces = traverse.Faces.init(body, s);
@@ -263,6 +268,18 @@ fn sums(body: *const Body, s: types.ShellIndex, with_moments: bool, options: dia
         try options.checkCancel();
     }
     return total;
+}
+
+/// The sums over shell `s` with no face in them yet.
+fn started(body: *const Body, s: types.ShellIndex, with_moments: bool, options: *const diagnostics.Options, diag: *Diagnostics) Error!Totals {
+    const field = try Field.of(body, s, diag);
+    return .{
+        .field = field,
+        .with_moments = with_moments,
+        .slack = SHARE * SLACK * body.tol.zone + SAME_ULPS * std.math.floatEps(f64) * field.reach,
+        .budget = .{ .left = 0, .depth = @min(MAX_HALVINGS, options.limits.subdivision_depth) },
+        .options = options,
+    };
 }
 
 /// The running sums over a shell's faces.

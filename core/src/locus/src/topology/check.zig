@@ -1166,6 +1166,7 @@ const Checker = struct {
                 const face = b.face(f);
                 var loops = traverse.Loops.init(b, f);
                 var outer = true;
+                var unplaced = false;
                 while (loops.next() catch return) |l| : (outer = false) {
                     if (b.loop(l).first == .none) continue;
                     // A planar loop by its area about the outward normal, an arc's share
@@ -1225,11 +1226,24 @@ const Checker = struct {
                         if (!m.none() and (m.area > 0) != outer) try self.add(.loop_winding, .of(.loop, @backingInt(l)), m.area, 0);
                         continue;
                     }
-                    if (!try self.sampleLoop(l, &uv)) continue;
+                    if (!try self.sampleLoop(l, &uv)) {
+                        unplaced = true;
+                        continue;
+                    }
                     const m = shoelace(uv.items);
                     const want_ccw = outer == face.same_sense;
                     // A loop of no area (a spur, a lamina mid-construction) runs neither way
                     if (!m.none() and (m.area > 0) != want_ccw) try self.add(.loop_winding, .of(.loop, @backingInt(l)), m.area, 0);
+                }
+                // A loop with an edge whose turn only the measure finds: the face by that, its
+                // area. Passed by, a cylinder's side turned inside out with a pcurve of it lost
+                // was sound, and its area taken from the body's
+                if (unplaced) {
+                    const backwards = integrals.runsBackwards(b, s, f, &scratch) catch |err| switch (err) {
+                        error.OutOfMemory => return error.OutOfMemory,
+                        else => false,
+                    };
+                    if (backwards) try self.add(.loop_winding, .of(.loop, @backingInt(face.first_loop)), 0, 0);
                 }
             }
             // A body the structural rules found broken measures nothing
@@ -1369,7 +1383,7 @@ const Checker = struct {
     /// pcurve, else by projection): the loop itself where its pcurves are lines, which is all
     /// any operation makes until M5; a free-form one's area is the samples' only. False when a
     /// coedge on a periodic surface has no pcurve: its UV would jump at the seam, so the polygon
-    /// is not trusted.
+    /// is not trusted, and the face's area is asked (`integrals.runsBackwards`).
     fn sampleLoop(self: *Checker, l: LoopIndex, uv: *std.ArrayList(Vec2)) Error!bool {
         const b = self.body;
         const tol = b.tol;

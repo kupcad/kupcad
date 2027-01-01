@@ -2554,3 +2554,32 @@ test "geometric rules: a pole's or an apex's edge with no pcurve is named" {
         try testing.expect(poles > 0);
     }
 }
+
+test "geometric rules: a curved face turned inside out is named with a pcurve of it lost too" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const primitives = @import("../construct/primitives.zig");
+    const sweep = @import("../construct/sweep.zig");
+    // Its side a cylinder about the axis the shell is measured from: no volume tells its sense
+    var profile = try primitives.outlines(testing.allocator, tol, &.{&.{ .{ .a = .{ 1, 0 }, .b = .{ 3, 0 } }, .{ .a = .{ 3, 0 }, .b = .{ 3, 2 } }, .{ .a = .{ 3, 2 }, .b = .{ 1, 2 } }, .{ .a = .{ 1, 2 }, .b = .{ 1, 0 } } }}, &diag);
+    defer profile.deinit();
+    for ([_]f64{ 2, 2 * std.math.pi }) |angle| {
+        var whole = try sweep.revolve(testing.allocator, &profile, vec.ZERO3, vec.Y3, angle, .{}, &diag);
+        defer whole.deinit();
+        for (whole.coedges.items, 0..) |c, i| {
+            const f = whole.loop(c.loop).face;
+            if (whole.face(f).surface.kind != .cylinder) continue;
+            for ([_]bool{ false, true }) |turned| {
+                errdefer std.debug.print("angle {d}, coedge {d}, turned {any}\n", .{ angle, i, turned });
+                var body = try whole.clone(testing.allocator);
+                defer body.deinit();
+                body.coedges.items[i].pcurve = .none;
+                if (turned) body.face(f).same_sense = !body.face(f).same_sense;
+                try testing.expectEqual(@intFromBool(turned), try countRule(&body, .loop_winding));
+                var report = try check.run(testing.allocator, &body, .global);
+                defer report.deinit(testing.allocator);
+                try testing.expectEqual(!turned, report.ok());
+            }
+        }
+    }
+}
