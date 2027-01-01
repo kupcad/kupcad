@@ -974,13 +974,13 @@ pub const Sides = struct {
     }
 
     /// Puts the first operand's uses before the second's in `list`, one edge's, where every
-    /// one's fragment is outside the other operand and kept as it is, and gives how many
+    /// one's fragment is outside the other operand, and gives how many
     /// they are; else 0, the list as it was.
     fn splitApart(self: Sides, uses: []const Use, list: []u32) usize {
         var first: usize = 0;
         for (list) |u| {
             const i = self.face_fragment[uses[u].face];
-            if (self.classes[i].class != .outside or self.keeps[i] != .keep) return 0;
+            if (self.classes[i].class != .outside) return 0;
             if (self.fragments.items.items[i].operand == 0) first += 1;
         }
         const ByOperand = struct {
