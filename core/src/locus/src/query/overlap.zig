@@ -1382,7 +1382,10 @@ const Item = struct {
     }
 
     /// The places of the edge that say how far from `b` it gets: its ends, its middle, and an arc's
-    /// farthest from another arc's circle or a line of its plane.
+    /// farthest from another arc's circle, a line of its plane or a planar face's plane. From a plane an
+    /// arc's ends and middle do not say it: a slit's round side went on past the limit between them, and
+    /// the slit was a wall or a corner that opens by whether its corner's foot was read in the face
+    /// across or on its edge, as the frame rounded it.
     fn places(self: Item, body: *const Body, b: Feature) Places {
         var out: Places = .{};
         for (self.ends) |v| out.add(body.point(v));
@@ -1390,9 +1393,12 @@ const Item = struct {
         const arc = self.arc orelse return out;
         const across = switch (b) {
             .edge => |e| if (e.arc) |other| vec.sub(arc.circle.c, other.circle.c) else vec.cross(arc.circle.normal(), vec.sub(body.point(e.ends[1]), body.point(e.ends[0]))),
-            .vertex, .face => return out,
+            .face => |f| (planar_faces.frameOf(body, f) orelse return out).z,
+            .vertex => return out,
         };
-        const way = vec.normalized(across) orelse return out;
+        // In the arc's plane, as a line's and a circle's are; the face's leans over it or not
+        const n = arc.circle.normal();
+        const way = vec.normalized(vec.addScaled(across, n, -vec.dot(across, n))) orelse return out;
         for ([_]f64{ arc.circle.r, -arc.circle.r }) |r| {
             const p = vec.addScaled(arc.circle.c, way, r);
             if (arc.holds(arc.circle.project(p))) out.add(p);
