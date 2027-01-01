@@ -177,6 +177,7 @@ test {
     _ = @import("topology/extract_test.zig");
     _ = @import("topology/check_test.zig");
     _ = @import("topology/winding_test.zig");
+    _ = @import("topology/patch_test.zig");
     _ = @import("topology/cover_test.zig");
     _ = @import("topology/beside_test.zig");
     _ = @import("topology/content_test.zig");

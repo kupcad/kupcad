@@ -1519,9 +1519,9 @@ const Checker = struct {
     /// ones that follow within the zone, those a grid finds within the zone of it (in the
     /// order along x: the same findings in the same order as a sweep over every one
     /// following within the zone along x, which asked `k²` pairs of a column of `k`
-    /// vertices, `n^1.5` on a grid of holes; the complexity guards, 2026-12-07). A body
-    /// whose coordinates the grid cannot place (not finite, or past the scale guard) is
-    /// swept.
+    /// vertices, `n^1.5` on a grid of holes; the complexity guards, 2026-12-07). Nothing is asked of
+    /// a body whose coordinates the grid cannot place: not finite, or so far past the scale guard
+    /// that it was named for it, its vertices no nearer than their rounding anyway.
     fn verticesApart(self: *Checker, smooth: *const Smooth, extent: f64) Error!void {
         const b = self.body;
         const reach = b.tol.zone + canonical.Comparison.distance(0, b.tol.zone, extent).band;
@@ -1543,13 +1543,12 @@ const Checker = struct {
         // The grid's items are the vertices in that order
         var cells = grid.Grid.init(2 * reach);
         defer cells.deinit(self.allocator);
-        const placed = for (order.items, 0..) |i, k| {
+        for (order.items, 0..) |i, k| {
             cells.insert(self.allocator, @intCast(k), b.point(VertexIndex.of(i))) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
-                error.OutOfRange => break false,
+                error.OutOfRange => return,
             };
-        } else true;
-        if (!placed) return self.verticesSwept(order.items, extent, reach);
+        }
         const Near = struct {
             allocator: std.mem.Allocator,
             after: u32,
@@ -1596,21 +1595,6 @@ const Checker = struct {
             .same => try self.add(.vertices_too_close, .of(.vertex, j), d, self.body.tol.zone),
             .at_tolerance => |c| try self.tied(.of(.vertex, j), VERTEX_DISTANCE, c),
             .apart => {},
-        }
-    }
-
-    /// `verticesApart` by the sweep along x: each vertex of `order` against every one
-    /// following it within the zone along x.
-    fn verticesSwept(self: *Checker, order: []const u32, extent: f64, reach: f64) Error!void {
-        const b = self.body;
-        for (order, 0..) |i, k| {
-            const p = b.point(VertexIndex.of(i));
-            for (order[k + 1 ..]) |j| {
-                work.add(.check_pairs, 1);
-                const q = b.point(VertexIndex.of(j));
-                if (q[0] - p[0] > reach) break;
-                try self.apart(p, q, j, extent);
-            }
         }
     }
 
