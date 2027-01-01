@@ -709,6 +709,7 @@ pub fn build(b: *std.Build) void {
                 .root_source_file = b.path("src/cli_process_test.zig"),
                 .target = target,
                 .optimize = optimize,
+                .link_libc = true, // it opens a terminal (posix_openpt)
                 .imports = &.{.{ .name = "cli_test_options", .module = cli_test_options.createModule() }},
             }),
             .filters = test_filters,
