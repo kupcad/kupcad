@@ -198,6 +198,7 @@ test {
     _ = @import("sketch/boolean_test.zig");
     _ = @import("sketch/overlay_cases_test.zig");
     _ = @import("sketch/overlay_rules_test.zig");
+    _ = @import("sketch/drawn_scenes_test.zig");
     _ = @import("sketch/planar_test.zig");
     _ = @import("sketch/reach_test.zig");
     _ = @import("sketch/resplit_test.zig");
