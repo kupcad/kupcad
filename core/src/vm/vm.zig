@@ -1200,7 +1200,7 @@ pub const VM = struct {
                 .op_map_spread => if (ended(self.executeMapSpread())) |res| return res,
                 .op_set_member, .op_set_member_wide => if (ended(self.executeSetMember(frame, exec_chunk, op == .op_set_member_wide))) |res| return res,
                 .op_jump => {
-                    ip += 4 + chunk.readU32(code, ip);
+                    ip += chunk.JUMP_OPERAND_SIZE + chunk.readU32(code, ip);
                     frame.ip = ip;
                     if (plain) {
                         op = nextOp(frame, code, &ip);
@@ -1209,7 +1209,7 @@ pub const VM = struct {
                 },
                 .op_jump_if_false => {
                     const offset = chunk.readU32(code, ip);
-                    ip += 4;
+                    ip += chunk.JUMP_OPERAND_SIZE;
                     if (stack[top - 1].isFalsey()) ip += offset;
                     frame.ip = ip;
                     if (plain) {
@@ -3890,8 +3890,8 @@ pub const VM = struct {
 
     inline fn readJumpOffset(self: *VM, exec_chunk: *chunk.Chunk, frame: *CallFrame) usize {
         _ = self;
-        std.debug.assert(frame.ip + 4 <= exec_chunk.code.items.len); // Hardened check
-        defer frame.ip += 4;
+        std.debug.assert(frame.ip + chunk.JUMP_OPERAND_SIZE <= exec_chunk.code.items.len); // Hardened check
+        defer frame.ip += chunk.JUMP_OPERAND_SIZE;
         return chunk.readU32(exec_chunk.code.items, frame.ip);
     }
 

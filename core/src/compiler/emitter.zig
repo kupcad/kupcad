@@ -130,12 +130,9 @@ pub fn emitConstant(self: *Compiler, val: value.Value) CompileError!void {
 
 pub fn emitJump(self: *Compiler, op: chunk.OpCode) CompileError!usize {
     try self.emitOp(op);
-    // Write 4 bytes for a 32-bit jump offset
-    try self.emitByte(0xff);
-    try self.emitByte(0xff);
-    try self.emitByte(0xff);
-    try self.emitByte(0xff);
-    return self.current_chunk.code.items.len - 4;
+    // A placeholder for the jump's distance, which patchJump writes
+    for (0..chunk.JUMP_OPERAND_SIZE) |_| try self.emitByte(0xff);
+    return self.current_chunk.code.items.len - chunk.JUMP_OPERAND_SIZE;
 }
 
 /// Drops the `count` values under the top of the stack, which stays.
@@ -151,7 +148,7 @@ pub fn emitDropUnder(self: *Compiler, count: usize) CompileError!void {
 }
 
 pub fn patchJump(self: *Compiler, offset: usize) void {
-    const jump = self.current_chunk.code.items.len - offset - 4;
+    const jump = self.current_chunk.code.items.len - offset - chunk.JUMP_OPERAND_SIZE;
     std.debug.assert(jump <= 0xFFFFFFFF); // Assert it fits in 32 bits
     self.writeJumpOffset(offset, jump);
 }
@@ -162,13 +159,13 @@ pub fn emitForNext(self: *Compiler, slot: u16) CompileError!usize {
     try self.emitOp(.op_for_next);
     try self.emitByte(@intCast(slot >> 8));
     try self.emitByte(@intCast(slot & 0xff));
-    for (0..4) |_| try self.emitByte(0xff);
-    return self.current_chunk.code.items.len - 4;
+    for (0..chunk.JUMP_OPERAND_SIZE) |_| try self.emitByte(0xff);
+    return self.current_chunk.code.items.len - chunk.JUMP_OPERAND_SIZE;
 }
 
 pub fn emitLoop(self: *Compiler, loop_start: usize) CompileError!void {
     try self.emitOp(.op_loop);
-    const jump = self.current_chunk.code.items.len - loop_start + 4;
+    const jump = self.current_chunk.code.items.len - loop_start + chunk.JUMP_OPERAND_SIZE;
     std.debug.assert(jump <= 0xFFFFFFFF);
     try self.emitByte(@intCast((jump >> 24) & 0xff));
     try self.emitByte(@intCast((jump >> 16) & 0xff));

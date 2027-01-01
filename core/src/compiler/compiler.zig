@@ -1408,10 +1408,10 @@ pub const Compiler = struct {
 
         // Backpatch Default Branch
         const default_target = self.current_chunk.code.items.len;
-        const d_offset = default_target - (default_jump_offset + 4);
+        const d_offset = default_target - (default_jump_offset + chunk.JUMP_OPERAND_SIZE);
         self.writeJumpOffset(default_jump_offset, d_offset);
 
-        self.writeSortedJumpTable(table_start_offset, default_jump_offset + 4, unique_cases, body_targets);
+        self.writeSortedJumpTable(table_start_offset, default_jump_offset + chunk.JUMP_OPERAND_SIZE, unique_cases, body_targets);
 
         self.current_stack_depth = saved_depth;
 

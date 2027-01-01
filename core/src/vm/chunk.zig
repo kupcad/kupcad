@@ -5,6 +5,10 @@
 const std = @import("std");
 const value = @import("../core/value.zig");
 
+/// Bytes of a jump's operand (op_jump and the others, op_loop, an op_switch entry's and
+/// its default): a 32-bit distance, big-endian, counted from the byte after the operand.
+pub const JUMP_OPERAND_SIZE: usize = 4;
+
 /// The byte after the argument count of op_call, op_invoke(_wide), op_super_invoke and
 /// op_yield, saying how the call site passed its arguments.
 pub const CallFlags = packed struct(u8) {
