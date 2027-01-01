@@ -240,14 +240,16 @@ pub fn cast(allocator: std.mem.Allocator, body: *const Body, index: *const FaceI
             try hits.append(allocator, .{ .t = t, .point = point, .normal = entering.normal, .crossing = 1, .face = entering.face });
         } else if (change < 0) {
             try hits.append(allocator, .{ .t = t, .point = point, .normal = leaving.normal, .crossing = -1, .face = leaving.face });
-        } else if (before_place != .inside or after_place != .inside) {
+        } else if (before_place != .inside and after_place != .inside) {
             // A touch from outside (a graze's sides on the boundary too): in and out at once
             try hits.append(allocator, .{ .t = t, .point = point, .normal = entering.normal, .crossing = 1, .face = entering.face });
             try hits.append(allocator, .{ .t = t, .point = point, .normal = leaving.normal, .crossing = -1, .face = leaving.face });
         } else {
-            // Strictly inside on both sides: out of one solid and into the one touching it
-            // there (or back across a crack), so out first, the count never above one (the
-            // fuzzer, 2026-11-12: a ray through the line two extruded regions touch along)
+            // Strictly inside on either side, and the other on the boundary at most: out of one
+            // solid and into the one touching it there (or back across a crack), so out first, the
+            // count never above one (the fuzzer, 2026-11-12: a ray through the line two extruded
+            // regions touch along). With an end of the ray on the boundary it was in first: a ray by a
+            // step's inner corner was in the solid twice over, or in it and said to be out of it
             try hits.append(allocator, .{ .t = t, .point = point, .normal = leaving.normal, .crossing = -1, .face = leaving.face });
             try hits.append(allocator, .{ .t = t, .point = point, .normal = entering.normal, .crossing = 1, .face = entering.face });
         }

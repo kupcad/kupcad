@@ -32,6 +32,8 @@ const Vec3 = vec.Vec3;
 const tol = tolerance.Tolerance.fromZone(1e-5);
 const PI = std.math.pi;
 const CLOSE = 1e-9;
+/// A ray by a step's inner corner, from within the zone of its riser through the corner's zone and up.
+const STEP_RAY = [2]Vec3{ .{ 0.9997496155862216, 1.0000774614712604, 6.75001099460496 }, .{ 1.000009, 0.999991, 0.30259188866585296 } };
 /// The spindles of the tests of find ml, by the centre of a disc of radius 1 off the axis:
 /// apples (the disc's larger part turned), nearly a sphere to nearly a horn torus, and
 /// lemons (its smaller part).
@@ -2277,5 +2279,22 @@ test "ray cast: the short stretch between a wall and the ball about a corner tel
             }
             try testing.expect(clear > 0);
         }
+    }
+}
+
+test "ray cast: a ray in the solid that ends on a step's inner corner's wall, touching the corner on the way, never goes in twice, both ways" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var sheet = try primitives.polygon(testing.allocator, tol, &.{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 1 }, .{ 1, 1 }, .{ 1, 2 }, .{ 0, 2 } }, &diag);
+    defer sheet.deinit();
+    var solid = try Indexed.of(try sweep.extrude(testing.allocator, &sheet, .{ 0, 0, 1.5 }, .{}, &diag));
+    defer solid.deinit();
+    for ([_]bool{ false, true }) |back| {
+        const hits = try solid.cast(STEP_RAY[@intFromBool(back)], STEP_RAY[@intFromBool(!back)]);
+        defer testing.allocator.free(hits);
+        errdefer std.debug.print("back {}: {any}\n", .{ back, hits });
+        // By turns, whichever is first: an end is on the boundary, neither in nor out
+        try testing.expect(hits.len > 0);
+        for (hits[1..], hits[0 .. hits.len - 1]) |hit, last| try testing.expectEqual(-last.crossing, hit.crossing);
     }
 }
