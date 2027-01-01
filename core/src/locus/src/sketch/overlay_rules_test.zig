@@ -427,3 +427,55 @@ test "overlay: two bows the zone apart to rounding are refused, and made where o
         try testing.expectEqual(Counts{ .vertices = 2, .edges = 2, .faces = 1 }, try countsOf(&o));
     };
 }
+
+/// Of two triangles whose sides cross, or a triangle and a disc, in either order: how many are drawn.
+const ORDER_CASES: usize = 400;
+
+test "overlay: a crossing has the same bits whichever input is first and whichever way their edges run" {
+    talloc.begin();
+    defer talloc.end();
+    var prng = std.Random.DefaultPrng.init(17);
+    const random = prng.random();
+    var crossed: usize = 0;
+    for (0..ORDER_CASES) |case| {
+        errdefer std.debug.print("case {d}\n", .{case});
+        var points: [2][3]Vec2 = undefined;
+        for (&points) |*triangle| for (triangle) |*p| {
+            p.* = .{ 10 * random.float(f64), 10 * random.float(f64) };
+        };
+        // Here and there two corners at one height or one x, or level with the other's
+        if (case % 3 == 0) points[1][0][1] = points[0][1][1];
+        if (case % 4 == 0) points[1][2][0] = points[1][1][0];
+        const first = polygon(3, points[0]);
+        const second = polygon(3, points[1]);
+        const disc = circle(.{ 5, 5 }, 1 + 3 * random.float(f64), 6 * random.float(f64));
+        const other: []const InputEdge = if (case % 2 == 0) &second else &disc;
+        var kept: std.ArrayList([2]u64) = .empty;
+        defer kept.deinit(talloc.allocator());
+        for (0..4) |way| {
+            var turned: [2][3]InputEdge = undefined;
+            for ([_][]const InputEdge{ &first, other }, &turned) |edges, *out| for (edges, out[0..edges.len]) |e, *t| {
+                t.* = if (way / 2 == 1) e.reversed() else e;
+            };
+            const scene: [2][]const InputEdge = .{ turned[0][0..3], turned[1][0..other.len] };
+            var o = Overlay.init(talloc.allocator(), tol);
+            defer o.deinit();
+            try run(&o, if (way % 2 == 0) &scene else &.{ scene[1], scene[0] }, .{});
+            var bits: std.ArrayList([2]u64) = .empty;
+            defer bits.deinit(talloc.allocator());
+            for (o.points.items, o.joints.items) |p, joint| {
+                if (joint == .plain) try bits.append(talloc.allocator(), .{ @bitCast(p[0]), @bitCast(p[1]) });
+            }
+            std.mem.sort([2]u64, bits.items, {}, struct {
+                fn before(_: void, x: [2]u64, y: [2]u64) bool {
+                    return x[0] < y[0] or (x[0] == y[0] and x[1] < y[1]);
+                }
+            }.before);
+            if (way == 0) {
+                try kept.appendSlice(talloc.allocator(), bits.items);
+                crossed += bits.items.len;
+            } else try testing.expectEqualSlices([2]u64, kept.items, bits.items);
+        }
+    }
+    try testing.expect(crossed > 5 * ORDER_CASES);
+}
