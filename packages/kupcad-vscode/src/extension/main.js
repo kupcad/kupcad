@@ -29,7 +29,11 @@ const memoryLimit = () => settings().get('memoryLimit', DEFAULT_MEMORY_LIMIT_GB)
 /** @type {LanguageServer | null} */
 let server = null;
 
-/** @param {vscode.ExtensionContext} context */
+/**
+ * @param {vscode.ExtensionContext} context
+ * @returns {Promise<{ values: ScriptValues } | undefined>} what the integration test reaches, which
+ *   can't work the viewer's page: the values set in the viewer. Nothing to anyone else.
+ */
 export async function activate(context) {
   server = null;
   const log = vscode.window.createOutputChannel('KupCAD', { log: true });
@@ -148,11 +152,13 @@ export async function activate(context) {
     }),
   );
 
-  if (!(await startServer())) return;
-  binaries
-    .checkForUpdates({ asked: false })
-    .then(runUpdate)
-    .catch((error) => log.error(`The update of kupcad failed: ${errorText(error)}`));
+  if (await startServer()) {
+    binaries
+      .checkForUpdates({ asked: false })
+      .then(runUpdate)
+      .catch((error) => log.error(`The update of kupcad failed: ${errorText(error)}`));
+  }
+  return context.extensionMode === vscode.ExtensionMode.Test ? { values } : undefined;
 }
 
 export async function deactivate() {

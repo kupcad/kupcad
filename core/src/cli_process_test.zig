@@ -183,6 +183,7 @@ test "kupcad: help, version and unknown commands" {
         .{ .args = &.{ "pkg", "add", "--help" }, .code = 0, .contains = "Usage: kupcad pkg" },
         .{ .args = &.{ "dap", "--help" }, .code = 0, .contains = "Usage: kupcad dap" },
         .{ .args = &.{ "dap", "--port" }, .code = 1, .contains = "Unknown option '--port'" },
+        .{ .args = &.{ "dap", "-p", "width" }, .code = 1, .contains = "Invalid param format" },
         .{ .args = &.{ "dap", "--trace", "all" }, .code = 1, .contains = "--trace takes requests or values, got 'all'" },
         .{ .args = &.{ "lsp", "--help" }, .code = 0, .contains = "Usage: kupcad lsp" },
         .{ .args = &.{ "lsp", "--tcp" }, .code = 1, .contains = "Unknown option '--tcp'" },
