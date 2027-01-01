@@ -42,6 +42,11 @@ jobs:
           # the 100-minute deadline bounds it.
           - target: debugger
             runs: 20K
+          # The debug adapter, sent whole sessions of an editor's messages
+          # (src/cli/dap_fuzz_test.zig): a VM, two threads and a project's folder a run. A
+          # first guess (2027-01-01) too.
+          - target: debug_adapter
+            runs: 20K
           # Eight parsers of files and responses, each run to the limit: 1M took 27 minutes
           # on a hosted runner, build included (2026-10-19), so this is about 75.
           - target: importers

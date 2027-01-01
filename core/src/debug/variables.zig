@@ -133,27 +133,45 @@ pub fn childAt(paused: *const Paused, allocator: std.mem.Allocator, place: Place
     return found;
 }
 
+pub const Found = struct {
+    value: Value,
+    scope: Scope,
+    /// The step to it in `scope`; null for the scope's own object (`self`), and for a name
+    /// no scope lists, a function or a class.
+    at: ?u32,
+};
+
 /// What `name` is in the frame `frame`, `self`, `@field` or a variable in reach, found as an
 /// expression there finds it, nothing evaluated; null for anything else.
-pub fn named(paused: *const Paused, frame_index: usize, name: []const u8) ?Value {
+pub fn named(paused: *const Paused, allocator: std.mem.Allocator, frame_index: usize, name: []const u8) error{OutOfMemory}!?Found {
     const vm = paused.vm;
     if (frame_index >= vm.frames.items.len) return null;
     const frame = &vm.frames.items[frame_index];
-    if (std.mem.eql(u8, name, "self")) return vm.frameSelf(frame);
-    if (std.mem.cutPrefix(u8, name, "@")) |field| return fieldOf(vm.frameSelf(frame), field);
-    for (stack.localNames(frame), 0..) |local, slot| {
-        if (std.mem.eql(u8, local, name)) return vm.stack[frame.base_slot + slot];
+    if (std.mem.eql(u8, name, "self")) return .{ .value = vm.frameSelf(frame), .scope = .self, .at = null };
+    if (std.mem.startsWith(u8, name, "@")) return findIn(paused, allocator, .{ .scope = .self, .frame = frame_index }, name);
+    for ([_]Scope{ .locals, .captured, .kept, .globals }) |scope| {
+        if (try findIn(paused, allocator, .{ .scope = scope, .frame = frame_index }, name)) |found| return found;
     }
-    for (stack.capturedNames(frame), 0..) |captured, index| {
-        if (std.mem.eql(u8, captured, name)) return (frame.closure.upvalues[index] orelse return null).location.*;
-    }
-    for (paused.names.items, 0..) |made, slot| {
-        if (made != null and std.mem.eql(u8, made.?, name)) return paused.kept(slot);
-    }
-    return if (vm.globalSlot(frame, name)) |global| global.* else null;
+    const global = vm.globalSlot(frame, name) orelse return null;
+    return .{ .value = global.*, .scope = .globals, .at = null };
 }
 
-fn fieldOf(object: Value, name: []const u8) ?Value {
+fn findIn(paused: *const Paused, allocator: std.mem.Allocator, place: Place, name: []const u8) error{OutOfMemory}!?Found {
+    const all = (try page(paused, allocator, place, 0, std.math.maxInt(usize))).?;
+    defer all.deinit(allocator);
+    for (all.children) |child| {
+        const matches = switch (child.name) {
+            .text => |text| std.mem.eql(u8, text, name),
+            .field => |field| std.mem.eql(u8, field, name[1..]) and name[0] == '@',
+            .index, .key => false,
+        };
+        if (matches) return .{ .value = child.content.value, .scope = place.scope, .at = child.at };
+    }
+    return null;
+}
+
+/// The field `name`, without its `@`, of an object of the script's.
+pub fn fieldOf(object: Value, name: []const u8) ?Value {
     if (!object.isInstance()) return null;
     const instance = object.asInstance();
     for (instance.class.instance_layout.keys(), 0..) |key, i| {
@@ -163,10 +181,11 @@ fn fieldOf(object: Value, name: []const u8) ?Value {
     return null;
 }
 
-/// How many children `of` has, known without listing them: an Array's elements (`indexed`) or
-/// anything else's.
+/// How many children `of` has, known without listing them: an Array's elements and a Map's
+/// entries (`indexed`), as many as the script likes, or anything else's.
 pub fn countOf(of: Value) struct { named: usize, indexed: usize } {
     if (of.isArray()) return .{ .named = 0, .indexed = of.asArray().items.items.len };
+    if (of.isMap() or of.isJsonObject()) return .{ .named = 0, .indexed = value.Entries.of(of).count };
     var list: Lister = .{ .allocator = undefined, .count = 0 };
     valueChildren(of, &list) catch unreachable; // it keeps none
     return .{ .named = list.total, .indexed = 0 };
@@ -252,8 +271,10 @@ fn scopeChildren(paused: *const Paused, place: Place, list: *Lister) error{OutOf
             const self = vm.frameSelf(frame);
             if (self.isInstance()) try valueChildren(self, list);
         },
+        // A result has no name, and is there for who asks for its slot
         .kept => for (paused.names.items, 0..) |name, slot| {
-            try list.addValue(slot, .{ .text = name orelse continue }, paused.kept(slot).?);
+            if (name == null and list.wanted == null) continue;
+            try list.addValue(slot, .{ .text = name orelse "" }, paused.kept(slot).?);
         },
         .globals => try globalChildren(vm, frame, list),
     }

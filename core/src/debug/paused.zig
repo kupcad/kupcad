@@ -101,10 +101,18 @@ pub const Paused = struct {
     }
 
     /// Ends the evaluation going on, a kernel operation it is in too where that one hears.
-    /// From any thread, while `evaluate` or `compute` runs: its caller sees to that.
+    /// From any thread. Asked as one is about to begin it ends that one, and as one is over
+    /// it is left behind: a host that asks forgets it after (`forgetEnd`).
     pub fn end(vm: *VM) void {
         vm.attention.endEvaluation();
         vm.interrupt.request();
+    }
+
+    /// The evaluation is over, and an end asked of it with it. Once no thread can ask any more.
+    pub fn forgetEnd(vm: *VM) void {
+        _ = vm.attention.clearEvaluation();
+        // Also where the evaluation ended between the two steps of `end`
+        if (!vm.attention.ending()) vm.interrupt.reset();
     }
 
     /// `evaluate`, `subject` read under the name SUBJECT.

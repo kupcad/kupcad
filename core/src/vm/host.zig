@@ -22,6 +22,8 @@ pub const Host = struct {
     /// where it prints: `kupcad run` prints on stdout and says these on stderr. None: the
     /// print handler takes them too.
     note_handler: ?PrintHandler = null,
+    /// Where a warning of the engine's own (VM.warn) goes as it is made; none: the log.
+    warning_handler: ?PrintHandler = null,
     /// The embedder's own, for its handlers to find (the CLI's Reporter).
     handler_context: ?*const anyopaque = null,
     /// What to add to a NoMethodError, when the embedder knows why the method is missing

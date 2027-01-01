@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const VM = @import("../vm/vm.zig").VM;
 const stack = @import("stack.zig");
 const test_pause = @import("test_pause.zig");
 const Paused = @import("paused.zig").Paused;
@@ -37,6 +38,42 @@ test "debug stack: each frame's function and line, innermost first, a built-in b
         \\end
         \\outer
     );
+}
+
+test "debug stack: an argument's call is the code's own, not the built-in's the argument is for" {
+    var run = try PausingRun.init(struct {
+        fn look(run: *PausingRun, paused: *Paused) !void {
+            switch (run.pauses) {
+                1 => try expectFrames(paused, &.{ .{ "twice", 2, null }, .{ "script", 14, null } }),
+                2 => try expectFrames(paused, &.{ .{ "initialize", 7, null }, .{ "script", 15, null } }),
+                // What `puts` itself asks for is its own
+                3 => try expectFrames(paused, &.{ .{ "to_s", 10, "puts" }, .{ "script", 15, null } }),
+                else => return error.TestUnexpectedResult,
+            }
+        }
+    }.look);
+    defer run.deinit();
+    run.vm.host.print_handler = struct {
+        fn drop(_: *VM, _: []const u8) void {}
+    }.drop;
+    _ = try run.run(
+        \\def twice(n)
+        \\  debugger
+        \\  n * 2
+        \\end
+        \\class Box
+        \\  def initialize(n)
+        \\    debugger
+        \\  end
+        \\  def to_s
+        \\    debugger
+        \\    "box"
+        \\  end
+        \\end
+        \\puts(twice(1))
+        \\puts(Box(1))
+    );
+    try testing.expectEqual(@as(usize, 3), run.pauses);
 }
 
 test "debug stack: no built-in is named where the script's own code calls" {

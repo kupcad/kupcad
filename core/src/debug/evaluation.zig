@@ -58,7 +58,6 @@ pub const Evaluation = struct {
         // It stops nowhere: the pause is a stop already
         vm.stop_within = 0;
         vm.evaluating = true;
-        _ = vm.attention.clearEvaluation();
         // Its errors are the debugger's to tell
         vm.mute_errors = true;
         // The host ends its process over a run that doesn't stop, not over what is typed at

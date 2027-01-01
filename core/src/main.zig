@@ -1,5 +1,5 @@
 //! The `kupcad` executable: dispatches the first argument to a subcommand from `COMMANDS`
-//! (build, run, test, watch, check, fmt, doc, pkg, lsp, dev, version) and answers `--help` and
+//! (build, run, test, check, fmt, doc, pkg, lsp, dap, dev, version) and answers `--help` and
 //! `--version`.
 
 const std = @import("std");
@@ -9,6 +9,7 @@ const check_cmd = @import("cli/check.zig");
 const lsp_cmd = @import("cli/lsp.zig");
 const doc_cmd = @import("cli/doc.zig");
 const pkg_cmd = @import("cli/pkg_cmd.zig");
+const dap_cmd = @import("cli/dap_cmd.zig");
 const dev_cmd = @import("cli/dev.zig");
 const run_cmd = @import("cli/run_cmd.zig");
 const test_cmd = @import("cli/test_cmd.zig");
@@ -43,6 +44,7 @@ pub const COMMANDS = [_]Command{
     .{ .name = "doc", .summary = "Extract parameter metadata and docstrings as JSON", .usage = doc_cmd.USAGE, .run = doc_cmd.execute },
     .{ .name = "pkg", .summary = "Manage dependencies (init, add, install, prune, doctor)", .usage = pkg_cmd.USAGE, .run = pkg_cmd.execute },
     .{ .name = "lsp", .summary = "Start the Language Server over stdio", .usage = lsp_cmd.USAGE, .run = runLsp },
+    .{ .name = "dap", .summary = "Start the Debug Adapter over stdio", .usage = dap_cmd.USAGE, .run = dap_cmd.execute },
     .{ .name = "dev", .summary = "Developer tools and compiler debugging utilities", .usage = dev_cmd.USAGE, .run = dev_cmd.execute },
     .{ .name = "version", .summary = "Show the version (--json: with the protocol and platform)", .usage = version_cmd.USAGE, .run = version_cmd.execute },
 };

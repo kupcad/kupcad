@@ -188,7 +188,7 @@ const Actions = struct {
             .value => |slot| _ = paused.kept(slot).?,
             .failed => try testing.expectEqual(kept, paused.names.items.len),
         }
-        _ = variables.named(paused, frame, source);
+        _ = try variables.named(paused, testing.allocator, frame, source);
     }
 
     fn changeBreakpoints(self: *Actions, debugging: *debugging_mod.Debugging) !void {

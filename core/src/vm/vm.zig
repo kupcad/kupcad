@@ -2601,8 +2601,9 @@ pub const VM = struct {
     /// keep is only logged.
     pub fn warn(self: *VM, comptime fmt: []const u8, args: anytype) void {
         comptime checkMessageLayout(fmt);
-        if (!self.mute_errors) log.warn(fmt, args);
+        if (!self.mute_errors and self.host.warning_handler == null) log.warn(fmt, args);
         const message = std.fmt.allocPrint(self.allocator, fmt, args) catch return;
+        if (self.host.warning_handler) |say| say(self, message);
         self.keepWarning(message);
     }
 

@@ -691,6 +691,17 @@ pub fn build(b: *std.Build) void {
         // Black-box CLI tests: run the built `kupcad` binary and check exit codes and output.
         const cli_test_options = b.addOptions();
         cli_test_options.addOptionPath("kupcad_exe", exe.getEmittedBin());
+        // What the debug adapter does with the process's stdout, in a process of its own
+        const stream_check = b.addExecutable(.{
+            .name = "dap_stream_check",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/cli/dap_stream_check.zig"),
+                .target = target,
+                .optimize = optimize,
+                .link_libc = true,
+            }),
+        });
+        cli_test_options.addOptionPath("dap_stream_check", stream_check.getEmittedBin());
         cli_test_options.addOption([]const u8, "core_dir", core_dir);
         cli_test_options.addOption([]const u8, "version", @import("build.zig.zon").version);
         const cli_tests = b.addTest(.{
@@ -747,13 +758,14 @@ pub fn build(b: *std.Build) void {
 
         // `zig build fuzz --fuzz=<runs>` searches from the fuzz corpus with the front end's
         // and the runtime's fuzz tests (src/frontend/fuzz_test.zig, src/vm/fuzz_test.zig,
-        // src/debug/fuzz_test.zig), each up to <runs>; -Dfuzz-target picks one, so CI fuzzes each in a job of its own,
+        // src/debug/fuzz_test.zig, src/cli/dap_fuzz_test.zig), each up to <runs>; -Dfuzz-target
+        // picks one, so CI fuzzes each in a job of its own,
         // with as many runs as fit (a generated program costs far more than random bytes).
         // Only those tests are built, with LLVM: Zig's own x86_64 backend, the debug
         // default on Linux, emits no coverage instrumentation, so the nightly job fuzzed
         // blind and its report failed on "pcs_len was zero".
-        const FuzzTarget = enum { frontend, frontend_programs, runtime, runtime_programs, debugger, importers, json, fonts, locus, locus_overlay, locus_solids, locus_circles };
-        const fuzz_target = b.option(FuzzTarget, "fuzz-target", "The fuzz tests `zig build fuzz` runs (all when unset): frontend or runtime on bytes, frontend_programs or runtime_programs on generated programs, debugger for debug runs taken through fuzzed steps, breakpoints and evaluations, importers for the file and network parsers, json for the JSON files scripts read, fonts for the font files they import, locus for every fuzz test of the B-Rep kernel, locus_overlay for the overlay's arrangements alone, locus_solids for its booleans of solids alone, locus_circles for its sketch chains with whole circles alone");
+        const FuzzTarget = enum { frontend, frontend_programs, runtime, runtime_programs, debugger, debug_adapter, importers, json, fonts, locus, locus_overlay, locus_solids, locus_circles };
+        const fuzz_target = b.option(FuzzTarget, "fuzz-target", "The fuzz tests `zig build fuzz` runs (all when unset): frontend or runtime on bytes, frontend_programs or runtime_programs on generated programs, debugger for debug runs taken through fuzzed steps, breakpoints and evaluations, debug_adapter for what an editor sends the debug adapter, importers for the file and network parsers, json for the JSON files scripts read, fonts for the font files they import, locus for every fuzz test of the B-Rep kernel, locus_overlay for the overlay's arrangements alone, locus_solids for its booleans of solids alone, locus_circles for its sketch chains with whole circles alone");
         // The tests' full names: a filter that matched none would fuzz nothing.
         const fuzz_filter: []const u8 = if (fuzz_target) |t| switch (t) {
             .frontend => "frontend.fuzz_test.test.fuzz: the front end takes any input",
@@ -761,6 +773,7 @@ pub fn build(b: *std.Build) void {
             .runtime => "vm.fuzz_test.test.fuzz: a script runs without crashing the VM",
             .runtime_programs => "vm.fuzz_test.test.fuzz: a generated program runs without crashing the VM",
             .debugger => "debug.fuzz_test.test.fuzz:",
+            .debug_adapter => "cli.dap_fuzz_test.test.fuzz:",
             // Every parser of src/importers_fuzz_test.zig: each is quick
             .importers => "importers_fuzz_test.test.fuzz:",
             .json => "stdlib.json_fuzz_test.test.fuzz: a JSON file a script reads",

@@ -8,6 +8,7 @@ const vm_mod = @import("../vm/vm.zig");
 const VM = vm_mod.VM;
 pub const CallFrame = vm_mod.CallFrame;
 const chunkOf = vm_mod.chunkOf;
+const Place = @import("../vm/stops.zig").Place;
 
 /// What a frame that is no function's is called, as a backtrace calls it.
 const SCRIPT_NAME = "script";
@@ -50,6 +51,12 @@ pub fn frameAt(vm: *const VM, from_top: usize) ?Frame {
     };
 }
 
+/// Where `frame` is in its file, as a debugger's client counts; null but in a debug run.
+pub fn placeOf(frame: *const CallFrame) ?Place {
+    const info = (chunkOf(frame) orelse return null).debug orelse return null;
+    return info.table.placeOf(@intCast(frame.sourceOffset() orelse return null));
+}
+
 /// The names of a frame's variables, by slot; slots no name refers to are chunk.NO_NAME.
 pub fn localNames(frame: *const CallFrame) []const []const u8 {
     return (chunkOf(frame) orelse return &.{}).local_names.items;
@@ -71,7 +78,7 @@ fn builtinBefore(vm: *const VM, index: usize) ?[]const u8 {
     const caller = &vm.frames.items[index - 1];
     const called = vm.frames.items[index].closure.function;
     const code = chunkOf(caller) orelse return null;
-    const named = calledName(vm, code, caller, vm.frames.items[index].base_slot) orelse return null;
+    const named = calledName(vm, code, caller, &vm.frames.items[index]) orelse return null;
     if (called.name) |own| {
         if (std.mem.eql(u8, own.chars, named)) return null;
         // `Box.new` runs `initialize` as the call it is
@@ -82,17 +89,20 @@ fn builtinBefore(vm: *const VM, index: usize) ?[]const u8 {
     return named;
 }
 
-/// What `caller` is calling, by name, the frame called starting at `called_base`; null where
-/// it calls no name (a `yield`, an import, a def called directly).
-fn calledName(vm: *const VM, code: *const chunk.Chunk, caller: *const CallFrame, called_base: usize) ?[]const u8 {
+/// What `caller` is calling, by name, as it is in the frame `called`; null where it calls no
+/// name (a `yield`, an import, a def called directly).
+fn calledName(vm: *const VM, code: *const chunk.Chunk, caller: *const CallFrame, called: *const CallFrame) ?[]const u8 {
     const at = code.instructionBefore(caller.ip) orelse return null;
     const op: chunk.OpCode = @fromBackingInt(code.code.items[at]);
     const constant: usize = switch (op) {
         .op_invoke => code.code.items[at + 1],
         .op_invoke_wide => chunk.readU16(code.code.items, at + 1),
-        // `highlight { ... }`: the built-in itself lies under its arguments
+        // `highlight { ... }`: the built-in itself lies under its arguments. In
+        // `puts(twice(1))` one lies there too, but waits for `twice`, which the code called:
+        // a def called so lies in its own first slot, as no built-in's call leaves it.
         .op_call => {
-            var slot = called_base;
+            if (called.is_constructor or isOwnSlot(vm, called)) return null;
+            var slot = called.base_slot;
             while (slot > caller.base_slot) {
                 slot -= 1;
                 if (vm.stack[slot].isNative()) return vm.stack[slot].asNative().name;
@@ -102,4 +112,10 @@ fn calledName(vm: *const VM, code: *const chunk.Chunk, caller: *const CallFrame,
         else => return null,
     };
     return code.constants.items[constant].nameChars();
+}
+
+/// Whether `frame` is of a def, which its first slot holds.
+fn isOwnSlot(vm: *const VM, frame: *const CallFrame) bool {
+    const first = vm.stack[frame.base_slot];
+    return !frame.closure.function.is_lambda and first.isClosure() and first.asClosure() == frame.closure;
 }

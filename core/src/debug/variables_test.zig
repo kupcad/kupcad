@@ -43,6 +43,10 @@ fn stepTo(paused: *const Paused, place: variables.Place, name: []const u8) !u32 
     return error.NoSuchChild;
 }
 
+fn valueNamed(paused: *const Paused, frame: usize, name: []const u8) !?value.Value {
+    return if (try variables.named(paused, testing.allocator, frame, name)) |found| found.value else null;
+}
+
 /// Runs `source` to its `debugger` call, and looks there.
 fn lookAt(source: []const u8, look: *const fn (run: *PausingRun, paused: *Paused) anyerror!void) !void {
     var run = try PausingRun.init(look);
@@ -114,7 +118,7 @@ test "debug variables: every type of value, and what it holds" {
         errdefer std.debug.print("{s}\n", .{case[0]});
         try lookAt("class Part\nend\nv = " ++ case[0] ++ "\ndebugger", struct {
             fn look(_: *PausingRun, paused: *Paused) !void {
-                const held = variables.named(paused, 0, "v") orelse return error.NoSuchName;
+                const held = try valueNamed(paused, 0, "v") orelse return error.NoSuchName;
                 var text: std.Io.Writer.Allocating = .init(testing.allocator);
                 defer text.deinit();
                 try variables.writeShown(held, &text.writer);
@@ -155,7 +159,7 @@ test "debug variables: a large value is shown cut, and its elements a page at a 
             for ([_][]const u8{ "big", "long", "control" }, [_][]const u8{ "…", "…\" (8000 bytes)", "…\" (4000 bytes)" }) |name, end| {
                 var text: std.Io.Writer.Allocating = .init(testing.allocator);
                 defer text.deinit();
-                try variables.writeShown(variables.named(paused, 0, name).?, &text.writer);
+                try variables.writeShown((try valueNamed(paused, 0, name)).?, &text.writer);
                 try testing.expect(text.written().len < 7 * variables.MAX_SHOWN_BYTES);
                 try testing.expect(std.unicode.utf8ValidateSlice(text.written()));
                 try testing.expect(std.mem.endsWith(u8, text.written(), end));
@@ -208,14 +212,14 @@ test "debug variables: a name is read as it is, and a call is not made" {
     , struct {
         fn look(_: *PausingRun, paused: *Paused) !void {
             const frame = test_pause.frameIndex(paused, 0);
-            try testing.expectEqual(@as(f64, 3), variables.named(paused, frame, "n").?.asNumber());
-            try testing.expectEqual(@as(f64, 7), variables.named(paused, frame, "@size").?.asNumber());
-            try testing.expectEqual(@as(f64, 5), variables.named(paused, frame, "top").?.asNumber());
-            try testing.expect(variables.named(paused, frame, "self").?.isInstance());
+            try testing.expectEqual(@as(f64, 3), (try valueNamed(paused, frame, "n")).?.asNumber());
+            try testing.expectEqual(@as(f64, 7), (try valueNamed(paused, frame, "@size")).?.asNumber());
+            try testing.expectEqual(@as(f64, 5), (try valueNamed(paused, frame, "top")).?.asNumber());
+            try testing.expect((try valueNamed(paused, frame, "self")).?.isInstance());
             for ([_][]const u8{ "grow", "self.grow", "grow()", "n + 1", "@none", "", "self.size" }) |none| {
-                try testing.expect(variables.named(paused, frame, none) == null);
+                try testing.expect(try valueNamed(paused, frame, none) == null);
             }
-            try testing.expect(variables.named(paused, frame + 1, "n") == null);
+            try testing.expect(try valueNamed(paused, frame + 1, "n") == null);
         }
     }.look);
 }
@@ -224,14 +228,14 @@ test "debug variables: a shape's measure is worked out when asked for, and ended
     try lookAt("solid = cube(2)\nheavy = (1..40).to_a.reduce(sphere(10, segments: 200)) { |s, i| s - sphere(9, segments: 200 + i).translate(x: i / 7.0) }\ndebugger", struct {
         fn look(_: *PausingRun, paused: *Paused) !void {
             const before: test_pause.State = .of(paused.vm);
-            const solid = variables.named(paused, 0, "solid").?;
+            const solid = (try valueNamed(paused, 0, "solid")).?;
             const volume = try paused.compute(solid, .volume, null);
             try testing.expectApproxEqAbs(@as(f64, 8), paused.kept(volume.value).?.asNumber(), 1e-9);
             paused.forgetFrom(0);
             // Known now, it is shown as it is
             try testing.expectApproxEqAbs(@as(f64, 8), (try variables.valueAt(paused, testing.allocator, .{ .scope = .globals, .frame = 0, .steps = &.{ try stepTo(paused, .{ .scope = .globals, .frame = 0 }, "solid"), 0 } })).?.asNumber(), 1e-9);
 
-            const late = try paused.compute(variables.named(paused, 0, "heavy").?, .volume, 30);
+            const late = try paused.compute((try valueNamed(paused, 0, "heavy")).?, .volume, 30);
             defer late.deinit(testing.allocator);
             try testing.expectEqual(.limit, late.failed.kind);
             try testing.expect(!paused.vm.interrupt.requested());
