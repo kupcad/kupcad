@@ -17,9 +17,11 @@ const HEAVY = "sphere(r: 50, segments: 512) - cube(60, center: true).translate(x
 /// How long a forked child may build before its alarm ends it: a child deadlocked in oneTBB
 /// after the fork left the parent waiting for good.
 const FORK_CHILD_SECONDS = 60;
-/// The stack of the small thread a host may call from: less than a thread has anywhere by
-/// default, and a fraction of what the deepest script takes.
-const SMALL_HOST_STACK = 256 * 1024;
+/// The stack of the small thread a host may call from: a Ruby thread's, and any thread's on
+/// Windows; less than the deepest script takes. No smaller: glibc takes a program's
+/// thread-locals out of it, 350 KiB in this test binary (256 of them the standard library's
+/// signal stack), and refuses to start a thread they don't fit.
+const SMALL_HOST_STACK = 1024 * 1024;
 /// More nesting than the parser takes (limits.MAX_AST_DEPTH).
 const DEEP_NESTING = 2000;
 /// Scripts that go as deep on the native stack as the limits let one: nesting the parser
