@@ -217,10 +217,10 @@ test "LSP preview: a run a message stopped leaves no frame, and the next run mak
     try preview.update("part.kup", "cube(2)\n");
 
     // As the inbox does when a message arrives during the run
-    preview.session.vm.cancel_token.store(true, .release);
+    preview.session.vm.attention.endRun();
     try testing.expectEqual(.cancelled, std.meta.activeTag(preview.evaluate(arena.allocator(), target("part.kup"), .any)));
     try testing.expect(preview.frame == null);
-    preview.session.vm.cancel_token.store(false, .release);
+    preview.session.vm.attention.beginRun();
     try testing.expectEqualStrings("3d", (try frameOf(arena.allocator(), &preview, "part.kup")).header.kind);
 }
 

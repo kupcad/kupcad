@@ -220,6 +220,8 @@ test {
     _ = @import("tools/lint/rules/cad_rules_test.zig");
 
     // Debugger
+    _ = @import("debug/debugging_test.zig");
+    _ = @import("debug/debug_compile_test.zig");
     _ = @import("debug/paused_test.zig");
     _ = @import("debug/stack_test.zig");
 

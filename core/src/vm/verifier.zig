@@ -16,6 +16,8 @@ pub const VerifierError = error{
     InvalidGlobalCacheIndex,
     /// A local or upvalue slot outside the function's frame or closure.
     InvalidSlot,
+    /// An op_stop whose place isn't in its file's stop table, or in code that has none.
+    InvalidStopIndex,
     OutOfMemory,
 };
 
@@ -79,7 +81,7 @@ fn verifyChunkDepth(allocator: std.mem.Allocator, c: *const chunk.Chunk, scope: 
         starts.set(walk.ip);
         const op_raw = code[walk.ip];
         // Ensure opcode is a valid enum variant
-        if (op_raw > @backingInt(chunk.OpCode.op_return)) return error.InvalidOpCode;
+        if (op_raw > @backingInt(chunk.OpCode.op_stop)) return error.InvalidOpCode;
         walk.ip += 1;
         try walk.operands(@fromBackingInt(op_raw));
     }
@@ -179,6 +181,11 @@ const Walk = struct {
                 const offset = chunk.readU32(code, try self.take(JUMP_OPERAND_SIZE));
                 if (self.ip < offset) return error.InvalidJumpOffset;
                 try self.jumpTo(self.ip - offset);
+            },
+            .stop => {
+                const index = chunk.readU32(code, try self.take(chunk.STOP_OPERAND_SIZE));
+                const info = c.debug orelse return error.InvalidStopIndex;
+                if (index >= info.table.stops.items.len) return error.InvalidStopIndex;
             },
             .switch_table, .switch_table_wide => |layout| try self.jumpTable(layout == .switch_table_wide),
             .closure, .closure_wide => |layout| try self.closure(layout == .closure_wide),

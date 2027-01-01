@@ -23,7 +23,8 @@ pub const Evaluation = struct {
     instruction_count: usize,
     deadline: ?std.Io.Timestamp,
     time_limit_ms: u64,
-    step: bool,
+    stop_within: usize,
+    evaluating: bool,
     overrun: ?RunWatch.Overrun,
     mute_errors: bool,
 
@@ -44,7 +45,8 @@ pub const Evaluation = struct {
             .instruction_count = vm.instruction_count,
             .deadline = vm.hooks.deadline,
             .time_limit_ms = vm.hooks.time_limit_ms,
-            .step = vm.hooks.step,
+            .stop_within = vm.stop_within,
+            .evaluating = vm.evaluating,
             .overrun = vm.run_watch.overrun,
             .mute_errors = vm.mute_errors,
         };
@@ -53,7 +55,10 @@ pub const Evaluation = struct {
         vm.last_error = null;
         vm.last_error_position = null;
         vm.instruction_count = 0;
-        vm.hooks.setStep(false);
+        // It stops nowhere: the pause is a stop already
+        vm.stop_within = 0;
+        vm.evaluating = true;
+        _ = vm.attention.clearEvaluation();
         // Its errors are the debugger's to tell
         vm.mute_errors = true;
         // The host ends its process over a run that doesn't stop, not over what is typed at
@@ -82,7 +87,10 @@ pub const Evaluation = struct {
         vm.last_error_position = self.last_error_position;
         vm.instruction_count = self.instruction_count;
         vm.hooks.setDeadline(self.deadline, self.time_limit_ms);
-        vm.hooks.setStep(self.step);
+        vm.stop_within = self.stop_within;
+        vm.evaluating = self.evaluating;
+        // Asked to end: a kernel call was stopped too, and the run's next one is not to be
+        if (vm.attention.clearEvaluation() and !vm.attention.ending()) vm.interrupt.reset();
         vm.run_watch.overrun = self.overrun;
         vm.mute_errors = self.mute_errors;
         self.* = undefined;

@@ -122,18 +122,23 @@ pub const Paused = struct {
 
     /// Where a name of a PausedScope is: the scope has every name in reach, in the order they
     /// are looked for, as `nameVariables` lists them.
-    const Place = union(enum) { local: usize, kept: usize };
+    const Place = union(enum) { local: usize, captured: usize, kept: usize };
 
     fn nameVariables(self: *Paused, scope: *PausedScope, frame_index: usize) error{OutOfMemory}!void {
         const frame = &self.vm.frames.items[frame_index];
         try scope.names.appendSlice(scope.allocator, stack.localNames(frame));
-        for (self.names.items) |name| try scope.names.append(scope.allocator, name orelse stack.NO_NAME);
+        try scope.names.appendSlice(scope.allocator, stack.capturedNames(frame));
+        for (self.names.items) |name| try scope.names.append(scope.allocator, name orelse chunk.NO_NAME);
         scope.given();
     }
 
     fn placeOf(self: *const Paused, scope: *const PausedScope, name: usize) Place {
-        const locals = stack.localNames(&self.vm.frames.items[scope.frame]).len;
-        return if (name < locals) .{ .local = name } else .{ .kept = name - locals };
+        const frame = &self.vm.frames.items[scope.frame];
+        const locals = stack.localNames(frame).len;
+        if (name < locals) return .{ .local = name };
+        const captured = stack.capturedNames(frame).len;
+        if (name < locals + captured) return .{ .captured = name - locals };
+        return .{ .kept = name - locals - captured };
     }
 
     const Compiled = union(enum) { closure: *value.ObjClosure, failed: Failure };
@@ -186,6 +191,7 @@ pub const Paused = struct {
         const frame = &vm.frames.items[frame_index];
         return switch (self.placeOf(scope, name)) {
             .local => |slot| vm.captureUpvalue(&vm.stack[frame.base_slot + slot]),
+            .captured => |index| frame.closure.upvalues[index].?,
             .kept => |slot| vm.captureUpvalue(&vm.stack[self.base + slot]),
         };
     }

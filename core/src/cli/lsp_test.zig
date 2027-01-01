@@ -5,6 +5,7 @@ const std = @import("std");
 const testing = std.testing;
 const lsp = @import("lsp");
 const Handler = @import("lsp.zig").Handler;
+const Attention = @import("../vm/attention.zig").Attention;
 const documentPath = @import("lsp.zig").documentPath;
 const documentPathOn = @import("lsp.zig").documentPathOn;
 const fileUri = @import("lsp.zig").fileUri;
@@ -42,7 +43,7 @@ const Outbox = struct {
     broken: bool = false,
     /// Set when the server says a build's progress began: the edit an editor would send,
     /// which stops the build (written on the task that tells of the build).
-    cancel_on_begin: ?*std.atomic.Value(bool) = null,
+    cancel_on_begin: ?*Attention = null,
 
     fn read(_: *lsp.Transport, _: std.Io, _: std.mem.Allocator) lsp.Transport.ReadError![]u8 {
         return error.EndOfStream;
@@ -53,7 +54,7 @@ const Outbox = struct {
         if (self.broken) return error.BrokenPipe;
         const copy = testing.allocator.dupe(u8, json) catch @panic("OOM");
         self.messages.append(testing.allocator, copy) catch @panic("OOM");
-        if (self.cancel_on_begin) |cancel| if (std.mem.find(u8, json, "\"kind\":\"begin\"") != null) cancel.store(true, .release);
+        if (self.cancel_on_begin) |cancel| if (std.mem.find(u8, json, "\"kind\":\"begin\"") != null) cancel.endRun();
     }
 
     /// The method of each message from the `from`th on, and for `$/progress` its kind
@@ -432,10 +433,10 @@ test "LSP: a hover's run stops on a cancel, and the next hover runs it again" {
     defer server.deinit();
     try server.open(URI, "a = cube(2)\n");
     // As the inbox does when the editor cancels the hover, or edits, while it runs
-    server.preview.session.vm.cancel_token.store(true, .release);
+    server.preview.session.vm.attention.endRun();
     try testing.expect(std.mem.find(u8, server.hover(URI, 0, 0).?, "Volume") == null);
     try testing.expect(server.preview.hover == null);
-    server.preview.session.vm.cancel_token.store(false, .release);
+    server.preview.session.vm.attention.beginRun();
     try testing.expect(std.mem.find(u8, server.hover(URI, 0, 0).?, "**Volume:** `8.00`") != null);
 }
 
@@ -486,12 +487,12 @@ test "LSP: a preview a message stopped runs again once the editor is quiet" {
     try server.open(URI, "cube(2)\n");
 
     // As the inbox does when a request arrives during the run.
-    server.preview.session.vm.cancel_token.store(true, .release);
+    server.preview.session.vm.attention.endRun();
     server.handler.evaluatePreview();
     try testing.expect(server.handler.preview_pending);
     try testing.expect(server.preview.session.nodes.items[0].cached_handle == null);
 
-    server.preview.session.vm.cancel_token.store(false, .release);
+    server.preview.session.vm.attention.beginRun();
     server.settle();
     try testing.expect(!server.handler.preview_pending);
     try testing.expectApproxEqAbs(@as(f64, 8), kernel.volume(server.preview.session.nodes.items[0].cached_handle.?), 1e-9);

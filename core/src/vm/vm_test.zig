@@ -14,6 +14,7 @@ const Profiler = @import("profiler.zig").Profiler;
 const VM = @import("vm.zig").VM;
 const helpers = @import("vm_test_helpers.zig");
 const test_support = @import("../test_support.zig");
+const Debugging = @import("debugging.zig").Debugging;
 const executeAndAssertStack = helpers.executeAndAssertStack;
 const compileAndRun = helpers.compileAndRun;
 const expectGlobalString = helpers.expectGlobalString;
@@ -22,6 +23,7 @@ const expectGlobalString = helpers.expectGlobalString;
 /// VM alone, and find the count by it (@fieldParentPtr), so no count outlives its test.
 const Debugged = struct {
     vm: VM,
+    debugging: ?Debugging = null,
     calls: usize = 0,
 
     fn of(vm: *VM) *Debugged {
@@ -29,17 +31,13 @@ const Debugged = struct {
     }
 };
 
-fn mockStepHandler(vm: *VM) void {
-    Debugged.of(vm).calls += 1;
-}
-
 /// A host's debugger for the tests below: on its first call it starts stepping, counts the
 /// line boundaries it is shown, and resumes after two of them, as `.step`, `.step`,
 /// `.continue` would at the prompt.
 fn steppingDebugger(vm: *VM) void {
     const debugged = Debugged.of(vm);
     debugged.calls += 1;
-    vm.hooks.setStep(debugged.calls <= 2);
+    debugged.debugging.?.goOn(vm, if (debugged.calls <= 2) .step_in else .run, .line);
 }
 
 /// A host's debugger a person answers after a while: longer than the run's time limit, by
@@ -337,44 +335,6 @@ test "VM: Lexical Constant Resolution Hierarchies" {
     try testing.expectEqual(@as(f64, 100.0), arr_obj.items.items[1].asNumber());
 }
 
-test "VM Debugger: step_mode triggers callback exactly on line boundaries" {
-    var debugged: Debugged = .{ .vm = try VM.init(testing.allocator, testing.io) };
-    const vm = &debugged.vm;
-    defer vm.deinit();
-
-    // Bind the mock debugger handler and enable stepping
-    vm.debugger_step_handler = mockStepHandler;
-    vm.hooks.setStep(true);
-
-    // A 3-line script should cross a line boundary exactly twice after the first instruction starts
-    const source =
-        \\x = 10
-        \\y = 20
-        \\z = x + y
-    ;
-
-    var doc = try Document.parse(testing.allocator, source);
-    defer doc.deinit();
-
-    // The line_index MUST be injected for step_mode to work!
-    vm.line_index = &doc.line_index;
-
-    var out_chunk = chunk.Chunk.init();
-    defer out_chunk.free(testing.allocator);
-
-    var comp = Compiler.forDocument(testing.allocator, &doc, &out_chunk, vm);
-    defer comp.deinit();
-    try comp.compile(doc.tree.root);
-
-    // Interpret the script
-    const result = vm.interpret(&out_chunk);
-
-    try testing.expectEqual(.ok, result);
-    // Line 1 -> Line 2 (Step 1)
-    // Line 2 -> Line 3 (Step 2)
-    try testing.expectEqual(@as(usize, 2), debugged.calls);
-}
-
 test "VM: Profiler traces scripts, closures, and native calls seamlessly" {
     var vm = try VM.init(testing.allocator, testing.io);
     defer vm.deinit();
@@ -558,7 +518,10 @@ test "VM: redefining a global on a reused VM after its defining chunk was freed"
 test "VM Debugger: debugger() steps the following lines, then continues, and the run completes" {
     var debugged: Debugged = .{ .vm = try VM.init(testing.allocator, testing.io) };
     const vm = &debugged.vm;
+    defer if (debugged.debugging) |*debugging| debugging.deinit(); // it outlives the VM
     defer vm.deinit();
+    debugged.debugging = .init(testing.allocator, testing.io);
+    vm.debugging = &debugged.debugging.?;
     try registry.registerStandardLibrary(vm);
     vm.host.print_handler = null;
     vm.debugger_handler = steppingDebugger;
@@ -583,7 +546,7 @@ test "VM Debugger: debugger() steps the following lines, then continues, and the
     try testing.expectEqual(.ok, vm.interpret(&out_chunk));
     // The breakpoint, then two line steps (b = 2, c = 3); `.continue` ran the rest unseen.
     try testing.expectEqual(@as(usize, 3), debugged.calls);
-    try testing.expect(!vm.hooks.step);
+    try testing.expectEqual(@as(usize, 0), vm.stop_within);
     try testing.expectEqual(@as(f64, 10), vm.globals.get("r").?.asNumber());
 }
 
@@ -618,27 +581,17 @@ test "VM: a script that rescues its time limit's error stops anyway, saying why"
     try testing.expect(std.mem.startsWith(u8, vm.last_error.?, "Time limit: the run took longer than 0 ms"));
 }
 
-test "VM Debugger: stepping with no one to answer runs the script to the end" {
-    // step_mode without a step handler ended the run with a `paused` result no caller
-    // could resume; nobody is there to pause for, so the run goes on.
+test "VM Debugger: a debug run with no one to answer runs the script to the end" {
+    // Nobody is there to pause for, so the run goes on past a step
+    var debugging: Debugging = .init(testing.allocator, testing.io);
+    defer debugging.deinit();
     var vm = try VM.init(testing.allocator, testing.io);
     defer vm.deinit();
-    vm.hooks.setStep(true);
-    const source =
-        \\x = 10
-        \\y = 20
-        \\z = x + y
-    ;
-    var doc = try Document.parse(testing.allocator, source);
-    defer doc.deinit();
-    vm.line_index = &doc.line_index;
+    vm.debugging = &debugging;
+    vm.attention.pause();
     var out_chunk = chunk.Chunk.init();
     defer out_chunk.free(testing.allocator);
-    var comp = Compiler.forDocument(testing.allocator, &doc, &out_chunk, &vm);
-    defer comp.deinit();
-    try comp.compile(doc.tree.root);
-    try testing.expectEqual(.ok, vm.interpret(&out_chunk));
-    try testing.expect(!vm.hooks.step);
+    try testing.expectEqual(.ok, try compileAndRun(&vm, &out_chunk, "x = 10\ny = 20\nz = x + y"));
     try testing.expectEqual(@as(f64, 30), vm.globals.get("z").?.asNumber());
 }
 

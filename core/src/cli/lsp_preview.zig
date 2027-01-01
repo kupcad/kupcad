@@ -10,6 +10,7 @@ const std = @import("std");
 const api = @import("../api.zig");
 const ast = @import("../core/ast.zig");
 const value = @import("../core/value.zig");
+const Attention = @import("../vm/attention.zig").Attention;
 const kernel = @import("../kernel/kernel.zig");
 const owned_keys = @import("../core/owned_keys.zig");
 const limits = @import("../core/limits.zig");
@@ -95,7 +96,7 @@ pub const Preview = struct {
         takeRunWarnings: *const fn (ptr: *anyopaque, arena: std.mem.Allocator) anyerror![]const ModuleWarnings,
         evaluate: *const fn (ptr: *anyopaque, allocator: std.mem.Allocator, target: Target, want: Want) Outcome,
         hoverFacts: *const fn (ptr: *anyopaque, allocator: std.mem.Allocator, module_path: []const u8, node: ast.NodeIndex) anyerror!?[]u8,
-        cancelToken: *const fn (ptr: *anyopaque) *std.atomic.Value(bool),
+        cancelToken: *const fn (ptr: *anyopaque) *Attention,
         takeCrash: *const fn (ptr: *anyopaque) ?[]const u8,
     };
 
@@ -160,7 +161,7 @@ pub const Preview = struct {
     }
 
     /// Set to stop an evaluation (the inbox sets it when a message arrives).
-    pub fn cancelToken(self: Preview) *std.atomic.Value(bool) {
+    pub fn cancelToken(self: Preview) *Attention {
         return self.vtable.cancelToken(self.ptr);
     }
 
@@ -606,7 +607,7 @@ pub const SessionPreview = struct {
     }
 
     fn cancelled(self: *SessionPreview) bool {
-        return self.session.vm.cancel_token.load(.acquire);
+        return self.session.vm.attention.ending();
     }
 
     /// What the run of `module_path` knows of the value at `node` of it (writeFacts): the run
@@ -721,8 +722,8 @@ pub const SessionPreview = struct {
     fn ranImpl(ptr: *anyopaque, run: ModuleRun) void {
         cast(ptr).ran(run);
     }
-    fn cancelTokenImpl(ptr: *anyopaque) *std.atomic.Value(bool) {
-        return &cast(ptr).session.vm.cancel_token;
+    fn cancelTokenImpl(ptr: *anyopaque) *Attention {
+        return &cast(ptr).session.vm.attention;
     }
     /// A crash here ends the server too, so there is never one to tell of.
     fn takeCrashImpl(_: *anyopaque) ?[]const u8 {

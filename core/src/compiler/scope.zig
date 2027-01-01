@@ -6,6 +6,7 @@ const std = @import("std");
 const ast = @import("../core/ast.zig");
 const resolver = @import("../core/resolver.zig");
 const limits = @import("../core/limits.zig");
+const chunk = @import("../vm/chunk.zig");
 const identifier = @import("../core/identifier.zig");
 const Compiler = @import("compiler.zig").Compiler;
 const CompileError = @import("compiler.zig").CompileError;
@@ -160,11 +161,11 @@ pub fn addLocal(self: *Compiler, name_id: ast.StringId, slot: u16) CompileError!
     // --- DEBUGGER METADATA: Track local names ---
     // The chunk owns its copy of each name: the document's text goes before an imported
     // module's chunk does, and the debugger reads the names from the chunk
-    const name_str = if (name_id != .none) self.tree.getString(name_id) else "<anonymous>";
+    const name_str = if (name_id != .none) self.tree.getString(name_id) else chunk.NO_NAME;
     const names = &self.current_chunk.local_names;
     // Pad the array dynamically since block parameters can be registered out-of-order
     while (names.items.len <= slot) {
-        const padding = try self.allocator.dupe(u8, "<anonymous>");
+        const padding = try self.allocator.dupe(u8, chunk.NO_NAME);
         errdefer self.allocator.free(padding);
         try names.append(self.allocator, padding);
     }
@@ -182,17 +183,17 @@ pub fn resolveUpvalue(self: *Compiler, name_id: ast.StringId) CompileError!?u8 {
         // At a pause, the variables of the code that paused are the ones around this
         const scope = self.paused_scope orelse return null;
         const index = scope.indexOf(self.tree.getString(name_id)) orelse return null;
-        return try self.addUpvalue(@intCast(index), true);
+        return try self.addUpvalue(@intCast(index), true, name_id);
     };
 
     // Look for it as a direct local variable in the parent
     if (enclosing.resolveLocal(name_id)) |local_idx| {
-        return try self.addUpvalue(local_idx, true);
+        return try self.addUpvalue(local_idx, true, name_id);
     }
 
     // Recursively look up the scope chain for an already captured upvalue
     if (try enclosing.resolveUpvalue(name_id)) |upv_idx| {
-        return try self.addUpvalue(upv_idx, false);
+        return try self.addUpvalue(upv_idx, false, name_id);
     }
 
     return null;
@@ -204,20 +205,22 @@ pub fn resolveSelfUpvalue(self: *Compiler) CompileError!?u8 {
 
     if (enclosing.is_method) {
         // The parent IS a method. Its `self` is at local 0.
-        return try self.addUpvalue(0, true);
+        return try self.addUpvalue(0, true, .none);
     }
     // The parent is a class or module body: its `self` is in a hidden local.
-    if (enclosing.namespace_selfs.last()) |slot| return try self.addUpvalue(slot, true);
+    if (enclosing.namespace_selfs.last()) |slot| return try self.addUpvalue(slot, true, .none);
 
     // The parent is also a block. Recursively capture.
     if (try enclosing.resolveSelfUpvalue()) |upv_idx| {
-        return try self.addUpvalue(upv_idx, false);
+        return try self.addUpvalue(upv_idx, false, .none);
     }
 
     return null;
 }
 
-pub fn addUpvalue(self: *Compiler, index: u16, is_local: bool) CompileError!u8 {
+/// The upvalue of the variable `name_id` (none for a hidden one's) of the function around:
+/// its slot there, or its upvalue.
+pub fn addUpvalue(self: *Compiler, index: u16, is_local: bool, name_id: ast.StringId) CompileError!u8 {
     for (self.upvalues.items, 0..) |upv, i| {
         if (upv.index == index and upv.is_local == is_local) {
             return @intCast(i);
@@ -225,6 +228,7 @@ pub fn addUpvalue(self: *Compiler, index: u16, is_local: bool) CompileError!u8 {
     }
     if (self.upvalues.items.len >= limits.MAX_UPVALUES) return error.TooManyLocals;
     try self.upvalues.append(self.allocator, .{ .index = index, .is_local = is_local });
+    if (self.stops) |stops| try stops.captures(self, if (name_id == .none) chunk.NO_NAME else self.tree.getString(name_id));
     if (self.function) |f| f.upvalue_count = @intCast(self.upvalues.items.len);
     return @intCast(self.upvalues.items.len - 1);
 }

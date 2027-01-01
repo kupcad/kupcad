@@ -4,13 +4,21 @@
 
 const std = @import("std");
 const value = @import("../core/value.zig");
+const stops = @import("stops.zig");
 
 /// Bytes of a jump's operand (op_jump and the others, op_loop, an op_switch entry's and
 /// its default): a 32-bit distance, big-endian, counted from the byte after the operand.
 pub const JUMP_OPERAND_SIZE: usize = 4;
 
+/// What a local slot, or an upvalue, that no variable of the script's has is called
+/// (Chunk.local_names).
+pub const NO_NAME = "<anonymous>";
+
 /// Bytes of an op_switch's case: a 2-byte constant and its jump.
 pub const SWITCH_ENTRY_SIZE: usize = 2 + JUMP_OPERAND_SIZE;
+/// Bytes of an op_stop's index in its file's stop table: a file has more statements than two
+/// bytes count.
+pub const STOP_OPERAND_SIZE: usize = 4;
 /// Bytes op_closure takes per upvalue: a local flag and a 2-byte index.
 pub const UPVALUE_DESCRIPTOR_SIZE: usize = 3;
 
@@ -193,6 +201,9 @@ pub const OpCode = enum(u8) {
     op_yield,
     op_block_given,
     op_return,
+    /// In a debug run's code only: a place the run can stop at (stops.zig), before each
+    /// statement and at each turn of a loop.
+    op_stop,
 };
 
 /// What follows an opcode in the code, in order: the one description of the bytecode's
@@ -241,10 +252,13 @@ pub const Operands = enum {
     /// A function constant of 1 byte or 2, then per upvalue a local flag and a 2-byte index.
     closure,
     closure_wide,
+    /// A 4-byte index in the file's stop table.
+    stop,
 };
 
 pub fn operandsOf(op: OpCode) Operands {
     return switch (op) {
+        .op_stop => .stop,
         .op_nil, .op_true, .op_false, .op_pop, .op_return, .op_add, .op_subtract, .op_multiply, .op_divide, .op_modulo, .op_exponent, .op_bitwise_and, .op_bitwise_or, .op_bitwise_xor, .op_shift_left, .op_shift_right, .op_equal, .op_case_equal, .op_less, .op_greater, .op_less_equal, .op_greater_equal, .op_cmp, .op_not, .op_negate, .op_positive, .op_bitwise_not, .op_dup, .op_dup_two, .op_array_push, .op_array_spread, .op_map_insert, .op_map_spread, .op_get_index, .op_set_index, .op_pop_rescue, .op_throw, .op_ensure_leave, .op_block_given, .op_is_nil, .op_is_instance, .op_inherit, .op_mixin, .op_break_block, .op_to_symbol => .none,
         .op_constant, .op_class, .op_module, .op_set_member, .op_method, .op_class_method, .op_defined, .op_get_class_var, .op_set_class_var, .op_import => .constant,
         .op_constant_wide, .op_class_wide, .op_module_wide, .op_set_member_wide, .op_method_wide, .op_class_method_wide, .op_defined_wide, .op_get_class_var_wide, .op_set_class_var_wide, .op_import_wide => .constant_wide,
@@ -424,6 +438,8 @@ pub const Chunk = struct {
     max_stack_slots: usize,
     local_count: usize,
     local_names: std.ArrayList([]const u8), // For REPL introspection
+    /// What a debugger needs of it; null but in a debug run.
+    debug: ?*stops.DebugInfo = null,
     /// A def's keyword parameters, which the VM checks a call's keywords against; any
     /// keyword is taken besides them when `open_keywords` (it declares `**opts`).
     keywords: std.ArrayList(Keyword) = .empty,
@@ -508,6 +524,7 @@ pub const Chunk = struct {
             .switch_table => 1 + @as(usize, code[at + 1]) * SWITCH_ENTRY_SIZE + JUMP_OPERAND_SIZE,
             .switch_table_wide => 2 + @as(usize, readU16(code, at + 1)) * SWITCH_ENTRY_SIZE + JUMP_OPERAND_SIZE,
             .closure => 1 + self.upvaluesOf(code[at + 1]) * UPVALUE_DESCRIPTOR_SIZE,
+            .stop => STOP_OPERAND_SIZE,
             .closure_wide => 2 + self.upvaluesOf(readU16(code, at + 1)) * UPVALUE_DESCRIPTOR_SIZE,
         };
         return 1 + operands;
@@ -555,6 +572,7 @@ pub const Chunk = struct {
         self.debug_spans.deinit(allocator);
         self.constants.deinit(allocator);
         self.keywords.deinit(allocator);
+        if (self.debug) |info| info.destroy(allocator);
         for (self.local_names.items) |name| allocator.free(name);
         self.local_names.deinit(allocator);
         self.* = init();

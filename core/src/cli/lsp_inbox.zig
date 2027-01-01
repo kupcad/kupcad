@@ -17,6 +17,7 @@
 
 const std = @import("std");
 const lsp = @import("lsp");
+const Attention = @import("../vm/attention.zig").Attention;
 
 const Id = lsp.JsonRPCMessage.ID;
 
@@ -35,7 +36,7 @@ pub const Work = struct {
     run: *const fn (context: *anyopaque) void,
     /// What `run` checks to stop early. Cleared before each run, set when an edit or a
     /// request arrives; work stopped this way must report itself `pending` again.
-    cancel: *std.atomic.Value(bool),
+    cancel: *Attention,
 };
 
 /// What the reader needs from a message: whether it is a request (and which), an edit, or a
@@ -125,7 +126,7 @@ pub const Inbox = struct {
         defer self.mutex.unlock(self.io);
         if (std.mem.eql(u8, method, CANCEL_METHOD)) {
             if (envelope.params) |params| if (params.id) |id| {
-                if (self.answering) |answering| if (answering.eql(id)) self.work.cancel.store(true, .release);
+                if (self.answering) |answering| if (answering.eql(id)) self.work.cancel.endRun();
                 try self.refuseQueued(id);
             };
             self.arrived.signal(self.io);
@@ -137,7 +138,7 @@ pub const Inbox = struct {
         // Another request doesn't stop one being answered: a hover would never show facts
         // while the editor asks for its highlights and code actions
         const stops_answer = self.answering != null and isEdit(method);
-        if (stops_work or stops_answer) self.work.cancel.store(true, .release);
+        if (stops_work or stops_answer) self.work.cancel.endRun();
         const owned = if (id) |i| try self.dupeId(i) else null;
         errdefer if (owned) |i| self.freeId(i);
         try self.queue.append(self.allocator, .{ .json = json, .id = owned });
@@ -187,7 +188,7 @@ pub const Inbox = struct {
                 const q = self.queue.orderedRemove(0);
                 // A request: what it does stops on an edit or a cancel from here on, as the
                 // work does (the flag cleared under the lock they set it under)
-                if (q.id != null) self.work.cancel.store(false, .release);
+                if (q.id != null) self.work.cancel.beginRun();
                 self.answering = q.id;
                 return q.json;
             }
@@ -207,7 +208,7 @@ pub const Inbox = struct {
     /// Runs the work without the lock, so the reader keeps queueing (and can cancel it).
     /// The cancel flag is cleared under the lock an edit sets it under, so none is lost.
     fn runWork(self: *Inbox) void {
-        self.work.cancel.store(false, .release);
+        self.work.cancel.beginRun();
         self.working = true;
         self.mutex.unlock(self.io);
         self.work.run(self.work.context);

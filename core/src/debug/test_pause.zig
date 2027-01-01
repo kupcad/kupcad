@@ -10,11 +10,17 @@ const Compiler = @import("../compiler/compiler.zig").Compiler;
 const vm_mod = @import("../vm/vm.zig");
 const VM = vm_mod.VM;
 const Paused = @import("paused.zig").Paused;
+const stack = @import("stack.zig");
+const MemoryVfs = @import("../vfs/memory.zig").MemoryVfs;
+const debugging_mod = @import("../vm/debugging.zig");
+const Debugging = debugging_mod.Debugging;
 
 /// A VM and what its pauses do, kept beside it: the debugger's handler is given the VM
 /// alone, and finds the rest by it (@fieldParentPtr).
 pub const PausingRun = struct {
     vm: VM,
+    /// Set for a debug run, compiled with stops (`debug`).
+    debugging: ?Debugging = null,
     /// Run at each pause, `pauses` counted from 1. Its failure fails the test (`run`).
     at_pause: *const fn (run: *PausingRun, paused: *Paused) anyerror!void,
     pauses: usize = 0,
@@ -26,6 +32,14 @@ pub const PausingRun = struct {
 
     pub fn deinit(self: *PausingRun) void {
         self.vm.deinit();
+        if (self.debugging) |*debugging| debugging.deinit(); // it outlives the VM
+    }
+
+    /// Makes the run a debug run, whose breakpoints and filters are set on what is given.
+    pub fn debug(self: *PausingRun) *Debugging {
+        self.debugging = .init(testing.allocator, testing.io);
+        self.vm.debugging = &self.debugging.?;
+        return &self.debugging.?;
     }
 
     /// Runs `source`, its lines known to the VM; fails as a pause did.
@@ -43,7 +57,6 @@ pub const PausingRun = struct {
         try compiler.compile(doc.tree.root);
         const result = self.vm.interpret(&code);
         if (self.failure) |err| return err;
-        try testing.expect(self.pauses > 0);
         return result;
     }
 
@@ -63,6 +76,70 @@ pub const PausingRun = struct {
         return (self.vm.globals.get(name) orelse return error.NoSuchGlobal).asNumber();
     }
 };
+
+/// How a run goes on from one of its pauses (expectPauses).
+pub const Action = struct { how: debugging_mod.Resume, granularity: debugging_mod.Granularity = .line };
+
+pub const IN: Action = .{ .how = .step_in };
+pub const OVER: Action = .{ .how = .step_over };
+pub const OUT: Action = .{ .how = .step_out };
+pub const GO: Action = .{ .how = .run };
+
+pub const DebugRun = struct {
+    source: []const u8,
+    /// The modules it imports, by path.
+    modules: []const struct { []const u8, []const u8 } = &.{},
+    breakpoints: []const struct { []const u8, debugging_mod.Wanted } = &.{},
+    /// Pause at the first stop.
+    pause_first: bool = false,
+    uncaught: bool = false,
+    raised: bool = false,
+    /// At each pause in turn; the run goes on from the ones after.
+    actions: []const Action = &.{},
+    result: vm_mod.InterpretResult = .ok,
+};
+
+/// Runs a script as a debug run, and compares its pauses: a line for each, why it paused and
+/// where ("breakpoint 3 f", "step lib.kup:2 block").
+pub fn expectPauses(given: DebugRun, expected: []const u8) !void {
+    const Pauses = struct {
+        run: PausingRun,
+        actions: []const Action,
+        log: std.Io.Writer.Allocating,
+
+        fn note(run: *PausingRun, paused: *Paused) anyerror!void {
+            const self: *@This() = @alignCast(@fieldParentPtr("run", run));
+            const frame = stack.frameAt(paused.vm, 0).?;
+            const debugging = &run.debugging.?;
+            try self.log.writer.print("{t} ", .{debugging.reason});
+            if (frame.module) |module| try self.log.writer.print("{s}:", .{module});
+            try self.log.writer.print("{d} {s}\n", .{ frame.position.?.line, frame.name });
+            const action: Action = if (run.pauses <= self.actions.len) self.actions[run.pauses - 1] else GO;
+            debugging.goOn(paused.vm, action.how, action.granularity);
+        }
+    };
+    var files: MemoryVfs = .init(testing.allocator);
+    defer files.deinit();
+    for (given.modules) |module| try files.vfs().writeFile(module[0], module[1]);
+    var pauses: Pauses = .{ .run = try .init(Pauses.note), .actions = given.actions, .log = .init(testing.allocator) };
+    defer pauses.run.deinit();
+    defer pauses.log.deinit();
+    pauses.run.vm.vfs = files.vfs();
+    pauses.run.vm.mute_errors = true;
+    const debugging = pauses.run.debug();
+    for (given.breakpoints) |breakpoint| {
+        var wanted: std.ArrayList(debugging_mod.Wanted) = .empty;
+        defer wanted.deinit(testing.allocator);
+        for (given.breakpoints) |other| if (std.mem.eql(u8, other[0], breakpoint[0])) try wanted.append(testing.allocator, other[1]);
+        try debugging.setBreakpoints(breakpoint[0], wanted.items);
+    }
+    debugging.stop_on_uncaught.store(given.uncaught, .release);
+    debugging.stop_on_raised.store(given.raised, .release);
+    if (given.pause_first) pauses.run.vm.attention.pause();
+    const result = try pauses.run.run(given.source);
+    try testing.expectEqualStrings(expected, pauses.log.written());
+    try testing.expectEqual(given.result, result);
+}
 
 /// The frame `from_top` frames out, as an index of `vm.frames`.
 pub fn frameIndex(paused: *const Paused, from_top: usize) usize {

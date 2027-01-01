@@ -1404,7 +1404,7 @@ fn cancelOnceStarted(vm: *VM) void {
     while (!cancel_test_started.load(.acquire)) testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     // Long enough for the run to be in its loop, which calls nothing
     testing.io.sleep(.fromMilliseconds(5), .awake) catch {};
-    vm.cancel_token.store(true, .release);
+    vm.attention.endRun();
 }
 
 test "VM: a loop that calls nothing is stopped by the cancel flag" {

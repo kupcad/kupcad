@@ -9,6 +9,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Paused = @import("../debug/paused.zig").Paused;
 const stack = @import("../debug/stack.zig");
+const NO_NAME = @import("../vm/chunk.zig").NO_NAME;
 const VM = @import("../vm/vm.zig").VM;
 const progress = @import("progress.zig");
 
@@ -219,7 +220,7 @@ fn printLocals(paused: *const Paused, out: *std.Io.Writer) !void {
     try out.writeAll("--- Locals ---\n");
     const frame = &vm.frames.items[vm.frames.items.len - 1];
     for (stack.localNames(frame), 0..) |name, i| {
-        if (std.mem.eql(u8, name, stack.NO_NAME)) continue;
+        if (std.mem.eql(u8, name, NO_NAME)) continue;
         try out.print("{s}: ", .{name});
         try vm.stack[frame.base_slot + i].stringify(true, out);
         try out.writeAll("\n");
@@ -284,7 +285,7 @@ fn evaluate(paused: *Paused, input: []const u8, limit_ms: ?u64, out: *std.Io.Wri
 /// success, its outputs unwritten and nothing it holds released.
 fn stopRun(vm: *VM, out: *std.Io.Writer) void {
     out.writeAll("Stopping the run.\n") catch {};
-    vm.cancel_token.store(true, .release);
+    vm.attention.endRun();
 }
 
 /// The terminal's lines, edited and recalled from the history (`readLine`).
@@ -315,7 +316,10 @@ pub fn debuggerLoop(vm: *VM) void {
 /// until one resumes the run, steps it or stops it.
 pub fn session(vm: *VM, lines: anytype, out: *std.Io.Writer) void {
     out.writeAll("\n===   KupCAD Debugger ===\nCommands: .step, .continue, .locals, .stack, .globals, .help\n") catch return;
-    if (vm.currentPosition()) |at| out.print("Break at line {d}, col {d}\n", .{ at.line, at.column }) catch return;
+    const place = vm.runningPlace();
+    if (place.position) |at| {
+        if (place.module) |module| out.print("Break in {s} at line {d}, col {d}\n", .{ module, at.line, at.column }) catch return else out.print("Break at line {d}, col {d}\n", .{ at.line, at.column }) catch return;
+    }
 
     var paused: Paused = .init(vm);
     defer paused.deinit();
@@ -338,10 +342,9 @@ pub fn session(vm: *VM, lines: anytype, out: *std.Io.Writer) void {
 
         if (isCommand(trimmed, ".c", ".continue")) {
             out.writeAll("Resuming execution...\n\n") catch return;
-            vm.hooks.setStep(false);
             break;
         } else if (isCommand(trimmed, ".s", ".step")) {
-            vm.hooks.setStep(true);
+            if (vm.debugging) |debugging| debugging.goOn(vm, .step_in, .line);
             break;
         } else if (isCommand(trimmed, ".q", ".exit") or std.mem.eql(u8, trimmed, ".quit")) {
             stopRun(vm, out);

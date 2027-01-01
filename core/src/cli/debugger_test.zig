@@ -5,6 +5,7 @@ const std = @import("std");
 const testing = std.testing;
 const debugger = @import("debugger.zig");
 const support = @import("../test_support.zig");
+const Debugging = @import("../vm/debugging.zig").Debugging;
 const VM = @import("../vm/vm.zig").VM;
 const InterpretResult = @import("../vm/vm.zig").InterpretResult;
 const chunk = @import("../vm/chunk.zig");
@@ -66,6 +67,11 @@ const Paused = struct {
 /// the CLI makes them, so a pause says where it is.
 fn runPaused(paused: *Paused, source: []const u8) !InterpretResult {
     paused.vm.debugger_handler = paused.handler;
+    // A debug run, as the CLI makes one that opens a debugger
+    var debugging: Debugging = .init(testing.allocator, testing.io);
+    defer debugging.deinit();
+    paused.vm.debugging = &debugging;
+    defer paused.vm.debugging = null;
     var doc = try Document.parse(testing.allocator, source);
     defer doc.deinit();
     paused.vm.line_index = &doc.line_index;

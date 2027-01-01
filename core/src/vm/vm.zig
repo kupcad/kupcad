@@ -27,6 +27,9 @@ const kernel = @import("../kernel/kernel.zig");
 const kernel_interrupt = @import("../kernel/interrupt.zig");
 const RunWatch = @import("run_watch.zig").RunWatch;
 const PauseClock = @import("pause_clock.zig").PauseClock;
+const Attention = @import("attention.zig").Attention;
+const Stop = @import("stops.zig").Stop;
+const Debugging = @import("debugging.zig").Debugging;
 const Vfs = @import("../vfs/vfs.zig").Vfs;
 const LineIndex = @import("../core/line_index.zig").LineIndex;
 const EngineConfig = @import("../core/engine_config.zig").EngineConfig;
@@ -43,13 +46,13 @@ pub const Host = host_mod.Host;
 
 /// How the VM's helpers that are written to be inlined are called: inlined where the build
 /// optimises, and as calls in a debug build. Inlined there, each use keeps its own
-/// arguments and locals in its caller's stack frame, and nearly all of them are runUntil's,
+/// arguments and locals in its caller's stack frame, and nearly all of them are runLoop's,
 /// whose frame every run nested in a built-in's call holds: as calls, a level of a debug
 /// build takes 20 KiB where it took 33 (vm_runtime_test keeps MAX_NESTED_RUNS of them
 /// within the native stack). An optimised build is the same machine code either way.
 const RELEASE_INLINE: std.builtin.CallingConvention = if (builtin.mode == .debug) .auto else .@"inline";
 
-/// Where runUntil's code starts: at a memory page. The loop's speed depends on where its
+/// Where runLoop's code starts: at a memory page. The loop's speed depends on where its
 /// instructions lie, so code added anywhere before it in the binary moved the loop and
 /// changed it: two builds with the same loop, one with a print added to the session's
 /// start, differed by 5 % on a loop of locals (an M3, measured over placements of the
@@ -210,6 +213,11 @@ const SwitchMatch = struct {
     jump_offset: usize,
 };
 
+/// The code a frame runs; null for a frame of no chunk.
+pub fn chunkOf(frame: *const CallFrame) ?*const chunk.Chunk {
+    return @ptrCast(@alignCast(frame.closure.function.chunk orelse return null));
+}
+
 pub const CallFrame = struct {
     closure: *value.ObjClosure,
     ip: usize,
@@ -222,13 +230,6 @@ pub const CallFrame = struct {
         const chunk_ptr = self.closure.function.chunk orelse return null;
         const exec_chunk: *chunk.Chunk = @ptrCast(@alignCast(chunk_ptr));
         return exec_chunk.getOffset(if (self.ip > 0) self.ip - 1 else 0);
-    }
-
-    /// The source offset of the instruction the frame runs next: where a step pauses.
-    pub fn nextOffset(self: *const CallFrame) ?u32 {
-        const chunk_ptr = self.closure.function.chunk orelse return null;
-        const exec_chunk: *chunk.Chunk = @ptrCast(@alignCast(chunk_ptr));
-        return exec_chunk.getOffset(self.ip);
     }
 };
 
@@ -277,12 +278,8 @@ pub const VM = struct {
     gc: memory.GC,
     line_index: ?*const LineIndex = null, // Injected by CLI for debugging
     profiler: ?*profiler_mod.Profiler = null, // First-class tracing profiler
-    debugger_step_handler: ?*const fn (vm: *VM) void = null,
-    /// Set while the step handler has the run: the top frame is before its next instruction,
-    /// the line stepped to, not after its last (where an error is placed, and where the pause
-    /// said it was: the line stepped from).
-    paused_at_step: bool = false,
-    /// Opens the interactive debugger when a script calls `debugger()`. Null (the default)
+    /// Opens the interactive debugger when a script calls `debugger()`, and where a debug run
+    /// stops (`debugging`). Null (the default)
     /// where no one is at a terminal to answer it, such as the LSP, whose stdin and stdout
     /// carry the protocol: there `debugger()` does nothing.
     debugger_handler: ?*const fn (vm: *VM) void = null,
@@ -411,7 +408,7 @@ pub const VM = struct {
 
     // safety for infinite loops
     instruction_count: usize,
-    /// The instruction budget, zealous GC and debugger stepping, behind one flag.
+    /// The instruction budget, the deadline and zealous GC, behind one flag.
     hooks: InstructionHooks,
     import_depth: u8 = 0,
     // max call stack
@@ -421,7 +418,9 @@ pub const VM = struct {
     /// time goes to the kernel, which is C++ the fuzzer can't see into.
     evaluates_geometry: bool = true,
 
-    cancel_token: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// What the run is asked to do, by its host from another thread or by the VM itself; read
+    /// once a turn of a loop and once a call.
+    attention: Attention = .{},
     /// Where `s[i]` last read a string whose characters aren't a byte each, so the next
     /// character is a step away (ObjString.Cursor). Dropped at each collection.
     string_cursor: value.ObjString.Cursor = .{},
@@ -459,6 +458,14 @@ pub const VM = struct {
     /// How many results the evaluator has built, a cache's hit not being one: what an edit
     /// cost a session, for its tests.
     results_built: usize = 0,
+    /// The debug run this VM is in, whose files are compiled with stops; null in any other.
+    debugging: ?*Debugging = null,
+    /// A stop is taken where the frames are no deeper than this: 0 for no step (a run has a
+    /// frame), the most for a step into a call, the frames there are for a step over one, one
+    /// less for a step out (Debugging.goOn).
+    stop_within: usize = 0,
+    /// Whether what runs is evaluated at a pause (debug/evaluation.zig), which stops nowhere.
+    evaluating: bool = false,
 
     const STACK_GROW_FACTOR: usize = 2;
     pub const MAX_IMPORT_DEPTH: u8 = 64;
@@ -509,7 +516,6 @@ pub const VM = struct {
                 .profiler = null,
                 .config_stack = config_stack,
                 .line_index = null,
-                .debugger_step_handler = null,
                 .rescue_frames = rescue_frames,
                 .param_registry = .{},
                 .param_lookup = .empty,
@@ -801,7 +807,7 @@ pub const VM = struct {
 
     /// The same instructions on any other value (a String, a Vector) or an overflow:
     /// through the operator's own instruction, then the store, unless it raised (a rescue
-    /// has moved the run to its handler). Out of runUntil, whose frame every nested run
+    /// has moved the run to its handler). Out of runLoop, whose frame every nested run
     /// takes (the Debug build keeps a slot for each arm's locals).
     fn executeStepLocal(self: *VM, frame: *CallFrame, exec_chunk: *chunk.Chunk, op: chunk.OpCode) InterpretResult {
         const slot = exec_chunk.code.items[frame.ip];
@@ -819,7 +825,7 @@ pub const VM = struct {
         return res;
     }
 
-    /// The instruction at the frame's ip, which it moves past: runUntil's next, fetched in
+    /// The instruction at the frame's ip, which it moves past: runLoop's next, fetched in
     /// a `continue :dispatch`.
     fn nextOp(frame: *CallFrame, code: []const u8, ip: *usize) callconv(RELEASE_INLINE) chunk.OpCode {
         const instruction = code[ip.*];
@@ -860,7 +866,7 @@ pub const VM = struct {
         return true;
     }
 
-    /// `push` for runUntil's arms that keep the stack's top in a local: stored to the VM,
+    /// `push` for runLoop's arms that keep the stack's top in a local: stored to the VM,
     /// never loaded back.
     fn pushAt(self: *VM, stack: *[]value.Value, top: *usize, val: value.Value) callconv(RELEASE_INLINE) void {
         if (top.* >= stack.len) {
@@ -881,49 +887,75 @@ pub const VM = struct {
         return stack[top.*];
     }
 
-    /// The instruction hooks that are on (see InstructionHooks): the budget, zealous GC and
-    /// the debugger's stop at a new line. A result ends the run.
-    fn beforeInstruction(self: *VM, frame: *const CallFrame, exec_chunk: *const chunk.Chunk, previous_line: *?u32) ?InterpretResult {
-        if (self.hooks.limit > 0 or self.hooks.deadline != null) self.instruction_count += 1;
-        if (self.hooks.limit > 0 and self.instruction_count > self.hooks.limit) {
+    /// The instruction hooks that are on (see InstructionHooks): the budget, the deadline
+    /// and zealous GC. A result ends the run.
+    fn beforeInstruction(self: *VM) ?InterpretResult {
+        if (self.hooks.countsInstructions()) self.instruction_count += 1;
+        if (self.hooks.limit > 0 and self.instruction_count > self.hooks.limit and !self.nextIsStop()) {
+            self.reachNext();
             self.runtimeError("Execution limit: the run took more than {d} instructions, the budget where this host runs scripts; a loop that never ends, or a model too heavy for it.", .{self.hooks.limit});
             return .execution_limit_exceeded;
         }
         if (self.instruction_count % TIME_CHECK_INTERVAL == 0 and self.pastDeadline()) {
+            self.reachNext();
             self.runtimeError(TIME_LIMIT_MESSAGE, .{self.hooks.time_limit_ms});
             return .execution_limit_exceeded;
         }
         // A full collection before the instruction: a value a native forgot to root is
         // swept now, and the next instruction to use it fails.
         if (self.hooks.zealous_gc) self.gc.collectGarbage(self, false);
-        if (self.hooks.step) {
-            const li = self.line_index orelse return null;
-            const current_line = li.getLine(exec_chunk.getOffset(frame.ip));
-            const prev = previous_line.* orelse {
-                // The first instruction of this step.
-                previous_line.* = current_line;
-                return null;
-            };
-            if (current_line == prev) return null;
-            if (self.debugger_step_handler) |handler| {
-                // A new line: the debugger takes over, then the step goes on from it.
-                self.paused_at_step = true;
-                self.openDebugger(handler);
-                self.paused_at_step = false;
-                previous_line.* = current_line;
-            } else {
-                // Nobody to pause for (a host armed stepping without a handler): the run
-                // goes on, as debugger() does without a host. It used to end here with a
-                // `paused` result no caller could resume.
-                self.hooks.setStep(false);
-            }
-        }
         return null;
     }
 
-    /// How far runUntil may go on from one instruction to the next (`continue :dispatch`)
+    /// Whether the next instruction is a debug run's stop, which takes its own count back: a
+    /// budget ends the run at the statement after it, as it does any other run.
+    fn nextIsStop(self: *const VM) bool {
+        const frame = &self.frames.items[self.frames.items.len - 1];
+        const code: *const chunk.Chunk = @ptrCast(@alignCast(frame.closure.function.chunk.?));
+        return code.code.items[frame.ip] == @backingInt(chunk.OpCode.op_stop);
+    }
+
+    /// The run ends before its next instruction: an error is placed there. After a jump back,
+    /// the instruction behind it in the code is no part of the loop (a loop without end was
+    /// told at the line above it).
+    fn reachNext(self: *VM) void {
+        self.frames.items[self.frames.items.len - 1].ip += 1;
+    }
+
+    /// A stop of a debug run's code (op_stop): taken if it has a breakpoint, or if a step or a
+    /// pause ends at it. Out of the run loop, and back through its checks as a call is: an
+    /// arm that went straight on to the next instruction made the compiler emit the loop's
+    /// other arms differently, and a normal run took 4-5% more machine instructions.
+    noinline fn passStop(self: *VM, frame: *CallFrame, exec_chunk: *const chunk.Chunk) void {
+        const index = chunk.readU32(exec_chunk.code.items, frame.ip);
+        frame.ip += chunk.STOP_OPERAND_SIZE;
+        // No instruction of the script's: a budget and a deadline count a debug run as any other
+        if (self.hooks.countsInstructions()) self.instruction_count -= 1;
+        const stop = &exec_chunk.debug.?.table.stops.items[index];
+        if (stop.breakpoint.load(.monotonic) != 0 or self.frames.items.len <= self.stop_within) {
+            @branchHint(.unlikely);
+            self.takeStop(exec_chunk, stop);
+        }
+    }
+
+    fn takeStop(self: *VM, exec_chunk: *const chunk.Chunk, stop: *const Stop) void {
+        if (self.evaluating) return;
+        const debugging = self.debugging orelse return;
+        debugging.atStop(self, exec_chunk, stop);
+    }
+
+    /// Does what the run was asked (Attention); whether it is to end.
+    fn attend(self: *VM) bool {
+        // Asked of an evaluation already over
+        if (!self.evaluating) _ = self.attention.clearEvaluation();
+        if (self.attention.ending()) return true;
+        if (self.attention.takePause() and !self.evaluating) if (self.debugging) |debugging| debugging.pauseNext(self);
+        return false;
+    }
+
+    /// How far runLoop may go on from one instruction to the next (`continue :dispatch`)
     /// before it comes back to its checks: without end with no hook on, not at all with a
-    /// hook that acts before every instruction (zealous GC, stepping), and with a budget or
+    /// hook that acts before every instruction (zealous GC), and with a budget or
     /// a deadline up to the instruction that would pass the budget or that looks at the
     /// clock, each one counted as beforeInstruction counts it.
     const Onward = struct {
@@ -937,7 +969,7 @@ pub const VM = struct {
             const hooks = &vm.hooks;
             const count = vm.instruction_count;
             if (!hooks.active) return .{ .free = true, .count = count, .due = count };
-            if (hooks.zealous_gc or hooks.step) return .{ .free = false, .count = count, .due = count };
+            if (hooks.zealous_gc) return .{ .free = false, .count = count, .due = count };
             var left: usize = std.math.maxInt(usize) - count;
             if (hooks.limit > 0) left = hooks.limit -| count;
             if (hooks.deadline != null) left = @min(left, TIME_CHECK_INTERVAL - 1 - count % TIME_CHECK_INTERVAL);
@@ -954,7 +986,8 @@ pub const VM = struct {
         }
     };
 
-    pub fn runUntil(self: *VM, target_depth: usize) align(RUN_LOOP_ALIGN) InterpretResult {
+    /// Runs until the frames are back to `target_depth`, or the run ends.
+    pub fn runUntil(self: *VM, target_depth: usize) InterpretResult {
         // A run nested in a native's call (a block it calls through callClosureSync, an
         // import) has a scratch arena of its own: the native's is set aside as it is, the
         // native may still be using it, and the run's goes as the run ends, even after an
@@ -973,21 +1006,26 @@ pub const VM = struct {
             } else _ = self.scratch_arena.reset(.retain_capacity);
         }
 
-        var previous_line: ?u32 = null; // Track line boundary
+        while (true) {
+            if (self.runLoop(target_depth)) |result| return result;
+            if (self.attend()) return .runtime_error;
+        }
+    }
 
+    /// The dispatch loop, until the frames are back to `target_depth` or the run ends; null as
+    /// something is asked of the run (Attention), which runUntil sees to. Done in here, the
+    /// call made the compiler keep less of the loop in registers, and every run took 3% more
+    /// machine instructions.
+    fn runLoop(self: *VM, target_depth: usize) align(RUN_LOOP_ALIGN) ?InterpretResult {
         while (self.frames.items.len > target_depth) {
+            if (self.attention.asked()) return null;
 
-            // A relaxed load: the flag publishes nothing, the run only has to see it soon.
-            if (self.cancel_token.load(.monotonic)) return .runtime_error;
-
-            var frame = &self.frames.items[self.frames.items.len - 1];
+            const frame = &self.frames.items[self.frames.items.len - 1];
             const exec_chunk: *chunk.Chunk = @ptrCast(@alignCast(frame.closure.function.chunk.?));
 
             if (self.hooks.active) {
-                @branchHint(.unlikely); // off unless a host, a test or the debugger turns a hook on
-                if (self.beforeInstruction(frame, exec_chunk, &previous_line)) |stop| return stop;
-                // The debugger may have run an expression, and the frames grown under `frame`
-                frame = &self.frames.items[self.frames.items.len - 1];
+                @branchHint(.unlikely); // off unless a host or a test turns a hook on
+                if (self.beforeInstruction()) |stop| return stop;
             }
 
             // Prevent runaway instruction pointer
@@ -1013,8 +1051,8 @@ pub const VM = struct {
             // An instruction that can't fail, call or leave the frame goes on to the next one
             // straight away (`continue :dispatch`), past the checks above, as far as the
             // hooks allow (Onward): the frame and chunk are the same, and op_loop, a call and
-            // a return come back through them, so the cancel flag is still read once a loop
-            // iteration and a call.
+            // a return come back through them, so the attention word is still read once a
+            // loop iteration and a call.
             var onward: Onward = .of(self);
 
             // The short, frequent instructions are written out here; the others are
@@ -1308,13 +1346,14 @@ pub const VM = struct {
                     ip = ip + chunk.JUMP_OPERAND_SIZE - chunk.readU32(code, ip); // backwards
                     frame.ip = ip;
                     self.recycleScratch();
-                    // The flag is read once a turn here, as the checks above read it
-                    if (self.cancel_token.load(.monotonic)) return .runtime_error;
+                    // Read once a turn here, as the checks above read it
+                    if (self.attention.asked()) return null;
                     if (onward.take(self)) {
                         op = nextOp(frame, code, &ip);
                         continue :dispatch op;
                     }
                 },
+                .op_stop => self.passStop(frame, exec_chunk),
                 .op_switch, .op_switch_wide => self.executeSwitch(frame, exec_chunk, op == .op_switch_wide),
                 .op_for_next => if (ended(self.executeForNext(frame, exec_chunk))) |res| return res,
                 .op_dup => {
@@ -1833,7 +1872,7 @@ pub const VM = struct {
     }
 
     /// A class made with no name (`Data.define`) takes the name of the first constant it is
-    /// assigned to, as in Ruby: `Point = Data.define(:x, :y)` is Point. Out of runUntil, whose
+    /// assigned to, as in Ruby: `Point = Data.define(:x, :y)` is Point. Out of runLoop, whose
     /// frame every nested run takes. A name that can't be allocated leaves it nameless.
     fn nameAnonymousClass(self: *VM, class: *value.ObjClass, name: []const u8) void {
         if (class.name.chars.len > 0) return;
@@ -2302,7 +2341,7 @@ pub const VM = struct {
     /// A run begins: a `cancel` from before it doesn't stop it, and its time limit, if any,
     /// is its own (`--watch` gives each run the whole of it).
     pub fn beginRun(self: *VM) void {
-        self.cancel_token.store(false, .release);
+        self.attention.beginRun();
         self.interrupt.reset();
         self.restartTimeLimit();
     }
@@ -2312,7 +2351,7 @@ pub const VM = struct {
     /// or on a cancel (run_watch.zig).
     pub fn enterKernel(self: *VM) KernelScope {
         const watched = if (self.hooks.deadline) |deadline| watched: {
-            self.run_watch.enter(self.io, &self.interrupt, &self.cancel_token, deadline);
+            self.run_watch.enter(self.io, &self.interrupt, &self.attention, deadline);
             break :watched true;
         } else false;
         return .{ .vm = self, .scope = .enter(&self.interrupt), .watched = watched };
@@ -2332,7 +2371,7 @@ pub const VM = struct {
     /// A kernel operation was stopped by the run's interrupt: the run ends as it would have
     /// between two operations, canceled or past its time limit, and no `rescue` goes on.
     pub fn stoppedInKernel(self: *VM) error{Canceled} {
-        if (self.cancel_token.load(.acquire)) return error.Canceled;
+        if (self.attention.ending()) return error.Canceled;
         return self.failTimeLimit();
     }
 
@@ -2346,13 +2385,20 @@ pub const VM = struct {
     /// the run canceled, so no `rescue` in the script goes on past it.
     pub fn failTimeLimit(self: *VM) error{Canceled} {
         self.reportError(TIME_LIMIT_MESSAGE, .{self.hooks.time_limit_ms});
-        self.cancel_token.store(true, .release);
+        self.endWhatRuns();
         return error.Canceled;
+    }
+
+    /// Ends what runs, past a limit: the run, or what is evaluated at its pause, which the run
+    /// outlives.
+    pub fn endWhatRuns(self: *VM) void {
+        if (self.evaluating) self.attention.endEvaluation() else self.attention.endRun();
     }
 
     /// Opens `handler`, the host's debugger, with the run's time limit stopped (PauseClock):
     /// the time a person spends at its prompt isn't the run's.
     pub fn openDebugger(self: *VM, handler: *const fn (vm: *VM) void) void {
+        self.stop_within = 0; // a step ends at any pause
         const clock: PauseClock = .stop(self);
         defer clock.start(self);
         handler(self);
@@ -2610,9 +2656,7 @@ pub const VM = struct {
     pub fn currentPosition(self: *const VM) ?LinePosition {
         const li = self.line_index orelse return null;
         const frame = self.innermostScriptFrame() orelse return null;
-        const stepped_to = self.paused_at_step and frame == &self.frames.items[self.frames.items.len - 1];
-        const offset = (if (stepped_to) frame.nextOffset() else frame.sourceOffset()) orelse return null;
-        const at = li.humanPosition(offset);
+        const at = li.humanPosition(frame.sourceOffset() orelse return null);
         return .{ .line = at.line, .column = at.column };
     }
 
@@ -3211,7 +3255,7 @@ pub const VM = struct {
     }
 
     /// Imports a module: from the cache, or read, compiled by the host (Host.compile_module), verified, run and cached.
-    /// Null to go on to the next instruction; a result is runUntil's to return.
+    /// Null to go on to the next instruction; a result is runLoop's to return.
     fn executeImport(self: *VM, frame: *CallFrame, exec_chunk: *chunk.Chunk, is_wide: bool) ?InterpretResult {
         const path_idx = self.readOperand(exec_chunk, frame, is_wide);
         const path_val = exec_chunk.constants.items[path_idx];
@@ -3351,7 +3395,7 @@ pub const VM = struct {
     }
 
     /// `receiver.name`: an instance field, a reader method called, a module or class member, or a method of a value class.
-    /// Null to go on to the next instruction; a result is runUntil's to return.
+    /// Null to go on to the next instruction; a result is runLoop's to return.
     fn executeGetProperty(self: *VM, frame: *CallFrame, exec_chunk: *chunk.Chunk, is_wide: bool) callconv(RELEASE_INLINE) ?InterpretResult {
         const name_val = self.readValueOperand(exec_chunk, frame, is_wide);
         const name_str = name_val.asString().chars;
@@ -3439,7 +3483,7 @@ pub const VM = struct {
     }
 
     /// `super(...)`: the running method of the class above the one that defines it, on the same receiver.
-    /// Null to go on to the next instruction; a result is runUntil's to return.
+    /// Null to go on to the next instruction; a result is runLoop's to return.
     fn executeSuperInvoke(self: *VM, frame: *CallFrame, exec_chunk: *chunk.Chunk, target_depth: usize) ?InterpretResult {
         const raw_count = exec_chunk.code.items[frame.ip];
         const flags: chunk.CallFlags = @bitCast(exec_chunk.code.items[frame.ip + 1]);
@@ -3496,7 +3540,7 @@ pub const VM = struct {
     }
 
     /// `yield(...)`: calls the block of the method the code is in.
-    /// Null to go on to the next instruction; a result is runUntil's to return.
+    /// Null to go on to the next instruction; a result is runLoop's to return.
     fn executeYield(self: *VM, frame: *CallFrame, exec_chunk: *chunk.Chunk, target_depth: usize) ?InterpretResult {
         const raw_count = exec_chunk.code.items[frame.ip];
         const flags: chunk.CallFlags = @bitCast(exec_chunk.code.items[frame.ip + 1]);
@@ -4200,7 +4244,7 @@ pub const VM = struct {
             error.FatalError => return .runtime_error,
             // The run was canceled or is past its time limit (failTimeLimit recorded which):
             // its end, not a failure of what was called
-            error.Canceled => if (self.cancel_token.load(.acquire)) return .runtime_error else return self.nativeFailed(name, err),
+            error.Canceled => if (self.attention.ending()) return .runtime_error else return self.nativeFailed(name, err),
             error.Unwind => {
                 self.restoreAfterUnwind(caller_depth);
                 return .ok;
@@ -4423,6 +4467,7 @@ pub const VM = struct {
         else
             null;
 
+        if (self.debugging) |debugging| debugging.atThrow(self, err_val);
         if (self.rescue_frames.items.len == 0) return self.reportUncaught(err_val);
         return self.unwindToRescue(err_val);
     }
@@ -4523,7 +4568,7 @@ pub const VM = struct {
         // Handled: what was reported on the way here (e.g. by a native) failed nothing; but a
         // canceled run (past its time limit, or by its host) stops at the next instruction,
         // and what was reported says why.
-        if (!self.cancel_token.load(.monotonic)) self.clearLastError();
+        if (!self.attention.ending()) self.clearLastError();
         self.unwind_stack.append(self.allocator, .{
             .err_val = err_val,
             .stack_top = r_frame.stack_top,

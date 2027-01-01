@@ -45,6 +45,15 @@ pub fn disassembleInstruction(c: *const chunk.Chunk, offset: usize, writer: anyt
         .global, .global_wide => |layout| return cacheOperand("global cache", try constantInstruction(name, c, offset, layout == .global_wide, writer), c, writer),
         .property, .property_wide => |layout| return cacheOperand("ic", try constantInstruction(name, c, offset, layout == .property_wide, writer), c, writer),
         .invoke, .invoke_wide => |layout| return cacheOperand("ic", try invokeInstruction(name, c, offset, layout == .invoke_wide, writer), c, writer),
+        .stop => {
+            const index = chunk.readU32(c.code.items, offset + 1);
+            const place = if (c.debug) |info| (if (index < info.table.stops.items.len) info.table.stops.items[index] else null) else null;
+            if (place) |stop|
+                try writer.print("{s: <16} {d: >4} {d}:{d}\n", .{ name, index, stop.line, stop.column })
+            else
+                try writer.print("{s: <16} {d: >4} <no such stop>\n", .{ name, index });
+            return offset + 1 + chunk.STOP_OPERAND_SIZE;
+        },
         .for_next => {
             const slot = chunk.readU16(c.code.items, offset + 1);
             const exit = offset + 7 + chunk.readU32(c.code.items, offset + 3);

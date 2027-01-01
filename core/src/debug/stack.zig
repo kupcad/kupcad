@@ -7,12 +7,11 @@ const chunk = @import("../vm/chunk.zig");
 const vm_mod = @import("../vm/vm.zig");
 const VM = vm_mod.VM;
 const CallFrame = vm_mod.CallFrame;
+const chunkOf = vm_mod.chunkOf;
 
 /// What a frame that is no function's is called, as a backtrace calls it.
 const SCRIPT_NAME = "script";
 const BLOCK_NAME = "block";
-/// What the compiler names a slot no variable has (Chunk.local_names).
-pub const NO_NAME = "<anonymous>";
 /// Calls a block or a lambda itself, no built-in in between.
 const CALL_NAME = "call";
 
@@ -51,13 +50,16 @@ pub fn frameAt(vm: *const VM, from_top: usize) ?Frame {
     };
 }
 
-/// The names of a frame's variables, by slot; slots no name refers to are "<anonymous>".
+/// The names of a frame's variables, by slot; slots no name refers to are chunk.NO_NAME.
 pub fn localNames(frame: *const CallFrame) []const []const u8 {
     return (chunkOf(frame) orelse return &.{}).local_names.items;
 }
 
-pub fn chunkOf(frame: *const CallFrame) ?*const chunk.Chunk {
-    return @ptrCast(@alignCast(frame.closure.function.chunk orelse return null));
+/// The names of the outer variables a frame's block captures, by upvalue, as localNames; none
+/// but in a debug run.
+pub fn capturedNames(frame: *const CallFrame) []const []const u8 {
+    const info = (chunkOf(frame) orelse return &.{}).debug orelse return &.{};
+    return info.captured_names.items;
 }
 
 /// The name of the built-in that called the frame at `index`, null when the code of the frame

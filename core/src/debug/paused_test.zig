@@ -141,7 +141,7 @@ test "debug evaluate: a value, an error and a compile error leave the run as it 
                 try testing.expectEqual(before, State.of(paused.vm));
                 try testing.expect(paused.vm.last_error == null);
             }
-            try testing.expect(!paused.vm.cancel_token.load(.acquire));
+            try testing.expect(!paused.vm.attention.ending());
         }
     }.look);
     defer run.deinit();
