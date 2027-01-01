@@ -739,6 +739,17 @@ fn expectTurnRefused(body: *const Body) !void {
     try testing.expectEqualStrings("how far round an edge without an image steps or ends", diag.first().?.label);
 }
 
+/// The checker names that the shell's volume is not known, and does not take its way round from the
+/// faces that are measured.
+fn expectUnmeasuredNamed(body: *const Body) !void {
+    var report = try check.run(a, body, .geometric);
+    defer report.deinit(a);
+    for (report.findings.items) |f| {
+        if (f.code == .limit_exceeded) return;
+    }
+    return error.TestPassedUnmeasured;
+}
+
 test "accuracy: where the turn an edge without an image runs on cannot be told, the measure is refused, not taken on another" {
     var diag = Diagnostics.init(a);
     defer diag.deinit();
@@ -752,6 +763,7 @@ test "accuracy: where the turn an edge without an image runs on cannot be told, 
     }
     forgetImages(&ball);
     try expectTurnRefused(&ball);
+    try expectUnmeasuredNamed(&ball);
     // A loop that ends a turn on from where it began: a wall between two whole circles
     const HEIGHT = 2;
     var b = try primitives.Builder.init(a, tol, .solid, &diag);
@@ -791,6 +803,7 @@ test "accuracy: where the turn an edge without an image runs on cannot be told, 
         break;
     }
     try expectTurnRefused(&can);
+    try expectUnmeasuredNamed(&can);
 }
 
 /// `e` run the other way.
@@ -1112,6 +1125,7 @@ test "accuracy: a NURBS surface whose rows' weights change over at more places t
         }
         try testing.expectError(error.LimitExceeded, mass.mass(&body, .{}, &diag));
         try testing.expectEqualStrings("the places the weights of a face's surface change over at", diag.first().?.label);
+        try expectUnmeasuredNamed(&body);
     }
 }
 

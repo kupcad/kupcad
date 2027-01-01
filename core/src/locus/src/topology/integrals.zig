@@ -1543,7 +1543,14 @@ fn curvedFace(comptime n: usize, body: *const Body, f: types.FaceIndex, total: *
         const first = scratch.sides.items.len;
         try loopSides(body, l, surface, total.field.reach, &scratch.sides, diag);
         const sides = scratch.sides.items[first..];
-        if (joinTurns(surface, sides, total)) |apart| return total.lose("how far round an edge without an image steps or ends", apart, QUARTER);
+        if (joinTurns(surface, sides, total)) |apart| {
+            // Nothing of the face is known, and the shell's sums say so: left out of them alone, a
+            // cylinder's side run three quarters round for one, was a sound solid's to the checker
+            // by the volume of its other faces
+            total.volume_off = std.math.inf(f64);
+            total.area_off = std.math.inf(f64);
+            return total.lose("how far round an edge without an image steps or ends", apart, QUARTER);
+        }
         if (total.stopped()) return;
         for (sides, 0..) |*side, i| side.b = sides[(i + 1) % sides.len].a;
         for (sides) |*side| {
@@ -1934,6 +1941,8 @@ fn sumOver(comptime n: usize, allocator: std.mem.Allocator, strips: anytype, tot
     while (pieces.next()) |stretch| {
         if (pieces.crowded) {
             total.lose("the places the weights of a face's surface change over at", MAX_PLACES + 1, MAX_PLACES);
+            // The rest of the side is not in the sums, and their error says so
+            sum.add(.{ .off = @splat(std.math.inf(f64)) });
             break;
         }
         const run = stretch.to - stretch.from;
