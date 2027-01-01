@@ -36,6 +36,14 @@ const level_fine = Tolerance.fromZone(1e-7);
 /// A turn past the half by less than one, and how large its profile and tolerance are: from a
 /// zone of 1e-5 to one of 10.
 const LONG_TURN: f64 = 4;
+
+/// Discs reaching so many zones past the axis, their circles split at these angles, and the turns
+/// they make; what their sides may be off by, in zones over the whole surface.
+const PAST_RADII = [_]f64{ 1e-4, 3e-4, 1e-3, 1, 1e3 };
+const PAST_OVERS = [_]f64{ 0.1, 0.5, 0.99 };
+const PAST_SPLITS = [_]f64{ 0, 0.85, std.math.pi / 2.0 };
+const PAST_TURNS = [_]f64{ 0.3, 2.7, 4, 6 };
+const PAST_OFF: f64 = 0.1;
 const TURN_SCALES = [_]f64{ 1, 1024, 131072, 1048576 };
 /// Where a spline's parameter, 0 to 1, has it turn back, how much later it turns on again, less
 /// than a quarter, and how far it reaches.
@@ -2142,6 +2150,27 @@ test "revolve: a disc touching the axis inside an edge is what it is touching it
             defer solid.deinit();
             try test_helpers.expectValidAt(&solid, .global);
             try testing.expectApproxEqRel(angle * std.math.pi * c[0], (try mass.mass(&solid, .{}, &diag)).volume, 1e-9);
+        }
+    };
+}
+
+test "revolve: a disc reaching past the axis by part of the zone is turned partway whatever its radius, wherever its circle is split: its arc lies on the tube from either side (the sweep of the conditions: refused edge_off_surface where small, the arc past the axis measured from its own side's tube alone)" {
+    for (PAST_RADII) |r| for (PAST_OVERS) |over| for (PAST_SPLITS) |at| for (PAST_TURNS) |angle| {
+        // The caps of the smallest turned a little, or all but a little, are too near at its vertices
+        if (r < 1e-3 and @abs(angle - std.math.pi) > 1) continue;
+        const centre = r - over * tol.zone;
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const halves = circleHalves(.{ centre, 0 }, r, at, true);
+        var profile = try drawnSheet(tol, &.{&halves}, &diag);
+        defer profile.deinit();
+        for ([_]usize{ 0, 4, 11, 20 }) |k| {
+            errdefer std.debug.print("radius {e}, {d} zones past, split at {d}, angle {d}, frame {d}: {f}\n", .{ r, over, at, angle, k, diag });
+            var solid = try revolvedInFrame(&profile, k, angle, &diag);
+            defer solid.deinit();
+            try test_helpers.expectValidAt(&solid, .global);
+            const m = try mass.mass(&solid, .{}, &diag);
+            try testing.expectApproxEqAbs(angle * std.math.pi * r * r * centre, m.volume, m.area * PAST_OFF * tol.zone);
         }
     };
 }

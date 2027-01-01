@@ -281,7 +281,18 @@ pub fn offFace(b: *const Body, c: CoedgeIndex) f64 {
                 most = @max(most, @abs(vec.length(across) - cylinder.r));
                 continue;
             },
-            .cone, .sphere, .torus, .extrusion, .revolution, .nurbs => {},
+            // Where the tube reaches past the axis, that of either side: an arc of a disc touching
+            // the axis lies on it there to part of the zone past it, where the nearest place
+            // `project` gives is on the tube of its own side, twice as far off as it is past
+            .torus => |torus| {
+                const at = torus.frame.toLocal(p);
+                const out = std.math.hypot(at[0], at[1]);
+                const own = std.math.hypot(out - torus.major, at[2]) - torus.minor;
+                const across = std.math.hypot(out + torus.major, at[2]) - torus.minor;
+                most = @max(most, @min(@abs(own), @abs(across)));
+                continue;
+            },
+            .cone, .sphere, .extrusion, .revolution, .nurbs => {},
         }
         const uv = surface.project(p, canonical.largestBand(b.tol), geometry.PROJECT_STEPS);
         most = @max(most, vec.distance(surface.eval(uv[0], uv[1]), p));
