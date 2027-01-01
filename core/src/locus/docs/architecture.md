@@ -1206,8 +1206,9 @@ star's point is within the tolerance of both its sides whatever their angle, ove
 tolerance divided by its sine, and the rule refused it at 0.0141 rad and not at 0.0142,
 for a notch as for a point. One reader does change at that angle, the assembly's order of
 the faces about an edge where the two solids touch (`pipeline.pairByWedges`): outside a
-knife a face is in front of both its sides, over the one and under the other, so its class
-against either tells nothing, and the knife's sides are read against the face, or each
+knife a face is in front of both its sides, over the one and under the other, and inside a
+solid behind both sides of a crack, so its class against either tells nothing (whether the
+other side is in the result or dropped), and the knife's sides are read against the face, or each
 solid's faces pair among their own where all are outside the other (the review of
 2026-12-30: a hull's edge 5e-5 long along a wedge's edge through its tip, `NotValid`). A
 feature thinner than twice the tolerance where its faces do not meet is the operand
