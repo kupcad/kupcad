@@ -76,6 +76,7 @@ kupcad build part.kup --timeout 30s                # cap the run's time (else KU
 kupcad check part.kup                              # lint
 kupcad fmt part.kup                                # format
 kupcad build part.kup -P bracket.json --watch      # rebuild on change, with parameter values
+kupcad repl part.kup                               # run code line by line, with the script's variables and functions
 kupcad doc part.kup                                # parameters + docstrings as JSON
 kupcad pkg add hardware=github.com/user/repo       # add a dependency to kupcad.pkg.json
 kupcad pkg install                                 # resolve, verify kupcad.pkg.lock, link .kupcad/pkg/

@@ -495,7 +495,7 @@ fn animate(shown: *Line) std.Io.Cancelable!void {
 
 /// How many columns the terminal on `file` has, asked each frame (a resize shows on the
 /// next); FALLBACK_COLUMNS when it doesn't say.
-fn columnsOf(io: std.Io, file: std.Io.File) u16 {
+pub fn columnsOf(io: std.Io, file: std.Io.File) u16 {
     if (builtin.os.tag == .windows) {
         var info = std.os.windows.CONSOLE.USER_IO.GET_SCREEN_BUFFER_INFO;
         const status = info.operate(io, file) catch return FALLBACK_COLUMNS;

@@ -103,6 +103,7 @@ test {
     _ = @import("core/import_path_test.zig");
 
     // Daemon
+    _ = @import("session/repl_test.zig");
     _ = @import("session/session_test.zig");
     _ = @import("session/watcher_test.zig");
     _ = @import("cli/viewport_ws_test.zig");
@@ -150,6 +151,8 @@ test {
     _ = @import("cli/dap_paths_test.zig");
     _ = @import("cli/dap_adapter_test.zig");
     _ = @import("cli/dap_fuzz_test.zig");
+    _ = @import("cli/line_editor_test.zig");
+    _ = @import("cli/repl_cmd_test.zig");
     _ = @import("cli/run_cmd_test.zig");
     _ = @import("cli/test_cmd_test.zig");
     _ = @import("cli/lsp_definition_test.zig");

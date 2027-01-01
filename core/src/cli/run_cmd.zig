@@ -41,7 +41,7 @@ pub fn execute(init: std.process.Init, allocator: std.mem.Allocator, args_iter: 
 /// Runs `kupcad run` with the remaining CLI arguments (`next() ?[]const u8`) in `environ`; a
 /// script that doesn't parse, compile or run is a failure, reported.
 pub fn run(allocator: std.mem.Allocator, args: anytype, environ: *const std.process.Environ.Map, given: Reporter) !Outcome {
-    var options = try ScriptOptions.parse(allocator, args, environ, given, .none, USAGE) orelse return .failure;
+    var options = try ScriptOptions.parse(allocator, args, environ, given, .script, USAGE) orelse return .failure;
     defer options.deinit(allocator);
     var reporter = given;
     reporter.errors = options.errors;

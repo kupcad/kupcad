@@ -42,8 +42,8 @@ Each directory of `src/` is a layer, and imports only the layers below it. `src/
 | `pkg/` | The package manager. | `core/`, `vfs/`, `log.zig` |
 | `tools/` | What reads source without running it (the formatter, the linter, the doc extractor, the dev dumps), and the benchmark. | `core/`, `frontend/`, `kernel/`, `stdlib/`, `vm/`, `compiler/` |
 | `preview/` | The preview frame a front end shows: its format and `PROTOCOL_VERSION` (`frame.zig`), and its making from a run (`build.zig`). | `core/`, `frontend/`, `vm/`, `kernel/`, `exporters/`, `tools/doc/` |
-| `session/` | Incremental evaluation (`ScriptSession`), whether a run calls `debugger` at all (`debugger_calls.zig`), the watcher and the exports fingerprint. | `core/`, `frontend/`, `compiler/`, `vm/`, `kernel/`, `stdlib/`, `vfs/`, `api.zig` |
-| `cli/` | The `kupcad` commands, the language server with its viewport's WebSocket server, the terminal debugger and the debug adapter. | anything |
+| `session/` | Incremental evaluation (`ScriptSession`), whether a run calls `debugger` at all (`debugger_calls.zig`), a session typed line by line (`repl.zig`), the watcher and the exports fingerprint. | `core/`, `frontend/`, `compiler/`, `vm/`, `kernel/`, `stdlib/`, `vfs/`, `api.zig` |
+| `cli/` | The `kupcad` commands, the language server with its viewport's WebSocket server, the terminal debugger, the debug adapter and `kupcad repl`. | anything |
 | `api.zig`, `wasm.zig`, `main.zig` | The embedding API, the browser's exports, the executable. | anything |
 | `locus/` | The B-Rep kernel: a Zig package of its own (`build.zig`, `build.zig.zon`), which the build consumes as the `locus` module; pure Zig. | — |
 
@@ -224,6 +224,16 @@ An example model passes 3 to 6,429 stops in a whole run, which is nothing beside
 * **stdout is the protocol's alone.** The adapter keeps the stream to itself and points the process's stdout at its stderr (`cli/dap_stream.zig`), so a print of a kernel's C++ breaks no message.
 * **It never outlives its client:** once stdin ends or the client disconnects, the run is asked to end, and the process ends half a second later at most, also inside a kernel operation that hears nothing.
 * **Its log** (`--trace requests`, on stderr) has each request and its time; what the messages hold, the script's values among them, only with `--trace values`.
+
+### The Interactive Session
+
+`kupcad repl` (`cli/repl_cmd.zig`) runs each input as a script of its own on one `ScriptSession`'s VM (`Repl`, `session/repl.zig`). It isn't an evaluation at a pause: a script's top-level names are the VM's globals, which a session forgets before each run and this one keeps, so what is defined stays without a frame to hold it.
+
+* **Places:** the script and the inputs that ran are one text, and an input is compiled from a copy of it with all before the input blank. Offsets are so unique in the session, and an error in a function typed earlier is placed at its own line.
+* **Earlier variables:** the compiler is told them as script globals, so a block's `total += i` writes the `total` of an input before. Functions aren't (a bare name that is one would be a variable), nor what the input imports itself.
+* **An unfinished input** is one whose first diagnostic is at its end, or a string or heredoc never closed.
+* **`Ctrl+C`** (`cli/stop_key.zig`): the signal is blocked in every thread but one that waits for it, which calls `ScriptSession.cancel`. That takes a lock to reach the kernel, which a signal handler can't.
+* **The line editor** (`cli/line_editor.zig`) is the terminal debugger's too. `edit` takes its keys and its screen from the caller, so the tests need no terminal.
 
 ### Inline Caching (IC)
 

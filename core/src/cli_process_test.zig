@@ -14,6 +14,9 @@ const VALID_SCRIPT = "cube(10)\n";
 const PAST_ANY_TIME_LIMIT = "i = 0\nwhile i < 100_000_000\n  i += 1\nend\ncube(1)\n";
 /// How long a test waits for what it reads from a kupcad it talks to before failing.
 const READ_DEADLINE: std.Io.Duration = .fromSeconds(60);
+/// How long what Ctrl+C stops may take to end: far above it on a loaded machine, and far below
+/// what it would take unstopped.
+const STOP_DEADLINE: std.Io.Duration = .fromSeconds(10);
 
 /// The built kupcad's real path: the build gives it relative to the core's folder, which
 /// isn't always the working directory. Caller frees.
@@ -179,6 +182,7 @@ test "kupcad: help, version and unknown commands" {
         .{ .args = &.{ "run", "--help" }, .code = 0, .contains = "  --watch " },
         // `watch` was a command: it is a flag of build and run
         .{ .args = &.{ "watch", "valid.kup" }, .code = 1, .contains = "Unknown command 'watch'" },
+        .{ .args = &.{ "repl", "--help" }, .code = 0, .contains = "Usage: kupcad repl [file.kup]", .absent = "--watch" },
         .{ .args = &.{ "pkg", "--help" }, .code = 0, .contains = "add <alias>=<url>" },
         .{ .args = &.{ "pkg", "add", "--help" }, .code = 0, .contains = "Usage: kupcad pkg" },
         .{ .args = &.{ "dap", "--help" }, .code = 0, .contains = "Usage: kupcad dap" },
@@ -208,6 +212,10 @@ test "kupcad: every command exits non-zero when it fails" {
         .{ .args = &.{ "build", "--watch" }, .code = 1, .contains = "Missing input file path" },
         .{ .args = &.{ "run", "--watch" }, .code = 1, .contains = "Missing input file path" },
         .{ .args = &.{ "run", "missing.kup", "--watch" }, .code = 1, .contains = "Could not read 'missing.kup'" },
+        .{ .args = &.{ "repl", "missing.kup" }, .code = 1, .contains = "Could not read 'missing.kup'" },
+        .{ .args = &.{ "repl", "syntax_error.kup" }, .code = 1, .contains = "syntax_error.kup:1:5:" },
+        .{ .args = &.{ "repl", "valid.kup", "--watch" }, .code = 1, .contains = "Unknown option '--watch'\n\nUsage: kupcad repl" },
+        .{ .args = &.{ "repl", "valid.kup", "-p", "width" }, .code = 1, .contains = "Invalid param format" },
         .{ .args = &.{"dev"}, .code = 1 },
         .{ .args = &.{ "dev", "frobnicate" }, .code = 1, .contains = "Unknown dev subcommand" },
         .{ .args = &.{ "build", "valid.kup", "--bogus" }, .code = 1, .contains = "Unknown option '--bogus'" },
@@ -1235,6 +1243,139 @@ test "kupcad: fmt --stdin formats what is piped in, and --check fails when it is
         try testing.expectEqual(std.process.Child.Term{ .exited = case.code }, term);
         try testing.expectEqualStrings(case.out, out);
     }
+}
+
+test "kupcad: repl runs the lines piped in, each printing its value" {
+    var sb = try Sandbox.init();
+    defer sb.deinit();
+    try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "bracket.kup", .data = "width = param(:width, default: 40)\npart = cube(width, 1, 1)\n" });
+    const cases = [_]struct { args: []const []const u8, typed: []const u8, out: []const u8 }{
+        .{ .args = &.{"repl"}, .typed = "x = 2\r\n\ndef f(a)\n\n  a * x\nend\nputs \"hi\"\nf(4)\nx = )\nnope\nx", .out = "2\nnil\nhi\nnil\n8\n2\n" },
+        .{ .args = &.{ "repl", "bracket.kup", "-p", "width=80" }, .typed = "width\npart.volume\n.exit\nwidth\n", .out = "80\n80\n" },
+        // One that never finishes is wrong, not waited for
+        .{ .args = &.{"repl"}, .typed = "1\ndef f\n2\n", .out = "1\n" },
+        .{ .args = &.{"repl"}, .typed = "", .out = "" },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("typed:\n{s}\n", .{case.typed});
+        var talk: Conversation = undefined;
+        try talk.start(sb.path, case.args);
+        try talk.writer.interface.writeAll(case.typed);
+        try talk.writer.interface.flush();
+        talk.child.stdin.?.close(testing.io);
+        talk.child.stdin = null;
+        const out = try talk.reader.interface.allocRemaining(testing.allocator, .limited(1 << 16));
+        defer testing.allocator.free(out);
+        try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try talk.child.wait(testing.io));
+        try testing.expectEqualStrings(case.out, out);
+    }
+}
+
+/// Ctrl+C heard by the processes started until `restore`, as by one started from a terminal:
+/// a shell's background job ignores it, and so does what it starts, this test run too.
+const HeardInterrupt = struct {
+    before: std.posix.Sigaction,
+
+    fn set() HeardInterrupt {
+        var self: HeardInterrupt = undefined;
+        std.posix.sigaction(.INT, &.{ .handler = .{ .handler = std.posix.SIG.DFL }, .mask = std.posix.sigemptyset(), .flags = 0 }, &self.before);
+        return self;
+    }
+
+    fn restore(self: *const HeardInterrupt) void {
+        std.posix.sigaction(.INT, &self.before, null);
+    }
+};
+
+/// A terminal for a child's stdin: what is written on `keys` is typed on `screen`.
+const Typing = struct {
+    keys: std.Io.File,
+    screen: std.Io.File,
+
+    extern "c" fn posix_openpt(flags: c_int) c_int;
+    extern "c" fn grantpt(fd: c_int) c_int;
+    extern "c" fn unlockpt(fd: c_int) c_int;
+    extern "c" fn ptsname(fd: c_int) ?[*:0]const u8;
+
+    fn open() !Typing {
+        const flags: std.posix.O = .{ .ACCMODE = .RDWR, .NOCTTY = true };
+        const keys: std.Io.File = .{ .handle = posix_openpt(@bitCast(flags)), .flags = .{ .nonblocking = false } };
+        if (keys.handle < 0) return error.NoTerminal;
+        errdefer keys.close(testing.io);
+        if (grantpt(keys.handle) != 0 or unlockpt(keys.handle) != 0) return error.NoTerminal;
+        const name = ptsname(keys.handle) orelse return error.NoTerminal;
+        return .{ .keys = keys, .screen = try std.Io.Dir.cwd().openFile(testing.io, std.mem.span(name), .{ .mode = .read_write }) };
+    }
+
+    fn deinit(self: Typing) void {
+        self.screen.close(testing.io);
+        self.keys.close(testing.io);
+    }
+};
+
+test "kupcad: Ctrl+C stops what a repl on a terminal runs, a loop or a kernel operation, and the session goes on" {
+    const builtin = @import("builtin");
+    if (builtin.target.os.tag != .linux and !builtin.target.os.tag.isDarwin()) return error.SkipZigTest;
+    var sb = try Sandbox.init();
+    defer sb.deinit();
+    const heard: HeardInterrupt = .set();
+    defer heard.restore();
+    const typing: Typing = try .open();
+    defer typing.deinit();
+    const exe = try kupcadPath();
+    defer testing.allocator.free(exe);
+    var env = try testing.environ.createMap(testing.allocator);
+    defer env.deinit();
+    stripKupcadEnv(&env);
+    var child = try std.process.spawn(testing.io, .{ .argv = &.{ exe, "repl" }, .cwd = .{ .path = sb.path }, .environ_map = &env, .stdin = .{ .file = typing.screen }, .stdout = .pipe, .stderr = .ignore });
+    var dog: Watchdog = undefined;
+    try dog.arm(&child, READ_DEADLINE);
+    var buf: [1024]u8 = undefined;
+    var said = child.stdout.?.readerStreaming(testing.io, &buf);
+    for ([_][]const u8{
+        "while true\nend",
+        // Half a minute and more, unless the kernel is told
+        "(sphere(3, segments: 64) - cube(3)).minkowski(sphere(1, segments: 32) - cube(1)).volume",
+    }) |endless| {
+        // All typed at once, as pasted: what follows the first line is kept for the next ones
+        try typing.keys.writeStreamingAll(testing.io, "x = 7\nputs \"on\"; ");
+        try typing.keys.writeStreamingAll(testing.io, endless);
+        try typing.keys.writeStreamingAll(testing.io, "\n");
+        try testing.expectEqualStrings("7\n", try said.interface.takeDelimiterInclusive('\n'));
+        try testing.expectEqualStrings("on\n", try said.interface.takeDelimiterInclusive('\n'));
+        // Well into the operation
+        try testing.io.sleep(.fromMilliseconds(300), .awake);
+        const began = std.Io.Clock.now(.awake, testing.io);
+        // As the terminal signals it: this one isn't the child's own, to do so by itself
+        try std.posix.kill(child.id.?, .INT);
+        try typing.keys.writeStreamingAll(testing.io, "x + 1\n");
+        try testing.expectEqualStrings("8\n", try said.interface.takeDelimiterInclusive('\n'));
+        try testing.expect(began.durationTo(std.Io.Clock.now(.awake, testing.io)).nanoseconds < STOP_DEADLINE.nanoseconds);
+    }
+    try typing.keys.writeStreamingAll(testing.io, ".exit\n");
+    const term = try child.wait(testing.io);
+    try dog.disarm();
+    try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, term);
+}
+
+test "kupcad: Ctrl+C ends a repl whose lines are piped in" {
+    const builtin = @import("builtin");
+    if (builtin.target.os.tag != .linux and !builtin.target.os.tag.isDarwin()) return error.SkipZigTest;
+    var sb = try Sandbox.init();
+    defer sb.deinit();
+    const heard: HeardInterrupt = .set();
+    defer heard.restore();
+    var talk: Conversation = undefined;
+    try talk.start(sb.path, &.{"repl"});
+    try talk.writer.interface.writeAll("puts \"on\"; while true\nend\n");
+    try talk.writer.interface.flush();
+    var dog: Watchdog = undefined;
+    try dog.arm(&talk.child, READ_DEADLINE);
+    try testing.expectEqualStrings("on\n", try talk.reader.interface.takeDelimiterInclusive('\n'));
+    try std.posix.kill(talk.child.id.?, .INT);
+    const term = try talk.child.wait(testing.io);
+    try dog.disarm();
+    try testing.expectEqual(std.process.Child.Term{ .exited = 130 }, term);
 }
 
 test "kupcad: fmt --stdin that can't be read fails, saying why" {

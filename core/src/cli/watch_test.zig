@@ -17,7 +17,7 @@ fn parse(args: []const []const u8, output: *std.Io.Writer.Allocating) !?ScriptOp
     var it: Args = .{ .items = args };
     var environ: std.process.Environ.Map = .init(testing.allocator);
     defer environ.deinit();
-    return ScriptOptions.parse(testing.allocator, &it, &environ, .{ .io = testing.io, .capture = &output.writer }, .always, build_cmd.USAGE);
+    return ScriptOptions.parse(testing.allocator, &it, &environ, .{ .io = testing.io, .capture = &output.writer }, .exports, build_cmd.USAGE);
 }
 
 /// The same for `kupcad run`, which takes no export options.
@@ -25,7 +25,7 @@ fn parseRun(args: []const []const u8, output: *std.Io.Writer.Allocating) !?Scrip
     var it: Args = .{ .items = args };
     var environ: std.process.Environ.Map = .init(testing.allocator);
     defer environ.deinit();
-    return ScriptOptions.parse(testing.allocator, &it, &environ, .{ .io = testing.io, .capture = &output.writer }, .none, run_cmd.USAGE);
+    return ScriptOptions.parse(testing.allocator, &it, &environ, .{ .io = testing.io, .capture = &output.writer }, .script, run_cmd.USAGE);
 }
 
 test "--watch: build and run take it anywhere among their options, and say so in their help" {

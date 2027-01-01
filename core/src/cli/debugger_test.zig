@@ -145,23 +145,6 @@ test "debugger: .step pauses again at the next line" {
     try expectSaid(&paused, "Break at line 4");
 }
 
-test "debugger: the history keeps what was typed, once in a row, the newest last, at most 100" {
-    var history: debugger.History = .{};
-    defer history.deinit(testing.allocator);
-    try history.push(testing.allocator, "a");
-    try history.push(testing.allocator, "a");
-    try history.push(testing.allocator, "");
-    try history.push(testing.allocator, "b");
-    try testing.expectEqual(@as(usize, 2), history.count());
-    try testing.expectEqualStrings("b", history.get(1));
-
-    var buf: [16]u8 = undefined;
-    for (0..150) |i| try history.push(testing.allocator, try std.fmt.bufPrint(&buf, "line {d}", .{i}));
-    try testing.expectEqual(@as(usize, 100), history.count());
-    try testing.expectEqualStrings("line 50", history.get(0));
-    try testing.expectEqualStrings("line 149", history.get(99));
-}
-
 /// A debugger_handler that waits at the prompt until PAUSED_LIMIT_MS is long past, then
 /// answers as Paused does: a person who took their time.
 fn openLate(vm: *VM) void {
