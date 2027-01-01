@@ -2079,6 +2079,36 @@ test "planar: an outline given closed whose corner's two ends are apart, beside 
     };
 }
 
+test "planar: an outline the weld opened is refused whichever of its edges comes first, and beside an input given open too" {
+    talloc.begin();
+    defer talloc.end();
+    for (APART, 0..) |case, c| for (0..case.arcs.len + 2) |first| for ([_]?bool{ null, false, true }) |beside| {
+        errdefer std.debug.print("case {d}, from edge {d}, a line before it {?}\n", .{ c, first, beside });
+        const n = case.arcs.len;
+        const arc: overlay.Arc = .{ .c = .{ 0, 0 }, .r = case.r * tol.zone, .ccw = true };
+        var edges: [8]primitives.OutlineEdge = undefined;
+        for (case.arcs, edges[0..n]) |ends, *e| e.* = .{ .a = vec.scale2(ends[0], tol.zone), .b = vec.scale2(ends[1], tol.zone), .arc = arc };
+        const from = vec.addScaled2(edges[n - 1].b, case.ends[0], tol.zone);
+        const to = vec.addScaled2(edges[0].a, case.ends[1], tol.zone);
+        edges[n] = .{ .a = from, .b = if (case.sector) .{ 0, 0 } else to };
+        edges[n + 1] = .{ .a = .{ 0, 0 }, .b = to };
+        const count = n + @as(usize, if (case.sector) 2 else 1);
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        for ([_]bool{ true, false, true }, 0..) |line, k| {
+            if (line) {
+                if (beside == null or beside.? != (k == 0)) continue;
+                _ = try o.addInput();
+                try o.addEdge(.{ .a = .{ 50, 50 }, .b = .{ 60, 50 } });
+                continue;
+            }
+            _ = try o.addInput();
+            for (0..count) |i| try o.addEdge(edges[(first + i) % count]);
+        }
+        try testing.expectError(error.NotOnePoint, o.run());
+    };
+}
+
 /// The point `s` along the circle of radius `r` through the origin from its top there, `out`
 /// above it: near the origin, without the rounding of the circle's own size.
 fn onTop(r: f64, s: f64, out: f64) Vec2 {
