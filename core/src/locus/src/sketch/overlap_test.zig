@@ -6,6 +6,7 @@
 //! passes.
 
 const std = @import("std");
+const canonical = @import("../geometry/canonical.zig");
 const testing = std.testing;
 const vec = @import("../math/vec.zig");
 const geometry = @import("../geometry/types.zig");
@@ -36,6 +37,10 @@ const SIDES_FROM: f64 = 0.3;
 const SIDES_TO = [2]f64{ 1.1, 2 };
 const SIDES_SHARED = [_]f64{ 1.5, 3, 1e4 };
 const SIDES_TURNS = 8;
+/// Just under the zone, the zone, and just over it, and what each stretch is against it.
+const SIDES_LIMIT = [_]struct { shared: f64, long: enum { none, at_tolerance, apart } }{
+    .{ .shared = 0.99, .long = .none }, .{ .shared = 1, .long = .at_tolerance }, .{ .shared = 1.01, .long = .apart },
+};
 
 fn expectSound(sheet: *const Body) !void {
     var diag = Diagnostics.init(testing.allocator);
@@ -312,5 +317,34 @@ test "sheet overlap: two faces either side of one stretch of a circle fail it, a
             try testing.expectEqual(.edge, finding.entity.kind);
             try testing.expectApproxEqAbs(shared * tol.zone, finding.measured, 1e-3 * tol.zone);
         }
+    };
+}
+
+test "sheet overlap: of a stretch of a circle two faces' boundaries share, one the zone long to rounding is at the tolerance and stands, a hair less is none and a hair more fails, wherever the circle starts" {
+    for (0..SIDES_TURNS) |k| for ([_]Vec2{ .{ 0, 0 }, .{ 3e3, -2e3 } }) |c| for (SIDES_LIMIT) |case| {
+        const by = std.math.tau * @as(f64, @floatFromInt(k)) / SIDES_TURNS;
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("turned {d} of {d} about {any}, {d} zones shared: {f}\n", .{ k, SIDES_TURNS, c, case.shared, &diag });
+        const r = 2;
+        const end = by + SIDES_TO[0];
+        const from = end - SIDES_SHARED[0] * tol.zone / r;
+        var sheet = try test_bodies.eitherSide(testing.allocator, tol, c, r, .{ by + SIDES_FROM, end }, .{ from, by + SIDES_TO[1] }, &diag);
+        defer sheet.deinit();
+        // Ends so near each other on the circle would be one vertex: the edge starts off its own instead
+        for (sheet.edges.items) |*e| if (e.curve.kind == .circle and e.t0 == from) {
+            e.t0 = end - case.shared * tol.zone / r;
+        };
+        const twice = try overlap.runTwice(testing.allocator, &sheet);
+        switch (case.long) {
+            .none => try testing.expectEqual(null, twice),
+            .at_tolerance => try testing.expect(canonical.verdict(&.{twice.?.long}) == .at_tolerance),
+            .apart => {
+                try testing.expect(canonical.verdict(&.{twice.?.long}) == .apart);
+                try testing.expectError(error.NotValid, overlap.check(testing.allocator, &sheet, &diag));
+                continue;
+            },
+        }
+        try overlap.check(testing.allocator, &sheet, &diag);
     };
 }
