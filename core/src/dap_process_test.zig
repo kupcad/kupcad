@@ -136,6 +136,34 @@ test "kupcad dap: the script's values are in its log only when asked for" {
     }
 }
 
+test "kupcad dap: values given on its command line are the script's, a launch's own over them" {
+    var sb = try Sandbox.init();
+    defer sb.deinit();
+    try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "sized.kup", .data = "puts(param(:width, default: 1), param(:depth, default: 1), param(:label, default: \"none\"))\n" });
+    try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "given.json", .data = "{\"label\": \"lid\"}" });
+    for ([_][2][]const u8{
+        .{ "", "20\\n30\\nlid" },
+        .{ ",\"params\":{}", "20\\n30\\nlid" },
+        .{ ",\"params\":{\"depth\":7}", "20\\n7\\nlid" },
+    }) |case| {
+        var adapter: Conversation = undefined;
+        try adapter.start(sb.path, &.{ "dap", "-p", "width=20", "-p", "depth=30", "-P", "given.json" });
+        errdefer adapter.child.kill(testing.io);
+        const session = try testing.allocator.print(
+            \\> {{"seq":1,"type":"request","command":"launch","arguments":{{"program":"$DIR/sized.kup"{s}}}}}
+            \\< "event":"initialized"
+            \\> {{"seq":2,"type":"request","command":"configurationDone"}}
+            \\< "output":"{s}\n"
+            \\< "event":"terminated"
+            \\> {{"seq":3,"type":"request","command":"disconnect"}}
+            \\< "request_seq":3,"success":true
+        , .{ case[0], case[1] });
+        defer testing.allocator.free(session);
+        try replay(&adapter, session, sb.path);
+        try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try adapter.child.wait(testing.io));
+    }
+}
+
 test "kupcad dap: a message too long is refused, and the session goes on" {
     var sb = try Sandbox.init();
     defer sb.deinit();

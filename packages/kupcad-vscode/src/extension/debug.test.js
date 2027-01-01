@@ -53,12 +53,29 @@ describe('a launch configuration', () => {
     expect(configuration.resolveDebugConfiguration(undefined, LAUNCH)).toBe(LAUNCH);
   });
 
-  it('takes the viewer’s values, the script’s defaults, or its own', () => {
+  it('takes the viewer’s values as they are at each start, the script’s defaults, or its own', async () => {
+    const { adapter } = registered();
+    /** What the adapter for the launch `configuration` is started with, past its memory limit. */
+    const given = async (/** @type {object} */ configuration) =>
+      (await adapter.createDebugAdapterDescriptor({ configuration })).args.slice(3);
     values.set(`file://${SCRIPT}`, { width: 50 });
-    expect(resolved(LAUNCH).params).toEqual({ width: 50 });
-    expect(resolved({ ...LAUNCH, params: 'viewer' }).params).toEqual({ width: 50 });
-    expect(resolved({ ...LAUNCH, params: 'defaults' }).params).toEqual({});
-    expect(resolved({ ...LAUNCH, params: { width: 7 } }).params).toEqual({ width: 7 });
+    for (const config of [LAUNCH, { ...LAUNCH, params: 'viewer' }]) {
+      const launch = resolved(config);
+      expect(launch).not.toHaveProperty('params');
+      values.set(`file://${SCRIPT}`, { width: 50 });
+      expect(await given(launch)).toEqual(['-p', 'width=50']);
+      // Restart starts an adapter for the same launch
+      values.set(`file://${SCRIPT}`, { width: 60 });
+      expect(await given(launch)).toEqual(['-p', 'width=60']);
+    }
+    for (const [params, sent] of [
+      ['defaults', {}],
+      [{ width: 7 }, { width: 7 }],
+    ]) {
+      const launch = resolved({ ...LAUNCH, params });
+      expect(launch.params).toEqual(sent);
+      expect(await given(launch)).toEqual([]);
+    }
   });
 
   it('names the scripts shown with changes that aren’t saved', () => {

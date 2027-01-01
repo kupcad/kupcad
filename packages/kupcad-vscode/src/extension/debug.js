@@ -4,10 +4,9 @@
 
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { errorText, memoryLimitOptions } from '@kupcad/protocol';
+import { errorText, memoryLimitOptions, paramOptions } from '@kupcad/protocol';
 import { isScriptFile, NOT_RUNNING } from './scripts.js';
 
-/** @import { ParamValues } from '@kupcad/protocol/types' */
 /** @import { ScriptValues } from '@kupcad/protocol' */
 
 /** The debugger's type in a launch configuration, as the manifest has it. */
@@ -49,7 +48,7 @@ export function registerDebugger(options) {
       resolveDebugConfiguration: (_folder, config) => withScript(config),
       resolveDebugConfigurationWithSubstitutedVariables: (_folder, config) => {
         const refusal = refusalOf(config);
-        if (refusal === null) return launchOf(config, options.values);
+        if (refusal === null) return launchOf(config);
         void vscode.window.showErrorMessage(`The script can't be debugged: ${refusal}`);
         return undefined;
       },
@@ -64,7 +63,11 @@ export function registerDebugger(options) {
         options.log.info(`Debugging ${session.configuration.program} with ${kupcad}`);
         return new vscode.DebugAdapterExecutable(
           kupcad,
-          ['dap', ...memoryLimitOptions(options.memoryLimit())],
+          [
+            'dap',
+            ...memoryLimitOptions(options.memoryLimit()),
+            ...viewerOptions(session.configuration, options.values),
+          ],
           { cwd },
         );
       },
@@ -124,27 +127,30 @@ export function refusalOf(config) {
 }
 
 /**
- * The launch the adapter is sent for `config`: the values its parameters take, and the files
- * that run as they are on disk, not as the editor shows them.
+ * The launch the adapter is sent for `config`: the values it names itself, none for the viewer's
+ * (`viewerOptions`), and the files that run as they are on disk, not as the editor shows them.
  * @param {vscode.DebugConfiguration} config
- * @param {ScriptValues} values
  * @returns {vscode.DebugConfiguration}
  */
-function launchOf(config, values) {
+function launchOf({ params, ...config }) {
   const unsaved = vscode.workspace.textDocuments
     .filter((document) => document.isDirty && isScriptFile(document))
     .map((document) => document.uri.fsPath);
-  return { ...config, params: paramsOf(config, values), unsaved };
+  const launch = { ...config, unsaved };
+  if (params === undefined || params === PARAMS_FROM.viewer) return launch;
+  return { ...launch, params: params === PARAMS_FROM.defaults ? {} : params };
 }
 
 /**
- * @param {vscode.DebugConfiguration} config
+ * The adapter's options for the values the script has in the viewer now, when the `launch`
+ * (`launchOf`) has none of its own. Given as the adapter starts, not in the launch: Restart
+ * starts an adapter again with the launch as it was first made.
+ * @param {vscode.DebugConfiguration} launch
  * @param {ScriptValues} values
- * @returns {ParamValues}
+ * @returns {string[]}
  */
-function paramsOf({ program, params = PARAMS_FROM.viewer }, values) {
-  if (params === PARAMS_FROM.viewer) return values.of(vscode.Uri.file(program).toString());
-  return params === PARAMS_FROM.defaults ? {} : params;
+function viewerOptions({ program, params }, values) {
+  return params === undefined ? paramOptions(values.of(vscode.Uri.file(program).toString())) : [];
 }
 
 /**

@@ -17,6 +17,7 @@ const Paused = @import("../debug/paused.zig").Paused;
 const ScriptSession = @import("../session/session.zig").ScriptSession;
 const Stopwatch = @import("../core/stopwatch.zig").Stopwatch;
 const build_cmd = @import("build_cmd.zig");
+const ParamValues = @import("../core/param_values.zig").ParamValues;
 const protocol = @import("dap_protocol.zig");
 const dap_output = @import("dap_output.zig");
 const Output = dap_output.Output;
@@ -50,6 +51,9 @@ pub const Client = struct {
 
 pub const Options = struct {
     environ: *const std.process.Environ.Map,
+    /// The parameters' values the command line gives; a launch's own win over them. The
+    /// command's, which outlives the adapter.
+    params: ParamValues = .{},
     /// The host's limit on what the script may hold, over the project's.
     memory_limit: ?usize = null,
     trace: Trace = .off,

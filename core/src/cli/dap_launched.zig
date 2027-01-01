@@ -51,6 +51,7 @@ pub const Launched = struct {
         var opened = false;
         defer if (!opened) self.freeOptions(allocator);
         self.options.timeout_ms = time_flag.given(null, adapter.options.environ, reporter) catch return false;
+        self.options.params = try adapter.options.params.clone(allocator);
         var why: ?[]u8 = null;
         defer if (why) |text| allocator.free(text);
         self.options.params.putObject(allocator, params, &why) catch |err| {

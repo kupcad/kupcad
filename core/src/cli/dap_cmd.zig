@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const memory_flag = @import("memory_flag.zig");
+const param_flags = @import("param_flags.zig");
 const protocol = @import("dap_protocol.zig");
 const protocol_stream = @import("dap_stream.zig");
 const dap_adapter = @import("dap_adapter.zig");
@@ -27,6 +28,9 @@ pub const USAGE =
     \\
     \\Options:
     \\
+++ param_flags.USAGE ++
+    \\                            A value the editor's launch gives wins over both
+    \\
 ++ memory_flag.USAGE ++
     \\  --trace <requests|values> Log each request and its time on stderr, or what the
     \\                            messages hold too, the script's values among them
@@ -35,7 +39,8 @@ pub const USAGE =
 ;
 
 pub fn execute(init: std.process.Init, allocator: std.mem.Allocator, args: *Args) !Outcome {
-    const options = optionsOf(args, init.environ_map, .forProcess(init)) orelse return .failure;
+    var options = try optionsOf(allocator, args, init.environ_map, .forProcess(init)) orelse return .failure;
+    defer options.params.deinit(allocator);
     const io = init.io;
     var server: Server = .{ .io = io, .allocator = allocator, .stdout = try protocol_stream.takeStdout() };
     server.adapter.init(allocator, io, .{ .context = &server, .send = Server.send }, options);
@@ -48,9 +53,16 @@ pub fn execute(init: std.process.Init, allocator: std.mem.Allocator, args: *Args
 }
 
 /// The adapter's options in `args`; null, the refusal reported.
-fn optionsOf(args: *Args, environ: *const std.process.Environ.Map, reporter: Reporter) ?dap_adapter.Options {
+fn optionsOf(allocator: std.mem.Allocator, args: *Args, environ: *const std.process.Environ.Map, reporter: Reporter) !?dap_adapter.Options {
     var options: dap_adapter.Options = .{ .environ = environ };
+    var accepted = false;
+    defer if (!accepted) options.params.deinit(allocator);
     while (args.next()) |arg| {
+        switch (try param_flags.take(allocator, arg, args, &options.params, reporter)) {
+            .taken => continue,
+            .refused => return null,
+            .other => {},
+        }
         switch (memory_flag.take(arg, args, &options.memory_limit, reporter)) {
             .taken => continue,
             .refused => return null,
@@ -67,6 +79,7 @@ fn optionsOf(args: *Args, environ: *const std.process.Environ.Map, reporter: Rep
         return null;
     }
     options.memory_limit = memory_flag.given(options.memory_limit, environ, reporter) catch return null;
+    accepted = true;
     return options;
 }
 
