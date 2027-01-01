@@ -1169,10 +1169,13 @@ fn fragmentArea(paves: *const pave.Paves, fragments: *const imprint.Fragments, i
     return vec.length(twice) / 2;
 }
 
+/// A fragment's area and its centroid (`areaCentroid`).
+const AreaAt = struct { area: f64, centroid: Vec3 };
+
 /// Fragment `i`'s area and its area centroid, both in `plane` (the fragment's face's): each
 /// loop fanned from its first corner, a hole's triangles winding back and taking their
 /// share away. Null for a fragment of no area.
-fn areaCentroid(paves: *const pave.Paves, fragments: *const imprint.Fragments, i: usize, plane: surfaces.Plane) ?struct { area: f64, centroid: Vec3 } {
+fn areaCentroid(paves: *const pave.Paves, fragments: *const imprint.Fragments, i: usize, plane: surfaces.Plane) ?AreaAt {
     const n = plane.frame.z;
     var area: f64 = 0;
     var weighted = vec.ZERO3;
@@ -1713,6 +1716,12 @@ const Provenance = struct {
     group_box: Box3 = .empty,
     /// The merged vertices and the operands' vertices and straight edges in a tree (`Features`).
     features: ?Features = null,
+    /// Of the same group, whichever plane is asked of it: where each of its fragments that count
+    /// lies (`moved`), and the features near its faces that are on none of them (`keepsApart`), by
+    /// their numbers. Worked out anew for each face's plane of a plate's top with 400 inlays
+    /// in it, they took two fifths of the union.
+    group_areas: std.ArrayList(AreaAt) = .empty,
+    off_group: std.ArrayList(u32) = .empty,
     /// Scratch: the features near a group (`Features.near`).
     near: std.ArrayList(u32) = .empty,
 
@@ -1777,6 +1786,18 @@ const Provenance = struct {
         fn deinit(self: *Features, allocator: std.mem.Allocator) void {
             self.tree.deinit(allocator);
             allocator.free(self.boxes);
+        }
+
+        /// A feature by its number: a merged vertex, or an operand's vertex or edge.
+        const Feature = union(enum) { merged: u32, vertex: Of, edge: Of };
+        const Of = struct { operand: u1, index: u32 };
+
+        fn at(self: *const Features, number: u32) Feature {
+            if (number < self.starts[0][0]) return .{ .merged = number };
+            const is_edge = number >= self.starts[0][1];
+            const k: u1 = @intFromBool(number >= self.starts[1][@intFromBool(is_edge)]);
+            const of: Of = .{ .operand = k, .index = number - self.starts[k][@intFromBool(is_edge)] };
+            return if (is_edge) .{ .edge = of } else .{ .vertex = of };
         }
 
         /// The features near `box`, in the order of their numbers.
@@ -2249,6 +2270,8 @@ const Provenance = struct {
         self.group_fragments.deinit(self.allocator);
         self.on_group.deinit(self.allocator);
         self.on_group_list.deinit(self.allocator);
+        self.group_areas.deinit(self.allocator);
+        self.off_group.deinit(self.allocator);
         self.near.deinit(self.allocator);
         if (self.features) |*features| features.deinit(self.allocator);
     }
@@ -2393,8 +2416,8 @@ const Provenance = struct {
         return refusals.settle(diag);
     }
 
-    /// Reads what deciding `group` asks of it again and again (`group_fragments`, `on_group`,
-    /// `group_box`), in place of the last group's.
+    /// Reads what deciding `group` asks of it again and again (`group_fragments`, `group_areas`,
+    /// `on_group`, `group_box`, `off_group`), in place of the last group's.
     fn gather(self: *Provenance, group: []const u32, n_a: u32, diag: *Diagnostics) Error!void {
         const p = self.paves;
         for (self.on_group_list.items) |m| self.on_group.unset(m);
@@ -2420,6 +2443,41 @@ const Provenance = struct {
         }
         std.mem.sort(u32, self.group_fragments.items, {}, std.sort.asc(u32));
         work.add(.result_sources, self.group_fragments.items.len + self.on_group_list.items.len);
+        self.group_areas.clearRetainingCapacity();
+        for (self.group_fragments.items) |i| {
+            const fragment = self.fragments.items.items[i];
+            if (areaCentroid(p, self.fragments, i, planeOf(p.operands[fragment.operand], fragment.face))) |at| try self.group_areas.append(self.allocator, at);
+        }
+        try self.gatherOff();
+    }
+
+    /// The features near the group's faces that are on none of them, whose own operand has them as
+    /// they are (`off_group`): what the paves found apart from it.
+    fn gatherOff(self: *Provenance) Error!void {
+        const p = self.paves;
+        if (self.features == null) self.features = try .init(self.allocator, p);
+        const features = &self.features.?;
+        self.near.clearRetainingCapacity();
+        try features.near(self.allocator, self.group_box, &self.near);
+        self.off_group.clearRetainingCapacity();
+        for (self.near.items) |number| {
+            const off = switch (features.at(number)) {
+                // One an operand's vertex is, is asked as that
+                .merged => |m| p.owners.items[m] == 0 and !self.on_group.isSet(m),
+                .vertex => |v| off: {
+                    const m = p.vertex_of[v.operand][v.index];
+                    break :off !p.operands[v.operand].vertices.items[v.index].tombstone and m != pave.NONE and !self.on_group.isSet(m);
+                },
+                .edge => |e| off: {
+                    const edge = p.operands[e.operand].edges.items[e.index];
+                    if (edge.flags.tombstone or edge.flags.degenerate or edge.coedge == .none or edge.curve.kind != .line) break :off false;
+                    break :off for (p.edge_paves[e.operand][e.index].items) |at| {
+                        if (self.on_group.isSet(at.vertex)) break false;
+                    } else true;
+                },
+            };
+            if (off) try self.off_group.append(self.allocator, number);
+        }
     }
 
     /// The node of face `face`'s plane record among both operands' (`samePlanes`), the
@@ -2885,44 +2943,30 @@ const Provenance = struct {
         // group, is asked as a vertex (find iq)
         var near_crossings: std.ArrayList(u32) = .empty;
         defer near_crossings.deinit(p.allocator);
-        if (self.features == null) self.features = try .init(self.allocator, p);
-        const features = &self.features.?;
-        self.near.clearRetainingCapacity();
-        try features.near(self.allocator, self.group_box, &self.near);
-        for (self.near.items) |number| {
-            if (number < p.points.items.len) {
-                if (p.owners.items[number] != 0 or self.on_group.isSet(number)) continue;
-                const q = p.point(number);
-                if (reachOf(target, q, target.height(q), incidence.reach(p.tol, p.gaps.items[number])) == .apart) continue;
-                try near_crossings.append(p.allocator, number);
-                continue;
-            }
-            const is_edge = number >= features.starts[0][1];
-            const k: u1 = @intFromBool(number >= features.starts[1][@intFromBool(is_edge)]);
-            const index = number - features.starts[k][@intFromBool(is_edge)];
-            const other = p.operands[k];
-            if (!is_edge) {
-                const m = p.vertex_of[k][index];
-                if (other.vertices.items[index].tombstone or m == pave.NONE or self.on_group.isSet(m)) continue;
+        for (self.off_group.items) |number| switch (self.features.?.at(number)) {
+            .merged => |m| {
                 const q = p.point(m);
                 if (reachOf(target, q, target.height(q), incidence.reach(p.tol, p.gaps.items[m])) == .apart) continue;
-                try near_vertices[k].append(p.allocator, m);
-                continue;
-            }
-            const e = other.edges.items[index];
-            if (e.flags.tombstone or e.flags.degenerate or e.coedge == .none or e.curve.kind != .line) continue;
-            const on = for (p.edge_paves[k][index].items) |at| {
-                if (self.on_group.isSet(at.vertex)) break true;
-            } else false;
-            if (on) continue;
-            const a = other.point(e.start);
-            const b = other.point(e.end);
-            const reach = planar_faces.edgeReach(other, &e, p.tol);
-            const ha = target.height(a);
-            const hb = target.height(b);
-            if (beyond(target, a, ha, reach) and beyond(target, b, hb, reach) and (ha > 0) == (hb > 0)) continue;
-            try near_edges[k].append(p.allocator, index);
-        }
+                try near_crossings.append(p.allocator, m);
+            },
+            .vertex => |v| {
+                const m = p.vertex_of[v.operand][v.index];
+                const q = p.point(m);
+                if (reachOf(target, q, target.height(q), incidence.reach(p.tol, p.gaps.items[m])) == .apart) continue;
+                try near_vertices[v.operand].append(p.allocator, m);
+            },
+            .edge => |of| {
+                const other = p.operands[of.operand];
+                const e = other.edges.items[of.index];
+                const a = other.point(e.start);
+                const b = other.point(e.end);
+                const reach = planar_faces.edgeReach(other, &e, p.tol);
+                const ha = target.height(a);
+                const hb = target.height(b);
+                if (beyond(target, a, ha, reach) and beyond(target, b, hb, reach) and (ha > 0) == (hb > 0)) continue;
+                try near_edges[of.operand].append(p.allocator, of.index);
+            },
+        };
         for (group) |member| {
             const g = nodeFace(member, n_a);
             const body = p.operands[g.operand];
@@ -3130,10 +3174,7 @@ const Provenance = struct {
     fn moved(self: *const Provenance, target: surfaces.Plane) f64 {
         var volume: f64 = 0;
         var area: f64 = 0;
-        for (self.group_fragments.items) |i| {
-            const fragment = self.fragments.items.items[i];
-            const own = planeOf(self.paves.operands[fragment.operand], fragment.face);
-            const at = areaCentroid(self.paves, self.fragments, i, own) orelse continue;
+        for (self.group_areas.items) |at| {
             volume += at.area * @abs(target.height(at.centroid));
             area += at.area;
         }
