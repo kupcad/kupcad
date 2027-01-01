@@ -3428,8 +3428,13 @@ importing only those before it, which the layering test holds):**
   sense and attribute, asked first of all the faces at once whether those that would be one would as
   one lie on a third folded back over them (`simplify.oneFaces`, by `planar_faces.liesOver`, the
   overlap rules' question put before the faces are made): the faces of such a one are joined two by
-  two, those best in one plane first, as the hull joins its triangles, and those left apart stay
-  so. A roof given in triangles, its front falling to its floor along corners 5 zones off one line,
+  two, those best in one plane first, as the hull joins its triangles (as good or as long to
+  rounding are a tie, `canonical.tieToRounding`: read to the last bit, corners out alike were joined
+  one way in place and another way turned), and those left apart stay so, as do two that would lie on
+  it or not to rounding: apart they are sound either way, and refusing took 126 of 255,428 answers
+  that were made before (the review of vc2, 2027-01-01). Asked before the chains of
+  edges are joined: a corner a chain then takes away may yet put a fold past the tolerance, and the
+  result is refused (open; the review of vc2, 2 of 2,500 drawn). A roof given in triangles, its front falling to its floor along corners 5 zones off one line,
   lost its front's edge to a hole far from it and was refused, find vc2, 2026-12-31; never across an edge with a copy, whose line the touching solid
   needs; spurs, each whole, its far vertex with it unless another shell's edges use it, a
   hole that was a lone slit then a point that goes too (`kvh`, its vertex kept likewise:

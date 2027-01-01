@@ -901,8 +901,9 @@ pub const Side = struct {
 
 /// What a segment between two shared points is asked for: to cut the faces along it (`cut`, the
 /// paves), which another shared point near it leaves no room for, or whether they lie on each other
-/// (`shared`, the overlap rules).
-pub const Room = enum { cut, shared };
+/// (`shared`, the overlap rules), or whether they do anywhere (`any`, `liesOver`: one found clear of
+/// every limit ends the search).
+pub const Room = enum { cut, shared, any };
 
 /// A segment two faces lie on each other along, between two of the points they share: which two,
 /// and what it hangs on where that is at its limit to rounding.
@@ -995,6 +996,7 @@ pub fn acrossPlaces(allocator: std.mem.Allocator, sides: [2]Side, line: Vec3, po
                 try found.append(allocator, .{ .ends = .{ x.point, y.point }, .at = at });
                 // One at its limit hides none shorter
                 if (at == null) reached = y.place;
+                if (at == null and room == .any) return;
             }
             farthest = @max(farthest, reached orelse 0);
             // Another of its own place may reach as far
@@ -1008,7 +1010,9 @@ pub fn acrossPlaces(allocator: std.mem.Allocator, sides: [2]Side, line: Vec3, po
 /// line, or past others where the corners bend (`acrossPlaces`), clear of both boundaries
 /// (`liesInBoth`). What `meet` finds of the two once they are faces of a body, asked before some are
 /// joined into one (`Side.joined`) of what each joining makes, and of nothing else: two faces that
-/// lie on each other neither joined are found by the rules. `points` are put in order.
+/// lie on each other neither joined are found by the rules. Between two next to each other by the
+/// middle alone, as `meet` reads a gap (`gapInBoth`): asked of the whole segment too, one from a corner
+/// beside a face's cut-out left the face joined, and the rules refused it. `points` are put in order.
 ///
 /// In every order (`Along.places`), planes parallel within the angular tolerance having no line. At
 /// a limit to rounding, the comparison it hangs on.
@@ -1034,7 +1038,7 @@ pub fn liesOver(allocator: std.mem.Allocator, sides: [2]Side, points: []Mark, to
     for (0..places) |k| {
         const next_end = starts[@min(k + 2, places)];
         for (starts[k]..starts[k + 1]) |i| for (i + 1..next_end) |j| {
-            const found = try liesInBoth(allocator, sides, points[i], points[j], tol, diag) orelse continue;
+            const found = try middleInBoth(sides, points[i], points[j], tol, diag) orelse continue;
             lies = canonical.either(lies, if (found.at) |met| .{ .at_tolerance = met.comparison } else .same);
             if (lies == .same) return .same;
         };
@@ -1042,7 +1046,7 @@ pub fn liesOver(allocator: std.mem.Allocator, sides: [2]Side, points: []Mark, to
     if (places > 2) {
         var across: std.ArrayList(Across) = .empty;
         defer across.deinit(allocator);
-        try acrossPlaces(allocator, sides, line, points, starts[0 .. places + 1], .shared, tol, &across, diag);
+        try acrossPlaces(allocator, sides, line, points, starts[0 .. places + 1], .any, tol, &across, diag);
         for (across.items) |found| lies = canonical.either(lies, if (found.at) |met| .{ .at_tolerance = met.comparison } else .same);
     }
     return lies;
@@ -1516,11 +1520,25 @@ fn gapInBoth(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.Face
     return taken_a and taken_b;
 }
 
+/// Two faces on each other along a segment; at a limit to rounding, `at` says which.
+const Lies = struct { at: ?Band.Met };
+
 /// Whether two faces lie on each other along the segment between points `m` and `n` they share, with
-/// others between them along their line: its middle, reaching the larger of its ends' gaps as a
-/// piece's does, inside both and beyond reach of their boundaries, and all of it in both
-/// (`keepsIn`). Null when they do not; at a limit to rounding, `at` says which.
-fn liesInBoth(allocator: std.mem.Allocator, sides: [2]Side, m: Mark, n: Mark, tol: Tolerance, diag: *Diagnostics) Error!?struct { at: ?Band.Met } {
+/// others between them along their line: by its middle (`middleInBoth`), and all of it in both
+/// (`keepsIn`). Null when they do not.
+fn liesInBoth(allocator: std.mem.Allocator, sides: [2]Side, m: Mark, n: Mark, tol: Tolerance, diag: *Diagnostics) Error!?Lies {
+    var lies = try middleInBoth(sides, m, n, tol, diag) orelse return null;
+    for (&sides) |*side| switch (try keepsIn(allocator, side, m, n, tol, diag)) {
+        .apart => return null,
+        .same => {},
+        .at_tolerance => |c| lies.at = lies.at orelse .{ .face = side.f, .comparison = c },
+    };
+    return lies;
+}
+
+/// Whether the middle of points `m` and `n` two faces share, reaching the larger of their gaps as a
+/// piece's does, is inside both and beyond reach of their boundaries. Null when it is not.
+fn middleInBoth(sides: [2]Side, m: Mark, n: Mark, tol: Tolerance, diag: *Diagnostics) Error!?Lies {
     const middle = vec.lerp(m.p, n.p, 0.5);
     const decide: incidence.Decider = .{ .tol = tol, .scale = canonical.magnitude(&.{middle}) };
     var at: ?Band.Met = null;
@@ -1531,11 +1549,6 @@ fn liesInBoth(allocator: std.mem.Allocator, sides: [2]Side, m: Mark, n: Mark, to
             if (try side.byLoops(middle, diag) == .outside) return null;
             at = at orelse .{ .face = side.f, .comparison = c };
         },
-    };
-    for (&sides) |*side| switch (try keepsIn(allocator, side, m, n, tol, diag)) {
-        .apart => return null,
-        .same => {},
-        .at_tolerance => |c| at = at orelse .{ .face = side.f, .comparison = c },
     };
     return .{ .at = at };
 }

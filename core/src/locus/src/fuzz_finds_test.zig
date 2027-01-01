@@ -3262,8 +3262,6 @@ const NT_SLOPE_AT = @sqrt(1.0 / ((1.0 - tol.angle) * (1.0 - tol.angle)) - 1.0);
 const NT_MADE = [oracle.OPS.len]?diagnostics.Code{ null, null, null };
 const NT_AT = [oracle.OPS.len]?diagnostics.Code{ .at_tolerance, .at_tolerance, .at_tolerance };
 const NT_NEAR = [oracle.OPS.len]?diagnostics.Code{ .below_feature_size, .below_feature_size, .below_feature_size };
-/// Two faces of one plane that as one would lie on a third, or not, to within rounding.
-const NT_JOINED_AT_LIMIT = [oracle.OPS.len]?diagnostics.Code{ .at_tolerance, null, .at_tolerance };
 /// The plate less the box: its bottom, back and three sides, and the chamfer beside the top.
 const NT_LEFT_FACES = 6;
 const NT_CASES = [_]NtCase{
@@ -3318,11 +3316,11 @@ const NT_HINGE_CASES = [_]struct { off: f64, refused: [oracle.OPS.len]?diagnosti
     .{ .off = 0, .refused = NT_MADE },
     .{ .off = 0.9, .refused = NT_MADE },
     // Past the tolerance, and the middle of the chord between the ends within it of the
-    // hinge still: sound by the rules, up to 1.5 tolerances
+    // hinge still: sound by the rules, up to 1.5 tolerances; there to rounding and past it, the two
+    // faces are left apart (find vc2)
     .{ .off = 1.0 / @sqrt(1.0 + NT_SLOPE * NT_SLOPE), .refused = NT_MADE },
     .{ .off = 1.4, .refused = NT_MADE },
-    .{ .off = 1.5 / @sqrt(1.0 + NT_SLOPE * NT_SLOPE), .refused = NT_JOINED_AT_LIMIT },
-    // Past it, the two faces are left apart (find vc2)
+    .{ .off = 1.5 / @sqrt(1.0 + NT_SLOPE * NT_SLOPE), .refused = NT_MADE },
     .{ .off = 1.6, .refused = NT_MADE },
 };
 /// The review of find nt's first rule: solids no face of which is in a coplanar group, the
@@ -3337,8 +3335,8 @@ const NT_JOINED_CASES = [_]struct { offs: [3]f64, refused: [oracle.OPS.len]?diag
     .{ .offs = .{ 0, 0, 0 }, .refused = NT_MADE },
     .{ .offs = .{ 0, 0.9, 0 }, .refused = NT_MADE },
     .{ .offs = .{ 0, 2, 0 }, .refused = NT_MADE },
-    // The first corner a tolerance off the chord of the two strips beside it, to rounding
-    .{ .offs = .{ 2, 2, 2 }, .refused = NT_JOINED_AT_LIMIT },
+    // The first corner a tolerance off the chord of the two strips beside it, to rounding: left apart
+    .{ .offs = .{ 2, 2, 2 }, .refused = NT_MADE },
     .{ .offs = .{ 0, 40, 0 }, .refused = NT_MADE },
     // Every corner within the tolerance of the line, on either side of it: two of them are
     // farther than the tolerance from the chain between them
