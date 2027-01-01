@@ -43,6 +43,8 @@ const incidence = @import("../geometry/incidence.zig");
 const curve_surface = @import("../intersect/curve_surface.zig");
 const bbox = @import("../topology/bbox.zig");
 const in_face = @import("../query/in_face.zig");
+const overlap = @import("../query/overlap.zig");
+const FaceIndex = @import("../query/index.zig").FaceIndex;
 const Bvh = @import("../spatial/bvh.zig").Bvh;
 const Body = body_mod.Body;
 const Builder = primitives.Builder;
@@ -61,6 +63,9 @@ const CAP_HOLDS = 2;
 /// holds, and of 13,258 random discs with a vertex or two beside the touch only some with one
 /// about a zone off the axis differ, made here or refused.
 const TOUCH_CLEAR: f64 = 2;
+/// What a partial turn whose caps lie over each other is refused as (`refuseCapsOver`): the measured
+/// value how far over, at most.
+const CAPS_OVER = "a partial turn's caps over each other, the profile past the axis by part of the zone,";
 /// What a profile's point the zone from the axis to rounding is refused with, either side of it.
 const AXIS_TIE = "a point of the profile the zone from the axis to rounding: on it or not, either could be computed";
 
@@ -167,7 +172,7 @@ pub fn extrude(allocator: std.mem.Allocator, input: *const Body, direction: Vec3
     // `decidePlanes`): asked edge by edge, the first kept took a later one it held, in the
     // order of the sheet's loops, which a mirror reverses (a notch's two sides on one plane,
     // one end lifted half the zone, one record in place and two mirrored, 2026-12-09)
-    try decideExtruded(&b, sheet, &smooth, direction, d_hat, tol);
+    try decideExtruded(&b, sheet, &smooth, direction, d_hat);
 
     // What the face specifications point into: the caps' edges (bottom, then top, in
     // coedge order), the caps' loops (bottom, then top, in loop order), each side's four
@@ -290,10 +295,10 @@ fn cornerOf(b: *Builder, v: types.Vertex, p: Vec3) Error!types.VertexIndex {
 /// (`smooth`), a seam, which is a line of its own (`Builder.seamLines`): asked with the
 /// others, one the zone from a corner's was refused `at_tolerance`. The caps' planes, of exact geometry and asked
 /// with no corners, one at a time and first, as `extrude` asks them, so a side nearly in a
-/// cap's plane (a strip swept askew, its rise 1.5 zones) is no cap's record. What `extrude`
-/// refuses (a direction along the sheet, a side along its own edge) is skipped here and
+/// cap's plane (a strip swept askew, its rise 1.5 zones) is no cap's record. A direction along
+/// the sheet has been refused (`refuseLowRise`); a side along its own edge is skipped here and
 /// refused there.
-fn decideExtruded(b: *Builder, sheet: *const Body, smooth: *const Smooth, direction: Vec3, d_hat: Vec3, tol: Tolerance) Error!void {
+fn decideExtruded(b: *Builder, sheet: *const Body, smooth: *const Smooth, direction: Vec3, d_hat: Vec3) Error!void {
     const allocator = b.allocator;
     var pieces: std.ArrayList(intern_set.Piece) = .empty;
     defer pieces.deinit(allocator);
@@ -311,7 +316,6 @@ fn decideExtruded(b: *Builder, sheet: *const Body, smooth: *const Smooth, direct
             const plane = sheet.geometry.planes.items[face.surface.index];
             const n_sheet = plane.outward(face.same_sense);
             const along = vec.dot(d_hat, n_sheet);
-            if (outOfPlane(along, tol) != .apart) continue;
             const n_bottom = if (along > 0) vec.neg(n_sheet) else n_sheet;
             _ = try b.facingPlane(Frame.init(plane.frame.origin, plane.frame.x, n_bottom), &.{});
             _ = try b.facingPlane(Frame.init(vec.add(plane.frame.origin, direction), plane.frame.x, vec.neg(n_bottom)), &.{});
@@ -650,7 +654,30 @@ pub fn revolve(allocator: std.mem.Allocator, input: *const Body, axis_origin: Ve
     if (turn.full) try dropUnbounded(allocator, &b.body, specs[0..fi]);
     // The builder's body, which its errdefer frees on a refusal, through the rules of a
     // made solid (`Builder.finishWithVoids`)
-    return b.finishWithVoids(specs[0..fi]);
+    const out = try b.finishWithVoids(specs[0..fi]);
+    try refuseCapsOver(allocator, &out, frame, turn, options, diag);
+    return out;
+}
+
+/// The rules on a partial turn of a profile an arc of which reaches past the axis by part of the
+/// zone: about a half turn its two caps lie in one plane, over each other along the axis by up to
+/// twice that. They share their corners there, so no two features of the solid are near each other
+/// and `overlap.refuseNear` never asks: a disc 0.9 zones past the axis turned half way round was
+/// made, and called `faces_intersect` by the rules. What is a fault stays the rules' to say: a
+/// lens of the two within the zone is none. Nor do they read a spline (M5): a body they cannot answer
+/// for is made, as before they were asked.
+fn refuseCapsOver(allocator: std.mem.Allocator, body: *const Body, frame: ProfileFrame, turn: Turn, options: diagnostics.Options, diag: *Diagnostics) Error!void {
+    if (frame.past == 0 or turn.full) return;
+    var index = try FaceIndex.build(allocator, body, diag);
+    defer index.deinit(allocator);
+    const near: overlap.Near = .{ .distance = 2 * frame.past, .limit = body.tol.xsect, .a = .none, .b = .none };
+    var scratch = Diagnostics.init(allocator);
+    defer scratch.deinit();
+    overlap.nearRules(allocator, body, &index, near, CAPS_OVER, options, &scratch) catch |e| {
+        if (scratch.first()) |found| if (found.code == .not_implemented) return;
+        for (scratch.findings.items) |f| try diag.add(f);
+        return e;
+    };
 }
 
 /// The angular spans of a turn: a full turn is [0, π] and [π, 2π]; a partial one from 0
@@ -783,6 +810,9 @@ const ProfileFrame = struct {
     /// The move that takes the profile into the plane, where the axis lies off the profile's
     /// own (`ontoAxis`); it changes no radius.
     onto: ?Affine = null,
+    /// How far an arc of the profile reaches past the axis, part of the zone at most; 0 where by
+    /// no more than rounding. Its vertices are put on the axis, the arc between them is not.
+    past: f64 = 0,
 
     /// `p`'s distance from the axis along the radial direction and its coordinate along it.
     fn place(self: ProfileFrame, p: Vec3) struct { radius: f64, axial: f64 } {
@@ -1002,16 +1032,20 @@ fn profileFrame(sheet: *const Body, origin: Vec3, z: Vec3, tol: Tolerance, diag:
     if (tied) |f| return diag.fail(error.Degenerate, f);
     const radial = fr.radial();
     var crossing: Crossing = .{};
+    var past: f64 = 0;
     for (sheet.vertices.items, 0..) |v, i| {
         if (!v.tombstone) crossing.add(fr, fr.place(sheet.geometry.point(v.point)).radius, .of(.vertex, i), tol);
     }
     for (sheet.edges.items, 0..) |e, i| {
         if (e.flags.tombstone or e.curve.kind == .line) continue;
-        crossing.add(fr, curve_surface.heights(sheet.geometry.curve(e.curve), e.t0, e.t1, radial).least, .of(.edge, i), tol);
+        const least = curve_surface.heights(sheet.geometry.curve(e.curve), e.t0, e.t1, radial).least;
+        crossing.add(fr, least, .of(.edge, i), tol);
+        past = @max(past, -least);
     }
     if (crossing.past) |f| return diag.fail(error.NotRepresentable, f);
     if (crossing.tied) |f| return diag.fail(error.Degenerate, f);
-    return fr;
+    if (past > canonical.roundingAt(fr.scale)) frame.?.past = past;
+    return frame.?;
 }
 
 /// The move that takes the profile, in the plane through `on` square to `n`, into the plane
@@ -1399,10 +1433,11 @@ const Sides = struct {
     /// The record for a side swept from an arc of the profile's circle `curve`: the circle's
     /// own, wherever the arc's vertices lie by it. So an extrusion's cylinder too: looked up by
     /// sameness within the zone, two outlines' circles half a zone apart swept one cylinder, the
-    /// second's arcs off it by as much (find pm).
+    /// second's arcs off it by as much (find pm). One kind of surface for one circle: where its
+    /// centre lies says whether that is a sphere or a torus.
     fn ofArc(self: *Sides, b: *Builder, curve: geometry.CurveRef, item: surfaces.Surface) Error!geometry.SurfaceRef {
         var records = self.kept.of(curve);
-        while (records.next()) |surface| if (surface.kind == std.meta.activeTag(item)) return surface;
+        if (records.next()) |surface| return surface;
         return self.keep(b, curve, item);
     }
 
@@ -1663,7 +1698,8 @@ fn nearPairs(allocator: std.mem.Allocator, profile: *const Body, levels: *const 
     }
     for (edges[0..count], boxes[0..count]) |e, box| {
         const edge = profile.edge(e);
-        if (edge.curve.kind != .line or isZero(levels.move(@backingInt(edge.start))) and isZero(levels.move(@backingInt(edge.end)))) continue;
+        // Only a line's ends are ever moved: an arc's keep their places (`levelProfile`)
+        if (isZero(levels.move(@backingInt(edge.start))) and isZero(levels.move(@backingInt(edge.end)))) continue;
         near.feature = .{ .line = e };
         tree.query(box.inflated(reach), &near, Near.visit);
     }
@@ -1810,14 +1846,14 @@ fn isZero(move: Vec3) bool {
 }
 
 /// The runs of the profile's lines whose ends' `coordinate` is the same within the zone, into
-/// `runs`, each under its least vertex, `root[i]` the one of vertex `i`. A line between two fixed vertices joins nothing, nothing of it
-/// free to move. One the zone long in the coordinate to rounding is refused (`at_tolerance`).
+/// `runs`, each under its least vertex, `root[i]` the one of vertex `i`. An edge between two fixed vertices joins nothing, nothing of it
+/// free to move: a line between two arcs, and every arc. One the zone long in the coordinate to rounding is refused (`at_tolerance`).
 /// No line is level both ways: it would be shorter than any edge.
 fn levelRuns(profile: *const Body, coordinate: []const f64, fixed: []const bool, root: []u32, runs: []Run, scale: f64, tol: Tolerance, diag: *Diagnostics) Error!void {
     @memset(runs, .{});
     union_find.alone(root);
     for (profile.edges.items, 0..) |e, i| {
-        if (e.flags.tombstone or e.curve.kind != .line) continue;
+        if (e.flags.tombstone) continue;
         const a = @backingInt(e.start);
         const b = @backingInt(e.end);
         if (fixed[a] and fixed[b]) continue;
@@ -1925,8 +1961,8 @@ fn generatorPcurve(b: *Builder, gen: Copied, u: f64, v_a: f64, v_b: f64) Error!g
 }
 
 /// A line across the axis sweeps an annulus sector (a disc sector when one end is on the
-/// axis): a planar face facing out (as `revolvedFace`), no pcurves, its loop laid by its winding in the
-/// plane, a degenerate inner arc left out.
+/// axis): a planar face facing out (as `revolvedFace`), no pcurves, its loop against the
+/// natural order, a degenerate inner arc left out.
 fn planeSector(b: *Builder, sides: *Sides, r: RevolvedEdge, edges: []sew.EdgeSpec) Error!SideFace {
     const g = &b.body.geometry;
     const frame = r.frame;
@@ -1945,18 +1981,11 @@ fn planeSector(b: *Builder, sides: *Sides, r: RevolvedEdge, edges: []sew.EdgeSpe
     }
     const loop = edges[0..kept];
     var box = geometry.Box2.empty;
-    var winding: f64 = 0;
-    for (loop) |e| {
-        const c = g.curve(e.curve);
-        const start = plane.project(b.body.point(e.start));
-        const mid = plane.project(c.eval((e.t0 + e.t1) / 2.0));
-        const end = plane.project(b.body.point(e.end));
-        winding += start[0] * mid[1] - mid[0] * start[1] + mid[0] * end[1] - end[0] * mid[1];
-        growByCurve(&box, plane, c, e.t0, e.t1);
-    }
-    // Counter-clockwise about the face's own normal: about the record's when it faces the
-    // record's way, clockwise about it when not
-    if ((winding < 0) == same_sense) reverseLoop(loop);
+    for (loop) |e| growByCurve(&box, plane, g.curve(e.curve), e.t0, e.t1);
+    // The natural order runs out along the generator and then the turn's way where the line leaves
+    // the axis, its normal against the axis, and the other way round where it comes to it: against
+    // the way out in both, as in `revolvedFace`
+    reverseLoop(loop);
     return .{ .spec = .{ .surface = surface, .same_sense = same_sense, .loops = &.{}, .uv_box = box }, .edge_count = kept };
 }
 
@@ -2096,7 +2125,6 @@ fn touchesBetween(sheet: *const Body, places: []const Place, along: []const bool
         if (!along[@backingInt(sheet.coedge(c).edge)]) break;
         length += axialLength(sheet, places, c);
     }
-    if (count == 0) return true;
     const next = (leaving + 1 + count) % outline.len;
     const theirs = carriedOn(sheet, places, outline, leaving, count, false, scale, tol) + carriedOn(sheet, places, outline, next, count, true, scale, tol);
     return theirs >= length - canonical.roundingAt(scale);
@@ -2215,15 +2243,14 @@ fn pinchedAt(vertex: usize, diag: *Diagnostics) Error {
 /// sector (`planar_faces.runOn`), took the crossings beside it into its reach (find kx).
 /// The arcs stay split at the middle, where the curved faces beside them are (D7).
 fn planeWhole(g: anytype, first: sew.FaceSpec, second: sew.FaceSpec, edges: []sew.EdgeSpec, kept: [2]usize, loops: []sew.LoopSpec) sew.FaceSpec {
-    // The edges of both sectors, those both run (the other way round: one curve, range
-    // and pair of vertices; a full turn's arcs of one circle share their vertices alone)
-    // left out
+    // The edges of both sectors, the lines both run, each the other way round, left out. The two
+    // arcs of a full turn's circle have the same two vertices as well, and are no line
     var own: [2 * SIDE_EDGES]sew.EdgeSpec = undefined;
     var n: usize = 0;
     const sectors = [2][]const sew.EdgeSpec{ edges[0..kept[0]], edges[SIDE_EDGES..][0..kept[1]] };
     for (sectors, 0..) |sector, k| for (sector) |e| {
         const shared = for (sectors[1 - k]) |o| {
-            if (o.curve.eql(e.curve) and o.t0 == e.t0 and o.t1 == e.t1 and o.copy == e.copy and o.start == e.end and o.end == e.start) break true;
+            if (e.curve.kind == .line and o.start == e.end and o.end == e.start) break true;
         } else false;
         if (shared) continue;
         own[n] = e;
@@ -2251,7 +2278,7 @@ fn planeWhole(g: anytype, first: sew.FaceSpec, second: sew.FaceSpec, edges: []se
         loops[count] = .{ .edges = edges[begin..laid] };
         count += 1;
     }
-    if (count == 2 and reach[1] > reach[0]) std.mem.swap(sew.LoopSpec, &loops[0], &loops[1]);
+    if (reach[1] > reach[0]) std.mem.swap(sew.LoopSpec, &loops[0], &loops[1]);
     var whole = first;
     whole.loops = loops[0..count];
     whole.uv_box = first.uv_box.merge(second.uv_box);
