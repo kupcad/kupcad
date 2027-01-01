@@ -131,7 +131,7 @@ fn nameEarlierVariables(compiler: *Compiler, doc: *const Document) !void {
     var names = vm.script_defined_globals.keyIterator();
     while (names.next()) |name| {
         const held = vm.globals.get(name.*) orelse continue;
-        if (held.isClosure() and held.asClosure().function.is_method) continue;
+        if (held.isDef()) continue;
         if (!imports(doc, name.*)) try compiler.script_globals.put(compiler.allocator, name.*, {});
     }
 }

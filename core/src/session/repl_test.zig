@@ -92,6 +92,33 @@ test "repl: variables and functions stay from one input to the next" {
     });
 }
 
+test "repl: a bare name calls the function of an input before, as in a script" {
+    var begun: Begun = undefined;
+    try begun.begin("def scripted = 7");
+    defer begun.deinit();
+    try begun.disk.vfs().writeFile("lib.kup", "def one = 1\nexport { one }\n");
+    try begun.expect(&.{
+        .{ "def f = 8", "nil" },
+        .{ "f", "8" },
+        .{ "f + scripted", "15" },
+        .{ "[1, 2].map { |i| i + f }", "[9, 10]" },
+        .{ "def g = f * 2", "nil" },
+        .{ "g", "16" },
+        .{ "import { one } from \"./lib.kup\"", "nil" },
+        .{ "one", "1" },
+        .{ "def add(a) = a + 1", "nil" },
+        .{ "add", "failed 11:1 ArgumentError: add takes 1 argument, got 0" },
+        // A lambda is a value, and so is what takes a function's name over
+        .{ "l = -> { 5 }", "#<Proc>" },
+        .{ "l", "#<Proc>" },
+        .{ "[3].map { |f| f }", "[3]" },
+        .{ "f = 2", "2" },
+        .{ "f", "2" },
+        .{ "def f = 4", "nil" },
+        .{ "f", "4" },
+    });
+}
+
 test "repl: a block writes the variable of an input before, as one further up a script" {
     try expectSession("", &.{
         .{ "total = 0", "0" },

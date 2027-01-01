@@ -51,6 +51,26 @@ test "debug evaluate: an expression runs in the frame chosen, with its variables
     try testing.expectEqual(@as(f64, 6), try run.number("top"));
 }
 
+test "debug evaluate: a bare name calls a function, as in the script, unless a variable has it" {
+    var run = try PausingRun.init(struct {
+        fn look(_: *PausingRun, paused: *Paused) !void {
+            try expectValue(paused, 0, "sides", "99"); // the method's parameter
+            try expectValue(paused, 1, "sides", "6");
+            try expectValue(paused, 1, "sides + 1", "7");
+            try expectValue(paused, 1, "[1].map { sides }", "[6]");
+            try expectFailure(paused, "pause", .run, "ArgumentError: pause takes 1 argument, got 0");
+        }
+    }.look);
+    defer run.deinit();
+    try testing.expectEqual(.ok, try run.run(
+        \\def sides = 6
+        \\def pause(sides)
+        \\  debugger
+        \\end
+        \\pause(99)
+    ));
+}
+
 test "debug evaluate: a block's yield and a lambda typed at the pause mean what they do in the method" {
     var run = try PausingRun.init(struct {
         fn look(_: *PausingRun, paused: *Paused) !void {

@@ -988,6 +988,12 @@ pub const Value = packed struct {
     pub inline fn isClosure(self: Value) bool {
         return self.isObject() and self.asObj().obj_type == .closure;
     }
+
+    /// Whether it is a `def`, which its bare name calls; a lambda or a block is a value. No
+    /// script gets hold of one: only the name it is stored under gives it.
+    pub fn isDef(self: Value) bool {
+        return self.isClosure() and self.asClosure().function.is_method;
+    }
     pub inline fn isNative(self: Value) bool {
         return self.isObject() and self.asObj().obj_type == .native;
     }
