@@ -158,7 +158,8 @@
       {...named}
       class="kc-control"
       onchange={(event) =>
-        give(/** @type {Value[]} */ (rule.in)[Number(event.currentTarget.value)])}
+        give(/** @type {Value[]} */ (rule.in)[Number(event.currentTarget.value)])
+      }
       {...described(path)}
     >
       <!-- No choice yet (it has no default, or the script computes it, and no run took one) -->
@@ -221,7 +222,7 @@
       {label}
     </label>
     {#if overridden}
-      <button type="button" class="revert" aria-label="Revert {label}" onclick={revert}> ↺ </button>
+      <button type="button" class="revert" aria-label="Revert {label}" onclick={revert}>↺</button>
     {/if}
   </div>
   {#if spec.description}
