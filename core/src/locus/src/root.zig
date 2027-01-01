@@ -206,6 +206,7 @@ test {
     _ = @import("query/index_cases_test.zig");
     _ = @import("sketch/offset_test.zig");
     _ = @import("sketch/offset_band_test.zig");
+    _ = @import("sketch/merge_test.zig");
     _ = @import("sketch/cells_test.zig");
     _ = @import("sketch/parameters_test.zig");
     _ = @import("sketch/query_test.zig");
