@@ -35,6 +35,18 @@ jobs:
             runs: 100K
           - target: runtime_programs
             runs: 100K
+          # Debug runs of the corpus and of generated programs taken through fuzzed steps,
+          # breakpoints and evaluations (src/debug/fuzz_test.zig), each variable read at each
+          # pause and the run compared with a normal one: up to 60 pauses a run, so far
+          # dearer than a run alone. A first guess (2027-01-01): check the job's time, and
+          # the 100-minute deadline bounds it.
+          - target: debugger
+            runs: 20K
+          # The debug adapter, sent whole sessions of an editor's messages
+          # (src/cli/dap_fuzz_test.zig): a VM, two threads and a project's folder a run. A
+          # first guess (2027-01-01) too.
+          - target: debug_adapter
+            runs: 20K
           # Eight parsers of files and responses, each run to the limit: 1M took 27 minutes
           # on a hosted runner, build included (2026-10-19), so this is about 75.
           - target: importers

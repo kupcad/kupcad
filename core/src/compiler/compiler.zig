@@ -19,6 +19,9 @@ const manifest = @import("../stdlib/manifest.zig");
 const scope_mod = @import("scope.zig");
 const emitter_mod = @import("emitter.zig");
 const Document = @import("../frontend/document.zig").Document;
+const StopWriter = @import("stop_writer.zig").StopWriter;
+const Debugging = @import("../vm/debugging.zig").Debugging;
+const SCRIPT = @import("../vm/debugging.zig").SCRIPT;
 const LineIndex = @import("../core/line_index.zig").LineIndex;
 const identifier = @import("../core/identifier.zig");
 
@@ -181,6 +184,7 @@ pub const Local = scope_mod.Local;
 pub const LoopState = scope_mod.LoopState;
 pub const UnwindEntry = scope_mod.UnwindEntry;
 pub const EnsureRegion = scope_mod.EnsureRegion;
+pub const PausedScope = scope_mod.PausedScope;
 
 pub const Compiler = struct {
     allocator: std.mem.Allocator,
@@ -252,8 +256,15 @@ pub const Compiler = struct {
     max_local_slot: usize = 0,
     ast_depth: usize = 0, // Tracks absolute recursion depth
 
-    seeded_locals: []const []const u8 = &.{},
-    seeded_slot_offset: u16 = 0,
+    /// Set (on the root compiler) for an expression typed at a debugger's pause: the
+    /// variables of the code that paused (forPause).
+    paused_scope: ?*PausedScope = null,
+
+    /// The document compiled, which a debug run's stops take their places from; null for a tree
+    /// built by hand.
+    document: ?*const Document = null,
+    /// Writes the stops of a debug run (the root's, held by `compile`); null in any other.
+    stops: ?*StopWriter = null,
 
     // Hidden frame slot that emitVariableStore parks a value in to reorder the
     // stack; allocated on first use, once per function.
@@ -281,7 +292,6 @@ pub const Compiler = struct {
         while (root.enclosing) |parent| root = parent;
         return root;
     }
-    pub const seedLocals = scope_mod.seedLocals;
     pub const getNextLocalSlot = scope_mod.getNextLocalSlot;
 
     pub const JumpTableOffsets = emitter_mod.JumpTableOffsets;
@@ -310,7 +320,23 @@ pub const Compiler = struct {
 
     /// A compiler for a parsed document: its tree, resolved symbols and token offsets.
     pub fn forDocument(allocator: std.mem.Allocator, doc: *const Document, output_chunk: *chunk.Chunk, vm: *VM) Compiler {
-        return init(allocator, &doc.tree, doc.symbols, doc.tokens.starts, output_chunk, vm);
+        var self = init(allocator, &doc.tree, doc.symbols, doc.tokens.starts, output_chunk, vm);
+        self.document = doc;
+        return self;
+    }
+
+    /// A compiler for what is typed at a debugger's pause, as a block written where the code
+    /// paused: `func` (rooted by the caller, its chunk set) is the block's function and
+    /// `scope` what it can name; `in_method` when that code is a method's, or a block's in one.
+    pub fn forPause(allocator: std.mem.Allocator, doc: *const Document, func: *value.ObjFunction, scope: *PausedScope, in_method: bool, vm: *VM) CompileError!Compiler {
+        var self = forDocument(allocator, doc, @ptrCast(@alignCast(func.chunk.?)), vm);
+        self.function = func;
+        self.module_namespace = func.namespace;
+        self.paused_scope = scope;
+        self.is_method = in_method;
+        errdefer self.deinit();
+        try self.addLocal(.none, 0); // the block itself, or the method's `self`
+        return self;
     }
 
     pub fn init(
@@ -370,7 +396,37 @@ pub const Compiler = struct {
     // --- Compilation Engine ---
 
     pub fn compile(self: *Compiler, root: ast.NodeIndex) CompileError!void {
-        self.compileRoot(root) catch |err| return self.fail(err, "{s}", .{describeError(err)});
+        const compiled = if (self.debugRun()) |debugging| self.compileToDebug(debugging, root) else self.compileRoot(root);
+        compiled catch |err| return self.fail(err, "{s}", .{describeError(err)});
+    }
+
+    /// The debug run a file is compiled for; null in any other run, and for what is typed at
+    /// its pauses, which stops nowhere.
+    fn debugRun(self: *const Compiler) ?*Debugging {
+        if (self.enclosing != null or self.paused_scope != null or self.document == null) return null;
+        return self.vm.debugging;
+    }
+
+    fn compileToDebug(self: *Compiler, debugging: *Debugging, root: ast.NodeIndex) CompileError!void {
+        var stops: StopWriter = try .init(debugging.allocator, self.document.?);
+        defer stops.deinit();
+        self.stops = &stops;
+        defer self.stops = null;
+        try self.compileRoot(root);
+        try debugging.fileCompiled(if (self.module_namespace) |namespace| namespace.path else SCRIPT, stops.table);
+    }
+
+    /// In a debug run, a stop where `node_idx` starts; nothing in any other.
+    fn emitStop(self: *Compiler, node_idx: ast.NodeIndex) CompileError!void {
+        if (self.stops) |stops| try stops.stopAt(self, node_idx);
+    }
+
+    /// Throws on the error on top of the stack, which the script raised before; placed at the
+    /// `begin` it leaves, where it was at the last line of the `rescue` that didn't take it.
+    fn emitThrowOn(self: *Compiler, begin_offset: u32) CompileError!void {
+        self.current_source_offset = begin_offset;
+        try self.emitOp(.op_throw);
+        if (self.stops) |stops| try stops.throwsOn(self);
     }
 
     /// The first compile error as a diagnostic (its message lives as long as the compiler).
@@ -406,6 +462,8 @@ pub const Compiler = struct {
         if (root == .none) {
             try self.emitOp(.op_nil);
         } else {
+            // A block stops at each of its statements; `def f = x` has none but its value
+            if (self.tree.getNode(root)) |body| if (body.tag != .block and body.tag != .begin_stmt) try self.emitStop(root);
             try self.compileNode(root);
         }
         try self.emitOp(.op_return);
@@ -416,7 +474,8 @@ pub const Compiler = struct {
         // checks every nested function's chunk too, knowing its locals and upvalues, which a
         // child compiler can't (its function's counts are set after its body compiles).
         if (self.enclosing == null) {
-            verifier.verifyChunk(self.allocator, self.current_chunk) catch return error.CorruptedBytecode;
+            const captured = if (self.function) |f| f.upvalue_count else 0;
+            verifier.verifyFunctionChunk(self.allocator, self.current_chunk, captured) catch return error.CorruptedBytecode;
         }
     }
 
@@ -728,7 +787,7 @@ pub const Compiler = struct {
 
         // Check if the variable exists locally or in an upvalue FIRST
         const local_slot = self.resolveLocal(name_id);
-        const upval_slot = try self.resolveUpvalue(name_id);
+        const upval_slot = try self.resolveUpvalue(name_id) orelse try self.makePausedVariable(name_id);
 
         // If it doesn't exist locally/upvalue, and we're at the top-level, it's a global.
         // Otherwise, if it's a new local declaration inside a block:
@@ -1525,6 +1584,7 @@ pub const Compiler = struct {
     }
 
     fn compileBeginStmt(self: *Compiler, node: *const ast.Node) CompileError!void {
+        const begin_offset = self.current_source_offset;
         const bs = self.tree.beginStmt(node);
         const saved_depth = self.current_stack_depth;
 
@@ -1632,7 +1692,7 @@ pub const Compiler = struct {
             if (next_rescue_jump) |jmp| {
                 self.current_stack_depth = error_depth;
                 self.patchJump(jmp);
-                try self.emitOp(.op_throw); // op_throw inherently calls simulatePop(1)
+                try self.emitThrowOn(begin_offset); // op_throw inherently calls simulatePop(1)
                 self.simulatePush(1); // Dead code equilibrium instead of double-popping!
             }
 
@@ -1657,7 +1717,7 @@ pub const Compiler = struct {
             self.current_stack_depth = saved_depth;
             self.simulatePush(1);
             try self.emitEnsureCall(&ensure);
-            try self.emitOp(.op_throw);
+            try self.emitThrowOn(begin_offset);
 
             try self.compileEnsureBody(bs.ensure_body, &ensure);
             self.patchJump(done_jump);
@@ -2124,6 +2184,7 @@ pub const Compiler = struct {
             .unwind_depth = self.unwind_stack.items.len,
         });
 
+        try self.emitStop(while_payload.condition);
         try self.compileNode(while_payload.condition);
         if (while_payload.is_until) try self.emitOp(.op_not);
 
@@ -2184,6 +2245,7 @@ pub const Compiler = struct {
             .unwind_depth = self.unwind_stack.items.len,
         });
 
+        try self.emitStop(fs.iterable);
         const exit_jump = try self.emitForNext(state);
         // One target takes the element whole, as in Ruby; several spread it.
         if (targets.len == 1 and targets[0].modifier == null) {
@@ -2330,6 +2392,7 @@ pub const Compiler = struct {
             var compiled: usize = 0;
             for (stmts) |stmt_idx| {
                 if (is_file_body and self.isTestStatement(stmt_idx)) continue;
+                try self.emitStop(stmt_idx);
                 try self.compileNode(stmt_idx);
                 compiled += 1;
                 // Unconditionally pop every statement except the last one!
@@ -2457,6 +2520,20 @@ pub const Compiler = struct {
         return classified;
     }
 
+    /// The variable a debugger's line assigns when nothing in reach has its name: the
+    /// pause's own, gone when the run goes on. (It was a global of the script from then on.)
+    /// Null anywhere else, and for a name something has: a method assigns no global.
+    fn makePausedVariable(self: *Compiler, name_id: ast.StringId) CompileError!?u8 {
+        const scope = self.paused_scope orelse return null;
+        const name = self.tree.getString(name_id);
+        if (identifier.kindOf(name) != .local or self.resolveLocal(name_id) != null) return null;
+        if (scope.indexOf(name) == null) {
+            if (!self.is_method and scope.hasGlobal(name)) return null;
+            scope.names.append(scope.allocator, name) catch return error.OutOfMemory;
+        }
+        return self.resolveUpvalue(name_id);
+    }
+
     /// The hidden frame slot behind `scratch_slot`, allocated on first use.
     fn scratchLocalSlot(self: *Compiler) CompileError!u16 {
         if (self.scratch_slot) |slot| return slot;
@@ -2479,6 +2556,7 @@ pub const Compiler = struct {
     /// value there, whatever kind of variable the name turns out to be.
     fn emitVariableStore(self: *Compiler, name_id: ast.StringId, sym: resolver.ScopeKind) CompileError!void {
         const name_str = self.tree.getString(name_id);
+        _ = try self.makePausedVariable(name_id);
         const classification = try self.classifyStorage(name_id, sym);
 
         switch (classification.kind) {
@@ -2748,6 +2826,7 @@ pub const Compiler = struct {
         if (macros.isBlankTestName(name)) return self.fail(error.InvalidTest, macros.TEST_NAME_HELP, .{});
         if (!self.compile_tests) return true;
 
+        try self.emitStop(stmt_idx);
         const support = try self.testSupport();
         const entry_depth = self.current_stack_depth;
 
@@ -2835,6 +2914,7 @@ pub const Compiler = struct {
         const rescue_jump = try self.emitJump(.op_setup_rescue);
         try self.unwind_stack.append(self.allocator, .rescue_handler);
         for (body) |stmt| {
+            try self.emitStop(stmt);
             try self.compileNode(stmt);
             try self.emitOp(.op_pop);
         }
@@ -2882,6 +2962,7 @@ pub const Compiler = struct {
     /// Unifies Method, Macro, and Statement parsing for Classes, Modules, and Singleton blocks
     fn compileNamespaceBody(self: *Compiler, stmts: []const ast.NodeIndex, is_singleton: bool) CompileError!void {
         for (stmts) |stmt_idx| {
+            try self.emitStop(stmt_idx);
             const stmt_node = self.tree.getNode(stmt_idx).?;
             if (stmt_node.tag == .def_stmt) {
                 const ds = self.tree.defStmt(stmt_node);
@@ -3086,8 +3167,7 @@ pub const Compiler = struct {
             .ast_depth = self.ast_depth,
             .current_source_offset = self.current_source_offset,
             .max_local_slot = 0,
-            .seeded_locals = &.{},
-            .seeded_slot_offset = 0,
+            .stops = self.stops,
         };
     }
 

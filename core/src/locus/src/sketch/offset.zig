@@ -40,6 +40,8 @@ const Error = diagnostics.Error;
 
 pub const Join = enum { round, miter, bevel, square };
 
+/// How a corner that turns back on itself is named where a limit of it is refused.
+const CUSP = "a corner whose tangents are opposite within the angular tolerance";
 /// The least a miter may be limited to, in multiples of the offset (what the scripts get).
 pub const LEAST_MITER_LIMIT: f64 = 2;
 /// How many times wider the margin is that a region is cut by again where a chord of it came near
@@ -102,9 +104,9 @@ pub fn offset(allocator: std.mem.Allocator, sheet: *const Body, delta: f64, join
     const edges = try allocator.alloc(InputEdge, pieces.items.len);
     defer allocator.free(edges);
     for (pieces.items, edges) |piece, *e| e.* = piece.edge();
-    var boundary = try cells.Boundary.init(allocator, edges, tol.zone, surelyWithin(pieces.items, next, delta, join, tol.zone));
+    var boundary = try cells.Boundary.init(allocator, edges, tol.zone, surelyWithin(pieces.items, next, delta, join, tol));
     defer boundary.deinit(allocator);
-    var band: Band = .{ .allocator = allocator, .o = &o, .boundary = &boundary, .delta = delta, .join = join, .miter_limit = @max(miter_limit, LEAST_MITER_LIMIT), .zone = tol.zone, .angle = tol.angle, .diag = diag };
+    var band: Band = .{ .allocator = allocator, .o = &o, .boundary = &boundary, .delta = delta, .join = join, .miter_limit = @max(miter_limit, LEAST_MITER_LIMIT), .tol = tol, .diag = diag };
     defer band.deinit(allocator);
     try band.regions.ensureTotalCapacity(allocator, 2 * pieces.items.len);
     for (pieces.items, next) |piece, after| {
@@ -151,12 +153,12 @@ fn areaOf(loop: []const Piece) f64 {
 /// lies in the region of the part of the boundary nearest it. That is the offset, but a bevel's
 /// join ends at its chord, `|delta|·cos(θ/2)` from a corner of turn θ, and any corner may be the
 /// nearest: the least of them.
-fn surelyWithin(pieces: []const Piece, next: []const u32, delta: f64, join: Join, zone: f64) f64 {
+fn surelyWithin(pieces: []const Piece, next: []const u32, delta: f64, join: Join, tol: Tolerance) f64 {
     var least = @abs(delta);
     if (join != .bevel) return least;
     for (pieces, next) |piece, after| {
         const then = pieces[after];
-        if (turnAt(piece, then, zone) * delta <= 0) continue;
+        if (turnAt(piece, then, tol) * delta <= 0) continue;
         const across = @max(0, 1 + vec.dot2(piece.endTangent(), then.startTangent()));
         least = @min(least, @abs(delta) * @sqrt(across / 2));
     }
@@ -418,15 +420,13 @@ const Band = struct {
     delta: f64,
     join: Join,
     miter_limit: f64,
-    zone: f64,
-    /// The angular tolerance (`Tolerance.angle`, as `1 − cos`): a corner whose tangents are
-    /// opposite within it turns back on itself, a cusp (`corner`'s miter).
-    angle: f64,
+    /// A corner whose tangents are opposite within its angle turns back on itself, a cusp (`corner`).
+    tol: Tolerance,
     diag: *Diagnostics,
     /// The band's regions, each a stretch of `edges`, and which piece's they are.
     regions: std.ArrayList(Region) = .empty,
     edges: std.ArrayList(InputEdge) = .empty,
-    /// Which of `edges` are chords a region was cut by.
+    /// Which of `edges` are chords a region was cut by: none of a whole region's.
     chords: std.DynamicBitSetUnmanaged = .{},
     piece: u32 = 0,
 
@@ -446,7 +446,7 @@ const Band = struct {
         /// What it is cut by: its element, if it can be, and that one's ends.
         element: ?cells.Element,
         ends: [2]Vec2,
-        /// Which of its two sides a neighbour has too (`findBoth`), and which of
+        /// Which of its two sides a neighbour has too, noted for both at once (`findBoth`), and which of
         /// those go in with neither (`joinSides`).
         both: [2]bool = .{ false, false },
         /// How often it was cut again, each time by a wider margin (`settleCuts`).
@@ -491,7 +491,7 @@ const Band = struct {
             // landed 0.18 off the moved circle; the audit of 2026-11-22)
             const a_moved = vec.addScaled2(arc.c, vec.sub2(piece.a, arc.c), radius / vec.distance2(piece.a, arc.c));
             const b_moved = vec.addScaled2(arc.c, vec.sub2(piece.b, arc.c), radius / vec.distance2(piece.b, arc.c));
-            if (radius > self.zone) {
+            if (radius > self.tol.zone) {
                 const annulus = [_]InputEdge{
                     .{ .a = piece.a, .b = piece.b, .arc = arc, .computed_at = .{ at_a, at_b } },
                     .{ .a = piece.b, .b = b_moved, .computed_at = .{ at_b, moved_b } },
@@ -505,7 +505,7 @@ const Band = struct {
                 .{ .a = piece.b, .b = arc.c, .computed_at = .{ at_b, 0 } },
                 .{ .a = arc.c, .b = piece.a, .computed_at = .{ 0, at_a } },
             }, 2, 1, forward);
-            if (-radius > self.zone and self.join == .bevel) {
+            if (-radius > self.tol.zone and self.join == .bevel) {
                 try self.region(.past_centre, null, .{ arc.c, arc.c }, &.{
                     .{ .a = arc.c, .b = a_moved, .computed_at = .{ 0, moved_a } },
                     .{ .a = a_moved, .b = b_moved, .arc = .{ .c = arc.c, .r = -radius, .ccw = arc.ccw }, .computed_at = .{ moved_a, moved_b } },
@@ -532,16 +532,22 @@ const Band = struct {
         const delta = self.delta;
         const t1 = piece.endTangent();
         const t2 = next.startTangent();
-        const turn = turnAt(piece, next, self.zone);
+        const turn = turnAt(piece, next, self.tol);
+        // A cusp whose two curves never part by the zone (told, its turn is 1): which way it turns
+        // back is the tangents' rounding, and the join half a disc on one side or none
+        if (vec.dot2(t1, t2) < 0 and @abs(turn) < 1) {
+            const across: canonical.Comparison = .angle(1 + vec.dot2(t1, t2), self.tol.angle);
+            if (try self.decide(across, piece, CUSP) == .same) return self.diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.vertex, @backingInt(piece.to)), .label = CUSP, .measured = across.measured, .threshold = across.limit });
+        }
         if (turn * delta <= 0) return;
         const v = piece.b;
         const end1 = vec.addScaled2(v, vec.scale2(vec.perp2(t1), -1), delta);
         const start2 = vec.addScaled2(v, vec.scale2(vec.perp2(t2), -1), delta);
-        // Each decision below at its limit to rounding (D27's band at the corner's size,
+        // Each decision here and below at its limit to rounding (D27's band at the corner's size,
         // `cornerSize`) is refused, `at_tolerance`: no join or one, a cusp or not, a miter
         // or a cap, each changes the sheet past the zone
         const scale = self.cornerSize(piece, next);
-        if (try self.decide(.distance(vec.distance2(end1, start2), self.zone, scale), piece, "a corner whose offsets' ends lie the zone apart") == .same) return;
+        if (try self.decide(.distance(vec.distance2(end1, start2), self.tol.zone, scale), piece, "a corner whose offsets' ends lie the zone apart") == .same) return;
         // Each loop below runs from the corner out to the end of the first sweep, across
         // to the start of the next and back: counter-clockwise when the gap is on the
         // region's right, else turned around
@@ -580,7 +586,7 @@ const Band = struct {
                 // and the zone less 3e-11 was mitered in place and capped moved to
                 // (3e5, -2e5), 0.58 of area apart (the audit of 2026-12-06, D3)
                 const across = 1 + vec.dot2(t1, t2);
-                const cusp = try self.decide(.angle(across, self.angle), piece, "a corner whose tangents are opposite within the angular tolerance") == .same;
+                const cusp = try self.decide(.angle(across, self.tol.angle), piece, CUSP) == .same;
                 //
                 // The meeting point is `miterPoint`'s, from the corner along the normals'
                 // sum, never the two lines' crossing, whose rounding grew as the sheet's
@@ -593,7 +599,7 @@ const Band = struct {
                 // comes here, its offsets' ends within the zone
                 if (!cusp) {
                     const reach = @abs(delta) / @sqrt(across / 2);
-                    if (try self.decide(.distance(reach, self.miter_limit * @abs(delta) + self.zone, scale), piece, "a miter whose reach is the limit and the zone") == .same) {
+                    if (try self.decide(.distance(reach, self.miter_limit * @abs(delta) + self.tol.zone, scale), piece, "a miter whose reach is the limit and the zone") == .same) {
                         const meet = miterPoint(v, t1, t2, delta, across);
                         try self.atCorner(v, &.{
                             out,
@@ -667,7 +673,7 @@ const Band = struct {
     /// or within the zone of it, refused `at_tolerance` at the zone to rounding (D27).
     fn capEnd(self: *Band, piece: Piece, scale: f64, end: Vec2, meet: ?Vec2) Error!Vec2 {
         const at = meet orelse return end;
-        if (try self.decide(.distance(vec.distance2(end, at), self.zone, scale), piece, "a square cap whose end lies the zone past its offset's") == .same) return end;
+        if (try self.decide(.distance(vec.distance2(end, at), self.tol.zone, scale), piece, "a square cap whose end lies the zone past its offset's") == .same) return end;
         return at;
     }
 
@@ -754,13 +760,13 @@ const Band = struct {
                 const loop = r.loop();
                 for (0..loop.count) |k| {
                     const at = loop.start + k;
-                    const chord = r.trimmed != null and self.chords.isSet(at);
+                    const chord = self.chords.isSet(at);
                     if (isLeftOut(r, k)) continue;
                     try placed.append(allocator, .{ .edge = self.edges.items[at], .region = @intCast(i), .chord = chord });
                 }
             }
             @memset(crowded, false);
-            if (!try cells.findCrowded(allocator, placed.items, self.zone, rounding, crowded)) return;
+            if (!try cells.findCrowded(allocator, placed.items, self.tol.zone, rounding, crowded)) return;
             for (rs, crowded) |*r, near| {
                 if (!near) continue;
                 if (r.widened == MOST_WIDENED) {
@@ -826,7 +832,7 @@ const Band = struct {
     /// is the same without them, and the two regions are one across it. The nearer cut's end moves
     /// out along the side, so that its region leaves out less than it may and nothing more.
     fn joinSides(self: *Band, x: *Region, i: usize, y: *Region, j: usize, _: f64) void {
-        if (!x.both[i] or !y.both[j] or (x.trimmed == null and y.trimmed == null)) return;
+        if (!x.both[i] or (x.trimmed == null and y.trimmed == null)) return;
         const p = self.farEnd(x, i);
         const q = self.farEnd(y, j);
         const v = x.ends[i];
@@ -878,12 +884,12 @@ const Band = struct {
 };
 
 /// Which way the boundary turns where `piece` meets `next` (only the sign counts): the
-/// overlay's rule (`overlay.turnAt`), the tangents' cross within a quarter turn and
-/// the curves' order about the corner past it (a round join at a cusp left out in
+/// overlay's rule (`overlay.turnAt`), the tangents' cross, and at a cusp the curves'
+/// order about the corner (a round join at a cusp left out in
 /// place, the cross 0, and put in on the sheet turned, a rounding above 0; the fuzzer,
 /// 2026-11-14, 13.81 against 16.98).
-fn turnAt(piece: Piece, next: Piece, zone: f64) f64 {
-    return overlay_mod.turnAt(piece.b, piece.a, piece.arc, piece.endTangent(), next.b, next.arc, next.startTangent(), zone);
+fn turnAt(piece: Piece, next: Piece, tol: Tolerance) f64 {
+    return overlay_mod.turnAt(piece.b, piece.a, piece.arc, piece.endTangent(), next.b, next.arc, next.startTangent(), tol);
 }
 
 /// Where the offsets by `delta` of two lines through `v` along unit tangents `t1` and `t2`

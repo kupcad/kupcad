@@ -1,10 +1,12 @@
 //! Whether a point is inside a planar loop of lines and circular arcs, exactly: the parity
 //! of the crossings of the ray from the point to +x with each edge, summed over the loop
 //! (docs/architecture.md §6, D26). The one "point in a loop" of the sketch's containment
-//! query, the checker's hole rule and a planar face's membership (`sketch/query.zig`,
-//! `topology/check.zig`, `query/in_face.zig`): each asked it its own way before, and each
-//! way had a case it got wrong (an arc's end heights from a sine against a line's from its
-//! vertex; a polygon of four samples an edge; angles summed by halving).
+//! query and of an offset's covered outlines (by `overlay.InputEdge.crossedFrom`:
+//! `sketch/query.zig`, `sketch/cells.zig`), the checker's hole rule and a planar face's
+//! membership (`topology/check.zig`, `query/in_face.zig`): each asked it its own way before,
+//! and each way had a case it got wrong (an arc's end heights from a sine against a line's
+//! from its vertex; a polygon of four samples an edge; angles summed by halving; the side of
+//! an arc's chord, which a place on a level one has none of).
 //!
 //! Every sign is an exact predicate's (`orient2d`, `inCircle`), so no angle, square root
 //! or division decides anything. A vertex at the point's height counts as below it for

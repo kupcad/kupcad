@@ -6,9 +6,11 @@ const std = @import("std");
 const ast = @import("../core/ast.zig");
 const resolver = @import("../core/resolver.zig");
 const limits = @import("../core/limits.zig");
+const chunk = @import("../vm/chunk.zig");
 const identifier = @import("../core/identifier.zig");
 const Compiler = @import("compiler.zig").Compiler;
 const CompileError = @import("compiler.zig").CompileError;
+const VM = @import("../vm/vm.zig").VM;
 
 pub const Upvalue = struct {
     index: u16,
@@ -54,6 +56,40 @@ pub const EnsureRegion = struct {
 
     pub fn entryDepth(self: *const EnsureRegion) usize {
         return self.depth + 1;
+    }
+};
+
+/// What an expression typed at a debugger's pause can name besides globals: it is compiled as
+/// a block written where the code paused, and captures these as a block captures the variables
+/// around it (an upvalue's index is the name's place here). The debugger says where each is
+/// (debug/paused.zig).
+pub const PausedScope = struct {
+    allocator: std.mem.Allocator,
+    /// The names in reach, innermost first, none owned.
+    names: std.ArrayList([]const u8) = .empty,
+    /// Names from here on are new: assigned by the expression, which none was in reach of.
+    /// They borrow the expression's text.
+    made_from: usize = 0,
+    vm: *VM,
+    /// The frame the expression runs in, by its index in `vm.frames`.
+    frame: usize,
+
+    pub fn deinit(self: *PausedScope) void {
+        self.names.deinit(self.allocator);
+    }
+
+    /// The names before these were given; what the compiler adds is new.
+    pub fn given(self: *PausedScope) void {
+        self.made_from = self.names.items.len;
+    }
+
+    pub fn indexOf(self: *const PausedScope, name: []const u8) ?usize {
+        for (self.names.items, 0..) |known, i| if (std.mem.eql(u8, known, name)) return i;
+        return null;
+    }
+
+    pub fn hasGlobal(self: *const PausedScope, name: []const u8) bool {
+        return self.vm.globalSlot(&self.vm.frames.items[self.frame], name) != null;
     }
 };
 
@@ -125,11 +161,11 @@ pub fn addLocal(self: *Compiler, name_id: ast.StringId, slot: u16) CompileError!
     // --- DEBUGGER METADATA: Track local names ---
     // The chunk owns its copy of each name: the document's text goes before an imported
     // module's chunk does, and the debugger reads the names from the chunk
-    const name_str = if (name_id != .none) self.tree.getString(name_id) else "<anonymous>";
+    const name_str = if (name_id != .none) self.tree.getString(name_id) else chunk.NO_NAME;
     const names = &self.current_chunk.local_names;
     // Pad the array dynamically since block parameters can be registered out-of-order
     while (names.items.len <= slot) {
-        const padding = try self.allocator.dupe(u8, "<anonymous>");
+        const padding = try self.allocator.dupe(u8, chunk.NO_NAME);
         errdefer self.allocator.free(padding);
         try names.append(self.allocator, padding);
     }
@@ -139,28 +175,25 @@ pub fn addLocal(self: *Compiler, name_id: ast.StringId, slot: u16) CompileError!
 }
 
 pub fn resolveLocal(self: *Compiler, name_id: ast.StringId) ?u16 {
-    if (self.local_slots.get(name_id)) |slot| return slot;
-
-    const target_str = self.tree.getString(name_id);
-    for (self.seeded_locals, 0..) |seeded_name, idx| {
-        if (std.mem.eql(u8, seeded_name, target_str)) return @intCast(idx + self.seeded_slot_offset);
-    }
-
-    return null;
+    return self.local_slots.get(name_id);
 }
 
 pub fn resolveUpvalue(self: *Compiler, name_id: ast.StringId) CompileError!?u8 {
-    if (self.enclosing == null) return null;
-    const enclosing = self.enclosing.?;
+    const enclosing = self.enclosing orelse {
+        // At a pause, the variables of the code that paused are the ones around this
+        const scope = self.paused_scope orelse return null;
+        const index = scope.indexOf(self.tree.getString(name_id)) orelse return null;
+        return try self.addUpvalue(@intCast(index), true, name_id);
+    };
 
     // Look for it as a direct local variable in the parent
     if (enclosing.resolveLocal(name_id)) |local_idx| {
-        return try self.addUpvalue(local_idx, true);
+        return try self.addUpvalue(local_idx, true, name_id);
     }
 
     // Recursively look up the scope chain for an already captured upvalue
     if (try enclosing.resolveUpvalue(name_id)) |upv_idx| {
-        return try self.addUpvalue(upv_idx, false);
+        return try self.addUpvalue(upv_idx, false, name_id);
     }
 
     return null;
@@ -172,20 +205,22 @@ pub fn resolveSelfUpvalue(self: *Compiler) CompileError!?u8 {
 
     if (enclosing.is_method) {
         // The parent IS a method. Its `self` is at local 0.
-        return try self.addUpvalue(0, true);
+        return try self.addUpvalue(0, true, .none);
     }
     // The parent is a class or module body: its `self` is in a hidden local.
-    if (enclosing.namespace_selfs.last()) |slot| return try self.addUpvalue(slot, true);
+    if (enclosing.namespace_selfs.last()) |slot| return try self.addUpvalue(slot, true, .none);
 
     // The parent is also a block. Recursively capture.
     if (try enclosing.resolveSelfUpvalue()) |upv_idx| {
-        return try self.addUpvalue(upv_idx, false);
+        return try self.addUpvalue(upv_idx, false, .none);
     }
 
     return null;
 }
 
-pub fn addUpvalue(self: *Compiler, index: u16, is_local: bool) CompileError!u8 {
+/// The upvalue of the variable `name_id` (none for a hidden one's) of the function around:
+/// its slot there, or its upvalue.
+pub fn addUpvalue(self: *Compiler, index: u16, is_local: bool, name_id: ast.StringId) CompileError!u8 {
     for (self.upvalues.items, 0..) |upv, i| {
         if (upv.index == index and upv.is_local == is_local) {
             return @intCast(i);
@@ -193,6 +228,7 @@ pub fn addUpvalue(self: *Compiler, index: u16, is_local: bool) CompileError!u8 {
     }
     if (self.upvalues.items.len >= limits.MAX_UPVALUES) return error.TooManyLocals;
     try self.upvalues.append(self.allocator, .{ .index = index, .is_local = is_local });
+    if (self.stops) |stops| try stops.captures(self, if (name_id == .none) chunk.NO_NAME else self.tree.getString(name_id));
     if (self.function) |f| f.upvalue_count = @intCast(self.upvalues.items.len);
     return @intCast(self.upvalues.items.len - 1);
 }
@@ -226,14 +262,6 @@ pub fn writesScriptGlobal(self: *Compiler, name_id: ast.StringId) bool {
     return self.isScriptGlobal(name_id) and !self.insideDef();
 }
 
-pub fn seedLocals(self: *Compiler, names: []const []const u8, offset: u16) void {
-    self.seeded_locals = names;
-    self.seeded_slot_offset = offset;
-    if (names.len > 0) {
-        self.max_local_slot = @intCast(names.len + offset - 1);
-    }
-}
-
 pub fn getNextLocalSlot(self: *Compiler) u16 {
-    return @as(u16, @intCast(self.locals.items.len + self.seeded_locals.len + self.seeded_slot_offset));
+    return @as(u16, @intCast(self.locals.items.len));
 }

@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const ast = @import("../core/ast.zig");
+const Attention = @import("../vm/attention.zig").Attention;
 const owned_keys = @import("../core/owned_keys.zig");
 const ParamValues = @import("../core/param_values.zig").ParamValues;
 const lsp_preview = @import("lsp_preview.zig");
@@ -259,7 +260,7 @@ fn replyStatus(output: *std.Io.Writer, result: anyerror!void) !void {
 const WorkerInbox = struct {
     allocator: std.mem.Allocator,
     input: *std.Io.Reader,
-    cancel: *std.atomic.Value(bool),
+    cancel: *Attention,
     // Guarded by `mutex`.
     mutex: std.Io.Mutex = .init,
     arrived: std.Io.Condition = .init,
@@ -282,11 +283,11 @@ const WorkerInbox = struct {
             switch (frame.kind) {
                 .cancel => {
                     self.allocator.free(frame.payload);
-                    self.cancel.store(true, .release);
+                    self.cancel.endRun();
                     continue;
                 },
                 // Cleared here, in arrival order: a cancel read after it is for it.
-                .evaluate, .hover => self.cancel.store(false, .release),
+                .evaluate, .hover => self.cancel.beginRun(),
                 else => {},
             }
             self.queue.append(self.allocator, frame) catch {
@@ -336,7 +337,7 @@ pub const WorkerPreview = struct {
     /// (keys and values owned).
     params: std.StringHashMapUnmanaged([]u8) = .empty,
     worker: ?*Worker = null,
-    cancel: std.atomic.Value(bool) = .init(false),
+    cancel: Attention = .{},
     /// How long the worker may take to answer a cancel (CANCEL_GRACE).
     cancel_grace: std.Io.Duration = CANCEL_GRACE,
     /// What the last worker was running when it ended, until `takeCrash` hands it out.
@@ -600,7 +601,7 @@ pub const WorkerPreview = struct {
     /// answered `cancel_grace` after one (or this was canceled itself).
     fn answered(self: *WorkerPreview, w: *Worker, done: *std.Io.Event) bool {
         const poll: std.Io.Clock.Duration = .{ .raw = .fromMilliseconds(CANCEL_POLL_MS), .clock = .awake };
-        while (!self.cancel.load(.acquire)) {
+        while (!self.cancel.ending()) {
             done.waitTimeout(self.io, .{ .duration = poll }) catch |err| switch (err) {
                 error.Timeout => continue,
                 error.Canceled => {
@@ -683,7 +684,7 @@ pub const WorkerPreview = struct {
     fn hoverFactsImpl(ptr: *anyopaque, allocator: std.mem.Allocator, module_path: []const u8, node: ast.NodeIndex) anyerror!?[]u8 {
         return cast(ptr).hoverFacts(allocator, module_path, node);
     }
-    fn cancelTokenImpl(ptr: *anyopaque) *std.atomic.Value(bool) {
+    fn cancelTokenImpl(ptr: *anyopaque) *Attention {
         return &cast(ptr).cancel;
     }
     fn takeCrashImpl(ptr: *anyopaque) ?[]const u8 {

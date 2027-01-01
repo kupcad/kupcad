@@ -16,6 +16,8 @@ const limits = @import("../core/limits.zig");
 const exports_fingerprint = @import("exports_fingerprint.zig");
 const owned_keys = @import("../core/owned_keys.zig");
 const chunk = @import("../vm/chunk.zig");
+const Debugging = @import("../vm/debugging.zig").Debugging;
+const debugger_calls = @import("debugger_calls.zig");
 const Compiler = @import("../compiler/compiler.zig").Compiler;
 const registry = @import("../stdlib/registry.zig");
 const kernel = @import("../kernel/kernel.zig");
@@ -159,6 +161,9 @@ pub const ScriptSession = struct {
     /// (injecting once, before evaluating, used to be wiped by it).
     params: ParamValues = .{},
 
+    /// The debug run the session's scripts are in (debugRun); null in any other.
+    debugging: ?Debugging = null,
+
     observer: ?RunObserver = null,
     /// The module (by its path in the project) whose `test("name") do ... end` blocks are
     /// compiled and run, under `kupcad test`; none by default, and never an import's.
@@ -210,6 +215,15 @@ pub const ScriptSession = struct {
         self.params.deinit(self.allocator);
         self.workspace.deinit();
         self.vm.deinit();
+        if (self.debugging) |*debugging| debugging.deinit(); // it outlives the VM
+    }
+
+    /// Makes what the session runs from now on a debug run, its breakpoints set on what is
+    /// given. The session stays where it is from here on: the VM points into it.
+    pub fn debugRun(self: *ScriptSession) *Debugging {
+        if (self.debugging == null) self.debugging = .init(self.allocator, self.vm.io);
+        self.vm.debugging = &self.debugging.?;
+        return &self.debugging.?;
     }
 
     fn clearFailure(self: *ScriptSession) void {
@@ -512,6 +526,9 @@ pub const ScriptSession = struct {
         }
         try api.injectParams(&self.vm, &self.params);
 
+        // A terminal's debugger steps from where the script opens it
+        if (self.vm.debugger_handler != null and self.debugging == null and
+            try debugger_calls.inRun(self.allocator, self.vm.vfs, mod.path, &doc)) _ = self.debugRun();
         var comp = Compiler.forDocument(self.allocator, &doc, &out_chunk, &self.vm);
         defer comp.deinit();
         comp.module_path = mod.path;
@@ -602,7 +619,7 @@ pub const ScriptSession = struct {
     /// Stops the run, from any thread: at its next instruction or node, and the kernel
     /// operation it is in where that one hears (kernel/interrupt.zig).
     pub fn cancel(self: *ScriptSession) void {
-        self.vm.cancel_token.store(true, .release);
+        self.vm.attention.endRun();
         self.vm.interrupt.request();
     }
 };

@@ -32,6 +32,8 @@ const RULES = [_]Rule{
     .{ .path = "exporters/xml.zig", .may_import = &.{"exporters/diagnostic.zig"} },
     .{ .path = "pkg/", .may_import = &.{ "pkg/", "core/", "vfs/", "log.zig" } },
     .{ .path = "tools/", .may_import = &.{ "tools/", "core/", "frontend/", "kernel/", "stdlib/", "vm/", "compiler/" } },
+    // Every host's debugger is a client of it, so it knows none of them
+    .{ .path = "debug/", .may_import = &.{ "debug/", "core/", "frontend/", "vm/", "compiler/" } },
     // The B-Rep readiness report and trace run whole scripts, as a command does
     .{ .path = "tools/dev/brep_readiness.zig", .may_import = &.{ "api.zig", "vfs/" } },
     .{ .path = "tools/dev/brep_trace.zig", .may_import = &.{ "api.zig", "vfs/", "kernel/" } },
@@ -45,6 +47,8 @@ const RULES = [_]Rule{
 /// Test helpers that aren't named `*_test.zig`: like tests, they may import anything.
 const TEST_HELPERS = [_][]const u8{
     "test_support.zig",
+    "debug/debug_pair.zig",
+    "debug/test_pause.zig",
     "frontend/test_utils.zig",
     "frontend/fuzz_corpus.zig",
     "frontend/fuzz_program.zig",

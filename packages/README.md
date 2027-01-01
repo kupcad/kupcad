@@ -87,10 +87,10 @@ Conventions, held by the root config and CI:
   are stubbed in unit tests, and the viewer has a Playwright smoke test in a real browser.
 * **oxlint and oxfmt** from the root (`.oxlintrc.json`, `.oxfmtrc.json`, versions pinned), run by
   `pnpm check`; CI refuses what they would change. oxlint denies its `correctness` and
-  `suspicious` rules, warnings included. oxfmt formats the packages' JavaScript and JSON (100
-  columns, single quotes) and leaves Markdown and the generated grammar alone. It doesn't
-  format `.svelte` files: Prettier with `prettier-plugin-svelte` does, in the same style, and
-  `svelte-check` type-checks a Svelte package (its `check`) where `tsc` would miss them.
+  `suspicious` rules, warnings included. oxfmt formats the packages' JavaScript, JSON and
+  `.svelte` files (100 columns, single quotes) and leaves Markdown and the generated grammar
+  alone. oxlint reads the scripts of a `.svelte` file; its markup is `svelte-check`'s, which also
+  type-checks a Svelte package (its `check`) where `tsc` would miss it.
 * **Styling:** the published components (`panels`, `viewer`, `editor`, `playground`) use scoped
   Svelte CSS over the shared `--kc-*` tokens and nothing else, so they drop into any host, the
   VS Code webview included, without a CSS build. An app (the playground page, the PWA, the

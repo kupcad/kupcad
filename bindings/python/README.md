@@ -65,7 +65,8 @@ for warning in model.report.warnings:
 ## Threads and processes
 
 A build releases the GIL while it runs, so other threads go on, and builds on several threads
-run at once: libkupcad's calls share nothing. A process may fork between builds (gunicorn's
+run at once: libkupcad's calls share nothing. Each call does its work on a thread of its own
+with a 16 MiB stack, so a thread of yours with a small one builds as the main thread does. A process may fork between builds (gunicorn's
 `--preload`, multiprocessing's fork), whatever threads built before: the last build to end ends
 the worker threads the builds started, and each process starts its own; but not while a build
 runs on another thread. The core runs in your process, so a bug it stops on stops the process

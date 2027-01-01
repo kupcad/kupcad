@@ -184,19 +184,6 @@ pub const Fans = struct {
         return self.wedges.items[range[0]..][0..range[1]];
     }
 
-    /// Whether one of `sides` about the piece `ends` is the twin of `side`, or the other side of its
-    /// wedge.
-    pub fn needed(self: *const Fans, ends: [2]u32, side: Side, sides: []const Side) bool {
-        const other = for (self.of(side.operand, ends[0], ends[1])) |w| {
-            if (@backingInt(w.faces[@intFromBool(!side.back)]) == side.face) break @backingInt(w.faces[@intFromBool(side.back)]);
-        } else null;
-        for (sides) |s| {
-            if (side.inside == null and s.fragment == side.twin) return true;
-            if (s.operand == side.operand and s.back != side.back and s.face == other) return true;
-        }
-        return false;
-    }
-
     /// Of those, the ones direction `into` lies between, by their middles: the wedge that holds it
     /// is one of the two, or both bound the space that does. One wedge alone is both.
     pub fn beside(self: *const Fans, paves: *const Paves, operand: u1, x: u32, y: u32, into: Vec3) [2]?*const Wedge {
@@ -247,8 +234,8 @@ pub const Side = struct {
 /// them, or two that are as near the turns to rounding and pair them differently.
 pub const Paired = enum { paired, none, tied };
 
-/// The kept of `sides`, every fragment along the piece `ends` (the lesser merged vertex first) whose
-/// face holds it in its plane, kept and dropped, two and two into `out`: each with the next about the
+/// The kept of `sides`, every fragment along the piece `ends` (the lesser merged vertex first),
+/// kept and dropped, two and two into `out`: each with the next about the
 /// piece across its material in the result. About the piece each operand's are in its own order
 /// (`Fans`), and each of them in the other's material or out of it as its class has it, a twin with
 /// its twin. Of the orders that hold to both (any pairs every kept side), the one that turns the

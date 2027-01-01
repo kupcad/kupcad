@@ -1422,8 +1422,10 @@ the zone the cuts read it as on the longer, and the samples decide): two circles
 outside moved 2e6 out, the shorter's piece ending 1.5e-5 outside the longer's circle and
 so cut nowhere on it, were walked as a map of genus one where the samples decided (Leo,
 2026-11-27: the stored circle is the one notion of where a piece runs; eb). The offset's
-corners at a pinch sort by the same `sortAbout`, and a corner past a quarter turn reads
-the same predicate (`turnAt`); the nesting's ray reads two segments that share a vertex
+corners at a pinch sort by the same `sortAbout`, and a cusp (a corner whose tangents are
+opposite within the angular tolerance) reads the same predicate (`turnAt`; any other corner
+turns as its tangents do, as the sweeps either side of it run; a cusp whose curves never part
+by the zone is refused, `at_tolerance`); the nesting's ray reads two segments that share a vertex
 by it too (`orderAtSharedVertex`), the lists having no east to start from. A crossing
 of two curves that share a vertex is that
 vertex's own meeting only where they never part by more than the rounding between the two
@@ -3441,18 +3443,12 @@ importing only those before it, which the layering test holds):**
 - `pipeline.zig`: the kept fragments sewn (one vertex per merged vertex, a flipped
   fragment's loops reversed, coplanar fragments on one interned plane record); an edge
   more than two fragments use, where solids touch along it, is paired by the wedges of
-  material about it into one edge per solid (`EdgeSpec.copy`), a wedge read only about an
-  edge in its face's plane (`canonical.Comparison.lineInPlane`, as `classify` reads one):
-  a face holding the edge across its plane by reach alone pairs its own two uses (a hull's
-  edge at 28° to a box's side, laid in it as a slit 2.5e-5 long, 2026-11-17), each such
-  plane its own two (a wall's side in pieces either side of a section line and a hull's
-  face holding it as a slit, two planes across: the nightly on 1ade5090, ce), and a face
-  bounded by the edge across its plane, alone in it, is read by its bi-normal (normal ×
-  tangent, the direction into it across the cross-section, as OCCT's `GetFaceDir` reads
-  every face: a hull's face at 24° to a plate's corner edge 5e-5 long, the plate's corner
-  and a wedge of two hulls touching along it; the ReleaseSafe session on a1444371, bz;
-  both did not pair before, 2026-11-21), with the other side of its wedge, kept or dropped
-  (`about_edge.Fans.needed`: a wedge is in the order whole or not at all); a shell of negative volume
+  material about it into one edge per solid (`EdgeSpec.copy`), by the one order of every
+  fragment along it, kept and dropped (`about_edge.pair`), a face holding the edge across its
+  plane by reach alone among them, read as all are by its bi-normal (normal × tangent, the
+  direction into it across the cross-section, as OCCT's `GetFaceDir` reads every face; until
+  2027-01-01 such faces were paired apart, plane by plane: a slit 2.5e-5 long at 28° to a box's
+  side, 2026-11-17, and finds ce, hu and bz); a shell of negative volume
   a void (`primitives.markVoids`). Shells of one solid touch nowhere (`overlap.Solids`: a
   void the innermost outer shell around a point inside one of its faces): a touch point
   whose face piece and faces about the vertex are of one solid, or where the body touches
@@ -3804,7 +3800,12 @@ cells. It runs once, whichever is chosen.
 
 An outline shrunk past its middle, or a hole grown shut, has no regions made at all. `cells.coversAll`
 asks squares of the plane, in quarters, whether every point the outline bounds is surely nearer to it than the
-offset; if so the outline goes into the band as it is, all its area covered. It judges nothing: where it
+offset; if so the outline goes into the band as it is, all its area covered. An outline of any size is asked:
+as long as only those of 16 pieces or more were, a triangle or a ring shrunk past its middle was refused
+where its regions met at a limit, outside of it. How far a place is from the outline and whether it is inside
+are the sketch's one reading of each (`overlay.InputEdge.distance` and `crossedFrom`: an arc measured where it
+runs, the crossings exact), never the side of an arc's chord: a place on a level chord has none, and was read as
+outside, so that nothing was left of a drop shrunk by less than it is deep. It judges nothing: where it
 cannot tell in a few hundred squares, the regions do. A miter or a square cap may reach past its own
 face into the next, so with them only a sheet of one face is asked. What stays slow is an outline of
 thousands of points shrunk by most of its size, where the fronts of many neighbours run

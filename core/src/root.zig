@@ -145,6 +145,11 @@ test {
     _ = @import("cli/time_flag_test.zig");
     _ = @import("cli/watch_test.zig");
     _ = @import("cli/debugger_test.zig");
+    _ = @import("cli/dap_protocol_test.zig");
+    _ = @import("cli/dap_output_test.zig");
+    _ = @import("cli/dap_paths_test.zig");
+    _ = @import("cli/dap_adapter_test.zig");
+    _ = @import("cli/dap_fuzz_test.zig");
     _ = @import("cli/run_cmd_test.zig");
     _ = @import("cli/test_cmd_test.zig");
     _ = @import("cli/lsp_definition_test.zig");
@@ -218,6 +223,14 @@ test {
     _ = @import("tools/lint/rules/array_append_in_loop_test.zig");
     _ = @import("tools/lint/rules/param_order_test.zig");
     _ = @import("tools/lint/rules/cad_rules_test.zig");
+
+    // Debugger
+    _ = @import("debug/debugging_test.zig");
+    _ = @import("debug/debug_compile_test.zig");
+    _ = @import("debug/paused_test.zig");
+    _ = @import("debug/fuzz_test.zig");
+    _ = @import("debug/stack_test.zig");
+    _ = @import("debug/variables_test.zig");
 
     // VFS
     _ = @import("vfs/memory_test.zig");

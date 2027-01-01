@@ -15,6 +15,7 @@ const Document = @import("../frontend/document.zig").Document;
 const Compiler = @import("../compiler/compiler.zig").Compiler;
 const MemoryVfs = @import("../vfs/memory.zig").MemoryVfs;
 const chunk = @import("chunk.zig");
+const debug_pair = @import("../debug/debug_pair.zig");
 
 /// Instructions a run may take: enough for the corpus programs, few enough that a loop the
 /// fuzzer makes endless ends in milliseconds.
@@ -89,4 +90,7 @@ fn runScript(source: []const u8) !void {
     // Every outcome is the script's (a result, or an error it raised or ran into); what
     // this looks for is a crash, a failed assertion or a leak, which end the test.
     _ = vm.interpret(&out_chunk);
+
+    // A debug run, and one stepped through at every stop, leave what this run does
+    try debug_pair.expectSame(source, .{ .instructions = RUN_INSTRUCTION_LIMIT, .evaluates_geometry = false });
 }

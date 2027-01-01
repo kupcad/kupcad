@@ -1,6 +1,7 @@
 const std = @import("std");
 const testing = std.testing;
 const RunWatch = @import("run_watch.zig").RunWatch;
+const Attention = @import("attention.zig").Attention;
 const Interrupt = @import("../kernel/interrupt.zig").Interrupt;
 
 /// Longer than any wait here should take, on a machine however busy.
@@ -32,7 +33,7 @@ fn noteOverrun(_: ?*anyopaque) void {
 test "RunWatch: asks an evaluation past its deadline to stop, and one in time is left alone" {
     var interrupt: Interrupt = .{};
     defer interrupt.deinit();
-    var cancel: std.atomic.Value(bool) = .init(false);
+    var cancel: Attention = .{};
     var watch: RunWatch = .{};
     defer watch.deinit(testing.io);
 
@@ -49,20 +50,20 @@ test "RunWatch: asks an evaluation past its deadline to stop, and one in time is
 test "RunWatch: asks an evaluation to stop when its run is canceled" {
     var interrupt: Interrupt = .{};
     defer interrupt.deinit();
-    var cancel: std.atomic.Value(bool) = .init(false);
+    var cancel: Attention = .{};
     var watch: RunWatch = .{};
     defer watch.deinit(testing.io);
 
     watch.enter(testing.io, &interrupt, &cancel, now().addDuration(PATIENCE));
     defer watch.leave(testing.io);
-    cancel.store(true, .release);
+    cancel.endRun();
     try testing.expect(try waitFor(&interrupt.stop));
 }
 
 test "RunWatch: nothing is asked of a run between its evaluations" {
     var interrupt: Interrupt = .{};
     defer interrupt.deinit();
-    var cancel: std.atomic.Value(bool) = .init(false);
+    var cancel: Attention = .{};
     var watch: RunWatch = .{};
     defer watch.deinit(testing.io);
 
@@ -76,7 +77,7 @@ test "RunWatch: nothing is asked of a run between its evaluations" {
 test "RunWatch: an evaluation still going a grace after it was asked to stop is the host's to end" {
     var interrupt: Interrupt = .{};
     defer interrupt.deinit();
-    var cancel: std.atomic.Value(bool) = .init(false);
+    var cancel: Attention = .{};
     var watch: RunWatch = .{ .overrun = .{ .grace = SEVERAL_POLLS, .call = noteOverrun } };
     defer watch.deinit(testing.io);
     overran.store(false, .release);
@@ -97,7 +98,7 @@ test "RunWatch: an evaluation still going a grace after it was asked to stop is 
 test "RunWatch: ends itself when idle and starts again for the next evaluation" {
     var interrupt: Interrupt = .{};
     defer interrupt.deinit();
-    var cancel: std.atomic.Value(bool) = .init(false);
+    var cancel: Attention = .{};
     var watch: RunWatch = .{};
     defer watch.deinit(testing.io);
 

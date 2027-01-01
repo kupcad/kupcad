@@ -30,9 +30,9 @@ const CANCEL_TEST_BUDGET = 200_000_000;
 
 /// The native stack MAX_NESTED_RUNS levels may take: half of the 16 MiB a script runs on
 /// (Zig links executables with that main stack and spawns threads with it), leaving the
-/// rest to what runs inside the deepest level. A debug build takes about 34 KiB a level on
-/// arm64 and 37 KiB on x86-64 (runUntil's frame is most of it, so an instruction written
-/// out in its loop adds to every level), a release one about 4 KiB.
+/// rest to what runs inside the deepest level. A debug build takes about 20 KiB a level on
+/// arm64 and 24 KiB on x86-64 (runLoop's frame is most of it, so an instruction written
+/// out in its loop adds to every level), a release one about 7 KiB.
 const NESTED_RUN_STACK_BUDGET = 8 * 1024 * 1024;
 
 fn mockMeshDestructor(handle: geom.GeometryHandle) void {
@@ -1346,6 +1346,23 @@ test "VM: a budget counts the same instructions whether or not the run goes stra
     try testing.expectEqual(counts[0], timed.instruction_count);
 }
 
+test "VM: a limit that ends a loop is placed in the loop, not at the line above it" {
+    const support = @import("../test_support.zig");
+    const source = "a = 1\n\nwhile true\nend";
+    for ([_]bool{ false, true }) |by_time| {
+        var vm = try support.initVm();
+        defer vm.deinit();
+        vm.mute_errors = true;
+        const lines: @import("../core/line_index.zig").LineIndex = try .init(testing.allocator, source);
+        defer lines.deinit(testing.allocator);
+        vm.line_index = &lines;
+        defer vm.line_index = null;
+        if (by_time) vm.setTimeLimit(5) else vm.hooks.setLimit(1000);
+        try testing.expectEqual(InterpretResult.execution_limit_exceeded, try support.runOn(&vm, source));
+        try testing.expect(vm.last_error_position.?.line >= 3);
+    }
+}
+
 test "VM: a loop looks at the scratch arena again after a native's block ran" {
     // A loop skips the look while nobody asked for scratch memory (scratch_asked). A
     // native that asked before it called its block may fill its arena after the block's
@@ -1404,11 +1421,11 @@ fn cancelOnceStarted(vm: *VM) void {
     while (!cancel_test_started.load(.acquire)) testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
     // Long enough for the run to be in its loop, which calls nothing
     testing.io.sleep(.fromMilliseconds(5), .awake) catch {};
-    vm.cancel_token.store(true, .release);
+    vm.attention.endRun();
 }
 
 test "VM: a loop that calls nothing is stopped by the cancel flag" {
-    // The loop's instructions go from one to the next without coming back to runUntil's
+    // The loop's instructions go from one to the next without coming back to runLoop's
     // checks, its backward jump included, so the jump reads the flag itself. Without that
     // read the loop runs on to the budget set here (and for ever where there is none).
     const support = @import("../test_support.zig");

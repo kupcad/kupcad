@@ -16,13 +16,13 @@ pub const VerifierError = error{
     InvalidGlobalCacheIndex,
     /// A local or upvalue slot outside the function's frame or closure.
     InvalidSlot,
+    /// An op_stop whose place isn't in its file's stop table, or in code that has none.
+    InvalidStopIndex,
     OutOfMemory,
 };
 
-/// Bytes per op_switch jump-table entry: 2-byte constant index + 4-byte jump offset.
-const SWITCH_ENTRY_SIZE: usize = 6;
-/// Bytes per op_closure upvalue descriptor: is_local flag + 2-byte index.
-const UPVALUE_DESCRIPTOR_SIZE: usize = 3;
+const SWITCH_ENTRY_SIZE = chunk.SWITCH_ENTRY_SIZE;
+const UPVALUE_DESCRIPTOR_SIZE = chunk.UPVALUE_DESCRIPTOR_SIZE;
 const JUMP_OPERAND_SIZE = chunk.JUMP_OPERAND_SIZE;
 /// Bound on verifying nested function chunks (each `def`/block nests one level).
 const MAX_NESTED_CHUNK_DEPTH: usize = 256;
@@ -45,6 +45,12 @@ const Scope = struct {
 /// A top-level chunk (a script or module) has no enclosing closure, so no upvalues.
 pub fn verifyChunk(allocator: std.mem.Allocator, c: *const chunk.Chunk) VerifierError!void {
     return verifyChunkDepth(allocator, c, .{ .local_count = c.local_count, .upvalue_count = 0 }, 0);
+}
+
+/// The chunk of a function that captures `upvalue_count` variables, verified apart from the
+/// code that makes its closure: an expression typed at a pause (debug/paused.zig).
+pub fn verifyFunctionChunk(allocator: std.mem.Allocator, c: *const chunk.Chunk, upvalue_count: usize) VerifierError!void {
+    return verifyChunkDepth(allocator, c, .{ .local_count = c.local_count, .upvalue_count = upvalue_count }, 0);
 }
 
 fn checkConstant(c: *const chunk.Chunk, idx: usize) VerifierError!void {
@@ -75,7 +81,7 @@ fn verifyChunkDepth(allocator: std.mem.Allocator, c: *const chunk.Chunk, scope: 
         starts.set(walk.ip);
         const op_raw = code[walk.ip];
         // Ensure opcode is a valid enum variant
-        if (op_raw > @backingInt(chunk.OpCode.op_return)) return error.InvalidOpCode;
+        if (op_raw > @backingInt(chunk.OpCode.op_stop)) return error.InvalidOpCode;
         walk.ip += 1;
         try walk.operands(@fromBackingInt(op_raw));
     }
@@ -175,6 +181,11 @@ const Walk = struct {
                 const offset = chunk.readU32(code, try self.take(JUMP_OPERAND_SIZE));
                 if (self.ip < offset) return error.InvalidJumpOffset;
                 try self.jumpTo(self.ip - offset);
+            },
+            .stop => {
+                const index = chunk.readU32(code, try self.take(chunk.STOP_OPERAND_SIZE));
+                const info = c.debug orelse return error.InvalidStopIndex;
+                if (index >= info.table.stops.items.len) return error.InvalidStopIndex;
             },
             .switch_table, .switch_table_wide => |layout| try self.jumpTable(layout == .switch_table_wide),
             .closure, .closure_wide => |layout| try self.closure(layout == .closure_wide),

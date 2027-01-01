@@ -2,6 +2,7 @@ const std = @import("std");
 const testing = std.testing;
 const chunk = @import("chunk.zig");
 const verifier = @import("verifier.zig");
+const stops = @import("stops.zig");
 const value = @import("../core/value.zig");
 const VM = @import("vm.zig").VM;
 
@@ -357,5 +358,25 @@ test "Verifier: op_for_next needs both of its loop slots and an exit inside the 
     defer short.free(testing.allocator);
     short.local_count = 2;
     try chunkFrom(&short, &.{ opByte(.op_for_next), 0, 0, 0, 0 });
+    try testing.expectError(error.OutOfBoundsRead, verifier.verifyChunk(testing.allocator, &short));
+}
+
+test "Verifier: a stop's place must lie in its file's stop table" {
+    const table = try stops.StopTable.create(testing.allocator, "a = 1\nb = 2");
+    defer table.release();
+    try testing.expectEqual(@as(u32, 0), try table.add(0, true));
+    try testing.expectEqual(@as(u32, 1), try table.add(6, false));
+    for ([_]struct { index: u8, known: bool }{ .{ .index = 0, .known = true }, .{ .index = 1, .known = true }, .{ .index = 2, .known = false } }) |case| {
+        var c = chunk.Chunk.init();
+        defer c.free(testing.allocator);
+        try chunkFrom(&c, &.{ opByte(.op_stop), 0, 0, 0, case.index, opByte(.op_nil), opByte(.op_return) });
+        // A chunk of no debug run has no stop
+        try testing.expectError(error.InvalidStopIndex, verifier.verifyChunk(testing.allocator, &c));
+        c.debug = try .create(testing.allocator, table);
+        if (case.known) try verifier.verifyChunk(testing.allocator, &c) else try testing.expectError(error.InvalidStopIndex, verifier.verifyChunk(testing.allocator, &c));
+    }
+    var short = chunk.Chunk.init();
+    defer short.free(testing.allocator);
+    try chunkFrom(&short, &.{ opByte(.op_stop), 0, 0 });
     try testing.expectError(error.OutOfBoundsRead, verifier.verifyChunk(testing.allocator, &short));
 }

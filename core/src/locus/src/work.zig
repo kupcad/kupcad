@@ -46,6 +46,9 @@ pub const Counter = enum {
     weld_near,
     /// The chain programme (geometry/runs.zig): runs asked whether a line holds them.
     runs_holds,
+    /// A solid's chains (boolean/simplify.zig): the vertices and edges of a run asked against a
+    /// line, and its edges against its two ends'.
+    run_steps,
     /// Rays cast by point classification (query/point_in_body.zig).
     rays,
     /// Faces a ray's segment query handed out (query/raycast.zig).
@@ -129,6 +132,10 @@ pub const Counter = enum {
     /// The edges of a face whose blocks are asked whether they lie in a face of the other operand in
     /// its plane (boolean/pave.zig, `blocksInside`).
     pave_blocks,
+    /// The pairs of edges put in order to be crossed (boolean/pave.zig, `edgeEdge`): not those apart.
+    pave_crossings,
+    /// The merged vertices of faces' boundaries put in lists (boolean/pave.zig, `ringOf`).
+    pave_rings,
     /// The edges of a face at a merged vertex gone through (boolean/pave.zig, `PavedEdges`).
     paved_edges,
     /// The faces about an edge where solids touch put in one order (boolean/about_edge.zig, `Merge`): the

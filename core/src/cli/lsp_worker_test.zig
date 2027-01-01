@@ -97,7 +97,7 @@ test "lsp worker: a worker that dies is a crash for the preview, and the next us
 /// Sets `worker`'s cancel a little later, as the inbox does on an edit.
 fn cancelSoon(worker: *lsp_worker.WorkerPreview) std.Io.Cancelable!void {
     try testing.io.sleep(.fromMilliseconds(50), .awake);
-    worker.preview().cancelToken().store(true, .release);
+    worker.preview().cancelToken().endRun();
 }
 
 test "lsp worker: a worker that doesn't stop when told is killed, and its run is cancelled" {

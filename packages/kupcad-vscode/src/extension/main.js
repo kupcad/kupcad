@@ -1,6 +1,7 @@
 // The extension's host side (Node, in VS Code's extension host): it starts the language server
 // for .kup documents (the kupcad found, or installed, by the binary manager), starts it again on
-// an update or a setting changed, and opens the viewer, a webview the server sends its models to.
+// an update or a setting changed, opens the viewer, a webview the server sends its models to, and
+// runs the debugger.
 
 import * as fs from 'node:fs';
 import { DEFAULT_MEMORY_LIMIT_GB, errorText, ScriptValues } from '@kupcad/protocol';
@@ -8,6 +9,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { BinaryManager, UPDATE_CLI_COMMAND } from './binary/manager.js';
 import { registerExportCommands } from './commands.js';
+import { registerDebugger } from './debug.js';
 import { registerTestCommands } from './tests.js';
 import { LanguageServer } from './server.js';
 import { NOT_RUNNING } from './scripts.js';
@@ -27,7 +29,11 @@ const memoryLimit = () => settings().get('memoryLimit', DEFAULT_MEMORY_LIMIT_GB)
 /** @type {LanguageServer | null} */
 let server = null;
 
-/** @param {vscode.ExtensionContext} context */
+/**
+ * @param {vscode.ExtensionContext} context
+ * @returns {Promise<{ values: ScriptValues } | undefined>} what the integration test reaches, which
+ *   can't work the viewer's page: the values set in the viewer. Nothing to anyone else.
+ */
 export async function activate(context) {
   server = null;
   const log = vscode.window.createOutputChannel('KupCAD', { log: true });
@@ -137,13 +143,22 @@ export async function activate(context) {
       log,
     }),
     ...registerTestCommands({ kupcad: () => server?.serverPath ?? null, log }),
+    ...registerDebugger({
+      // Debugging may be what started the extension: the first start finds the kupcad
+      kupcad: () => starting.then(() => server?.serverPath ?? null),
+      memoryLimit,
+      values,
+      log,
+    }),
   );
 
-  if (!(await startServer())) return;
-  binaries
-    .checkForUpdates({ asked: false })
-    .then(runUpdate)
-    .catch((error) => log.error(`The update of kupcad failed: ${errorText(error)}`));
+  if (await startServer()) {
+    binaries
+      .checkForUpdates({ asked: false })
+      .then(runUpdate)
+      .catch((error) => log.error(`The update of kupcad failed: ${errorText(error)}`));
+  }
+  return context.extensionMode === vscode.ExtensionMode.Test ? { values } : undefined;
 }
 
 export async function deactivate() {

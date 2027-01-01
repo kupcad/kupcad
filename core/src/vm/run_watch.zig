@@ -1,5 +1,5 @@
 //! `RunWatch`: the task beside a run with a time limit that stops its kernel operations. The
-//! VM reads its deadline and its cancel token between instructions and between the
+//! VM reads its deadline and its attention word between instructions and between the
 //! evaluator's nodes, never inside a kernel call, so one call that takes minutes ran to its
 //! end whatever the limit. The watch looks at both every POLL_INTERVAL while the evaluator
 //! is at work and asks the run's Interrupt to stop (kernel/interrupt.zig), which Locus and
@@ -13,6 +13,7 @@
 //! threads) has no watch: there the page ends the worker.
 
 const std = @import("std");
+const Attention = @import("attention.zig").Attention;
 const Interrupt = @import("../kernel/interrupt.zig").Interrupt;
 
 /// How often the watch looks while the evaluator is at work: how late a stop may be asked.
@@ -37,7 +38,7 @@ pub const RunWatch = struct {
     const Watched = struct {
         io: std.Io,
         interrupt: *Interrupt,
-        cancel_token: *const std.atomic.Value(bool),
+        attention: *const Attention,
         deadline: std.Io.Timestamp,
     };
 
@@ -56,10 +57,10 @@ pub const RunWatch = struct {
     }
 
     /// An evaluation of a run with `deadline` begins: watched until `leave`.
-    pub fn enter(self: *RunWatch, io: std.Io, interrupt: *Interrupt, cancel_token: *const std.atomic.Value(bool), deadline: std.Io.Timestamp) void {
+    pub fn enter(self: *RunWatch, io: std.Io, interrupt: *Interrupt, attention: *const Attention, deadline: std.Io.Timestamp) void {
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
-        self.watched = .{ .io = io, .interrupt = interrupt, .cancel_token = cancel_token, .deadline = deadline };
+        self.watched = .{ .io = io, .interrupt = interrupt, .attention = attention, .deadline = deadline };
         self.evaluating += 1;
         self.entered += 1;
         if (self.alive) return;
@@ -99,7 +100,7 @@ pub const RunWatch = struct {
                 if (stop.entered == self.entered and stop.at.durationTo(now).nanoseconds >= overrun.grace.nanoseconds) overrun.call(overrun.context);
                 continue;
             }
-            if (now.compare(.gt, run.deadline) or run.cancel_token.load(.acquire)) {
+            if (now.compare(.gt, run.deadline) or run.attention.ending()) {
                 run.interrupt.request();
                 asked = .{ .entered = self.entered, .at = now };
             }

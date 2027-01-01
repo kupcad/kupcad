@@ -603,7 +603,7 @@ test "DAG Evaluator: respects atomic cancellation token" {
     const cube_idx = try vm.dag_builder.addCube(10.0, 10.0, 10.0, true);
 
     // Simulate the LSP or UI triggering a cancel right before evaluation
-    vm.cancel_token.store(true, .release);
+    vm.attention.endRun();
 
     const result = dag_evaluator.evaluateDAG(&vm, cube_idx);
 
@@ -623,7 +623,7 @@ test "DAG Evaluator: stops past the run's time limit, saying so, and cancels the
     try testing.expectError(error.Canceled, dag_evaluator.evaluateDAG(&vm, cube_idx));
     try testing.expect(std.mem.startsWith(u8, vm.last_error.?, "Time limit: the run took longer than 0 ms"));
     // A script that rescued the error stops at its next instruction anyway
-    try testing.expect(vm.cancel_token.load(.acquire));
+    try testing.expect(vm.attention.ending());
 }
 
 test "DAG Evaluator: dynamic stacks handle massive batches without overflow" {

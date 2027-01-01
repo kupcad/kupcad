@@ -19,6 +19,8 @@ const path_mod = @import("core/path.zig");
 const parts_mod = @import("exporters/parts.zig");
 const material = @import("core/material.zig");
 const test_support = @import("test_support.zig");
+const debug_pair = @import("debug/debug_pair.zig");
+const Debugging = @import("vm/debugging.zig").Debugging;
 const examples = @import("examples");
 
 const core_dir = @import("test_paths").core_dir;
@@ -39,13 +41,29 @@ test "Examples: every example builds, exports, and matches its snapshot" {
     inline for (examples.names) |name| {
         errdefer std.debug.print("example {s}.kup\n", .{name});
         try actual.writer.print("{s}\n", .{name});
-        try fingerprint(allocator, @embedFile("example/" ++ name), &actual.writer);
+        try fingerprint(allocator, @embedFile("example/" ++ name), null, &actual.writer);
     }
 
     if (examples.update) {
         return std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = SNAPSHOT_PATH, .data = actual.written() });
     }
     errdefer std.debug.print("{s} differs; if the new output is right, run zig build test -Dupdate-snapshots\n--- now:\n{s}", .{ SNAPSHOT_PATH, actual.written() });
+    try expectMatches(@embedFile("examples.snap"), actual.written());
+}
+
+test "Examples: as a debug run, stepped through at every statement or not, every example is the same model" {
+    const allocator = testing.allocator;
+    var actual: std.Io.Writer.Allocating = .init(allocator);
+    defer actual.deinit();
+    inline for (examples.names) |name| {
+        errdefer std.debug.print("example {s}.kup\n", .{name});
+        const source = @embedFile("example/" ++ name);
+        try debug_pair.expectSame(source, .{});
+        try actual.writer.print("{s}\n", .{name});
+        var debugging: Debugging = .init(allocator, testing.io);
+        defer debugging.deinit();
+        try fingerprint(allocator, source, &debugging, &actual.writer);
+    }
     try expectMatches(@embedFile("examples.snap"), actual.written());
 }
 
@@ -66,10 +84,11 @@ test "Examples: every example in the directory is listed in build.zig" {
 }
 
 /// Runs `source` and writes one line per part of its model (a Solid, or a drawing's Sketch
-/// or Path), then the export it gives.
-fn fingerprint(allocator: std.mem.Allocator, source: []const u8, w: *std.Io.Writer) !void {
+/// or Path), then the export it gives. As a debug run where one is given.
+fn fingerprint(allocator: std.mem.Allocator, source: []const u8, debugging: ?*Debugging, w: *std.Io.Writer) !void {
     var vm = try test_support.initVm();
     defer vm.deinit();
+    vm.debugging = debugging;
     const result = try test_support.runOn(&vm, source);
     if (result != .ok) {
         std.debug.print("run failed: {s}\n", .{vm.last_error orelse "(no message)"});

@@ -233,6 +233,43 @@ const Rim = struct {
     }
 };
 
+/// A face's boundary as its merged vertices in order, each coedge's paves its way round
+/// (`Filler.ringOf`).
+const Ring = struct {
+    vertices: []u32 = &.{},
+    /// The edge of the block from each vertex to the next of its loop.
+    edges: []types.EdgeIndex = &.{},
+    /// Loop `i` is `vertices[loops[i]..loops[i + 1]]`.
+    loops: []u32 = &.{},
+    /// Each vertex with its place in `vertices`, sorted.
+    places: [][2]u32 = &.{},
+    /// The paves there were when it was read (`Filler.paves_added`): none come after.
+    paves: usize = 0,
+
+    fn deinit(self: *Ring, allocator: std.mem.Allocator) void {
+        allocator.free(self.vertices);
+        allocator.free(self.edges);
+        allocator.free(self.loops);
+        allocator.free(self.places);
+    }
+
+    /// Where merged vertex `v` is in `vertices`, in order.
+    fn placesOf(self: *const Ring, v: u32) []const [2]u32 {
+        const range = std.sort.equalRange([2]u32, self.places, v, struct {
+            fn order(vertex: u32, entry: [2]u32) std.math.Order {
+                return std.math.order(vertex, entry[0]);
+            }
+        }.order);
+        return self.places[range[0]..range[1]];
+    }
+
+    /// The range of the loop that holds place `at`.
+    fn loopOf(self: *const Ring, at: u32) [2]u32 {
+        const i = std.sort.upperBound(u32, self.loops, at, orderU32);
+        return .{ self.loops[i - 1], self.loops[i] };
+    }
+};
+
 /// An edge of a face whose paves a merged vertex is among (`Filler.paved`), the next of that
 /// face's and vertex's after it.
 const Paved = struct {
@@ -888,6 +925,9 @@ const Filler = struct {
     /// Each face's boundary as `paveOfFace` reads it, by face, built the first time it asks
     /// of the face (null until then).
     rims: [2][]?Rim = .{ &.{}, &.{} },
+    /// Each face's boundary as `alongBoundary` walks it, by face, built the first time it asks
+    /// of the face, once every pave is in.
+    rings: [2]std.AutoHashMapUnmanaged(u32, Ring) = .{ .empty, .empty },
     /// The largest `types.Vertex.computed_at` of each face's corners, by face, built the first time
     /// a crossing asks (`computedOn`); empty for an operand all of whose corners are given.
     face_computed: [2]?[]f64 = .{ null, null },
@@ -915,6 +955,11 @@ const Filler = struct {
         for (&self.rims) |rims| {
             for (rims) |*rim| if (rim.*) |*r| r.deinit(self.allocator);
             self.allocator.free(rims);
+        }
+        for (&self.rings) |*map| {
+            var it = map.valueIterator();
+            while (it.next()) |ring| ring.deinit(self.allocator);
+            map.deinit(self.allocator);
         }
         for (self.face_computed) |computed| if (computed) |c| self.allocator.free(c);
         self.paved_first.deinit(self.allocator);
@@ -1686,6 +1731,50 @@ const Filler = struct {
         return rim;
     }
 
+    /// Face `f` of operand `k`'s `Ring`, built on first asking. Every pave is in by then
+    /// (`collectIncidences`). Read anew for each piece, a face of `n` corners met by a wall at
+    /// each was read `n` times: two stars of 8000 corners, one in the other's pocket, took
+    /// 7 s (2027-01-01).
+    fn ringOf(self: *Filler, k: usize, f: types.FaceIndex) Error!Ring {
+        if (self.rings[k].get(@backingInt(f))) |ring| {
+            std.debug.assert(ring.paves == self.paves_added);
+            return ring;
+        }
+        const operand = self.body(k);
+        var vertices: std.ArrayList(u32) = .empty;
+        defer vertices.deinit(self.allocator);
+        var edges: std.ArrayList(types.EdgeIndex) = .empty;
+        defer edges.deinit(self.allocator);
+        var starts: std.ArrayList(u32) = .empty;
+        defer starts.deinit(self.allocator);
+        try starts.append(self.allocator, 0);
+        var loops = traverse.Loops.init(operand, f);
+        while (loops.next() catch return corrupt(self.diag)) |l| {
+            var it = traverse.Coedges.init(operand, l);
+            while (it.next() catch return corrupt(self.diag)) |c| {
+                const coedge = operand.coedge(c);
+                const list = self.p.edge_paves[k][@backingInt(coedge.edge)].items;
+                for (0..list.len - 1) |i| {
+                    try vertices.append(self.allocator, if (coedge.same_sense) list[i].vertex else list[list.len - 1 - i].vertex);
+                    try edges.append(self.allocator, coedge.edge);
+                }
+            }
+            try starts.append(self.allocator, @intCast(vertices.items.len));
+        }
+        work.add(.pave_rings, vertices.items.len);
+        var ring: Ring = .{ .paves = self.paves_added };
+        errdefer ring.deinit(self.allocator);
+        ring.places = try self.allocator.alloc([2]u32, vertices.items.len);
+        for (vertices.items, ring.places, 0..) |v, *place, i| place.* = .{ v, @intCast(i) };
+        // Each place once, so an unstable sort keeps them in order
+        std.sort.pdq([2]u32, ring.places, {}, vec.pairBefore);
+        ring.vertices = try vertices.toOwnedSlice(self.allocator);
+        ring.edges = try edges.toOwnedSlice(self.allocator);
+        ring.loops = try starts.toOwnedSlice(self.allocator);
+        try self.rings[k].put(self.allocator, @backingInt(f), ring);
+        return ring;
+    }
+
     /// Adds `pave` to edge `e` of operand `k`, and the edge to its faces' `paved` at the vertex.
     fn appendPave(self: *Filler, k: usize, e: types.EdgeIndex, pave: Pave) Error!void {
         try self.p.edge_paves[k][@backingInt(e)].append(self.allocator, pave);
@@ -2007,12 +2096,17 @@ const Filler = struct {
         // Each pair's meeting by its readings, then the pairs taken nearest first
         var candidates: std.ArrayList(Crossing) = .empty;
         defer candidates.deinit(self.allocator);
-        try candidates.ensureTotalCapacity(self.allocator, pairs.items.len);
         for (pairs.items) |pair| {
             const ea = self.edges[0][pair[0]];
             const eb = self.edges[1][pair[1]];
-            candidates.appendAssumeCapacity(self.crossingOf(ea, eb) orelse continue);
+            const crossing = self.crossingOf(ea, eb) orelse continue;
+            // Edges apart make nothing, whatever the paves (`pairMeets`): the boxes of a star's
+            // long slanted sides overlap by the square of its corners, and all but a few of
+            // those pairs are apart
+            if (crossing.verdict == .apart) continue;
+            try candidates.append(self.allocator, crossing);
         }
+        work.add(.pave_crossings, candidates.items.len);
         std.mem.sort(Crossing, candidates.items, {}, Crossing.nearer);
         // As near to rounding, the steeper first: the gaps of edges that meet are roundings
         // of zero, and ordered by them exactly three edges from one corner crossing another
@@ -2988,57 +3082,40 @@ const Filler = struct {
         var run_off: Verdict = .apart;
         // The clean walks' runs held to `other`'s plane, `both` over them; null for none
         var clean: ?OnPlane = null;
-        const operand = self.body(k);
         const a = p.point(u);
         const b = p.point(w);
         const reach = @max(self.reachOf(u), self.reachOf(w));
-        var ring: std.ArrayList(u32) = .empty;
-        defer ring.deinit(self.allocator);
-        // The edge of the block from each ring vertex to the next
-        var ring_edges: std.ArrayList(types.EdgeIndex) = .empty;
-        defer ring_edges.deinit(self.allocator);
-        var loops = traverse.Loops.init(operand, f);
-        while (loops.next() catch return corrupt(self.diag)) |l| {
-            // The loop as its merged vertices in order, each coedge's paves its way round
-            ring.clearRetainingCapacity();
-            ring_edges.clearRetainingCapacity();
-            var it = traverse.Coedges.init(operand, l);
-            while (it.next() catch return corrupt(self.diag)) |c| {
-                const coedge = operand.coedge(c);
-                const list = p.edge_paves[k][@backingInt(coedge.edge)].items;
-                for (0..list.len - 1) |i| {
-                    try ring.append(self.allocator, if (coedge.same_sense) list[i].vertex else list[list.len - 1 - i].vertex);
-                    try ring_edges.append(self.allocator, coedge.edge);
-                }
-            }
-            const n = ring.items.len;
-            for (ring.items, 0..) |v, start| {
-                if (v != u) continue;
-                // From `u` either way round, while the boundary keeps within reach; both
-                // ways asked before a run through a vertex off `other` is reported
-                for ([_]usize{ 1, n - 1 }) |step| {
-                    // The vertices between so far, all within reach (`both`), and whether
-                    // one is off `other`
-                    var reached: Verdict = .same;
-                    var through_off = false;
-                    var i = (start + step) % n;
-                    while (i != start) : (i = (i + step) % n) {
-                        const x = ring.items[i];
-                        if (x == w) {
-                            if (reached == .same and !through_off) {
-                                const held = self.runOnPlane(k, ring.items, ring_edges.items, start, i, step, other);
-                                clean = if (clean) |c| c.both(held) else held;
-                                break;
-                            }
-                            const kind = if (through_off) &run_off else &run_on;
-                            kind.* = canonical.either(kind.*, reached);
+        const boundary = try self.ringOf(k, f);
+        for (boundary.placesOf(u)) |found| {
+            const from, const to = boundary.loopOf(found[1]);
+            const ring = boundary.vertices[from..to];
+            const edges = boundary.edges[from..to];
+            const start = found[1] - from;
+            const n = ring.len;
+            // From `u` either way round, while the boundary keeps within reach; both
+            // ways asked before a run through a vertex off `other` is reported
+            for ([_]usize{ 1, n - 1 }) |step| {
+                // The vertices between so far, all within reach (`both`), and whether
+                // one is off `other`
+                var reached: Verdict = .same;
+                var through_off = false;
+                var i = (start + step) % n;
+                while (i != start) : (i = (i + step) % n) {
+                    const x = ring[i];
+                    if (x == w) {
+                        if (reached == .same and !through_off) {
+                            const held = self.runOnPlane(k, ring, edges, start, i, step, other);
+                            clean = if (clean) |c| c.both(held) else held;
                             break;
                         }
-                        const off = incidence.segmentDistance(a, b, p.point(x));
-                        reached = canonical.both(reached, p.decide.within(off, reach));
-                        if (reached == .apart) break;
-                        if (!Incidence.in(p.incidences.items, .{ .face = other, .vertex = x })) through_off = true;
+                        const kind = if (through_off) &run_off else &run_on;
+                        kind.* = canonical.either(kind.*, reached);
+                        break;
                     }
+                    const off = incidence.segmentDistance(a, b, p.point(x));
+                    reached = canonical.both(reached, p.decide.within(off, reach));
+                    if (reached == .apart) break;
+                    if (!Incidence.in(p.incidences.items, .{ .face = other, .vertex = x })) through_off = true;
                 }
             }
         }

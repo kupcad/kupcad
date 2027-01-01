@@ -2684,18 +2684,18 @@ test "overlay: the turn at a corner is the tangents' cross within a quarter turn
     for ([_]f64{ 1, -1 }) |s| {
         errdefer std.debug.print("mirrored in y: {}\n", .{s < 0});
         // Lines: a turn left, right, and straight on, the cross of the tangents
-        try testing.expectApproxEqAbs(s * half, overlay.turnAt(v, a, null, t1, .{ 1, s }, null, .{ half, s * half }, tol.zone), 1e-15);
-        try testing.expectApproxEqAbs(-s * half, overlay.turnAt(v, a, null, t1, .{ 1, -s }, null, .{ half, -s * half }, tol.zone), 1e-15);
-        try testing.expectEqual(@as(f64, 0), overlay.turnAt(v, a, null, t1, .{ 1, 0 }, null, .{ 1, 0 }, tol.zone));
+        try testing.expectApproxEqAbs(s * half, overlay.turnAt(v, a, null, t1, .{ 1, s }, null, .{ half, s * half }, tol), 1e-15);
+        try testing.expectApproxEqAbs(-s * half, overlay.turnAt(v, a, null, t1, .{ 1, -s }, null, .{ half, -s * half }, tol), 1e-15);
+        try testing.expectEqual(@as(f64, 0), overlay.turnAt(v, a, null, t1, .{ 1, 0 }, null, .{ 1, 0 }, tol));
         // A cusp: an arc leaving back along −x, bending up (or down mirrored) to a quarter
         // of its circle: a half turn to the side it bends to, which the tangents (their
         // cross 0) cannot tell
         const cusp: overlay.Arc = .{ .c = .{ 0, s * 0.5 }, .r = 0.5, .ccw = s < 0 };
-        try testing.expectEqual(s, overlay.turnAt(v, a, null, t1, .{ -0.5, s * 0.5 }, cusp, .{ -1, 0 }, tol.zone));
+        try testing.expectEqual(s, overlay.turnAt(v, a, null, t1, .{ -0.5, s * 0.5 }, cusp, .{ -1, 0 }, tol));
         // Arriving along that arc's reverse, tangent to +x at the origin, and on along +x:
         // straight on, however the arc bends
         const back: overlay.Arc = .{ .c = cusp.c, .r = cusp.r, .ccw = !cusp.ccw };
-        try testing.expectEqual(@as(f64, 0), overlay.turnAt(v, .{ -0.5, s * 0.5 }, back, .{ 1, 0 }, .{ 1, 0 }, null, .{ 1, 0 }, tol.zone));
+        try testing.expectEqual(@as(f64, 0), overlay.turnAt(v, .{ -0.5, s * 0.5 }, back, .{ 1, 0 }, .{ 1, 0 }, null, .{ 1, 0 }, tol));
     }
 }
 
@@ -4612,4 +4612,27 @@ test "overlay: a line tangent to a circle, crossing it by a rounding or missing 
             try testing.expectEqual(@as(usize, if (apart > tol.zone) 2 else 1), got.near);
         };
     };
+}
+
+test "overlay: a whole circle's vertices are its easternmost and westernmost points, to the last bit" {
+    // Its west taken across the centre from its east lay a bit off for one radius in nine (49 first),
+    // and a seam a bit off flipped a corner exactly the zone from it to `at_tolerance`
+    for (1..2000) |whole| {
+        const r: f64 = @floatFromInt(whole);
+        errdefer std.debug.print("radius {d}\n", .{r});
+        const arc: overlay.Arc = .{ .c = .{ 0, 0 }, .r = r, .ccw = true };
+        var o = Overlay.init(testing.allocator, tol);
+        defer o.deinit();
+        _ = try o.addInput();
+        // Split north and south, so that neither is an end given
+        try o.addEdge(.{ .a = .{ 0, r }, .b = .{ 0, -r }, .arc = arc });
+        try o.addEdge(.{ .a = .{ 0, -r }, .b = .{ 0, r }, .arc = arc });
+        try o.run();
+        for (o.points.items) |p| if (p[1] == 0) try testing.expectEqual(r, @abs(p[0]));
+        for ([_]f64{ -r, r }) |x| {
+            var found = false;
+            for (o.points.items) |p| found = found or (p[0] == x and p[1] == 0);
+            try testing.expect(found);
+        }
+    }
 }

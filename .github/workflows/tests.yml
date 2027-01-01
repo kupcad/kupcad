@@ -486,7 +486,8 @@ jobs:
           pnpm --filter @kupcad/desktop test:integration
 
       # The VS Code extension in a real VS Code (the newest stable, downloaded), on the same kupcad
-      # lsp: its diagnostics, formatting and hover, and the viewer opening; xvfb gives it a display.
+      # lsp: its diagnostics, formatting and hover, the viewer opening and a debug session, after the
+      # debug adapter alone with VS Code's test client; xvfb gives it a display.
       # Then packed as a release packs it, so what the Marketplace refuses fails here, not at a tag
       - name: Run the VS Code extension in VS Code on the real kupcad lsp
         if: matrix.name == 'linux debug'

@@ -1,4 +1,4 @@
-//! The parameter options `kupcad build` and `kupcad run` share: `-p name=text` and `-P
+//! The parameter options `kupcad build`, `run` and `dap` share: `-p name=text` and `-P
 //! file.json`, gathered into one ParamValues in the order given, so the later of two values
 //! for one parameter wins.
 
@@ -15,7 +15,7 @@ pub const USAGE =
     \\  -P, --params <file.json>  Values for parameters, a JSON object of names and
     \\                            numbers, strings, booleans, and arrays and objects
     \\                            of them (null for none); repeatable. Of two values
-    \\                            for one parameter the later (-p or -P) wins
+    \\                            for one parameter the later (-p or -P) wins.
     \\
 ;
 

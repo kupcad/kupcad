@@ -268,10 +268,9 @@ pub fn nativeBenchmark(vm: *VM, label_str: ?*value.ObjString, block: *value.ObjC
 }
 
 /// `debugger`: opens the host's debugger (`VM.debugger_handler`) on the paused frame and
-/// steps with it from there; nothing without one.
+/// steps with it from there; nothing without one, nor in what is evaluated at a pause.
 pub fn nativeDebugger(vm: *VM) !value.Value {
     const open = vm.debugger_handler orelse return value.Value.initNil();
-    vm.debugger_step_handler = open;
-    vm.openDebugger(open);
+    if (!vm.evaluating) vm.openDebugger(open);
     return value.Value.initNil();
 }

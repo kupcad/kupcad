@@ -2,6 +2,7 @@ const std = @import("std");
 const testing = std.testing;
 const lsp = @import("lsp");
 const inbox_mod = @import("lsp_inbox.zig");
+const Attention = @import("../vm/attention.zig").Attention;
 const Inbox = inbox_mod.Inbox;
 
 /// Upper bound for any wait in these tests, so a bug fails them instead of hanging the run.
@@ -60,7 +61,7 @@ const Client = struct {
 const Preview = struct {
     pending: bool = false,
     runs: usize = 0,
-    cancel: std.atomic.Value(bool) = .init(false),
+    cancel: Attention = .{},
     cancelled: bool = false,
     client: ?*Client = null,
     allow_on_run: usize = 0,
@@ -81,8 +82,8 @@ const Preview = struct {
         self.runs += 1;
         if (self.client) |c| c.allow(self.allow_on_run);
         var waited: i64 = 0;
-        while (waited < self.wait_for_cancel_ms and !self.cancel.load(.acquire)) : (waited += POLL_MS) sleepMs(POLL_MS);
-        self.cancelled = self.cancel.load(.acquire);
+        while (waited < self.wait_for_cancel_ms and !self.cancel.ending()) : (waited += POLL_MS) sleepMs(POLL_MS);
+        self.cancelled = self.cancel.ending();
     }
 };
 
@@ -211,7 +212,7 @@ test "LSP inbox: an edit or a request cancels the running work; other notificati
 /// Waits until `preview`'s cancel is `set`.
 fn waitForCancel(preview: *const Preview, set: bool) !void {
     var waited: i64 = 0;
-    while (preview.cancel.load(.acquire) != set) : (waited += POLL_MS) {
+    while (preview.cancel.ending() != set) : (waited += POLL_MS) {
         if (waited > WAIT_TIMEOUT_MS) return error.Timeout;
         sleepMs(POLL_MS);
     }
@@ -227,18 +228,18 @@ test "LSP inbox: a request being answered stops on an edit or a cancel of it, no
     try inbox.start();
 
     client.allow(1);
-    preview.cancel.store(true, .release); // a cancel from before is no cancel of it
+    preview.cancel.endRun(); // a cancel from before is no cancel of it
     try expectNext(&inbox, HOVER_7);
-    try testing.expect(!preview.cancel.load(.acquire));
+    try testing.expect(!preview.cancel.ending());
     client.allow(1);
     try waitFor(&inbox, 1, 0);
-    try testing.expect(!preview.cancel.load(.acquire));
+    try testing.expect(!preview.cancel.ending());
     client.allow(1);
     try waitForCancel(&preview, true);
 
     // The next request's answer starts uncancelled, and an edit stops it
     try expectNext(&inbox, HOVER_ABC);
-    try testing.expect(!preview.cancel.load(.acquire));
+    try testing.expect(!preview.cancel.ending());
     client.allow(1);
     try waitForCancel(&preview, true);
 }

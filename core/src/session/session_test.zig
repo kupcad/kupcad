@@ -6,6 +6,7 @@ const kernel = @import("../kernel/kernel.zig");
 const BrepSolid = @import("../kernel/engines/brep/driver.zig").BrepSolid;
 const MemoryVfs = @import("../vfs/memory.zig").MemoryVfs;
 const api = @import("../api.zig");
+const VM = @import("../vm/vm.zig").VM;
 
 test "ScriptSession: init and deinit manage memory cleanly" {
     var session = try ScriptSession.init(testing.allocator, testing.io, .none);
@@ -20,7 +21,7 @@ test "ScriptSession: cancel stops the run and the kernel operation it is in, and
     defer session.deinit();
 
     session.cancel();
-    try testing.expect(session.vm.cancel_token.load(.acquire));
+    try testing.expect(session.vm.attention.ending());
     try testing.expect(session.vm.interrupt.requested());
 
     _ = try session.workspace.addModule("main.kup", "result = (cube(2) - cube(1)).volume\n");
@@ -1088,5 +1089,42 @@ test "ScriptSession: a module edited again and again keeps one namespace, its ol
         try testing.expectEqual(@as(usize, 1), session.vm.module_namespaces.items.len);
         const grown: f64 = @floatFromInt(2 * side);
         try testing.expectApproxEqAbs(grown * grown * grown, mainVolume(&session), 1e-9);
+    }
+}
+
+/// A terminal's debugger that only counts its pauses, and steps on from each.
+const Stepping = struct {
+    session: ScriptSession,
+    pauses: usize = 0,
+
+    fn open(vm: *VM) void {
+        const session: *ScriptSession = @alignCast(@fieldParentPtr("vm", vm));
+        const self: *Stepping = @alignCast(@fieldParentPtr("session", session));
+        self.pauses += 1;
+        if (vm.debugging) |debugging| debugging.goOn(vm, .step_in, .line);
+    }
+};
+
+test "ScriptSession: a run that calls debugger, in a module it imports too, is compiled to step through; any other isn't" {
+    const cases = [_]struct { script: []const u8, lib: []const u8, pauses: usize }{
+        .{ .script = "a = 1\nb = 2", .lib = "", .pauses = 0 },
+        .{ .script = "a = 1\ndebugger\nb = 2", .lib = "", .pauses = 2 },
+        // At the call, back in the script, and at its last line
+        .{ .script = "import { f } from \"./lib.kup\"\nf()\nb = 2", .lib = "def f\n  debugger\nend\nexport { f }", .pauses = 2 },
+        .{ .script = "import { f } from \"./lib.kup\"\nb = f", .lib = "f = 1\nexport { f }", .pauses = 0 },
+    };
+    for (cases) |case| {
+        var files: MemoryVfs = .init(testing.allocator);
+        defer files.deinit();
+        try files.vfs().writeFile("lib.kup", case.lib);
+        var stepping: Stepping = .{ .session = try .init(testing.allocator, testing.io, files.vfs()) };
+        const session = &stepping.session;
+        defer session.deinit();
+        session.vm.debugger_handler = Stepping.open;
+        _ = try session.workspace.addModule("main.kup", case.script);
+        try session.buildReverseGraph();
+        try session.evaluateWorkspace();
+        try testing.expectEqual(case.pauses, stepping.pauses);
+        try testing.expectEqual(case.pauses > 0, session.debugging != null);
     }
 }

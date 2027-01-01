@@ -366,7 +366,7 @@ fn evaluateInternal(vm: *VM, root_node_idx: dag.DAGNodeIndex) anyerror!ValueHand
     try f_stack.push(root_node_idx);
 
     while (f_stack.frames.items.len > 0) {
-        if (vm.cancel_token.load(.acquire)) return error.Canceled;
+        if (vm.attention.ending()) return error.Canceled;
         if (vm.pastDeadline()) return vm.failTimeLimit();
 
         const frame = &f_stack.frames.items[f_stack.frames.items.len - 1];

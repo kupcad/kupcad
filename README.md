@@ -81,6 +81,7 @@ kupcad pkg add hardware=github.com/user/repo       # add a dependency to kupcad.
 kupcad pkg install                                 # resolve, verify kupcad.pkg.lock, link .kupcad/pkg/
 kupcad pkg doctor                                  # check the local package store
 kupcad lsp                                         # language server over stdio (used by the extension)
+kupcad dap                                         # debug adapter over stdio (used by the extension)
 kupcad dev ast-dump|disasm|lex-dump|bench part.kup # compiler/VM tooling
 kupcad dev brep-readiness|brep-trace|brep-corpus   # B-Rep engine readiness, trace, corpus
 ```

@@ -202,17 +202,12 @@ pub fn registerStandardLibrary(vm: *VM) !void {
     // Bind Core Class Methods Natively
     try core_classes.registerCoreClasses(vm);
 
-    // Bind Host Platform Interface Hooks. Where prints go is the embedder's to choose, and
-    // stays as chosen (`kupcad run`'s stdout): a session binds the library again for every
-    // module it runs, which put each one's prints back on stderr.
-    const chosen = vm.host;
-    vm.host = .{
-        .binary_handler = manifest.cadBinaryHandler,
-        .missing_method_hint = manifest.missingMethodHint,
-        .print_handler = chosen.print_handler orelse if (vm.previewing) keepPrinted else defaultPrintHandler,
-        .note_handler = chosen.note_handler,
-        .handler_context = chosen.handler_context,
-        .mesh_destructor = kernel.destruct,
-        .compile_module = module_compiler.compileModule,
-    };
+    // The library's own hooks. What a run says, and to whom, is the embedder's to choose and
+    // stays as chosen: a session binds the library again for every module it runs, which put
+    // each one's prints back on stderr, and later lost where its warnings went.
+    vm.host.binary_handler = manifest.cadBinaryHandler;
+    vm.host.missing_method_hint = manifest.missingMethodHint;
+    vm.host.mesh_destructor = kernel.destruct;
+    vm.host.compile_module = module_compiler.compileModule;
+    if (vm.host.print_handler == null) vm.host.print_handler = if (vm.previewing) keepPrinted else defaultPrintHandler;
 }

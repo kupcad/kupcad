@@ -106,6 +106,10 @@ const POLYGON_POINTS = 500;
 /// A star's points where many of its sides point one way, so that a tree of them is searched
 /// (`intern_set`'s cells hold as many as there are sides over a few hundred ways).
 const STAR_SIDES = 4000;
+/// The corners of a star set into a plate in another material, one closed chain of its edges.
+const INLAY_CORNERS = 16;
+/// Its corners where many of its sides' boxes reach over each other.
+const SLANTED_CORNERS = 100;
 /// Points along a side that is one line within the zone (its runs are asked for each pair of them).
 const SIDE_POINTS = 24;
 const TREE_BOXES = 1000;
@@ -949,6 +953,30 @@ fn starCut(n: usize) !void {
     cut.deinit();
 }
 
+/// A star of `n` sides set into a pocket of its own shape in a plate of another material: their
+/// tops are one plane and stay two faces, the star's outline one closed chain between them.
+fn starInlaid(n: usize) !void {
+    const allocator = talloc.allocator();
+    const points = try starPoints(allocator, n);
+    defer allocator.free(points);
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var sheet = try primitives.polygon(allocator, tol, points, &diag);
+    defer sheet.deinit();
+    var star = try sweep.extrude(allocator, &sheet, .{ 0, 0, 5 }, .{}, &diag);
+    defer star.deinit();
+    for (star.faces.items) |*f| f.attribute = 1;
+    var block = try pipeline_test.box(.{ -20, -20, -5 }, .{ 20, 20, 5 });
+    defer block.deinit();
+    var pocketed = try pipeline.boolean(allocator, &block, &star, .difference, .{}, &diag, null);
+    defer pocketed.deinit();
+    work.reset();
+    var inlaid = try pipeline.boolean(allocator, &pocketed, &star, .@"union", .{}, &diag, null);
+    defer inlaid.deinit();
+    // The plate's twelve edges and the outline
+    try testing.expectEqual(12 + n, inlaid.counts().edges);
+}
+
 /// The lines of a star's `n` sides and the planes of the faces they rise as, decided together.
 fn starSets(n: usize) !void {
     const allocator = talloc.allocator();
@@ -1734,4 +1762,20 @@ test "Complexity: a boolean measures a star's sides for lying on each other only
     talloc.begin();
     defer talloc.end();
     try expectGrowth(starCut, STAR_SIDES / 8, STAR_SIDES / 2, &.{.lying_pairs}, &.{});
+}
+
+test "Complexity: a star set into a plate of another material asks only the runs of its outline whose edges may lie on one line" {
+    // Every run of the outline was measured whole on every line of its edges: the corners' fourth
+    // power, 22 s at 200 of them
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(starInlaid, INLAY_CORNERS, 4 * INLAY_CORNERS, &.{ .runs_holds, .run_steps }, &.{});
+}
+
+test "Complexity: a star set into a pocket of its own shape orders only the edges that may meet, and reads each face's boundary once" {
+    // Its slanted sides' boxes overlap by the square of its corners, and each pair was ordered, apart
+    // or not; and the star's top and bottom were read whole at every wall: 15.7 s at 8000 corners
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(starInlaid, SLANTED_CORNERS, 4 * SLANTED_CORNERS, &.{ .pave_crossings, .pave_rings }, &.{});
 }

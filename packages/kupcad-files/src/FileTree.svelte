@@ -317,9 +317,9 @@
               title={entry.path}
               onclick={() => onopen(entry)}
             >
-              {entry.name}{#if unsaved.has(entry.path)}<span class="unsaved" aria-hidden="true">
-                  ●
-                </span>{/if}
+              {entry.name}{#if unsaved.has(entry.path)}
+                <span class="unsaved" aria-hidden="true">●</span>
+              {/if}
             </button>
           {:else}
             <span class="twisty" aria-hidden="true"></span>
@@ -327,9 +327,9 @@
           {/if}
         </li>
       {/if}
-      {#if editing && 'in' in editing && editing.in === entry.path}{@render made(
-          entry.depth + 1,
-        )}{/if}
+      {#if editing && 'in' in editing && editing.in === entry.path}
+        {@render made(entry.depth + 1)}
+      {/if}
     {:else}
       <li class="empty">No scripts here.</li>
     {/each}

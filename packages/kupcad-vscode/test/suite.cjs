@@ -16,7 +16,7 @@ const POLL_MS = 100;
  * @template T
  * @param {() => T | PromiseLike<T>} check
  * @param {string} what
- * @returns {Promise<T>}
+ * @returns {Promise<NonNullable<T>>}
  */
 async function eventually(check, what) {
   const until = Date.now() + ANSWER_MS;
@@ -33,6 +33,52 @@ async function open(name) {
   const document = await vscode.workspace.openTextDocument(path.join(WORKSPACE, name));
   await vscode.window.showTextDocument(document);
   return document;
+}
+
+/**
+ * Runs `test` on stepped.kup with a breakpoint at line 2; what it debugs is ended after.
+ * @param {(steps: {
+ *   uri: vscode.Uri,
+ *   start: () => Promise<void>,
+ *   at: (line: number) => Promise<vscode.DebugStackFrame>,
+ *   hovered: (frame: vscode.DebugStackFrame, name: string) => Promise<string>,
+ *   ended: () => boolean,
+ * }) => Promise<void>} test
+ */
+async function debugged(test) {
+  const { uri, fileName: program } = await open('stepped.kup');
+  const breakpoint = new vscode.SourceBreakpoint(
+    new vscode.Location(uri, new vscode.Position(1, 0)),
+  );
+  vscode.debug.addBreakpoints([breakpoint]);
+  let ended = false;
+  const ending = vscode.debug.onDidTerminateDebugSession(() => (ended = true));
+  try {
+    await test({
+      uri,
+      async start() {
+        const launch = { type: 'kupcad', request: 'launch', name: 'Test', program };
+        assert.ok(await vscode.debug.startDebugging(undefined, launch));
+      },
+      /** The frame VS Code shows, once it is at `line`. */
+      at: (line) =>
+        eventually(async () => {
+          const item = vscode.debug.activeStackItem;
+          if (!(item instanceof vscode.DebugStackFrame)) return null;
+          const { stackFrames } = await item.session.customRequest('stackTrace', { threadId: 1 });
+          return stackFrames[0].line === line ? item : null;
+        }, `a stop at line ${line}`),
+      async hovered({ session, frameId }, expression) {
+        const asked = { expression, frameId, context: 'hover' };
+        return (await session.customRequest('evaluate', asked)).result;
+      },
+      ended: () => ended,
+    });
+  } finally {
+    await vscode.debug.stopDebugging();
+    ending.dispose();
+    vscode.debug.removeBreakpoints([breakpoint]);
+  }
 }
 
 /** @type {[string, () => Promise<void>][]} */
@@ -116,6 +162,50 @@ const TESTS = [
             ),
         'the viewer to open',
       );
+    },
+  ],
+  [
+    'the debugger stops at a breakpoint, steps, and ends with the script',
+    () =>
+      debugged(async ({ start, at, hovered, ended }) => {
+        await start();
+        assert.equal(await hovered(await at(2), 'n'), '10');
+        await vscode.commands.executeCommand('workbench.action.debug.stepOver');
+        await at(3);
+        await vscode.commands.executeCommand('workbench.action.debug.continue');
+        await eventually(ended, 'the script to end');
+      }),
+  ],
+  [
+    'Restart runs the script again with the values the viewer has by then',
+    () =>
+      debugged(async ({ uri, start, at, hovered }) => {
+        const extension = vscode.extensions.all.find((e) => e.packageJSON.publisher === 'kupcad');
+        const { values } = /** @type {vscode.Extension<any>} */ (extension).exports;
+        values.set(uri.toString(), { width: 25 });
+        await start();
+        const first = await at(2);
+        assert.equal(await hovered(first, 'n'), '25');
+        values.set(uri.toString(), { width: 30 });
+        await vscode.commands.executeCommand('workbench.action.debug.restart');
+        await eventually(async () => {
+          const frame = await at(2);
+          return (await hovered(frame, 'n')) === '30';
+        }, 'the script to stop again, with the new value');
+      }),
+  ],
+  [
+    'a launch that names a program to run is refused',
+    async () => {
+      const program = path.join(WORKSPACE, 'stepped.kup');
+      const launch = {
+        type: 'kupcad',
+        request: 'launch',
+        name: 'Test',
+        program,
+        runtimeExecutable: '/bin/sh',
+      };
+      assert.equal(await vscode.debug.startDebugging(undefined, launch), false);
     },
   ],
 ];
