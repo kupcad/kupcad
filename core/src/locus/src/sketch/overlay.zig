@@ -3279,10 +3279,8 @@ pub const Overlay = struct {
         const pair = predicates.circlePair(ai.c, ai.r, aj.c, aj.r);
         const scale = @max(circleReach(ai), circleReach(aj));
         const crossing = pair == .crossing;
-        // Concentric within the zone and not crossing: one circle, whose arcs overlap along
-        // their ends, or one round the other
-        const concentric = dist <= self.tol.zone;
-        if (concentric and !crossing) return .{};
+        // About one centre, one circle, whose arcs overlap along their ends, or one round the other
+        if (roundOneCentre(ai, aj, self.tol.zone, self.source_size)) return .{};
         // Missing, the gap outside or inside; crossing, the nearer depth, outside or
         // inside: the exact sign read on centres and radii already rounded
         const outside_depth = (ai.r + aj.r) - dist;
@@ -3292,8 +3290,6 @@ pub const Overlay = struct {
         switch (try self.contact(crossing, gap, scale)) {
             .apart => return .{},
             .touch => {
-                // Crossing by a rounding about one centre, one circle to rounding
-                if (concentric) return .{};
                 // On the line of the centres, the point midway between the nearest points
                 const p = if (outside) meeting.touchOutside() else meeting.touchInside();
                 if (!self.onGivenArc(gi, p) or !self.onGivenArc(gj, p)) return .{};
@@ -5145,6 +5141,28 @@ fn meetingOfCircles(a: Arc, b: Arc) CircleMeeting {
     };
 }
 
+/// Whether circles `x` and `y` are about one centre, within the zone, and do not cross but by the
+/// rounding of their coordinates (D27's band, as `Overlay.contact` reads a crossing): one circle, or
+/// one round the other, the larger round the smaller. Their arcs meet nowhere by this (`arcArc`),
+/// however near their rims come, so the map has no vertex to say which is outside where the rims
+/// touch to rounding: the radii do (`roundOrder`).
+fn roundOneCentre(x: Arc, y: Arc, zone: f64, source_size: f64) bool {
+    const dist = vec.distance2(x.c, y.c);
+    if (dist > zone) return false;
+    if (predicates.circlePair(x.c, x.r, y.c, y.r) != .crossing) return true;
+    const depth = @min((x.r + y.r) - dist, dist - @abs(x.r - y.r));
+    return depth <= canonical.Comparison.distance(depth, 0, @max(source_size, circleReach(x), circleReach(y))).band;
+}
+
+/// Which of two circles that meet nowhere by `roundOneCentre` is round the other: positive where `x`
+/// is, negative where `y` is, null where it does not say.
+fn roundOrder(x: ?Arc, y: ?Arc, zone: f64, source_size: f64) ?f64 {
+    const a = x orelse return null;
+    const b = y orelse return null;
+    if (a.r == b.r or !roundOneCentre(a, b, zone, source_size)) return null;
+    return a.r - b.r;
+}
+
 /// How far `p` lies from `arc`'s circle: the measure a cut (`paramOn`) and the order
 /// about a vertex (`sideOf`) read a vertex against an arc by, against the zone.
 fn offCircle(arc: Arc, p: Vec2) f64 {
@@ -5576,7 +5594,7 @@ pub fn nestCycles(allocator: std.mem.Allocator, segments: []const Segment, start
     defer allocator.free(parent);
     const components = try componentsOf(allocator, segments, n);
     defer allocator.free(components);
-    var search = try NestSearch.init(allocator, if (segments.len > SCAN_MOST) segments else &.{});
+    var search = try NestSearch.init(allocator, if (segments.len > SCAN_MOST) segments else &.{}, source_size);
     defer search.deinit(allocator);
     // A piece whose bulge from its chord is the zone to rounding is read both ways, on its
     // circle and as its chord, as the map's order reads it (`sortAbout`): the hole is
@@ -5607,6 +5625,8 @@ pub fn nestCycles(allocator: std.mem.Allocator, segments: []const Segment, start
 const Component = struct {
     of: []const u32 = &.{},
     own: u32 = UNBOUNDED,
+    /// The circle the ray starts on, where its start is no corner (`roundThrough`).
+    round: ?Arc = null,
 
     fn holds(self: Component, s: Segment) bool {
         return self.own != UNBOUNDED and self.of[s.cycle] == self.own;
@@ -5657,12 +5677,15 @@ fn holeParent(allocator: std.mem.Allocator, search: *NestSearch, segments: []con
     // region (the overlay fuzz target, 2026-11-12: a circle's west extreme a rounding
     // below the vertex its half and a lens arc leave, the lens arc's radius rounded to
     // cross west of it, a component's outer boundary a hole of one of its faces)
-    var v = segments[starts[i]].a;
+    const its = segments[starts[i]..starts[i + 1]];
+    var v = its[0].a;
     var v_at: Crossing = .{ .point = v[0] };
-    for (segments[starts[i]..starts[i + 1]]) |s| {
+    var v_round = roundThrough(its, 0);
+    for (its, 0..) |s, k| {
         if (vec.pointBefore2(s.a, v)) {
             v = s.a;
             v_at = .{ .point = v[0] };
+            v_round = roundThrough(its, k);
         }
         if (s.arc) |arc| if (!readAsChord(s, zone, source_size, chord_at_tolerance)) {
             const west: Vec2 = .{ arc.c[0] - arc.r, arc.c[1] };
@@ -5670,12 +5693,21 @@ fn holeParent(allocator: std.mem.Allocator, search: *NestSearch, segments: []con
             if (!at_end and onArcStrictly(s.a, s.b, arc, west) and vec.pointBefore2(west, v)) {
                 v = west;
                 v_at = .{ .arc = .{ .c = arc.c, .r = arc.r, .side = .west } };
+                v_round = arc;
             }
         };
     }
-    const own: Component = .{ .of = components, .own = components[i] };
+    const own: Component = .{ .of = components, .own = components[i], .round = v_round };
     const nearest = if (segments.len > SCAN_MOST) try search.nearest(allocator, v, v_at, own, zone, source_size, chord_at_tolerance) else try nearestRead(allocator, segments, v, v_at, own, zone, source_size, chord_at_tolerance);
     return if (nearest) |hit| hit.cycle else UNBOUNDED;
+}
+
+/// The circle a cycle (`its` segments, head to tail) goes on along through the start of its `k`th
+/// segment, no corner but where a whole circle is cut; null at any other vertex.
+fn roundThrough(its: []const Segment, k: usize) ?Arc {
+    const after = its[k].arc orelse return null;
+    const before = its[if (k == 0) its.len - 1 else k - 1].arc orelse return null;
+    return if (oneCircle(before, after)) after else null;
 }
 
 /// How a piece of the nesting stands to its chord: `chordOf`, as the map's order
@@ -5736,10 +5768,10 @@ const NestSearch = struct {
     /// A hit of segment `segment`, in the order its pieces come.
     const Kept = struct { segment: u32, hit: Hit };
 
-    fn init(allocator: std.mem.Allocator, segments: []const Segment) error{OutOfMemory}!NestSearch {
+    fn init(allocator: std.mem.Allocator, segments: []const Segment, source_size: f64) error{OutOfMemory}!NestSearch {
         const boxes = try allocator.alloc(Box3, segments.len);
         defer allocator.free(boxes);
-        for (segments, boxes) |s, *box| box.* = boxOfSegment(s);
+        for (segments, boxes) |s, *box| box.* = boxOfSegment(s, source_size);
         return .{ .segments = segments, .tree = try bvh_mod.Bvh.build(allocator, boxes) };
     }
 
@@ -5768,7 +5800,7 @@ const NestSearch = struct {
             if (entry.item) {
                 if (own.holds(self.segments[entry.index])) continue;
                 const from = self.hits.items.len;
-                try hitsOf(allocator, self.segments[entry.index], entry.index, v, v_at, zone, readAsChord(self.segments[entry.index], zone, source_size, chord_at_tolerance), &self.hits);
+                try hitsOf(allocator, self.segments[entry.index], entry.index, v, v_at, own.round, zone, source_size, readAsChord(self.segments[entry.index], zone, source_size, chord_at_tolerance), &self.hits);
                 for (self.hits.items[from..]) |kept| {
                     const hit = kept.hit;
                     if (westmost == null or compareCrossings(hit.at, westmost.?, y) < 0) westmost = hit.at;
@@ -5809,14 +5841,16 @@ const NestSearch = struct {
 
     /// A segment's box: its ends, and an arc's circle, rounded outward, so it holds every
     /// crossing of the circle the exact predicates take and every extreme its pieces are
-    /// cut at.
-    fn boxOfSegment(s: Segment) Box3 {
+    /// cut at. By twice the band two circles one round the other may cross by too
+    /// (`roundOneCentre`): the larger may come a rounding inside the smaller, or a point of it.
+    fn boxOfSegment(s: Segment, source_size: f64) Box3 {
         var box = Box3.ofPoint(.{ s.a[0], s.a[1], 0 });
         box.grow(.{ s.b[0], s.b[1], 0 });
         if (s.arc) |arc| {
+            const past = arc.r + 2 * canonical.Comparison.distance(0, 0, @max(source_size, circleReach(arc))).band;
             const inf = std.math.inf(f64);
-            box.grow(.{ std.math.nextAfter(f64, arc.c[0] - arc.r, -inf), std.math.nextAfter(f64, arc.c[1] - arc.r, -inf), 0 });
-            box.grow(.{ std.math.nextAfter(f64, arc.c[0] + arc.r, inf), std.math.nextAfter(f64, arc.c[1] + arc.r, inf), 0 });
+            box.grow(.{ std.math.nextAfter(f64, arc.c[0] - past, -inf), std.math.nextAfter(f64, arc.c[1] - past, -inf), 0 });
+            box.grow(.{ std.math.nextAfter(f64, arc.c[0] + past, inf), std.math.nextAfter(f64, arc.c[1] + past, inf), 0 });
         }
         return box;
     }
@@ -5835,14 +5869,14 @@ fn nearestRead(allocator: std.mem.Allocator, segments: []const Segment, v: Vec2,
     var hits: std.ArrayList(NestSearch.Kept) = .empty;
     defer hits.deinit(allocator);
     work.add(.overlay_nest, segments.len);
-    for (segments, 0..) |s, index| if (!own.holds(s)) try hitsOf(allocator, s, @intCast(index), v, v_at, zone, readAsChord(s, zone, source_size, chord_at_tolerance), &hits);
+    for (segments, 0..) |s, index| if (!own.holds(s)) try hitsOf(allocator, s, @intCast(index), v, v_at, own.round, zone, source_size, readAsChord(s, zone, source_size, chord_at_tolerance), &hits);
     return nearestOf(hits.items, v[1], zone, source_size);
 }
 
 /// The hit the search finds for the ray from `v` (`v_at`) over `segments`, as
 /// `nestCycles` asks it.
 pub fn nearestBySearch(allocator: std.mem.Allocator, segments: []const Segment, v: Vec2, v_at: Crossing, zone: f64, source_size: f64) NestError!?Hit {
-    var search = try NestSearch.init(allocator, segments);
+    var search = try NestSearch.init(allocator, segments, source_size);
     defer search.deinit(allocator);
     return search.nearest(allocator, v, v_at, .{}, zone, source_size, false);
 }
@@ -5850,7 +5884,7 @@ pub fn nearestBySearch(allocator: std.mem.Allocator, segments: []const Segment, 
 /// The crossings of the ray from `v` (`v_at`) to −x that segment `s`, the `index`th,
 /// makes, one per piece it crosses there in their order, onto `out`: an arc read as its
 /// chord where `chord` (`readAsChord`), its circle kept for the order about its ends.
-fn hitsOf(allocator: std.mem.Allocator, s: Segment, index: u32, v: Vec2, v_at: Crossing, zone: f64, chord: bool, out: *std.ArrayList(NestSearch.Kept)) error{OutOfMemory}!void {
+fn hitsOf(allocator: std.mem.Allocator, s: Segment, index: u32, v: Vec2, v_at: Crossing, round: ?Arc, zone: f64, source_size: f64, chord: bool, out: *std.ArrayList(NestSearch.Kept)) error{OutOfMemory}!void {
     if (s.arc) |arc| if (!chord) {
         var pieces = ArcPieces.init(s.a, s.b, arc);
         while (pieces.next()) |piece| {
@@ -5864,7 +5898,9 @@ fn hitsOf(allocator: std.mem.Allocator, s: Segment, index: u32, v: Vec2, v_at: C
             const bottom = weldedEnd(s, cut_bottom, zone);
             if ((top[1] > v[1]) == (bottom[1] > v[1])) continue;
             const where = pieceCrossing(s.a, s.b, arc, piece.side, top, bottom, v[1]);
-            if (compareCrossings(where, v_at, v[1]) >= 0) continue;
+            if (roundOrder(arc, round, zone, source_size)) |order| {
+                if (order < 0 or piece.side == .east) continue;
+            } else if (compareCrossings(where, v_at, v[1]) >= 0) continue;
             // The tangent up from the crossing, and which way the arc bends
             // going up: a counter-clockwise arc turns left (west)
             const at: Vec2 = .{ crossingX(where, v[1]), v[1] };
@@ -5881,7 +5917,7 @@ fn hitsOf(allocator: std.mem.Allocator, s: Segment, index: u32, v: Vec2, v_at: C
             if (up[1] < 0 or (up[1] == 0 and (up[0] > 0) != (piece.side == .east))) up = vec.scale2(up, -1);
             const up_ccw = if (descending) !arc.ccw else arc.ccw;
             const bend = if (up_ccw) -1 / arc.r else 1 / arc.r;
-            try out.append(allocator, .{ .segment = index, .hit = .{ .at = where, .up = up, .bend = bend, .top = top, .bottom = bottom, .slot_top = slot_top, .slot_bottom = slot_bottom, .past = past orelse bottom, .slot_past = if (past) |end| slotAt(s, end) else NO_SLOT, .cycle = if (descending) s.cycle else s.beyond, .a = s.a, .b = s.b, .arc = s.arc } });
+            try out.append(allocator, .{ .segment = index, .hit = .{ .at = where, .up = up, .bend = bend, .top = top, .bottom = bottom, .slot_top = slot_top, .slot_bottom = slot_bottom, .past = past orelse bottom, .slot_past = if (past) |end| slotAt(s, end) else NO_SLOT, .cycle = if (descending) s.cycle else s.beyond, .a = s.a, .b = s.b, .arc = s.arc, .side = piece.side } });
         }
         return;
     };
@@ -6000,6 +6036,8 @@ pub const Hit = struct {
     a: Vec2,
     b: Vec2,
     arc: ?Arc = null,
+    /// Which side of its circle an arc's piece is on; null for a line, or an arc read as its chord.
+    side: ?predicates.Side = null,
     /// Whether the nesting read the arc as its chord (`readAsChord`): it leaves its
     /// vertices so too.
     chord: bool = false,
@@ -6080,6 +6118,9 @@ fn consider(best: *?Hit, hit: Hit, y: f64, zone: f64, source_size: f64) void {
 /// crossings, by the half-open rule.)
 fn nearer(hit: Hit, b: Hit, y: f64, zone: f64, source_size: f64) bool {
     if (orderAtSharedVertex(hit, b, y, zone, source_size)) |hit_nearer| return hit_nearer;
+    if (hit.side != null and hit.side == b.side) if (roundOrder(hit.arc, b.arc, zone, source_size)) |order| {
+        return (order > 0) == (hit.side.? == .east);
+    };
     const order = compareCrossings(hit.at, b.at, y);
     if (order != 0) return order > 0;
     const turn = vec.cross2(hit.up, b.up);
