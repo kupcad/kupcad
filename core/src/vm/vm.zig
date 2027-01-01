@@ -1106,9 +1106,12 @@ pub const VM = struct {
                     }
                 },
                 .op_equal => {
-                    const b = self.pop();
-                    const a = self.pop();
-                    self.push(value.Value.initBool(self.valuesEqual(a, b)));
+                    const b = self.popAt(stack, &top);
+                    stack[top - 1] = value.Value.initBool(self.valuesEqual(stack[top - 1], b));
+                    if (onward.take(self)) {
+                        op = nextOp(frame, code, &ip);
+                        continue :dispatch op;
+                    }
                 },
                 .op_case_equal => {
                     const case_val = self.pop();
@@ -1203,8 +1206,11 @@ pub const VM = struct {
                 .op_build_map, .op_build_map_wide => if (ended(self.executeBuildMap(frame, exec_chunk, op == .op_build_map_wide))) |res| return res,
                 .op_build_range => if (ended(self.executeBuildRange(frame, exec_chunk))) |res| return res,
                 .op_is_nil => {
-                    const val = self.pop();
-                    self.push(value.Value.initBool(val.isNil()));
+                    stack[top - 1] = value.Value.initBool(stack[top - 1].isNil());
+                    if (onward.take(self)) {
+                        op = nextOp(frame, code, &ip);
+                        continue :dispatch op;
+                    }
                 },
                 .op_interpolate => {
                     const count = exec_chunk.code.items[frame.ip];
@@ -1264,17 +1270,15 @@ pub const VM = struct {
                         continue :dispatch op;
                     }
                 },
-                .op_jump_if_nil => {
-                    const offset = self.readJumpOffset(exec_chunk, frame);
-                    // Peek at the receiver. If it is nil, take the jump
-                    if (self.stack[self.stack_top - 1].isNil()) {
-                        frame.ip += offset;
-                    }
-                },
-                .op_jump_if_not_nil => {
-                    const offset = self.readJumpOffset(exec_chunk, frame);
-                    if (!self.stack[self.stack_top - 1].isNil()) {
-                        frame.ip += offset;
+                .op_jump_if_nil, .op_jump_if_not_nil => {
+                    const offset = chunk.readU32(code, ip);
+                    ip += chunk.JUMP_OPERAND_SIZE;
+                    // The receiver stays on the stack either way
+                    if (stack[top - 1].isNil() == (op == .op_jump_if_nil)) ip += offset;
+                    frame.ip = ip;
+                    if (onward.take(self)) {
+                        op = nextOp(frame, code, &ip);
+                        continue :dispatch op;
                     }
                 },
                 .op_loop => {
@@ -1307,14 +1311,24 @@ pub const VM = struct {
                     if (self.executeImport(frame, exec_chunk, op == .op_import_wide)) |out| return out;
                 },
                 .op_get_upvalue => {
-                    const slot = exec_chunk.code.items[frame.ip];
-                    frame.ip += 1;
-                    self.push(frame.closure.upvalues[slot].?.location.*);
+                    const slot = code[ip];
+                    ip += 1;
+                    frame.ip = ip;
+                    self.pushAt(&stack, &top, frame.closure.upvalues[slot].?.location.*);
+                    if (onward.take(self)) {
+                        op = nextOp(frame, code, &ip);
+                        continue :dispatch op;
+                    }
                 },
                 .op_set_upvalue => {
-                    const slot = exec_chunk.code.items[frame.ip];
-                    frame.ip += 1;
-                    frame.closure.upvalues[slot].?.location.* = self.stack[self.stack_top - 1];
+                    const slot = code[ip];
+                    ip += 1;
+                    frame.ip = ip;
+                    frame.closure.upvalues[slot].?.location.* = stack[top - 1];
+                    if (onward.take(self)) {
+                        op = nextOp(frame, code, &ip);
+                        continue :dispatch op;
+                    }
                 },
                 .op_closure, .op_closure_wide => if (ended(self.executeClosure(frame, exec_chunk, op == .op_closure_wide))) |res| return res,
                 .op_return => {
@@ -1343,13 +1357,18 @@ pub const VM = struct {
                     // the variable: `@v` inside `def v` was the method itself.
                     const name_val = self.readValueOperand(exec_chunk, frame, op == .op_get_ivar_wide);
                     const ic = self.readInlineCache(exec_chunk, frame);
-                    const receiver = self.stack[self.stack_top - 1];
-                    self.stack[self.stack_top - 1] = if (receiver.isInstance())
+                    const receiver = stack[top - 1];
+                    stack[top - 1] = if (receiver.isInstance())
                         self.getPropertyCached(receiver.asInstance(), name_val, ic) orelse value.Value.initNil()
                     else if (receiver.isClass())
                         receiver.asClass().class_fields.get(name_val) orelse value.Value.initNil()
                     else
                         value.Value.initNil();
+                    if (onward.take(self)) {
+                        ip = frame.ip; // the operands were read through the frame
+                        op = nextOp(frame, code, &ip);
+                        continue :dispatch op;
+                    }
                 },
                 .op_get_property, .op_get_property_wide => {
                     if (self.executeGetProperty(frame, exec_chunk, op == .op_get_property_wide)) |out| return out;
