@@ -1974,8 +1974,9 @@ point on a plane, in model units, a point passed by at the zone to rounding refu
 `at_tolerance`: relative to the largest coordinate, its band was 1e-11 in place and 3e-7
 moved 3e5 out, and a box with a point 1e-10 over its top, 2e-5 from an edge, was refused a
 sliver in place and made the box moved, the audit of 2026-11-22; refused too a corner
-taken, or a face replaced, by an eye's height over a face the zone to rounding, and a
-point passed by over the hull of the moment within the zone asked again of the final
+taken, or a face replaced, by an eye the zone to rounding from the hull (by its height over
+the face it lay outside of, a corner beyond an edge, clearly farther from the hull than the
+zone, was refused too, 2027-01-01), and a point passed by over the hull of the moment within the zone asked again of the final
 faces: a point over a box's top's middle was refused in place, passed by turned a quarter
 (measured against the first tetrahedron's face along the diagonal alone) and, half a band
 over, a ninth corner, the audit of 2026-12-06, batch 8a; the faces an eye replaces are

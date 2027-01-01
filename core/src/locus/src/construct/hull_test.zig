@@ -1180,3 +1180,26 @@ test "hull: facets are kept apart over a floor that is still in triangles, whose
         }
     }
 }
+
+test "hull: a point beyond a box's edge, the zone to rounding over one face there and clearly farther from the edge, is a corner however the box is turned, and over the face alone is refused (the sweep of the conditions: refused at_tolerance three turns in four, by its height over the face it was found outside of)" {
+    var prng = std.Random.DefaultPrng.init(0xedfe);
+    const random = prng.random();
+    for ([_]f64{ 1e-3, 1, 10 }) |size| for ([_]f64{ 0, 0.3, 0.9, 1, 1.5 }) |up| for (0..40) |k| {
+        const axis = vec.normalized(.{ random.floatNorm(f64), random.floatNorm(f64), random.floatNorm(f64) }).?;
+        const turn = Affine.rotate(axis, 3 * random.float(f64));
+        const move = if (k % 4 == 0) turn.compose(&Affine.mirror(vec.X3)) else if (k % 4 == 1) Affine.translate(.{ 3 * size, -5 * size, size }).compose(&turn) else turn;
+        var pts: [9]Vec3 = undefined;
+        for (pts[0..8], 0..) |*p, i| p.* = .{ size * @as(f64, @floatFromInt(i & 1)), size * @as(f64, @floatFromInt(i >> 1 & 1)), size * @as(f64, @floatFromInt(i >> 2)) };
+        pts[8] = .{ 0.27 * size, size + tol.zone, size + up * tol.zone };
+        for (&pts) |*p| p.* = move.point(p.*);
+        random.shuffle(Vec3, &pts);
+        const came = try thinHull(&pts);
+        errdefer std.debug.print("box of {e}, {d} zones up, turn {d}: {any}\n", .{ size, up, k, came });
+        if (up == 0) {
+            try testing.expectEqual(Came{ .refused = .at_tolerance }, came);
+            continue;
+        }
+        try testing.expect(came == .made);
+        try testing.expectEqual(9, came.made[0]);
+    };
+}

@@ -143,8 +143,8 @@ pub const Quickhull = struct {
     /// first (`fartherOff`; one not measured yet before any).
     last_off: []f64 = &.{},
     waiting: std.PriorityQueue(u32, *const Quickhull, fartherOff) = undefined,
-    /// The first comparison at the band that shaped the hull: an eye's height over the
-    /// face it was found outside of, whether the point is a corner hanging on the rounding
+    /// The first comparison at the band that shaped the hull: an eye's distance from the hull
+    /// it was found outside of, whether the point is a corner hanging on the rounding
     /// there, or a corner's height over a neighbouring face's plane, whether the faces are
     /// one (`hull_faces.merge`) hanging on it (D27).
     shaped_at_band: ?canonical.Comparison = null,
@@ -462,6 +462,19 @@ pub const Quickhull = struct {
         return null;
     }
 
+    /// Point `eye`, taken for a corner of the hull outside face `face`, remembered where that is its
+    /// limit to rounding: where its distance from the hull is the zone to rounding, as a point passed
+    /// by is asked (`passedOutside`). Its height over the face is no more than that, and where the
+    /// height is clear the distance is. By the height alone, a point that is a corner either way,
+    /// over an edge of the hull the zone to rounding above one of its faces and clearly farther from
+    /// both, was refused.
+    fn noteEye(self: *Quickhull, face: u32, eye: u32) error{OutOfMemory}!void {
+        if (!atBand(self.heightCmp(face, self.points[eye]))) return;
+        self.over_of[eye] = face;
+        const m = try self.measurePassed(eye);
+        self.noteBand(.{ .measured = m.off, .limit = self.epsilon, .band = self.band });
+    }
+
     /// How far a point passed by lies from the hull (`measurePassed`).
     const Passed = struct { off: f64, height: f64, over: ?u32 };
 
@@ -604,8 +617,7 @@ pub const Quickhull = struct {
             const eye = self.faces.items[start].farthest_point;
             const eye_pt = self.points[eye];
             if (!self.seenFrom(start, eye_pt)) return error.Open;
-            // Whether the eye is a corner, its height over the face it is outside of
-            self.noteBand(self.heightCmp(start, eye_pt));
+            try self.noteEye(start, eye);
             visible.clearRetainingCapacity();
             horizon.clearRetainingCapacity();
             unassigned.clearRetainingCapacity();
