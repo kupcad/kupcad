@@ -1338,3 +1338,16 @@ test "VM: a budget counts the same instructions whether or not the run goes stra
     try testing.expectEqual(InterpretResult.ok, try support.runOn(&timed, src));
     try testing.expectEqual(counts[0], timed.instruction_count);
 }
+
+test "VM: a loop looks at the scratch arena again after a native's block ran" {
+    // A loop skips the look while nobody asked for scratch memory (scratch_asked). A
+    // native that asked before it called its block may fill its arena after the block's
+    // run, which has looked at its own: the look must be due again when that run ends.
+    const support = @import("../test_support.zig");
+    var vm = try support.initVm();
+    defer vm.deinit();
+    try testing.expectEqual(InterpretResult.ok, try support.runOn(&vm, "i = 0\nwhile i < 3\n  i += 1\nend"));
+    try testing.expect(!vm.scratch_asked);
+    try testing.expectEqual(InterpretResult.ok, try support.runOn(&vm, "i = 0\nwhile i < 3\n  i += 1\nend\n[1, 2].each { |x| j = 0\n  while j < 2\n    j += 1\n  end }"));
+    try testing.expect(vm.scratch_asked);
+}

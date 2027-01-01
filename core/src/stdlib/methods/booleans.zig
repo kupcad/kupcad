@@ -10,7 +10,7 @@ const arguments = @import("../arguments.zig");
 
 inline fn gatherAndBalance(vm: *VM, receiver: value.Value, args: []const value.Value, comptime name: []const u8, op_3d: dag.DAGTag, op_2d: dag.DAGTag) !value.Value {
     var scratch = std.ArrayList(u32).empty;
-    const alloc = vm.scratch_arena.allocator();
+    const alloc = vm.scratch();
 
     const is_3d = receiver.isGeometry();
     const tag = if (is_3d) op_3d else op_2d;

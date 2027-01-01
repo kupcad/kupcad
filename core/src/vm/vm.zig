@@ -344,6 +344,9 @@ pub const VM = struct {
 
     // DOD Memory Fields
     scratch_arena: std.heap.ArenaAllocator,
+    /// The scratch arena's allocator was handed out (`scratch`) since a loop last looked at
+    /// how much the arena holds: only then can it hold more, and recycleScratch looks again.
+    scratch_asked: bool = true,
     /// How many runUntil calls are active (more than one while a native runs a block).
     run_depth: u32 = 0,
     /// The VM runs script after script (a session: the editor's worker, the REPL), so after
@@ -947,6 +950,8 @@ pub const VM = struct {
             if (outer_scratch) |outer| {
                 self.scratch_arena.deinit();
                 self.scratch_arena = outer;
+                // The native that made this run may have filled its arena since it asked
+                self.scratch_asked = true;
             } else _ = self.scratch_arena.reset(.retain_capacity);
         }
 
@@ -1379,12 +1384,21 @@ pub const VM = struct {
         return .ok;
     }
 
+    /// Memory for what lasts no longer than the instruction that asks (a native's working
+    /// lists, a message being built), from the run's scratch arena.
+    pub fn scratch(self: *VM) std.mem.Allocator {
+        self.scratch_asked = true;
+        return self.scratch_arena.allocator();
+    }
+
     /// Frees what the run's scratch arena holds once it passes SCRATCH_RECYCLE_BYTES, as one
     /// of its loops goes round (op_loop): between instructions nothing of the run holds
     /// scratch memory, and the arena is the run's alone (runUntil). It was freed only as the
     /// outermost run ended, so a loop that rescued errors kept every message, a million of
     /// them outside the memory limit.
     inline fn recycleScratch(self: *VM) void {
+        if (!self.scratch_asked) return;
+        self.scratch_asked = false;
         if (self.scratch_arena.queryCapacity() <= SCRATCH_RECYCLE_BYTES) return;
         _ = self.scratch_arena.reset(.{ .retain_with_limit = SCRATCH_RECYCLE_BYTES });
     }
@@ -5056,7 +5070,7 @@ pub const VM = struct {
     /// scratch arena, like an error's message.
     pub fn listNames(self: *VM, names: []const value.Value) []const u8 {
         var list: std.ArrayList(u8) = .empty;
-        const arena = self.scratch_arena.allocator();
+        const arena = self.scratch();
         for (names[0..@min(names.len, MAX_NAMES_LISTED)], 0..) |name, i| {
             const chars = name.nameChars() orelse "?";
             list.print(arena, "{s}{s}", .{ if (i > 0) ", " else "", chars }) catch return "";
@@ -5066,6 +5080,6 @@ pub const VM = struct {
     }
 
     pub fn fmtScratch(self: *VM, comptime fmt: []const u8, args: anytype) ![]const u8 {
-        return self.scratch_arena.allocator().print(fmt, args);
+        return self.scratch().print(fmt, args);
     }
 };

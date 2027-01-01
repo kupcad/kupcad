@@ -201,7 +201,7 @@ fn requireSides(vm: *VM, sides: i32, opts: GeomOptions, method: []const u8) !i32
 /// A regular polygon centred on the origin, its first corner on +x (as Manifold's circles).
 fn addRegularPolygon(vm: *VM, sides: i32, r: f64) !u32 {
     var pts = std.ArrayList([2]f64).empty;
-    const alloc = vm.scratch_arena.allocator();
+    const alloc = vm.scratch();
     defer pts.deinit(alloc);
     const step = std.math.pi * 2.0 / @as(f64, @floatFromInt(sides));
     for (0..@as(usize, @intCast(sides))) |i| {
@@ -224,7 +224,7 @@ fn buildRoundedRect(vm: *VM, x: f64, y: f64, center: bool, round_r: ?f64, chamfe
     }
     var pts = std.ArrayList([2]f64).empty;
     // Temporary structures map to scratch_arena instead of standard allocator
-    const alloc = vm.scratch_arena.allocator();
+    const alloc = vm.scratch();
     defer pts.deinit(alloc);
 
     const hw = x / 2.0;
@@ -359,7 +359,7 @@ pub fn nativeCylinder(vm: *VM, args: []const value.Value) !value.Value {
     if (opts.round_r != null or opts.chamfer != null) {
         // Draw the right-half cross section using CCW winding (Bottom to Top)
         var pts = std.ArrayList([2]f64).empty;
-        const alloc = vm.scratch_arena.allocator();
+        const alloc = vm.scratch();
         defer pts.deinit(alloc);
 
         const y_min = if (opts.center) -opts.h / 2.0 else 0.0;
@@ -677,7 +677,7 @@ pub fn nativeText(vm: *VM, args: []const value.Value) !value.Value {
         return vm.fail(.ValueError, "'tolerance' must be at least size * {d} ({d}), got {f}", .{ MIN_TEXT_TOLERANCE_RATIO, size * MIN_TEXT_TOLERANCE_RATIO, value.fmtNumber(tolerance) });
     }
 
-    const alloc = vm.scratch_arena.allocator();
+    const alloc = vm.scratch();
 
     const font = try textFont(vm, opts.font orelse value.Value.initNil());
     const font_name = font.name;
