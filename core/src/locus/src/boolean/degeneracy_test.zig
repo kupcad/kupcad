@@ -1894,9 +1894,31 @@ test "degeneracy: a union's top moved 7e-5 onto a box's plane, a hull's top 1.8e
     // one plane, the edge imprinted on the hull's top, which the paves had kept off it
     // (`imprint_unmatched`). No decision of the tolerance is consistent: refused, every
     // operation either way round.
+    // With holes in the union's top away from the hull its edges are asked in trees, and are found
+    for ([_]usize{ 0, 10 }) |holes| try expectTopRefused(holes);
+}
+
+fn expectTopRefused(holes: usize) !void {
+    errdefer std.debug.print("{d} holes in the top\n", .{holes});
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var small = try helpers.boxAt(Tolerance.fromZone(1e-5), .{ -49.50002, -48.00002, 2.00002 }, .{ 0.99998, 51.99998, 4.00002 });
+    const low = Vec3{ -49.50002, -48.00002, 2.00002 };
+    const high = Vec3{ 0.99998, 51.99998, 4.00002 };
+    var small = drilled: {
+        var corners: [11][4][2]f64 = undefined;
+        var rings: [11][]const [2]f64 = undefined;
+        corners[0] = .{ .{ low[0], low[1] }, .{ high[0], low[1] }, .{ high[0], high[1] }, .{ low[0], high[1] } };
+        for (corners[1..][0..holes], 0..) |*ring, i| {
+            const x = -45 + 3 * @as(f64, @floatFromInt(i));
+            ring.* = .{ .{ x, -20 }, .{ x + 1, -20 }, .{ x + 1, -19 }, .{ x, -19 } };
+        }
+        for (&rings, &corners) |*ring, *of| ring.* = of;
+        var sheet = try primitives.polygonsEvenOdd(talloc.allocator(), Tolerance.fromZone(1e-5), rings[0 .. 1 + holes], &diag);
+        defer sheet.deinit();
+        var solid = try @import("../construct/sweep.zig").extrude(talloc.allocator(), &sheet, .{ 0, 0, high[2] - low[2] }, .{}, &diag);
+        defer solid.deinit();
+        break :drilled try @import("../construct/transform.zig").transform(talloc.allocator(), &solid, &.translate(.{ 0, 0, low[2] }), .{}, &diag);
+    };
     defer small.deinit();
     var plate = try helpers.boxAt(Tolerance.fromZone(1e-4), .{ -7.9998, -2.9999, 0.99995 }, .{ 2.0002, 12.0001, 3.99995 });
     defer plate.deinit();
