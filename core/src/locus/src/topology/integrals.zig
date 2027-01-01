@@ -673,6 +673,11 @@ const Pieces = struct {
     /// The next knot span, cut where its weights change over, each half of such a one told from
     /// its own end.
     fn knotted(self: *Pieces, knots: []const f64) void {
+        // Nor before the first, where the checker measures a pcurve it has not named yet
+        if (self.at < knots[0]) {
+            self.at = @min(knots[0], self.to);
+            return;
+        }
         while (self.span + 1 < knots.len and !(knots[self.span + 1] > self.at)) self.span += 1;
         // Past the last knot by rounding there is nothing
         if (self.span + 1 >= knots.len) {

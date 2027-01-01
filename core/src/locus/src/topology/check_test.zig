@@ -2463,3 +2463,50 @@ test "geometric rules: an edge that runs the other arc of its circle, its ends w
         try testing.expect(!report.ok());
     };
 }
+
+test "geometric rules: a pcurve that runs before the first knot of the spline its face is swept from is named, the face's volume asked with it" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const sweep = @import("../construct/sweep.zig");
+    var spline = try poleSheet(&diag);
+    defer spline.deinit();
+    for ([_]bool{ false, true }) |turned| for ([_]f64{ -3, -0.5, 0.5, 3 }) |by| {
+        errdefer std.debug.print("turned {any}, by {d}\n", .{ turned, by });
+        var body = if (turned)
+            try sweep.revolve(testing.allocator, &spline, vec.ZERO3, vec.Y3, 2, .{}, &diag)
+        else
+            try sweep.extrude(testing.allocator, &spline, .{ 0, 0, 1 }, .{}, &diag);
+        defer body.deinit();
+        for (body.coedges.items) |c| {
+            const kind = body.face(body.loop(c.loop).face).surface.kind;
+            if (kind == .extrusion) body.geometry.lines2.items[c.pcurve.index].o[0] += by;
+            if (kind == .revolution) body.geometry.lines2.items[c.pcurve.index].o[1] += by;
+        }
+        var report = try check.run(testing.allocator, &body, .geometric);
+        defer report.deinit(testing.allocator);
+        try testing.expect(!report.ok());
+    };
+}
+
+/// A sheet with a side on the y axis and one a spline from there, which starts slowly: its first
+/// control points a twentieth apart. The caller frees it.
+fn poleSheet(diag: *Diagnostics) !Body {
+    const primitives = @import("../construct/primitives.zig");
+    var sheet = try primitives.outlines(testing.allocator, tol, &.{&.{ .{ .a = .{ 0, 0 }, .b = .{ 3, 3 } }, .{ .a = .{ 3, 3 }, .b = .{ 0, 3 } }, .{ .a = .{ 0, 3 }, .b = .{ 0, 0 } } }}, diag);
+    errdefer sheet.deinit();
+    for (sheet.edges.items) |*e| {
+        const a = sheet.point(e.start);
+        const b = sheet.point(e.end);
+        if (!(@abs(b[0] - a[0]) > 1 and @abs(b[1] - a[1]) > 1)) continue;
+        const bend: Vec3 = .{ 0.05, 0, 0 };
+        const up = a[0] == 0;
+        const ends = if (up) [2]Vec3{ a, b } else [2]Vec3{ b, a };
+        const points = [_]vec.Vec4{ .{ 0, 0, 0, 1 }, vec.weighted(bend, 1.5), .{ 3, 3, 0, 1 } };
+        try testing.expectEqual(vec.ZERO3, ends[0]);
+        const turned = [_]vec.Vec4{ points[2], points[1], points[0] };
+        e.curve = try sheet.geometry.addNurbsCurve(testing.allocator, .{ .degree = 2, .knots = &.{ 0, 0, 0, 1, 1, 1 }, .points = if (up) &points else &turned });
+        e.t0 = 0;
+        e.t1 = 1;
+    }
+    return sheet;
+}
