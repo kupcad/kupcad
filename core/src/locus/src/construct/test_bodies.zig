@@ -391,3 +391,31 @@ pub fn cSheet(allocator: std.mem.Allocator, tol: Tolerance, diag: *Diagnostics) 
     const plane = try b.plane(geometry.Frame.world, &.{});
     return b.finish(&.{.{ .surface = plane, .loops = &.{.{ .edges = &edges }}, .uv_box = .{ .min = .{ -2, -2 }, .max = .{ 2, 2 } } }}, .sheet);
 }
+
+/// A sheet of two faces either side of the circle of radius `r` about `c`: the piece of the disc its
+/// chord cuts off over the angles `inner`, and a piece of the ring round it, to twice the radius,
+/// over `outer`, each counter-clockwise from its first. Where the two share angles nothing lies
+/// between them, and no edge of either says so. The outer starting at an end of the inner, they
+/// share that vertex.
+pub fn eitherSide(allocator: std.mem.Allocator, tol: Tolerance, c: Vec2, r: f64, inner: [2]f64, outer: [2]f64, diag: *Diagnostics) diagnostics.Error!Body {
+    var b = try primitives.Builder.init(allocator, tol, .sheet, diag);
+    defer b.deinit();
+    errdefer b.body.deinit();
+    const circle = b.interner.circle(allocator, &b.body.geometry, .{ .c = .{ c[0], c[1], 0 }, .x = vec.X3, .y = vec.Y3, .r = r }) catch |e| return b.fail(e);
+    const plane = try b.plane(geometry.Frame.world, &.{});
+    const on = struct {
+        fn on(from: Vec2, radius: f64, angle: f64) vec.Vec3 {
+            return .{ from[0] + radius * @cos(angle), from[1] + radius * @sin(angle), 0 };
+        }
+    }.on;
+    const in_from = try b.vertex(on(c, r, inner[0]));
+    const in_to = try b.vertex(on(c, r, inner[1]));
+    const out_from = if (outer[0] == inner[1]) in_to else if (outer[0] == inner[0]) in_from else try b.vertex(on(c, r, outer[0]));
+    const out_to = try b.vertex(on(c, r, outer[1]));
+    const far_from = try b.vertex(on(c, 2 * r, outer[0]));
+    const far_to = try b.vertex(on(c, 2 * r, outer[1]));
+    const segment = [_]sew.EdgeSpec{ .{ .start = in_from, .end = in_to, .curve = circle, .t0 = inner[0], .t1 = inner[1] }, try b.straight(in_to, in_from) };
+    const ring = [_]sew.EdgeSpec{ .{ .start = out_to, .end = out_from, .curve = circle, .t0 = outer[0], .t1 = outer[1], .forward = false }, try b.straight(out_from, far_from), try b.straight(far_from, far_to), try b.straight(far_to, out_to) };
+    const box: geometry.Box2 = .{ .min = .{ c[0] - 2 * r, c[1] - 2 * r }, .max = .{ c[0] + 2 * r, c[1] + 2 * r } };
+    return b.finish(&.{ .{ .surface = plane, .loops = &.{.{ .edges = &segment }}, .uv_box = box }, .{ .surface = plane, .loops = &.{.{ .edges = &ring }}, .uv_box = box } }, .sheet);
+}

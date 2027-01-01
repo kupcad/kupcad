@@ -2,8 +2,8 @@
 //! rules that need an intersector, which the checker may not import (§4: it imports no
 //! operation), so they live here and run where bodies are graded (the operations' tests,
 //! the fuzzer, the boolean's own results). A sheet is `sketch/overlap.zig`'s: overlaid
-//! with itself it winds once about every region. A solid's rules, on planar faces (curved
-//! face pairs are M5's):
+//! with itself it winds once about every region. A solid's rules, on planar faces (of
+//! curved face pairs only two on one surface record, `coverTogether`; the rest are M5's):
 //!
 //! - Two faces meet only on their boundaries: what they share (`intersect/planar_faces.zig`)
 //!   lies within the intersection tolerance of an edge of each, and two faces in one plane
@@ -2986,10 +2986,50 @@ fn facePairs(allocator: std.mem.Allocator, body: *const Body, index: *const inde
         try options.checkCancel();
         const f = index.faces[pair[0]];
         const g = index.faces[pair[1]];
-        if (planar_faces.frameOf(body, f) == null or planar_faces.frameOf(body, g) == null) continue;
+        if (planar_faces.frameOf(body, f) == null or planar_faces.frameOf(body, g) == null) {
+            if (try coverTogether(body, f, g, tol, diag)) {
+                const pinch = !near and solids.same(body.face(f).shell, body.face(g).shell) and body.face(f).same_sense != body.face(g).same_sense;
+                rule.refusals.add(if (pinch) error.Degenerate else error.NotValid, if (pinch) pinchFinding(body.face(f).shell, g) else .{ .code = .faces_intersect, .entity = .of(.face, @backingInt(f)), .measured = @floatFromInt(@backingInt(g)) });
+            }
+            continue;
+        }
         try rule.ask(f, g, error.NotValid, .{ .code = .faces_intersect, .entity = .of(.face, @backingInt(f)), .measured = @floatFromInt(@backingInt(g)) });
     }
     return rule.refusals.settle(diag);
+}
+
+/// Whether curved faces `f` and `g` lie on one surface record and both hold the middle of what their
+/// boxes of its parameters share, farther than the intersection tolerance from their edges: they
+/// cover it together, as two planar faces may (`coplanarOverlap`). A sweep's faces fill their boxes,
+/// so of those it finds every two that do by more than that; a face that leaves the middle of the
+/// shared box out is not judged, nor two records of one surface (M5's curved pairs). Two solids
+/// swept from the sides of a strip drawn as one arc had their walls on each other, and passed (find
+/// strip6111).
+fn coverTogether(body: *const Body, f: types.FaceIndex, g: types.FaceIndex, tol: Tolerance, diag: *Diagnostics) Error!bool {
+    const ref = body.face(f).surface;
+    if (ref.kind != body.face(g).surface.kind or ref.index != body.face(g).surface.index) return false;
+    const surface = body.geometry.surface(ref);
+    const a = body.face(f).uv_box;
+    const b = body.face(g).uv_box;
+    if (a.isEmpty() or b.isEmpty()) return false;
+    // A box may stand a turn from the other's
+    for (shiftsOf(surface.domainU())) |du| for (shiftsOf(surface.domainV())) |dv| {
+        const lo: Vec2 = .{ @max(a.min[0], b.min[0] + du), @max(a.min[1], b.min[1] + dv) };
+        const hi: Vec2 = .{ @min(a.max[0], b.max[0] + du), @min(a.max[1], b.max[1] + dv) };
+        if (!(lo[0] < hi[0] and lo[1] < hi[1])) continue;
+        const uv: Vec2 = .{ (lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2 };
+        const p = surface.eval(uv[0], uv[1]);
+        if (try in_face.classify(body, f, p, uv, tol.xsect, diag) != .inside) continue;
+        if (try in_face.classify(body, g, p, .{ uv[0] - du, uv[1] - dv }, tol.xsect, diag) == .inside) return true;
+    };
+    return false;
+}
+
+/// How far a box of a surface's parameters may stand from another's along one of them: not at all,
+/// or a period either way.
+fn shiftsOf(domain: geometry.Domain) [3]f64 {
+    const span = if (domain.periodic) domain.span() else 0;
+    return .{ 0, span, -span };
 }
 
 /// The first rule on a set of pairs of planar faces no order ranks (`facePairs`, all whose

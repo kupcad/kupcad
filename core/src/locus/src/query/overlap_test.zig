@@ -34,6 +34,7 @@ const hull = @import("../construct/hull.zig");
 const test_moves = @import("../test_moves.zig");
 const talloc = @import("../test_alloc.zig");
 const test_renumber = @import("../test_renumber.zig");
+const test_bodies = @import("../construct/test_bodies.zig");
 const Vec3 = vec.Vec3;
 const Diagnostics = diagnostics.Diagnostics;
 
@@ -52,6 +53,8 @@ const APART = [_]struct { zones: f64, code: enum { refused, at_tolerance, made }
     .{ .zones = 0.5, .code = .refused },    .{ .zones = 1.5, .code = .refused }, .{ .zones = 1.99, .code = .refused },
     .{ .zones = 2, .code = .at_tolerance }, .{ .zones = 2.01, .code = .made },   .{ .zones = 3, .code = .made },
 };
+/// How many ways round an arc two solids' walls are swept from is turned.
+const WALL_TURNS = 5;
 /// The fold's wedge (`stripWedge`): its length, and the bottom's angle to its top where
 /// nothing hangs on it, at the angular tolerance to rounding and past it.
 const WEDGE_LENGTH: f64 = 2;
@@ -2827,5 +2830,31 @@ test "overlap: a sector turned a hair about its straight side is sound in every 
         defer sector.deinit();
         errdefer std.debug.print("{f}\n", .{diag});
         try overlap.check(testing.allocator, &sector, .{}, &diag);
+    };
+}
+
+test "overlap rules: two solids, or one, whose round walls lie on each other fail them, swept from either side of one arc, and end to end along it they pass" {
+    const inner = [2]f64{ 0.3, 1.1 };
+    for (0..WALL_TURNS) |k| for ([_]f64{ 1.1, 0.5, 0.3, 0.1 }) |from| for ([_]bool{ false, true }) |turned| {
+        const by = std.math.tau * @as(f64, @floatFromInt(k)) / WALL_TURNS;
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        errdefer std.debug.print("turned {d} of {d}, the outer from {d}, revolved {}: {f}\n", .{ k, WALL_TURNS, from, turned, &diag });
+        var sheet = try test_bodies.eitherSide(testing.allocator, tol, .{ 9, 0 }, 2, .{ by + inner[0], by + inner[1] }, .{ by + from, by + 2 }, &diag);
+        defer sheet.deinit();
+        const swept = if (turned) sweep.revolve(testing.allocator, &sheet, vec.ZERO3, vec.Y3, 1.3, .{}, &diag) else sweep.extrude(testing.allocator, &sheet, .{ 0, 0, 3 }, .{}, &diag);
+        var solid = swept catch |e| {
+            // The sweep asks the same rules of walls so near each other
+            try testing.expect(from != inner[1]);
+            try testing.expectEqual(error.Degenerate, e);
+            continue;
+        };
+        defer solid.deinit();
+        if (from == inner[1]) {
+            try overlap.check(testing.allocator, &solid, .{}, &diag);
+            continue;
+        }
+        try testing.expectError(error.NotValid, overlap.check(testing.allocator, &solid, .{}, &diag));
+        try testing.expectEqual(.faces_intersect, diag.first().?.code);
     };
 }

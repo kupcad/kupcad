@@ -1062,6 +1062,40 @@ test "even-odd fill: a strip about the zone across, its ends cut a hair off its 
     };
 }
 
+/// Find strip6111's four loops, each arc of the circle of `STRIP_RADIUS` about the origin: a strip 1.1
+/// zones across where one's arc ends off the circle, beside another's on it.
+const STRIP_RADIUS = 0.0000389719965157381;
+const StripEdge = struct { a: Vec2, b: Vec2, arc: bool = false };
+const STRIP_LOOPS = [_][]const StripEdge{
+    &.{
+        .{ .a = .{ -0.000010816754615537703, -0.000042251177875493156 }, .b = .{ -0.00003470518187656601, -0.000020297078368750463 }, .arc = true },
+        .{ .a = .{ -0.00003470518187656601, -0.000020297078368750463 }, .b = .{ -0.0013973558699793744, 0.0011543459323926464 } },
+        .{ .a = .{ -0.0013973558699793744, 0.0011543459323926464 }, .b = .{ -0.000010816754615537703, -0.000042251177875493156 } },
+    },
+    &.{
+        .{ .a = .{ -0.000017447586226972138, -0.00003484821727542278 }, .b = .{ -0.000017579060111460327, -0.000034782080990365815 }, .arc = true },
+        .{ .a = .{ -0.00001596635442942977, -0.000035551259311823695 }, .b = .{ -0.00001862762924695275, -0.000034232208017164956 }, .arc = true },
+        .{ .a = .{ -0.00001862762924695275, -0.000034232208017164956 }, .b = .{ 0.0006443828545885402, 0.00015405293210816963 } },
+        .{ .a = .{ 0.0006443828545885402, 0.00015405293210816963 }, .b = .{ -0.000017447586226972138, -0.00003484821727542278 } },
+    },
+    &.{
+        .{ .a = .{ -0.00003537591855904667, 0.00001385717312579889 }, .b = .{ 0.00003984250439399702, -0.0000304308931867964 }, .arc = true },
+        .{ .a = .{ 0.00003984250439399702, -0.0000304308931867964 }, .b = .{ 0.0014448021119491585, 0.0012476596006538762 } },
+        .{ .a = .{ 0.0014448021119491585, 0.0012476596006538762 }, .b = .{ -0.00003537591855904667, 0.00001385717312579889 } },
+    },
+    &.{
+        .{ .a = .{ 0.000004600766273826068, 0.00003869947625118882 }, .b = .{ 0.000018131513502102042, -0.00003449731483095161 }, .arc = true },
+        .{ .a = .{ 0.000018637121690601536, -0.000034226805394491795 }, .b = .{ -0.00004171470710902749, -0.00001553531159404615 }, .arc = true },
+        .{ .a = .{ -0.00004171470710902749, -0.00001553531159404615 }, .b = .{ -0.0008899823764068098, -0.0009095268268595138 } },
+        .{ .a = .{ -0.0008899823764068098, -0.0009095268268595138 }, .b = .{ 0.000004600766273826068, 0.00003869947625118882 } },
+    },
+};
+/// The disc's segment and the ring's sector of the test after it: the angles each runs over, and how
+/// far apart their circles are, in zones.
+const ARCS_INNER = [2]f64{ 0.3, 1.1 };
+const ARCS_OUTER = [2]f64{ 0.5, 2 };
+const ARCS_APART = [_]f64{ 0, 0.5, 0.9, 3 };
+
 /// The blocks of the test below, find qd's: the lower's top and the upper's bottom run along each
 /// other for 0.8, up to 1.07 zones apart, each through a middle corner within the zone of its line.
 const QD_LOWER = [_]Vec2{ .{ 0, 0 }, .{ -0.00000245, 0.59999829 }, .{ -0.49999965, 0.59999732 }, .{ -1.00000331, 0.59999851 }, .{ -1.00000336, -0.00000298 } };
@@ -1101,6 +1135,74 @@ test "sketch booleans: a sheet whose boundary would run one edge both ways, the 
             try testing.expectEqual(diagnostics.Code.below_feature_size, finding.code);
             try testing.expect(finding.measured > 0 and finding.measured < finding.threshold);
         }
+    };
+}
+
+test "sketch booleans: a sheet whose boundary would run one stretch of a circle both ways, an arc ending off its circle beside another of it, is refused in every frame and whichever edge is listed first (find strip6111)" {
+    // Made, with the two arcs as two edges, its rules calling it sound, and so the solid swept from it
+    talloc.begin();
+    defer talloc.end();
+    for ([_]f64{ 0, 0.3, PI / 2.0, 2.1, PI }) |turn| for ([_]f64{ 1, -1 }) |mirror| for ([_]bool{ false, true }) |backwards| for (0..3) |start| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("turned {d}, mirrored {d}, backwards {}, started at {d}: {f}\n", .{ turn, mirror, backwards, start, diag });
+        var edges: std.ArrayList(overlay.InputEdge) = .empty;
+        defer edges.deinit(talloc.allocator());
+        for (0..STRIP_LOOPS.len) |k| {
+            const loop = STRIP_LOOPS[if (backwards) STRIP_LOOPS.len - 1 - k else k];
+            for (0..loop.len) |i| {
+                const e = loop[(i + start) % loop.len];
+                const at = struct {
+                    fn at(p: Vec2, angle: f64, m: f64) Vec2 {
+                        return .{ @cos(angle) * m * p[0] - @sin(angle) * p[1], @sin(angle) * m * p[0] + @cos(angle) * p[1] };
+                    }
+                }.at;
+                try edges.append(talloc.allocator(), .{
+                    .a = at(e.a, turn, mirror),
+                    .b = at(e.b, turn, mirror),
+                    .arc = if (e.arc) .{ .c = .{ 0, 0 }, .r = STRIP_RADIUS, .ccw = mirror < 0 } else null,
+                    .computed_at = .{ 1e4, 1e4 },
+                });
+            }
+        }
+        try testing.expectError(error.Degenerate, boolean.evenOddEdges(talloc.allocator(), tol, &.{edges.items}, &diag));
+        // The circle is four zones across, and a turn rounds some edge of the sheet too short first
+        if (turn == 0) try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
+    };
+}
+
+test "sketch booleans: a strip between two arcs about one centre, its ends apart, is closed where its sides are one circle and kept where they are two, in every frame and whichever is listed first" {
+    talloc.begin();
+    defer talloc.end();
+    for (ARCS_APART) |apart| for (0..8) |k| for ([_]bool{ false, true }) |swapped| for ([_]Vec2{ .{ 0, 0 }, .{ 30, -20 } }) |c| {
+        const turn = PI / 4.0 * @as(f64, @floatFromInt(k));
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{d} zones apart, turned {d}, swapped {}, about {any}: {f}\n", .{ apart, turn, swapped, c, diag });
+        const on = struct {
+            fn on(about: Vec2, r: f64, angle: f64) Vec2 {
+                return .{ about[0] + r * @cos(angle), about[1] + r * @sin(angle) };
+            }
+        }.on;
+        const inner = [2]Vec2{ on(c, 2, turn + ARCS_INNER[0]), on(c, 2, turn + ARCS_INNER[1]) };
+        const r = 2 + apart * tol.zone;
+        const near = [2]Vec2{ on(c, r, turn + ARCS_OUTER[0]), on(c, r, turn + ARCS_OUTER[1]) };
+        const far = [2]Vec2{ on(c, 4, turn + ARCS_OUTER[0]), on(c, 4, turn + ARCS_OUTER[1]) };
+        const segment = [_]overlay.InputEdge{
+            .{ .a = inner[0], .b = inner[1], .arc = .{ .c = c, .r = 2, .ccw = true } },
+            .{ .a = inner[1], .b = inner[0] },
+        };
+        const sector = [_]overlay.InputEdge{
+            .{ .a = near[0], .b = far[0] },
+            .{ .a = far[0], .b = far[1] },
+            .{ .a = far[1], .b = near[1] },
+            .{ .a = near[1], .b = near[0], .arc = .{ .c = c, .r = r, .ccw = false } },
+        };
+        const given: [2][]const overlay.InputEdge = if (swapped) .{ &sector, &segment } else .{ &segment, &sector };
+        var sheet = try boolean.evenOddEdges(talloc.allocator(), tol, &given, &diag);
+        defer sheet.deinit();
+        try testing.expectEqual(@as(usize, if (apart < 1) 1 else 2), sheet.counts().faces);
+        try @import("overlap.zig").check(talloc.allocator(), &sheet, &diag);
     };
 }
 

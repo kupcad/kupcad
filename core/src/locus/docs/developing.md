@@ -104,7 +104,7 @@ exactly what it takes.
 | Is a point on a body's boundary? | `point_in_body.zig`: `onBoundary` |
 | Is a ray or a point at an edge of a face, and where does a face end beside an edge kept off its plane? | `query/in_face.zig`: `atEdge`, `drawnSide` (a ray's pass: `raycast.edgePass`, on the same side) |
 | Are a ray's meetings with a body one place? Which side is it on between two? | `query/raycast.zig`: `onePlace`, `doubtful`; `Sides.between` |
-| Which two features of a body are nearest? Does the body overlap or fold over itself? | `query/overlap.zig`: `nearest`, `refuseNear`, `refuseFolded`, `refuseCrossing` |
+| Which two features of a body are nearest? Does the body overlap or fold over itself? | `query/overlap.zig`: `nearest`, `refuseNear`, `refuseFolded`, `refuseCrossing`; two curved faces on one surface, `coverTogether` |
 | Is a face beside another one the side of a corner that opens, or a thin wall? | `query/overlap.zig`: `Parted.joined` by the features' distance, `Parted.endsSide` for the faces' rules |
 | Which faces of a boolean's result on one plane become one? Would faces lie on another once joined? | `boolean/simplify.zig`: `oneFaces`; `intersect/planar_faces.zig`: `liesOver` (a hull's, convex and of no body yet: `construct/hull_faces.zig`: `lapped`) |
 | Which triangles of a hull are one face, and in which of their planes? | `construct/hull_faces.zig`: `merge` |
@@ -119,6 +119,8 @@ exactly what it takes.
 | Is a region of an offset cut, or does it go in whole? | `sketch/offset.zig`: `Band.settleCuts`, by `cells.findCrowded` |
 | What order do edges leave a vertex in? | `sketch/overlay.zig`: `orderAtSharedVertex` and the sort over it |
 | Which face does a hole lie in? | `sketch/overlay.zig`: `nestCycles` |
+| Do two circles about one centre meet, and which is outside? | `sketch/overlay.zig`: `roundOneCentre`, and `roundOrder` by their radii, never by a rounded point of each |
+| Does a sheet's boundary run one stretch of a line or a circle twice? | `sketch/overlap.zig`: `runTwice`, for the sheet's maker (`sketch/boolean.zig`: `refuseStrip`) and its rule |
 | Does a vertex decide anything, or is it a seam or a smooth join? | `topology/smooth.zig` |
 | Which pieces of a side become one edge? | `sketch/boolean.zig`: `mergePieces`; `geometry/runs.zig` |
 | Where does a boolean cut its edges? | `boolean/pave.zig` |
