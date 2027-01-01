@@ -4,6 +4,7 @@ const std = @import("std");
 const repeat = @import("../test_support.zig").repeat;
 const variables = @import("../debug/variables.zig");
 const testing = std.testing;
+const dap_adapter = @import("dap_adapter.zig");
 const debug_client = @import("dap_test_client.zig");
 const TestClient = debug_client.TestClient;
 const named = debug_client.named;
@@ -94,7 +95,7 @@ test "adapter: a message it can't serve is answered, and the session goes on" {
     const deep = "{\"seq\":1,\"type\":\"request\",\"command\":\"threads\",\"arguments\":" ++ @as([200]u8, @splat('[')) ++ @as([200]u8, @splat(']')) ++ "}";
     for ([_][]const u8{ "{\"seq\":1,\"type\":\"requ", "[1, 2]", "", deep }) |json| {
         const before = client.messages.items.len;
-        try testing.expect(client.adapter.receive(json));
+        client.adapter.receive(json);
         try testing.expectEqual(before + 1, client.messages.items.len);
     }
 
@@ -479,4 +480,21 @@ test "adapter: what an evaluation prints is sent before its answer, and a long m
     try testing.expectEqualStrings("2", try client.evaluate("loud(2)", "repl"));
     try testing.expectEqualStrings("ran\n", (try client.output("stdout")).text);
     try testing.expectEqual(@as(i64, 1), try client.runToEnd());
+}
+
+test "adapter: a disconnect is the client's last message, and nothing else is" {
+    const deep = "{\"type\":\"request\",\"command\":\"disconnect\",\"arguments\":" ++ @as([200]u8, @splat('[')) ++ @as([200]u8, @splat(']')) ++ "}";
+    for ([_]struct { json: []const u8, last: bool }{
+        .{ .json = "{\"seq\":4,\"type\":\"request\",\"command\":\"disconnect\"}", .last = true },
+        .{ .json = "{\"arguments\":{\"restart\":false,\"list\":[1,{}]},\"command\":\"disconnect\",\"type\":\"request\",\"seq\":4}", .last = true },
+        .{ .json = "{\"seq\":4,\"type\":\"request\",\"command\":\"terminate\"}", .last = false },
+        .{ .json = "{\"seq\":4,\"type\":\"event\",\"command\":\"disconnect\"}", .last = false },
+        .{ .json = "{\"seq\":4,\"type\":\"request\",\"command\":\"evaluate\",\"arguments\":{\"expression\":\"disconnect\",\"command\":\"disconnect\"}}", .last = false },
+        .{ .json = deep, .last = false },
+        .{ .json = "{\"type\":\"request\",\"command\":\"disconn", .last = false },
+        .{ .json = "", .last = false },
+    }) |case| {
+        errdefer std.debug.print("message: {s}\n", .{case.json});
+        try testing.expectEqual(case.last, dap_adapter.isLast(testing.allocator, case.json));
+    }
 }

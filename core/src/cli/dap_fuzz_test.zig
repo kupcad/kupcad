@@ -6,6 +6,7 @@ const std = @import("std");
 const testing = std.testing;
 const support = @import("../test_support.zig");
 const TestClient = @import("dap_test_client.zig").TestClient;
+const dap_adapter = @import("dap_adapter.zig");
 const transcripts = @import("dap_transcripts.zig");
 
 const MAX_INPUT_BYTES = 8 * 1024;
@@ -38,7 +39,8 @@ fn session(buf: *[MAX_INPUT_BYTES]u8, smith: *testing.Smith) anyerror!void {
         const json = try std.mem.replaceOwned(u8, testing.allocator, line[2..], "$DIR", quoted[1 .. quoted.len - 1]);
         defer testing.allocator.free(json);
         const before = client.count();
-        if (!client.adapter.receive(json)) break;
+        client.adapter.receive(json);
+        if (dap_adapter.isLast(testing.allocator, json)) break;
         for (0..TURN_STEPS) |_| {
             if (client.count() > before and client.settled()) break;
             try testing.io.sleep(TURN_STEP, .awake);

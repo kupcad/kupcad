@@ -44,10 +44,13 @@ pub fn execute(init: std.process.Init, allocator: std.mem.Allocator, args: *Args
     const io = init.io;
     var server: Server = .{ .io = io, .allocator = allocator, .stdout = try protocol_stream.takeStdout() };
     server.adapter.init(allocator, io, .{ .context = &server, .send = Server.send }, options);
+    defer server.inbox.deinit(allocator);
     var reading = try io.concurrent(Server.read, .{&server});
+    var answering = try io.concurrent(Server.answer, .{&server});
     try server.adapter.serve();
-    server.served.set(io);
     // The script is over; the client may still ask what it ran, and ends the process
+    answering.await(io);
+    server.ended.set(io);
     reading.await(io);
     return .success;
 }
@@ -83,13 +86,25 @@ fn optionsOf(allocator: std.mem.Allocator, args: *Args, environ: *const std.proc
     return options;
 }
 
+/// Three threads: the VM's (`Adapter.serve`), one that answers the client, and one that reads
+/// it. The last writes nothing and waits for no lock another thread writes under, so it hears
+/// the client end also when that one reads no answer and the others are stuck writing theirs.
 const Server = struct {
     io: std.Io,
     allocator: std.mem.Allocator,
     stdout: std.Io.File,
     adapter: Adapter = undefined,
-    /// `serve` has returned: nothing of the script runs any more.
-    served: std.Io.Event = .unset,
+
+    mutex: std.Io.Mutex = .init,
+    arrived: std.Io.Condition = .init,
+    // Under the mutex:
+    /// What was read and isn't answered yet.
+    inbox: std.ArrayList(protocol.Received) = .empty,
+    /// Nothing more is read.
+    closed: bool = false,
+
+    /// The run is over and the client's last message answered.
+    ended: std.Io.Event = .unset,
 
     fn send(context: *anyopaque, json: []const u8) void {
         const self: *Server = @ptrCast(@alignCast(context));
@@ -104,16 +119,53 @@ const Server = struct {
         var stdin = std.Io.File.stdin().readerStreaming(self.io, &buf);
         while (true) {
             const received = protocol.read(&stdin.interface, self.allocator) catch break;
+            const last = received == .message and dap_adapter.isLast(self.allocator, received.message);
+            self.put(received) catch break;
+            if (last) break;
+        }
+        self.close();
+        self.ended.waitTimeout(self.io, .{ .duration = .{ .raw = GRACE, .clock = .awake } }) catch {
+            // The other threads still run, and may hold what the C library's exit waits for
+            std.c._exit(0);
+        };
+        std.process.exit(0);
+    }
+
+    fn put(self: *Server, received: protocol.Received) !void {
+        errdefer received.deinit(self.allocator);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        try self.inbox.append(self.allocator, received);
+        self.arrived.signal(self.io);
+    }
+
+    fn close(self: *Server) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.closed = true;
+        self.arrived.signal(self.io);
+    }
+
+    /// The next message, the caller's; null once the last was given.
+    fn next(self: *Server) ?protocol.Received {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        while (self.inbox.items.len == 0) {
+            if (self.closed) return null;
+            self.arrived.waitUncancelable(self.io, &self.mutex);
+        }
+        return self.inbox.orderedRemove(0);
+    }
+
+    /// Hands the adapter what is read, in order, then ends its run.
+    fn answer(self: *Server) void {
+        while (self.next()) |received| {
+            defer received.deinit(self.allocator);
             switch (received) {
                 .refused => |why| self.adapter.refuseUnread(why),
-                .message => |json| {
-                    defer self.allocator.free(json);
-                    if (!self.adapter.receive(json)) break;
-                },
+                .message => |json| self.adapter.receive(json),
             }
         }
         self.adapter.stop();
-        self.served.waitTimeout(self.io, .{ .duration = .{ .raw = GRACE, .clock = .awake } }) catch {};
-        std.process.exit(0);
     }
 };

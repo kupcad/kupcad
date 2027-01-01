@@ -222,7 +222,7 @@ An example model passes 3 to 6,429 stops in a whole run, which is nothing beside
 * **What the client sends is bounded** (`cli/dap_protocol.zig`): a message past 4 MB is skipped and one nested past 64 isn't parsed, each answered as an error. So is what it is sent: a value's text past 1 KB is cut, and 1000 variables are listed at a time.
 * **Time:** a watch has 500 ms, the console and a shape's measure 10 s. A hover looks a name up and runs nothing.
 * **stdout is the protocol's alone.** The adapter keeps the stream to itself and points the process's stdout at its stderr (`cli/dap_stream.zig`), so a print of a kernel's C++ breaks no message.
-* **It never outlives its client:** once stdin ends or the client disconnects, the run is asked to end, and the process ends half a second later at most, also inside a kernel operation that hears nothing.
+* **It never outlives its client:** once stdin ends or the client disconnects, the run is asked to end, and the process ends half a second later at most, also inside a kernel operation that hears nothing, or with a client that stopped reading. The thread that reads the client therefore only reads: another answers it, as a write to a full pipe waits for as long as the client likes.
 * **Its log** (`--trace requests`, on stderr) has each request and its time; what the messages hold, the script's values among them, only with `--trace values`.
 
 ### The Interactive Session

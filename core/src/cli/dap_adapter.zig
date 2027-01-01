@@ -118,6 +118,15 @@ pub fn argumentsOf(comptime T: type, request: Request) Failed!T {
     };
 }
 
+/// Whether `json` is the client's last message, told without answering it.
+pub fn isLast(allocator: std.mem.Allocator, json: []const u8) bool {
+    if (protocol.tooDeep(json)) return false;
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const message = std.json.parseFromSliceLeaky(struct { type: []const u8, command: []const u8 }, arena.allocator(), json, .{ .ignore_unknown_fields = true }) catch return false;
+    return std.mem.eql(u8, message.type, "request") and std.mem.eql(u8, message.command, @tagName(Command.disconnect));
+}
+
 /// What the client is told of `err`.
 fn whyOf(err: anyerror) []const u8 {
     return switch (err) {
@@ -200,21 +209,18 @@ pub const Adapter = struct {
 
     // --- What arrives ---
 
-    /// Takes a message of the client's; false once it is done with the adapter.
-    pub fn receive(self: *Adapter, json: []const u8) bool {
+    /// Takes a message of the client's.
+    pub fn receive(self: *Adapter, json: []const u8) void {
         if (self.options.trace == .values) std.debug.print("dap <- {s}\n", .{json});
         if (protocol.tooDeep(json)) {
-            self.refuseUnread("a message nested too deep");
-            return true;
+            return self.refuseUnread("a message nested too deep");
         }
         const request = self.parse(json) catch |err| {
-            self.refuseUnread(if (err == error.OutOfMemory) whyOf(err) else "a message that isn't a request");
-            return true;
-        } orelse return true;
+            return self.refuseUnread(if (err == error.OutOfMemory) whyOf(err) else "a message that isn't a request");
+        } orelse return;
         var taken = false;
         defer if (!taken) request.deinit();
         self.take(request, &taken) catch |err| self.refuse(request, whyOf(err));
-        return request.command != .disconnect;
     }
 
     /// Answers a message that couldn't be read: whose, isn't known.
