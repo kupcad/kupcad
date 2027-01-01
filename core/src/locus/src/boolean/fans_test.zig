@@ -191,14 +191,13 @@ const PAST_BLOCK = [_]Vec3{
 const PAST_BY = [_]f64{ -0.4, 0, 0.05, 0.3 };
 const PAST_CLOSE: f64 = 2e-6;
 
-/// Two boxes, the first less `HEAP_CUT`, that meet along a strip of their sides 1e-5 high and 8.8e-5
-/// long; and a third under both. By their lowest and highest corners.
+/// Two boxes, the first less `HEAP_CUT`, that meet along a strip of their sides 2e-5 high and 8.8e-5
+/// long. By their lowest and highest corners.
 const HEAP = [2][2]Vec3{
     .{ .{ 1.9999599, 2, 1 }, .{ 2.9999901221129646, 4.0000101, 2.00002 } },
     .{ .{ 0.00000000008645163768410709, 0, 1.9999999999157476 }, .{ 2.000047762469824, 2, 2.9999899 } },
 };
 const HEAP_CUT = [2]Vec3{ .{ 2.00004743166424, 2, 2.0000000000209237 }, .{ 3.00004, 2.9999584582360894, 4 } };
-const HEAP_UNDER = [2]Vec3{ .{ 1, 1, 0 }, .{ 3.0000351278756265, 2.0000150466864843, 1 } };
 
 /// How far a result's volume may lie from the wedges': the tolerance over faces this size.
 const CLOSE = 1e-4;
@@ -447,12 +446,13 @@ test "fans: a hull past a side of a thin wedge, its farther face within the tole
     }
 }
 
-test "fans: two boxes joined across the line they meet along are made with a third under both, the volumes added" {
+test "fans: two boxes held together by a strip of their sides that closes to a line are refused pinched, whichever comes first, turned and mirrored" {
     talloc.begin();
     defer talloc.end();
-    // The strip the two share is one line of their union, each one's top or bottom joined there to the
-    // other's side: read by those edges, the material about the line went more than once round, and
-    // every union with the third was refused `pinched` (the probes of `about_edge`, 2027-01-01)
+    // The strip's two short edges are collapsed after the assembly's pinch test, and its two long ones,
+    // each box's top or bottom joined there to the other's side, are then one line: made one solid that
+    // touches itself along it, which every union with a third was refused for (the review of
+    // `about_edge`, 2027-01-01)
     var whole = try helpers.box(HEAP[0][0], HEAP[0][1]);
     defer whole.deinit();
     var cut = try helpers.box(HEAP_CUT[0], HEAP_CUT[1]);
@@ -461,19 +461,20 @@ test "fans: two boxes joined across the line they meet along are made with a thi
     defer low.deinit();
     var high = try helpers.box(HEAP[1][0], HEAP[1][1]);
     defer high.deinit();
-    var under = try helpers.box(HEAP_UNDER[0], HEAP_UNDER[1]);
-    defer under.deinit();
-    var diag = Diagnostics.init(talloc.allocator());
-    defer diag.deinit();
-    var heap = pipeline.boolean(talloc.allocator(), &low, &high, .@"union", .{}, &diag, null) catch |err| {
-        std.debug.print("{f}\n", .{diag});
-        return err;
+    // Far out the strip is as wide as the tolerance to rounding, another refusal (D27)
+    for (test_moves.AFFINES[0..test_moves.FAR_BASE], 0..) |move, m| for ([2][2]*const Body{ .{ &low, &high }, .{ &high, &low } }) |operands| {
+        errdefer std.debug.print("move {d}\n", .{m});
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var a = try transform.transform(talloc.allocator(), operands[0], &move, .{}, &diag);
+        defer a.deinit();
+        var b = try transform.transform(talloc.allocator(), operands[1], &move, .{}, &diag);
+        defer b.deinit();
+        if (pipeline.boolean(talloc.allocator(), &a, &b, .@"union", .{}, &diag, null)) |made| {
+            var body = made;
+            body.deinit();
+            return error.TestUnexpectedResult;
+        } else |err| try testing.expectEqual(error.Degenerate, err);
+        try testing.expectEqual(diagnostics.Code.pinched, diag.first().?.code);
     };
-    defer heap.deinit();
-    const sum = try helpers.volume(&low) + try helpers.volume(&high) + try helpers.volume(&under);
-    for ([2][2]*const Body{ .{ &heap, &under }, .{ &under, &heap } }) |operands| {
-        var joined = try helpers.sound(operands[0], operands[1], .@"union");
-        defer joined.deinit();
-        try testing.expectApproxEqAbs(sum, try helpers.volume(&joined), CLOSE);
-    }
 }

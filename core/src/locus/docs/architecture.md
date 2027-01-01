@@ -1017,7 +1017,11 @@ with its own argument, `BOPAlgo_AlertAcquiredSelfIntersection`): a hull's edge 2
 1e-9 under a box's side, its ends on two of the box's edges that far from the box's
 corners, past the end strips and within the collapse's margin, the pieces collapsed laid the
 hull's edge in the side, and the difference was made pinched along it, now refused
-`pinched` as hull − box is (find in, 2026-12-10). What they find there is refused as below
+`pinched` as hull − box is (find in, 2026-12-10).
+A collapse joins corners and the edges between them too, so the assembly's pinch test is asked
+again of such a result (`overlap.refusePinched`; two boxes held together by a strip of their
+sides 2e-5 high, its short edges collapsed, were made one solid touching itself along a line,
+2027-01-01). What the rules find there is refused as below
 the feature size, not called invalid: a feature under the minimum may lie within the tolerance of every plane about
 it, as a hull's tip a plate cut off, a tetrahedron as high as the tolerance, whose faces
 all read coplanar, which no decision of the tolerance keeps apart (`overlap.nearRules`,
@@ -3325,9 +3329,6 @@ importing only those before it, which the layering test holds):**
   was with its other side dropped, and two knives each told of the other (2027-01-01). Each was
   four coedges. OCCT orders them by a point of each face off the edge (`GetFaceOff`) and
   classifies by the same reading (`IsInternalFace`).
-  Solids of an operand that touch along a line have their edges there wedge by wedge; one whose
-  edges join its faces across the line instead, its wedges past a whole turn together, is read by
-  the turns (`Fans.partCrossed`).
   Two fragments over the same pieces are one region only if what lies behind each does too. Where
   one's edge is a knife (or a crack) and its other face lies wholly past the twin's face, the two
   lie past each other and touch: `classify.partTwins` takes the sections about them out of the

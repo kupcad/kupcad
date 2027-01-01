@@ -378,6 +378,15 @@ pub fn boolean(allocator: std.mem.Allocator, a: *const Body, b: *const Body, op:
         const at: diagnostics.EntityRef = if (c.vertex == Body.Remap.NONE) .none else .of(.vertex, c.vertex);
         try overlap.nearRules(allocator, &result, &index, .{ .distance = c.length, .limit = c.limit, .a = at, .b = at }, label, common, diag);
     };
+    // A collapse joins corners too, and two edges with them: what the assembly's pinch test found
+    // apart can touch along them. Two boxes held together by a strip of their sides 2e-5 high and
+    // 8.8e-5 long, its two short edges collapsed, were made one solid touching itself along the line
+    // the strip became, its faces joined across it (find open of m5-about, 2027-01-01)
+    if (log.collapsed != null) {
+        var solids = try overlap.Solids.init(allocator, &result, common, diag);
+        defer solids.deinit(allocator);
+        try overlap.refusePinched(allocator, &result, &solids, diag);
+    }
     try trace.data(allocator, &common, "boolean", "report", r.view());
     return result;
 }
