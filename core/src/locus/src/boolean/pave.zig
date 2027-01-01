@@ -3247,20 +3247,12 @@ const Filler = struct {
         const a_in_b = try self.liesIn(0, fa, frame_b);
         const b_in_a = try self.liesIn(1, fb, frame_a);
         if (try self.settle(canonical.either(a_in_b, b_in_a), if (a_in_b == .at_tolerance) .of(.face, @backingInt(fa)) else .of(.face, @backingInt(fb)))) {
-            try p.coplanar.append(self.allocator, .{ @backingInt(fa), @backingInt(fb) });
-            try self.blocksInside(1, fb, 0, fa);
-            try self.blocksInside(0, fa, 1, fb);
-            return;
+            return self.inOnePlane(fa, fb);
         }
         if (both.items.len < 2) return;
         const line = switch (try self.meetingLine(frame_a, frame_b, both.items, .of(.face, @backingInt(fb)))) {
             .line => |d| d,
-            .one_plane => {
-                try p.coplanar.append(self.allocator, .{ @backingInt(fa), @backingInt(fb) });
-                try self.blocksInside(1, fb, 0, fa);
-                try self.blocksInside(0, fa, 1, fb);
-                return;
-            },
+            .one_plane => return self.inOnePlane(fa, fb),
         };
         const order = planar_faces.Along.init(line, planar_faces.outward(self.body(0), fa), planar_faces.outward(self.body(1), fb), 0, p.tol);
         // Two whose separation lies across the line within the angle are at one place
@@ -3946,6 +3938,18 @@ const Filler = struct {
         return refusals.settle(self.diag);
     }
 
+    /// Faces `fa` of `a` and `fb` of `b`, in one plane: recorded so, and the blocks of each inside
+    /// the other its imprint (`blocksInside`). A set no order ranks, as `faceFace`'s pairs are, so
+    /// every refusal is gathered: where the first one was reported, the same two faces were refused
+    /// `at_tolerance` or `below_feature_size` by which was the first operand's (2027-01-01).
+    fn inOnePlane(self: *Filler, fa: types.FaceIndex, fb: types.FaceIndex) Error!void {
+        try self.p.coplanar.append(self.allocator, .{ @backingInt(fa), @backingInt(fb) });
+        var refusals: diagnostics.Refusals = .{};
+        try self.blocksInside(1, fb, 0, fa, &refusals);
+        try self.blocksInside(0, fa, 1, fb, &refusals);
+        return refusals.settle(self.diag);
+    }
+
     /// Each pave block of face `f` of operand `k` whose middle is inside face `g` of
     /// operand `other` (one plane): a section segment of `g`. Its ends must lie in `g`'s
     /// plane within the tolerance and their gaps, as `liesIn` takes a face's vertices to
@@ -3960,12 +3964,10 @@ const Filler = struct {
     /// of it is consistent: refused (`below_feature_size`), naming `f`. So is a block that
     /// comes within the tolerance of one of `g`'s own pieces in that plane where the paves
     /// did not join them (`apartInPlane`).
-    fn blocksInside(self: *Filler, k: usize, f: types.FaceIndex, other: usize, g: types.FaceIndex) Error!void {
+    fn blocksInside(self: *Filler, k: usize, f: types.FaceIndex, other: usize, g: types.FaceIndex, refusals: *diagnostics.Refusals) Error!void {
         const p = self.p;
         const body_k = self.body(k);
-        const frame = planar_faces.frameOf(self.body(other), g).?;
-        const plane = planar_faces.planeOf(frame);
-        var crossing: std.ArrayList(struct { edge: types.EdgeIndex, block: [2]u32 }) = .empty;
+        var crossing: std.ArrayList(Leaving) = .empty;
         defer crossing.deinit(self.allocator);
         var imprinted: std.ArrayList(u32) = .empty;
         defer imprinted.deinit(self.allocator);
@@ -3976,37 +3978,57 @@ const Filler = struct {
                 const e = body_k.coedge(c).edge;
                 const list = p.edge_paves[k][@backingInt(e)].items;
                 for (list[0 .. list.len - 1], list[1..]) |x, y| {
-                    const mid = middle(p.point(x.vertex), p.point(y.vertex));
-                    const place = try self.placeIn(other, g, mid, null);
-                    const lie = try self.lies(other, g, x.vertex, y.vertex, mid, place, .{ .operand = @intCast(k), .face = @backingInt(f) });
-                    for ([2]u32{ x.vertex, y.vertex }) |v| try self.heldToPlane(k, f, other, g, plane, v, lie == .in);
-                    if (lie != .in) {
-                        switch (try self.passesOut(other, g, x.vertex, y.vertex)) {
-                            .no => {},
-                            // From inside `g` to outside it in that plane, with no merged
-                            // vertex where it crosses `g`'s boundary: decided below, once the
-                            // blocks imprinted on `g` are known
-                            .from_inside => try crossing.append(self.allocator, .{ .edge = e, .block = .{ x.vertex, y.vertex } }),
-                            // From `g`'s boundary to outside it across `g`: where in that
-                            // plane it passes `g`'s boundary, the two faces' imprints part
-                            .from_boundary => if (try self.crossesInPlane(k, e, .{ x.vertex, y.vertex }, other, g, frame, f)) try self.apartInPlane(k, e, .{ x.vertex, y.vertex }, other, g, frame, f),
-                        }
-                        continue;
-                    }
-                    try self.apartInPlane(k, e, .{ x.vertex, y.vertex }, other, g, frame, f);
-                    try p.sections[other][@backingInt(g)].append(self.allocator, .{ @min(x.vertex, y.vertex), @max(x.vertex, y.vertex) });
-                    try imprinted.appendSlice(self.allocator, &.{ x.vertex, y.vertex });
-                    self.tally();
+                    const mark = diagnostics.Refusals.mark(self.diag);
+                    self.blockInside(k, f, e, .{ x.vertex, y.vertex }, other, g, &crossing, &imprinted) catch |err| try refusals.caught(self.diag, mark, err);
                 }
             }
         }
         // A block leaving `g` from the end of one imprinted on it: the imprint ends there,
         // inside `g`, where `g`'s imprint of the other face has no end (`passesOut`)
         for (crossing.items) |c| {
-            const inside = if (try self.placeIn(other, g, p.point(c.block[0]), c.block[0]) == .inside) c.block[0] else c.block[1];
-            if (std.mem.indexOfScalar(u32, imprinted.items, inside) == null) continue;
-            try self.apartInPlane(k, c.edge, c.block, other, g, frame, f);
+            const mark = diagnostics.Refusals.mark(self.diag);
+            self.leavingFrom(k, f, c, other, g, imprinted.items) catch |err| try refusals.caught(self.diag, mark, err);
         }
+    }
+
+    /// A block of edge `edge` from inside a face in its plane to outside it (`passesOut`).
+    const Leaving = struct { edge: types.EdgeIndex, block: [2]u32 };
+
+    /// One block of `blocksInside`, of edge `e` between merged vertices `block`.
+    fn blockInside(self: *Filler, k: usize, f: types.FaceIndex, e: types.EdgeIndex, block: [2]u32, other: usize, g: types.FaceIndex, crossing: *std.ArrayList(Leaving), imprinted: *std.ArrayList(u32)) Error!void {
+        const p = self.p;
+        const frame = planar_faces.frameOf(self.body(other), g).?;
+        const plane = planar_faces.planeOf(frame);
+        const mid = middle(p.point(block[0]), p.point(block[1]));
+        const place = try self.placeIn(other, g, mid, null);
+        const lie = try self.lies(other, g, block[0], block[1], mid, place, .{ .operand = @intCast(k), .face = @backingInt(f) });
+        for ([2]u32{ block[0], block[1] }) |v| try self.heldToPlane(k, f, other, g, plane, v, lie == .in);
+        if (lie != .in) {
+            switch (try self.passesOut(other, g, block[0], block[1])) {
+                .no => {},
+                // From inside `g` to outside it in that plane, with no merged
+                // vertex where it crosses `g`'s boundary: decided below, once the
+                // blocks imprinted on `g` are known
+                .from_inside => try crossing.append(self.allocator, .{ .edge = e, .block = block }),
+                // From `g`'s boundary to outside it across `g`: where in that
+                // plane it passes `g`'s boundary, the two faces' imprints part
+                .from_boundary => if (try self.crossesInPlane(k, e, block, other, g, frame, f)) try self.apartInPlane(k, e, block, other, g, frame, f),
+            }
+            return;
+        }
+        try self.apartInPlane(k, e, block, other, g, frame, f);
+        try p.sections[other][@backingInt(g)].append(self.allocator, .{ @min(block[0], block[1]), @max(block[0], block[1]) });
+        try imprinted.appendSlice(self.allocator, &block);
+        self.tally();
+    }
+
+    /// A block leaving `g` (`blocksInside`), refused where it meets `g`'s boundary in the plane if
+    /// it starts at the end of one imprinted on `g`.
+    fn leavingFrom(self: *Filler, k: usize, f: types.FaceIndex, c: Leaving, other: usize, g: types.FaceIndex, imprinted: []const u32) Error!void {
+        const frame = planar_faces.frameOf(self.body(other), g).?;
+        const inside = if (try self.placeIn(other, g, self.p.point(c.block[0]), c.block[0]) == .inside) c.block[0] else c.block[1];
+        if (std.mem.indexOfScalar(u32, imprinted, inside) == null) return;
+        try self.apartInPlane(k, c.edge, c.block, other, g, frame, f);
     }
 
     /// Merged vertex `v`, an end of a pave block of face `f` of operand `k` in one plane

@@ -7879,3 +7879,22 @@ test "degeneracy: a corner a hair past a step's, near a plane its own edges' end
     defer joined.deinit();
     try testing.expectApproxEqAbs(8, try volume(&joined), 1e-4);
 }
+
+test "degeneracy: a box on another's top turned a hair about its corner, each face's edges near the other's, one at the tolerance to rounding and others under it, is refused below the feature size either way round" {
+    const transform = @import("../construct/transform.zig").transform;
+    talloc.begin();
+    defer talloc.end();
+    // The blocks of each of two faces in one plane are asked of the other, and the first refusal
+    // was reported: `at_tolerance` by the one face and `below_feature_size` by the other, the one
+    // asked first by the operands' order (2027-01-01)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var lower = try box(.{ 0, 1, 2 }, .{ 1, 3, 4 });
+    defer lower.deinit();
+    const place = mat.Affine.translate(.{ 4.165106e-11, -3.95776e-11, 2.0000000000993685 }).compose(&mat.Affine.rotateAbout(vec.ZERO3, vec.Z3, 1e-5));
+    var upper = try transform(talloc.allocator(), &lower, &place, .{}, &diag);
+    defer upper.deinit();
+    for ([2][2]*const Body{ .{ &lower, &upper }, .{ &upper, &lower } }) |operands| {
+        try expectRefused(operands[0], operands[1], .below_feature_size);
+    }
+}
