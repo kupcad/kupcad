@@ -57,7 +57,7 @@ SAME = 1e-9
 # How many cases of each kind are named
 SHOWN = 5
 # The operations' own probes and how many cases each draws, about half a minute on a fast core
-ORACLES = {"sketches": 12000, "sweeps": 20000, "slices": 50000, "solids": 2400}
+ORACLES = {"sketches": 12000, "sweeps": 20000, "slices": 75000, "solids": 2400}
 ORACLES_SEED = 1
 BASELINE = ROOT / LOCUS / "test" / "probe" / "oracles.txt"
 # The changes, worst first; the rest follow by count
