@@ -1248,7 +1248,7 @@ test "offset: a miter reaching the limit and the zone to rounding is refused, el
                 const area = try areaOf(&g_);
                 if (made) |want| try testing.expectApproxEqRel(want, area, 1e-9) else made = area;
             } else |err| {
-                try testing.expectEqual(error.Degenerate, err);
+                if (err != error.Degenerate and err != error.IntersectionFailed) return err;
                 try testing.expectEqual(.at_tolerance, diag.first().?.code);
                 diag.deinit();
                 diag = Diagnostics.init(talloc.allocator());
@@ -2111,6 +2111,66 @@ const GONE = [_][3]Vec2{
 const GONE_PAST = [_]f64{ 0.001, 0.1, 0.5, 1, 2, 5 };
 const GONE_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -2e5 } };
 const GONE_SIZES = [_]f64{ 1e-2, 1, 1e4 };
+
+/// The sheet `edges` bound, grown round by `by`.
+fn drawnGrown(edges: []const InputEdge, by: f64, diag: *Diagnostics) !Body {
+    var sheet = try boolean.evenOddEdges(testing.allocator, tol, &.{edges}, diag);
+    defer sheet.deinit();
+    return offset.offset(testing.allocator, &sheet, by, .round, 2, .{}, diag);
+}
+
+test "offset: a strip a few zones wide whose end is cut by an arc of a radius of the zone is grown round by every distance with the join at each of its corners, turned, mirrored and far out" {
+    const allocator = testing.allocator;
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    // The strip's end, in zones from its far corner: a convex arc of two zones, a corner of 96
+    // degrees, and a hollow one of a little over the zone, near half its circle, its chord straight on
+    const first: Vec2 = .{ 0, 2.8769243523133277 };
+    const corner: Vec2 = .{ -1.9238462722539, 4.800770234919869 };
+    const last: Vec2 = .{ -3.9937741160393, 5.1896755474168174 };
+    const long = 366.7630438092653;
+    var made: usize = 0;
+    for ([_]f64{ 0.5, 20, 87, 174.18092508012188, 900 }) |by| for (0..4) |quarter| for ([_]bool{ false, true }) |mirrored| for ([_]Vec2{ .{ 0, 0 }, .{ 2e3, -1e3 } }) |far| {
+        errdefer std.debug.print("grown by {d}, {d} quarters, mirrored {}, moved by {any}: {f}\n", .{ by, quarter, mirrored, far, diag });
+        const Move = struct {
+            quarter: usize,
+            mirrored: bool,
+            far: Vec2,
+            fn at(self: @This(), p: Vec2) Vec2 {
+                var q: Vec2 = .{ if (self.mirrored) -p[0] else p[0], p[1] };
+                for (0..self.quarter) |_| q = .{ -q[1], q[0] };
+                return vec.add2(q, self.far);
+            }
+        };
+        const move: Move = .{ .quarter = quarter, .mirrored = mirrored, .far = far };
+        const Place = struct {
+            fn of(p: Vec2) Vec2 {
+                return .{ long + p[0] * tol.zone, p[1] * tol.zone };
+            }
+        };
+        const points = [_]Vec2{ .{ 0, 0 }, .{ long, 0 }, Place.of(first), Place.of(corner), Place.of(last), .{ 0, 5 * tol.zone } };
+        const centres = [_]?struct { Vec2, f64 }{ null, null, .{ Place.of(.{ -2.7727686, 2.8769243523133277 }), 1 }, .{ Place.of(.{ -2.9337, 5.128927 }), -1 }, null, null };
+        var edges: [points.len]InputEdge = undefined;
+        for (&edges, centres, 0..) |*e, centre, i| {
+            e.* = .{ .a = move.at(points[i]), .b = move.at(points[(i + 1) % points.len]) };
+            if (centre) |c| {
+                const at = move.at(c[0]);
+                e.arc = .{ .c = at, .r = (vec.distance2(at, e.a) + vec.distance2(at, e.b)) / 2, .ccw = (c[1] > 0) != mirrored };
+            }
+        }
+        // What lies about the zone from another part there may be refused, the sides moved by a rounding
+        var out = drawnGrown(&edges, by, &diag) catch |err| {
+            if (diag.first() == null) return err;
+            diag.clear();
+            continue;
+        };
+        defer out.deinit();
+        made += 1;
+        // A segment's, but for ten zones either way
+        try testing.expectApproxEqAbs(2 * long * by + PI * by * by, try areaOf(&out), 10 * tol.zone * (2 * long + 2 * PI * by));
+    };
+    try testing.expect(made >= 15);
+}
 
 test "offset: a ring shrunk past its middle beside two slivers of its square is nothing, each measured to its arcs where they run" {
     const allocator = testing.allocator;

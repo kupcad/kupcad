@@ -261,7 +261,7 @@ fn distanceTo(edge: Edge, p: Vec2) f64 {
 /// (`Tolerance.angleSine`), not its 1 − cos, which held a corner to 0.0056° (the audit of
 /// 2026-12-06, area D).
 fn turnsLeft(prev: Edge, next: Edge, tol: tolerance.Tolerance) bool {
-    return overlay.turnAt(prev.b, prev.a, prev.arc, prev.endTangent(), next.b, next.arc, next.startTangent(), tol.zone) >= -tol.angleSine();
+    return overlay.turnAt(prev.b, prev.a, prev.arc, prev.endTangent(), next.b, next.arc, next.startTangent(), tol) >= -tol.angleSine();
 }
 
 fn corrupt(diag: *Diagnostics) Error {

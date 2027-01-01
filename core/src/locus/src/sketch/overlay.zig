@@ -4213,25 +4213,30 @@ const Span = struct {
 
 /// Which way a boundary turns at `v`, arriving along the curve from `a` (straight, or along
 /// `arc`) with tangent `t1` there and leaving along the curve to `b` (straight, or along
-/// `next_arc`) with tangent `t2`: positive to the left, negative to the right. Within a
-/// quarter turn of straight on, the tangents' cross: the turn's size and side are the
-/// tangents' alone, however the curves bend. Past it, the side as the overlay orders the
-/// two curves about `v` (`orderAbout`), +1 or −1: at
-/// a cusp (an arc ending tangent to a line) the tangents oppose and their cross is 0 or a
-/// rounding either way, while the turn is a half turn to the side the face lies on, which
-/// only the curves' bend tells; elsewhere the two agree, the overlay having cut the curves
-/// where they cross. The offset's corners and the convexity query decide a corner by it
+/// `next_arc`) with tangent `t2`: positive to the left, negative to the right. The tangents'
+/// cross: the turn's size and side are the tangents' alone, however the curves bend. But at a
+/// cusp (an arc ending tangent to a line), the tangents opposite within `tol`'s angle, where their
+/// cross is 0 or a rounding either way, it is a half turn to the side the face lies on, which only
+/// the curves' bend tells: the side as the overlay orders the two curves about `v`
+/// (`orderAbout`), +1 or −1, and the cross where they never part by the zone and have no order.
+///
+/// Past a quarter turn the order was asked at once. An arc of a radius of the zone after a corner
+/// of 96° has its chord straight on, and read by it, as an arc the zone from its chord is, the turn
+/// was 0: the offset's join there was left out, a wedge of 24° as long as the distance.
+///
+/// The offset's corners and the convexity query decide a corner by it
 /// (the fuzzer, 2026-11-14: a round join at a cusp left out in place and put in turned;
 /// a reflex cusp taken for convex).
-pub fn turnAt(v: Vec2, a: Vec2, arc: ?Arc, t1: Vec2, b: Vec2, next_arc: ?Arc, t2: Vec2, zone: f64) f64 {
-    if (vec.dot2(t1, t2) >= 0) return vec.cross2(t1, t2);
+pub fn turnAt(v: Vec2, a: Vec2, arc: ?Arc, t1: Vec2, b: Vec2, next_arc: ?Arc, t2: Vec2, tol: Tolerance) f64 {
+    const cross = vec.cross2(t1, t2);
+    if (canonical.verdict(&.{canonical.Comparison.angle(1 + vec.dot2(t1, t2), tol.angle)}) == .apart) return cross;
     const back: ?Arc = if (arc) |circle| .{ .c = circle.c, .r = circle.r, .ccw = !circle.ccw } else null;
     // Left when the curve back lies within a half turn counter-clockwise of the one ahead:
     // the face, between them that way round, is the narrower side
-    return switch (orderAbout(v, leaving(v, b, next_arc, zone), leaving(v, a, back, zone))) {
+    return switch (orderAbout(v, leaving(v, b, next_arc, tol.zone), leaving(v, a, back, tol.zone))) {
         .ccw => 1,
         .cw => -1,
-        .along_same, .along_opposite => 0,
+        .along_same, .along_opposite => cross,
     };
 }
 
