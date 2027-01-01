@@ -55,6 +55,7 @@ pub const PausingRun = struct {
         var compiler = Compiler.forDocument(testing.allocator, &doc, &code, &self.vm);
         defer compiler.deinit();
         try compiler.compile(doc.tree.root);
+        try self.vm.noteAssigned(&compiler.script_globals); // as a session does
         const result = self.vm.interpret(&code);
         if (self.failure) |err| return err;
         return result;

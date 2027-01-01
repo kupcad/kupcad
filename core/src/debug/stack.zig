@@ -8,7 +8,10 @@ const vm_mod = @import("../vm/vm.zig");
 const VM = vm_mod.VM;
 pub const CallFrame = vm_mod.CallFrame;
 const chunkOf = vm_mod.chunkOf;
-const Place = @import("../vm/stops.zig").Place;
+const stops = @import("../vm/stops.zig");
+const Value = @import("../core/value.zig").Value;
+const Place = stops.Place;
+const DebugInfo = stops.DebugInfo;
 
 /// What a frame that is no function's is called, as a backtrace calls it.
 const SCRIPT_NAME = "script";
@@ -62,11 +65,72 @@ pub fn localNames(frame: *const CallFrame) []const []const u8 {
     return (chunkOf(frame) orelse return &.{}).local_names.items;
 }
 
+/// Whether the variable in `slot` is one where the frame is: before the code that first
+/// assigns it, its name is what it is outside.
+pub fn declares(frame: *const CallFrame, slot: usize) bool {
+    const info = infoOf(frame) orelse return true;
+    return info.declares(slot, frame.ip);
+}
+
 /// The names of the outer variables a frame's block captures, by upvalue, as localNames; none
 /// but in a debug run.
 pub fn capturedNames(frame: *const CallFrame) []const []const u8 {
-    const info = (chunkOf(frame) orelse return &.{}).debug orelse return &.{};
-    return info.captured_names.items;
+    return (infoOf(frame) orelse return &.{}).captured_names.items;
+}
+
+/// What a debug run keeps about the frame's code; null but in one.
+pub fn infoOf(frame: *const CallFrame) ?*const DebugInfo {
+    return (chunkOf(frame) orelse return null).debug;
+}
+
+/// What `self` is in a frame.
+pub const Receiver = union(enum) {
+    /// A method's, its blocks' too, or the script.
+    frames: Value,
+    /// The class or module whose body it is in, or a block in that body.
+    body: Value,
+    /// That one's too, of a block that is called after the body is done and doesn't use it.
+    lost,
+
+    pub fn value(self: Receiver) ?Value {
+        return switch (self) {
+            .frames, .body => |held| held,
+            .lost => null,
+        };
+    }
+};
+
+/// What `self` is in the frame at `index`. The VM itself takes a class body's for the
+/// script's, whose frame it runs in: its code reads `self` from a slot.
+pub fn receiverOf(vm: *const VM, index: usize) Receiver {
+    const frame = &vm.frames.items[index];
+    const info = infoOf(frame) orelse return .{ .frames = vm.frameSelf(frame) };
+    if (info.bodyAt(frame.ip)) |body| return .{ .body = vm.stack[frame.base_slot + body.self_slot] };
+    // Out from a block to the body, or to the method, it is written in
+    var inner = info;
+    while (!inner.is_method) {
+        const around = inner.around orelse break;
+        if (around.info.bodyAt(around.at)) |body| return bodyOfBlock(vm, index, around.info, body);
+        inner = around.info;
+    }
+    return .{ .frames = vm.frameSelf(frame) };
+}
+
+/// The `self` of `body`, in the code `info` is of, for the block in it the frame at `index`
+/// runs: what it captured, or what the body's own frame has while there is one.
+fn bodyOfBlock(vm: *const VM, index: usize, info: *const DebugInfo, body: *const DebugInfo.Body) Receiver {
+    const frame = &vm.frames.items[index];
+    // The one thing captured that has no name
+    for (capturedNames(frame), frame.closure.upvalues) |name, captured| {
+        if (std.mem.eql(u8, name, chunk.NO_NAME)) return .{ .body = (captured orelse break).location.* };
+    }
+    var outer = index;
+    while (outer > 0) {
+        outer -= 1;
+        const other = &vm.frames.items[outer];
+        if (infoOf(other) == info and info.bodyAt(other.ip) == body) return .{ .body = vm.stack[other.base_slot + body.self_slot] };
+    }
+    return .lost;
 }
 
 /// The name of the built-in that called the frame at `index`, null when the code of the frame

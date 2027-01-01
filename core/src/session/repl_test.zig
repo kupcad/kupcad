@@ -27,6 +27,7 @@ const Begun = struct {
     fn begin(self: *Begun, source: []const u8) !void {
         self.disk = .init(testing.allocator);
         errdefer self.disk.deinit();
+        try self.disk.vfs().writeFile("lib.kup", LIB);
         self.session = try .init(testing.allocator, testing.io, self.disk.vfs());
         errdefer self.session.deinit();
         self.session.vm.mute_errors = true;
@@ -293,6 +294,9 @@ test "repl: an input stopped from another thread ends, and the session goes on" 
     });
 }
 
+/// The module CUT_SCRIPTS import.
+const LIB = "add = ->(a) { a + 1 }\nsize = 10\ndef six(n = 0) = 6 + n\nclass Foo\nend\nkind = Foo\nexport { add, size, six, kind }\n";
+
 /// What mustn't depend on where a script is cut into inputs, besides the examples.
 const CUT_SCRIPTS = [_][]const u8{
     // A name further up is a variable or a function, whatever follows it
@@ -315,6 +319,11 @@ const CUT_SCRIPTS = [_][]const u8{
     "x = 5\ndef x(a) = a\ny = x\nz = x -1 rescue \"a variable\"\n",
     "def f = 8\nf, g = 1, 2\nh = f\n",
     "def f = 8\nf ||= 1\ng = f\n",
+    // What is imported is read, or called, by its bare name as by any other
+    "import { add, size, six, kind } from \"./lib.kup\"\na = add.call(2)\nb = add\nc = size\nd = size - 1\ne = six\nf = six -1\ng = kind\nh = size -1 rescue 3\n",
+    "import { size, add as plus } from \"./lib.kup\"\n[1].each { size = 9 }\na = size\nsize = 4\n[1].each { size = 9 }\nb = size -1\ndef f = plus\nc = f.call(1)\n",
+    // Assigned where the run didn't go, a name is a variable from there on all the same
+    "if false\n  x = 1\n  def f = 3\nend\n[1, 2].each { |i| x = i }\na = x\ndef g = 1\ng = 2 if false\nb = g\n",
     "x = if false\n  1\nelsif true\n  2\nelse\n  3\nend\ny = x unless x == 2\na, *c = 1, 3, 4\n",
 };
 
@@ -324,11 +333,14 @@ fn ignorePrint(_: *VM, _: []const u8) void {}
 fn variablesOf(vm: *VM) ![]u8 {
     var names: EarlierNames = .{};
     defer names.deinit(testing.allocator);
-    try vm.nameTopLevel(null, testing.allocator, &names);
+    try vm.nameTopLevel(null, null, testing.allocator, &names);
     var sorted: std.ArrayList([]const u8) = .empty;
     defer sorted.deinit(testing.allocator);
     var all = names.kinds.iterator();
-    while (all.next()) |entry| try sorted.append(testing.allocator, entry.key_ptr.*);
+    while (all.next()) |entry| {
+        // Assigned in code that didn't run, it has no value
+        if (vm.globals.contains(entry.key_ptr.*)) try sorted.append(testing.allocator, entry.key_ptr.*);
+    }
     std.mem.sort([]const u8, sorted.items, {}, struct {
         fn before(_: void, a: []const u8, b: []const u8) bool {
             return std.mem.lessThan(u8, a, b);
@@ -380,12 +392,16 @@ const PARITY_INSTRUCTIONS = 200_000;
 
 /// `source` typed a line at a time leaves the variables, and ends in the error, that it does
 /// run whole. Whether it was compared: one that doesn't compile, or goes on too long, isn't.
-fn expectSameTyped(source: []const u8) !bool {
+pub fn expectSameTyped(source: []const u8) !bool {
     var whole = try support.initVm();
     defer whole.deinit();
     whole.host.print_handler = ignorePrint;
     whole.mute_errors = true;
     whole.evaluates_geometry = false;
+    var files: MemoryVfs = .init(testing.allocator);
+    defer files.deinit();
+    try files.vfs().writeFile("lib.kup", LIB);
+    whole.vfs = files.vfs();
     whole.hooks.setLimit(PARITY_INSTRUCTIONS);
     const result = support.runOn(&whole, source) catch |err| return if (err == error.OutOfMemory) err else false;
     if (result != .ok and result != .runtime_error) return false;

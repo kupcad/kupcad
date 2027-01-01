@@ -307,9 +307,10 @@ pub const VM = struct {
     // Everything else in `globals` was registered by the host (builtins, natives), and
     // only those are visible to imported modules.
     script_defined_globals: std.StringHashMapUnmanaged(void) = .empty,
-    /// Those the code compiled so far assigns, for what is compiled after it: a name once
-    /// assigned is a variable, whatever it holds. Keys owned.
-    assigned_globals: std.StringHashMapUnmanaged(void) = .empty,
+    /// Those the script's code compiled so far assigns, and where in its text each first is,
+    /// for what is compiled after it: a name once assigned is a variable, whatever it holds
+    /// and whether that code has run. Keys owned.
+    assigned_globals: std.StringHashMapUnmanaged(u32) = .empty,
     /// Paths of the imports in progress, each keyed by its importer's constant, which
     /// outlives the import (see op_import).
     loading_modules: std.StringHashMapUnmanaged(void) = .empty,
@@ -2147,33 +2148,38 @@ pub const VM = struct {
         self.globalsChanged();
     }
 
-    /// The main script's code that assigns `names` at its top is compiled, and about to run.
-    pub fn noteAssigned(self: *VM, names: *const std.StringHashMapUnmanaged(void)) error{OutOfMemory}!void {
+    /// The main script's code that assigns `names` at its top, each first at an offset, is
+    /// compiled, and about to run.
+    pub fn noteAssigned(self: *VM, names: *const std.StringHashMapUnmanaged(u32)) error{OutOfMemory}!void {
         try self.assigned_globals.ensureUnusedCapacity(self.allocator, names.count());
-        var all = names.keyIterator();
-        while (all.next()) |name| {
-            if (self.assigned_globals.contains(name.*)) continue;
-            self.assigned_globals.putAssumeCapacity(try self.allocator.dupe(u8, name.*), {});
+        var all = names.iterator();
+        while (all.next()) |entry| {
+            if (self.assigned_globals.contains(entry.key_ptr.*)) continue;
+            self.assigned_globals.putAssumeCapacity(try self.allocator.dupe(u8, entry.key_ptr.*), entry.value_ptr.*);
         }
     }
 
-    /// The top-level names code of `namespace` (null for the main script's) has set so far,
-    /// borrowed until it sets another: `names` are told them.
-    pub fn nameTopLevel(self: *const VM, namespace: ?*const value.Namespace, allocator: std.mem.Allocator, names: *EarlierNames) error{OutOfMemory}!void {
+    /// Tells `names` the top-level names code of `namespace` (null for the main script's) has
+    /// set so far, and those the script's text assigns before the offset `before`, or in all
+    /// of it when null; borrowed until the run sets another.
+    pub fn nameTopLevel(self: *const VM, namespace: ?*const value.Namespace, before: ?u32, allocator: std.mem.Allocator, names: *EarlierNames) error{OutOfMemory}!void {
         if (namespace) |ns| {
             var entries = ns.globals.iterator();
-            while (entries.next()) |entry| try names.put(allocator, entry.key_ptr.*, kindOfGlobal(entry.value_ptr.*));
+            // A module's are not known apart from what it imports: by what they hold
+            while (entries.next()) |entry| try names.put(allocator, entry.key_ptr.*, if (entry.value_ptr.isDef()) .function else .variable);
             return;
         }
         var set = self.script_defined_globals.keyIterator();
         while (set.next()) |name| {
             const held = self.globals.get(name.*) orelse continue;
-            try names.put(allocator, name.*, if (self.assigned_globals.contains(name.*)) .variable else kindOfGlobal(held));
+            // Assigned nowhere, it is a `def`'s or an import's, which a file reads alike. At
+            // a pause one may be assigned further down: it is then what it holds
+            try names.put(allocator, name.*, if (before == null or held.isDef()) .function else .variable);
         }
-    }
-
-    fn kindOfGlobal(held: value.Value) EarlierNames.Kind {
-        return if (held.isDef()) .function else .variable;
+        var assigned = self.assigned_globals.iterator();
+        while (assigned.next()) |entry| {
+            if (before == null or entry.value_ptr.* < before.?) try names.put(allocator, entry.key_ptr.*, .variable);
+        }
     }
 
     /// A new generation of the global tables' layout: every site looks its name up again.
@@ -4087,6 +4093,7 @@ pub const VM = struct {
             "a lambda"
         else
             null;
+        if (flags.bare and (value_kind != null or callee.isClass())) return .ok;
         if (value_kind) |kind| return self.raiseError(.TypeError, "{s} is called with .call(...), not like a function", .{kind});
         return self.callValue(callee, call.count, base_slot, call.has_block, call.has_kwargs);
     }

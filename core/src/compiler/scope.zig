@@ -10,7 +10,11 @@ const chunk = @import("../vm/chunk.zig");
 const identifier = @import("../core/identifier.zig");
 const Compiler = @import("compiler.zig").Compiler;
 const CompileError = @import("compiler.zig").CompileError;
+const DebugInfo = @import("../vm/stops.zig").DebugInfo;
 const VM = @import("../vm/vm.zig").VM;
+
+/// Between a namespace and what is in it: `Fasteners::Nut`.
+pub const NAMESPACE_SEPARATOR = "::";
 
 pub const Upvalue = struct {
     index: u16,
@@ -73,6 +77,19 @@ pub const PausedScope = struct {
     vm: *VM,
     /// The frame the expression runs in, by its index in `vm.frames`.
     frame: usize,
+    /// What the frame's code can name; null for code of no debug run.
+    info: ?*const DebugInfo = null,
+    /// The classes and modules that code is written in, as DebugInfo.namespace.
+    namespace: []const u8 = "",
+    /// What `self` is for that code.
+    receiver: enum {
+        /// A method's receiver, or the script itself.
+        frames,
+        /// The class or module whose body it is in.
+        body,
+        /// That one's too, but of a block that outlived the body and didn't keep it.
+        lost,
+    } = .frames,
 
     pub fn deinit(self: *PausedScope) void {
         self.names.deinit(self.allocator);
@@ -86,6 +103,13 @@ pub const PausedScope = struct {
     pub fn indexOf(self: *const PausedScope, name: []const u8) ?usize {
         for (self.names.items, 0..) |known, i| if (std.mem.eql(u8, known, name)) return i;
         return null;
+    }
+
+    /// Whether `name` is a variable the code could have captured and didn't: it is no other
+    /// one of that name either.
+    pub fn isLost(self: *const PausedScope, name: []const u8) bool {
+        const info = self.info orelse return false;
+        return self.indexOf(name) == null and info.isOuter(name);
     }
 
     pub fn hasGlobal(self: *const PausedScope, name: []const u8) bool {
@@ -122,6 +146,7 @@ pub fn classifyVariable(self: *Compiler, name_id: ast.StringId, sym_opt: ?resolv
 
     if (self.resolveLocal(name_id)) |slot| return .{ .kind = .local, .index = slot };
     if (try self.resolveUpvalue(name_id)) |upv_slot| return .{ .kind = .upvalue, .index = upv_slot };
+    try self.refuseLost(name_id);
 
     if (sym_opt) |sym| {
         if (sym == .global or self.enclosing == null or self.isScriptGlobal(name_id)) {
@@ -133,13 +158,21 @@ pub fn classifyVariable(self: *Compiler, name_id: ast.StringId, sym_opt: ?resolv
     return .{ .kind = .global };
 }
 
+/// At a pause, a variable around the block that paused which the block doesn't use is known
+/// to be one, and not where it is: read as the global of its name, it was another's value.
+pub fn refuseLost(self: *Compiler, name_id: ast.StringId) CompileError!void {
+    const scope = self.rootCompiler().paused_scope orelse return;
+    const name = self.tree.getString(name_id);
+    if (scope.isLost(name)) return self.fail(error.VariableNotCaptured, "'{s}' is a variable around this block that the block doesn't use, so it can't be reached from here", .{name});
+}
+
 pub fn buildFullyQualifiedPath(self: *Compiler, target: []const u8, depth: usize) CompileError![]const u8 {
     var buf = std.ArrayList(u8).empty;
     errdefer buf.deinit(self.allocator);
 
-    for (self.namespace_stack.items[0..depth]) |ns_id| {
-        try buf.appendSlice(self.allocator, self.tree.getString(ns_id));
-        try buf.appendSlice(self.allocator, "::");
+    for (self.namespace_stack.items[0..depth]) |namespace| {
+        try buf.appendSlice(self.allocator, namespace);
+        try buf.appendSlice(self.allocator, NAMESPACE_SEPARATOR);
     }
     try buf.appendSlice(self.allocator, target);
 
@@ -157,6 +190,7 @@ pub fn addLocal(self: *Compiler, name_id: ast.StringId, slot: u16) CompileError!
     };
     try self.locals.append(self.allocator, .{ .name_id = name_id, .slot = slot });
     if (slot > self.max_local_slot) self.max_local_slot = slot;
+    if (self.stops) |stops| try stops.declares(self, slot, if (name_id == .none) "" else self.tree.getString(name_id));
 
     // --- DEBUGGER METADATA: Track local names ---
     // The chunk owns its copy of each name: the document's text goes before an imported

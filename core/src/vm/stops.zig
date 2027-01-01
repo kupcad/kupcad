@@ -68,9 +68,22 @@ pub const StopTable = struct {
     }
 };
 
-/// What a chunk of a debug run keeps for the debugger.
+/// What a chunk of a debug run keeps for the debugger. The functions written in it hold it
+/// too, and may outlive the chunk: each holds a reference, as of a StopTable.
 pub const DebugInfo = struct {
+    allocator: std.mem.Allocator,
+    references: usize = 1,
     table: *StopTable,
+    /// The function's variables by slot, a hidden one's slot an empty name.
+    variables: std.ArrayList(Variable) = .empty,
+    /// The function this one is written in, and where in its code; null for a file's own.
+    around: ?struct { info: *DebugInfo, at: u32 } = null,
+    /// Whether it is a `def`, whose `self` is its receiver.
+    is_method: bool = false,
+    /// The classes and modules it is written in ("Fasteners::Nut"), owned; empty outside any.
+    namespace: []const u8 = "",
+    /// The class, module and `class << x` bodies in its code, each after the one it is in.
+    bodies: std.ArrayList(Body) = .empty,
     /// The names of the outer variables its closure captures, by upvalue.
     captured_names: std.ArrayList([]const u8) = .empty,
     /// Where the throws the compiler wrote end, in order: an error no `rescue` of a `begin`
@@ -79,18 +92,96 @@ pub const DebugInfo = struct {
     /// Whether the chunk has a stop yet, while it is compiled.
     entered: bool = false,
 
+    /// A variable, in reach of the code from the offset `from` on, where it is first assigned.
+    pub const Variable = struct { name: []const u8, from: u32 };
+
+    /// The code from `from` to `to` is a body's: what its names are looked up in, and the
+    /// hidden slot that holds its `self`.
+    pub const Body = struct {
+        from: u32,
+        to: u32 = std.math.maxInt(u32),
+        namespace: []const u8,
+        self_slot: u16,
+    };
+
     pub fn create(allocator: std.mem.Allocator, table: *StopTable) error{OutOfMemory}!*DebugInfo {
         const self = try allocator.create(DebugInfo);
-        self.* = .{ .table = table.retain() };
+        self.* = .{ .allocator = allocator, .table = table.retain() };
         return self;
     }
 
-    pub fn destroy(self: *DebugInfo, allocator: std.mem.Allocator) void {
+    pub fn retain(self: *DebugInfo) *DebugInfo {
+        self.references += 1;
+        return self;
+    }
+
+    pub fn release(self: *DebugInfo) void {
+        self.references -= 1;
+        if (self.references > 0) return;
+        const allocator = self.allocator;
+        if (self.around) |around| around.info.release();
         self.table.release();
+        for (self.variables.items) |variable| allocator.free(variable.name);
+        self.variables.deinit(allocator);
+        allocator.free(self.namespace);
+        for (self.bodies.items) |body| allocator.free(body.namespace);
+        self.bodies.deinit(allocator);
         for (self.captured_names.items) |name| allocator.free(name);
         self.captured_names.deinit(allocator);
         self.rethrows.deinit(allocator);
         allocator.destroy(self);
+    }
+
+    /// Whether the code that ends at `ip` can name what is in `slot`: assigned further on, a
+    /// variable is none yet, and its name what it is outside the function.
+    pub fn declares(self: *const DebugInfo, slot: usize, ip: usize) bool {
+        return slot < self.variables.items.len and self.variables.items[slot].from <= ip;
+    }
+
+    /// The innermost body the code that ends at `ip` is in.
+    pub fn bodyAt(self: *const DebugInfo, ip: usize) ?*const Body {
+        var i = self.bodies.items.len;
+        while (i > 0) {
+            i -= 1;
+            const body = &self.bodies.items[i];
+            if (body.from <= ip and ip <= body.to) return body;
+        }
+        return null;
+    }
+
+    /// The classes and modules the code that ends at `ip` is written in.
+    pub fn namespaceAt(self: *const DebugInfo, ip: usize) []const u8 {
+        return if (self.bodyAt(ip)) |body| body.namespace else self.namespace;
+    }
+
+    /// The variables of the functions around, innermost first: what the code could have named,
+    /// whether it captured it or not.
+    pub fn outerVariables(self: *const DebugInfo) OuterVariables {
+        return .{ .around = self };
+    }
+
+    pub const OuterVariables = struct {
+        around: *const DebugInfo,
+        slot: usize = 0,
+
+        pub fn next(self: *OuterVariables) ?[]const u8 {
+            while (self.around.around) |outer| {
+                while (self.slot < outer.info.variables.items.len) {
+                    defer self.slot += 1;
+                    const variable = outer.info.variables.items[self.slot];
+                    if (variable.name.len > 0 and variable.from <= outer.at) return variable.name;
+                }
+                self.* = .{ .around = outer.info };
+            }
+            return null;
+        }
+    };
+
+    /// Whether `name` is a variable of a function around.
+    pub fn isOuter(self: *const DebugInfo, name: []const u8) bool {
+        var outer = self.outerVariables();
+        while (outer.next()) |known| if (std.mem.eql(u8, known, name)) return true;
+        return false;
     }
 
     /// Whether the instruction that ends at `ip` is a throw the compiler wrote.

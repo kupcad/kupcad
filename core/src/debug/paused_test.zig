@@ -5,6 +5,7 @@ const std = @import("std");
 const testing = std.testing;
 const test_pause = @import("test_pause.zig");
 const Paused = @import("paused.zig").Paused;
+const variables = @import("variables.zig");
 const VM = @import("../vm/vm.zig").VM;
 const MemoryVfs = @import("../vfs/memory.zig").MemoryVfs;
 const PausingRun = test_pause.PausingRun;
@@ -341,4 +342,153 @@ test "debug evaluate: what is kept survives a collection during the pause, and i
     defer run.deinit();
     try testing.expectEqual(.ok, try run.run("debugger\ndebugger"));
     try testing.expectEqual(@as(usize, 2), run.pauses);
+}
+
+/// Code whose names are others' outside it, each `%` a place where it pauses: a variable set
+/// further on, a class's constants and its `self`, a block around another.
+const Written = struct { around: []const u8, typed: []const []const u8 };
+const WRITTEN = [_]Written{
+    .{ .around = "size = 1\ndef late = 'def'\ndef f(n)\n  %\n  size = 5\n  late = 6\n  other = 7\n  [size, late, other]\nend\nf(3)", .typed = &.{ "size", "late", "n", "other", "size + n", "[1].map { size }" } },
+    .{ .around = "def f(n)\n  i = 0\n  while i < 2\n    i += 1\n    %\n    after = i\n  end\n  after\nend\nafter = 9\nf(3)", .typed = &.{ "after", "i", "n -1" } },
+    .{ .around = "Z = 'top'\nW = 'w'\nmodule A\n  Z = 'a'\n  class B\n    Z = 'b'\n    def go\n      %\n    end\n  end\n  def self.go\n    %\n  end\nend\nA::B.new.go\nA.go", .typed = &.{ "Z", "W", "B", "A::Z", "[1].map { Z }", "Q" } },
+    .{ .around = "Z = 'top'\nclass A\n  Z = 'a'\n  @@n = 4\n  %\n  [1].each { |x| %; self }\n  [1].each { |x| [2].each { |y| % } }\n  Z = 'later'\nend", .typed = &.{ "Z", "self", "@@n", "@@n + 1", "[1].map { self }", "[1].map { [2].map { @@n } }", "@@n = 8", "@none" } },
+    .{ .around = "class A\n  def self.make = 3\n  class << self\n    %\n    def two = 2\n  end\n  %\nend\n%", .typed = &.{ "self.to_s.length > 0", "make" } },
+    .{ .around = "class Out\n  T = 1\nend\nclass Out::In\n  U = 2\n  %\n  def go\n    %\n  end\nend\nOut::In.new.go", .typed = &.{ "U", "T" } },
+    // A top-level name set further down, or where the run didn't go
+    .{ .around = "def late = 8\nif false\n  gone = 1\nend\n%\nlate = 2\n%\n", .typed = &.{ "late", "gone = 5; gone", "[1].each { gone = 6 }; gone", "late -1 rescue 0" } },
+    .{ .around = "def f(n)\n  m = n * 2\n  [1].each do |x|\n    [5].each { |y| %; [m, x, n] }\n  end\nend\nm = 'top'\nf(3)", .typed = &.{ "m", "x + y", "n -1", "->(m) { m }.call(4)", "m = 9; m" } },
+};
+
+/// Runs `written` with `typed` at each place, in the script itself or typed at a pause
+/// there; what each gave, a line each.
+fn resultsOf(written: Written, typed: []const u8, at_pause: bool) ![]u8 {
+    const Typing = struct {
+        run: PausingRun,
+        typed: []const u8,
+        out: std.Io.Writer.Allocating = .init(testing.allocator),
+
+        fn look(run: *PausingRun, paused: *Paused) anyerror!void {
+            const self: *@This() = @alignCast(@fieldParentPtr("run", run));
+            const result = try paused.evaluate(test_pause.frameIndex(paused, 0), self.typed, null);
+            defer result.deinit(testing.allocator);
+            const w = &self.out.writer;
+            switch (result) {
+                .value => |slot| try paused.kept(slot).?.stringify(true, w),
+                .failed => |failure| try w.writeAll(failure.message),
+            }
+            try w.writeByte('\n');
+        }
+
+        fn print(vm: *VM, text: []const u8) void {
+            const run: *PausingRun = @alignCast(@fieldParentPtr("vm", vm));
+            const self: *@This() = @alignCast(@fieldParentPtr("run", run));
+            self.out.writer.writeAll(text) catch unreachable;
+        }
+    };
+    var source: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer source.deinit();
+    const w = &source.writer;
+    var parts = std.mem.splitScalar(u8, written.around, '%');
+    try w.writeAll(parts.first());
+    while (parts.next()) |part| {
+        if (at_pause) {
+            try w.writeAll("debugger");
+        } else {
+            try w.print("begin; puts((begin; {s}; end).inspect); rescue => e; puts(\"#{{e.class}}: #{{e.message}}\"); end", .{typed});
+        }
+        try w.writeAll(part);
+    }
+    var typing: Typing = .{ .run = try .init(Typing.look), .typed = typed };
+    defer typing.run.deinit();
+    defer typing.out.deinit();
+    _ = typing.run.debug();
+    typing.run.vm.host.print_handler = Typing.print;
+    errdefer std.debug.print("{s}\n", .{source.written()});
+    try testing.expectEqual(.ok, try typing.run.run(source.written()));
+    return typing.out.toOwnedSlice();
+}
+
+test "debug evaluate: what is typed at a pause gives what it gives written there" {
+    for (WRITTEN) |written| for (written.typed) |typed| {
+        errdefer std.debug.print("typed `{s}` in\n{s}\n", .{ typed, written.around });
+        const expected = try resultsOf(written, typed, false);
+        defer testing.allocator.free(expected);
+        try testing.expect(expected.len > 0);
+        const got = try resultsOf(written, typed, true);
+        defer testing.allocator.free(got);
+        try testing.expectEqualStrings(expected, got);
+    };
+}
+
+test "debug evaluate: a variable around a block that doesn't use it is refused, not read as another" {
+    const lost = struct {
+        fn look(_: *PausingRun, paused: *Paused) !void {
+            const why = "'n' is a variable around this block that the block doesn't use, so it can't be reached from here";
+            for ([_][]const u8{ "n", "n = 1", "n += 1", "n -1", "[1].map { n }", "[1].each { n = 2 }", "a, n = 1, 2" }) |typed| {
+                try expectFailure(paused, typed, .compile, why);
+            }
+            // A parameter of its own, one set after the block, and one of the frame that has it
+            try expectValue(paused, 0, "->(n) { n }.call(4)", "4");
+            try expectValue(paused, 0, "late", "\"top\"");
+            try expectValue(paused, 1, "n", "3");
+            try expectValue(paused, 1, "x = 5", "5");
+            const block = test_pause.frameIndex(paused, 0);
+            try testing.expect(try variables.named(paused, testing.allocator, block, "n") == null);
+            // One made in another frame is no stand-in for it
+            try expectValue(paused, 2, "own = 7", "7");
+            try expectFailure(paused, "own", .compile, "'own' is a variable around this block");
+            try testing.expect(try variables.named(paused, testing.allocator, block, "own") == null);
+            try expectValue(paused, 2, "made = 7", "7");
+            try expectValue(paused, 0, "made", "7");
+            // Not one where it stopped yet, it is listed as none, and its name is the global's
+            const listed = (try variables.page(paused, testing.allocator, .{ .scope = .locals, .frame = block - 1 }, 0, 10)).?;
+            defer listed.deinit(testing.allocator);
+            try testing.expectEqual(@as(usize, 2), listed.total);
+            const late = (try variables.named(paused, testing.allocator, block - 1, "late")).?;
+            try testing.expectEqual(.globals, late.scope);
+            try testing.expect(late.value.isString());
+        }
+    }.look;
+    var run = try PausingRun.init(lost);
+    defer run.deinit();
+    _ = run.debug();
+    try testing.expectEqual(.ok, try run.run("n = 'top'\nlate = 'top'\ndef f(n)\n  own = n\n  [1].each { |y| debugger }\n  late = n\nend\nf(3)"));
+}
+
+test "debug evaluate: self in a class body's block called once the body is done" {
+    const Case = struct { block: []const u8, typed: []const u8, gives: ?[]const u8 };
+    for ([_]Case{
+        .{ .block = "debugger; self", .typed = "self", .gives = "A" },
+        .{ .block = "debugger", .typed = "self", .gives = null },
+        .{ .block = "debugger", .typed = "@@n", .gives = null },
+        .{ .block = "debugger", .typed = "Z", .gives = "2" },
+    }) |case| {
+        const Look = struct {
+            var now: Case = undefined;
+            fn look(_: *PausingRun, paused: *Paused) !void {
+                if (now.gives) |gives| return expectValue(paused, 0, now.typed, gives);
+                try expectFailure(paused, now.typed, .compile, "this block doesn't use self");
+                try testing.expect(try variables.named(paused, testing.allocator, test_pause.frameIndex(paused, 0), "self") == null);
+            }
+        };
+        Look.now = case;
+        var run = try PausingRun.init(Look.look);
+        defer run.deinit();
+        _ = run.debug();
+        const source = try std.fmt.allocPrint(testing.allocator, "class A\n  Z = 2\n  @@n = 1\n  H = -> {{ {s} }}\nend\nA::H.call", .{case.block});
+        defer testing.allocator.free(source);
+        try testing.expectEqual(.ok, try run.run(source));
+    }
+}
+
+test "debug evaluate: a variable of the script's that has no value yet is the script's once given one" {
+    var run = try PausingRun.init(struct {
+        fn look(_: *PausingRun, paused: *Paused) !void {
+            try expectValue(paused, 0, "gone = 5", "5");
+        }
+    }.look);
+    defer run.deinit();
+    _ = run.debug();
+    try testing.expectEqual(.ok, try run.run("if false\n  gone = 1\nend\ndebugger\nr = gone"));
+    try testing.expectEqual(@as(f64, 5), try run.number("r"));
 }

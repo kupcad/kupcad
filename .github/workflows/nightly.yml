@@ -13,7 +13,8 @@ jobs:
     # The front end (lexer, parser, linter, compiler, formatter) and the runtime (the VM and
     # the built-ins, on scripts that compile), each on random bytes from the corpus in
     # core/src/frontend/fuzz_corpus.zig and on generated programs (fuzz_program.zig), the
-    # parsers of what KupCAD reads but didn't write (importers_fuzz_test.zig), and the JSON
+    # parsers of what KupCAD reads but didn't write (importers_fuzz_test.zig), the debugger and
+    # the interactive session on what is asked of them and typed, and the JSON
     # files scripts read (stdlib/json_fuzz_test.zig, from json_fuzz_corpus/), and Locus's body
     # reader and 2D kernel (locus/src/fuzz_test.zig). A plain test run replays the corpus on
     # every platform; searching runs here, one job per target.
@@ -46,6 +47,12 @@ jobs:
           # (src/cli/dap_fuzz_test.zig): a VM, two threads and a project's folder a run. A
           # first guess (2027-01-01) too.
           - target: debug_adapter
+            runs: 20K
+          # `kupcad repl` (src/cli/repl_fuzz_test.zig): keys typed and pasted into a session,
+          # and generated programs typed a line at a time, each compared with its run whole.
+          # 3K took 7 minutes on an M-series Mac (2027-01-01), both tests, so this is about
+          # 47 there and within the 75 or so the others take on a slower hosted runner.
+          - target: repl
             runs: 20K
           # Eight parsers of files and responses, each run to the limit: 1M took 27 minutes
           # on a hosted runner, build included (2026-10-19), so this is about 75.

@@ -48,6 +48,8 @@ pub const CompileError = error{
     TooManyGlobalCaches,
     /// `yield`, `block_given?` or `super` where there is no method to refer to.
     OutsideMethod,
+    /// A debugger's line names a variable the block that paused doesn't capture.
+    VariableNotCaptured,
     /// `*` or `**` outside an array, a hash or a call's arguments.
     MisplacedSplat,
     /// `attr_reader`, `attr_writer` or `attr_accessor` given something other than a name
@@ -88,6 +90,7 @@ fn describeError(err: CompileError) []const u8 {
         error.ProtectedSymbol => "a built-in name can't be redefined",
         error.VariableAlreadyDeclared => "this name is already defined",
         error.OutsideMethod => "yield, block_given? and super are only valid inside a def",
+        error.VariableNotCaptured => "the block that paused doesn't use this variable, so it can't be reached from here",
         error.MisplacedSplat => "'*' and '**' only spread values inside an array, a hash or a call's arguments",
         error.InvalidAttribute => "attr_reader, attr_writer and attr_accessor take names as symbols or strings",
         error.InvalidTest => macros.TEST_FORM_HELP,
@@ -111,6 +114,7 @@ fn codeOf(err: CompileError) common_errors.Code {
         error.TooManyInlineCaches => .@"too-many-calls",
         error.TooManyGlobalCaches => .@"too-many-global-uses",
         error.OutsideMethod => .@"outside-method",
+        error.VariableNotCaptured => .@"variable-not-captured",
         error.MisplacedSplat => .@"misplaced-splat",
         error.InvalidAttribute => .@"invalid-attribute",
         error.InvalidTest => .@"invalid-test",
@@ -185,13 +189,15 @@ pub const LoopState = scope_mod.LoopState;
 pub const UnwindEntry = scope_mod.UnwindEntry;
 pub const EnsureRegion = scope_mod.EnsureRegion;
 pub const PausedScope = scope_mod.PausedScope;
+pub const NAMESPACE_SEPARATOR = scope_mod.NAMESPACE_SEPARATOR;
 
 pub const Compiler = struct {
     allocator: std.mem.Allocator,
     tree: *const ast.Tree,
 
     // Track script globals purely by String Slice to decouple from AST integer IDs
-    script_globals: std.StringHashMapUnmanaged(void) = .empty,
+    /// Each with the offset it is first assigned at.
+    script_globals: std.StringHashMapUnmanaged(u32) = .empty,
     imported_symbols: std.StringHashMapUnmanaged(void) = .empty,
 
     symbols: []const resolver.ScopeKind,
@@ -228,7 +234,7 @@ pub const Compiler = struct {
     active_namespaces: usize = 0,
     has_export_module: bool = false,
     // Lexical Scope tracking
-    namespace_stack: std.ArrayList(ast.StringId) = .empty,
+    namespace_stack: std.ArrayList([]const u8) = .empty,
     /// The hidden local holding `self` for each class, module or singleton body being
     /// compiled, innermost last (enterNamespaceSelf).
     namespace_selfs: std.ArrayList(u16) = .empty,
@@ -272,6 +278,7 @@ pub const Compiler = struct {
 
     // --- Mixin Forwarding (Decoupled Modules) ---
     pub const classifyVariable = scope_mod.classifyVariable;
+    pub const refuseLost = scope_mod.refuseLost;
     pub const buildFullyQualifiedPath = scope_mod.buildFullyQualifiedPath;
     pub const addLocal = scope_mod.addLocal;
     pub const resolveLocal = scope_mod.resolveLocal;
@@ -287,7 +294,7 @@ pub const Compiler = struct {
         return self.rootCompiler().module_namespace;
     }
 
-    fn rootCompiler(self: *const Compiler) *const Compiler {
+    pub fn rootCompiler(self: *const Compiler) *const Compiler {
         var root = self;
         while (root.enclosing) |parent| root = parent;
         return root;
@@ -336,6 +343,11 @@ pub const Compiler = struct {
         self.is_method = in_method;
         errdefer self.deinit();
         try self.addLocal(.none, 0); // the block itself, or the method's `self`
+        // Where the code is written, the names of its classes are looked up first, and in
+        // the body of one it is `self`, which the run is given where a method's is
+        var namespaces = std.mem.splitSequence(u8, scope.namespace, NAMESPACE_SEPARATOR);
+        if (scope.namespace.len > 0) while (namespaces.next()) |namespace| try self.namespace_stack.append(allocator, namespace);
+        if (scope.receiver == .body) try self.namespace_selfs.append(allocator, 0);
         return self;
     }
 
@@ -444,7 +456,7 @@ pub const Compiler = struct {
 
     /// Records the first compile error (on the root compiler, which the caller holds) and
     /// returns `err`. Later ones are fallout of the first as it propagates.
-    fn fail(self: *Compiler, err: CompileError, comptime fmt: []const u8, args: anytype) CompileError {
+    pub fn fail(self: *Compiler, err: CompileError, comptime fmt: []const u8, args: anytype) CompileError {
         var root = self;
         while (root.enclosing) |outer| root = outer;
         if (root.failure == null) {
@@ -628,7 +640,7 @@ pub const Compiler = struct {
             // In Ruby/KupCAD, this is a 0-argument function/method invocation!
             const name_idx = try self.makeStringConstant(name_str);
             try self.emitGetGlobal(name_idx);
-            try self.emitCall(.op_call, .{ .count = 0 });
+            try self.emitCall(.op_call, .{ .count = 0, .flags = .{ .bare = true } });
             self.simulatePop(1); // Consumes function pointer
             self.simulatePush(1); // Pushes function return value
         } else {
@@ -1992,10 +2004,10 @@ pub const Compiler = struct {
         if (namespace.len > 0) {
             try self.emitNamespacePath(namespace);
             _ = try self.hiddenLocalSlots(1);
-            try self.namespace_stack.appendSlice(self.allocator, namespace);
+            for (namespace) |part| try self.namespace_stack.append(self.allocator, self.tree.getString(part));
         }
 
-        try self.namespace_stack.append(self.allocator, name_id);
+        try self.namespace_stack.append(self.allocator, name_str);
         defer _ = self.namespace_stack.pop();
 
         // Made, or reopened, by its full name (`Fasteners::Nut`): by its own, a nested class
@@ -2057,7 +2069,7 @@ pub const Compiler = struct {
             return self.fail(error.ProtectedSymbol, "'{s}' is a built-in and can't be redefined", .{name_str});
         }
 
-        try self.namespace_stack.append(self.allocator, name_id);
+        try self.namespace_stack.append(self.allocator, name_str);
         defer _ = self.namespace_stack.pop();
 
         // Made, or reopened, by its full name, as a class is: a second `module A` was a new
@@ -2423,13 +2435,18 @@ pub const Compiler = struct {
         const slot = try self.hiddenLocalSlots(1);
         try self.emitOpWithOperand(.op_set_local, .op_set_local_wide, slot); // keeps the namespace on the stack
         try self.namespace_selfs.append(self.allocator, slot);
+        if (self.stops) |stops| try stops.enters(self, slot);
     }
 
     fn leaveNamespaceSelf(self: *Compiler) void {
+        if (self.stops) |stops| stops.leaves(self);
         _ = self.namespace_selfs.pop();
     }
 
     fn emitPushSelf(self: *Compiler) CompileError!void {
+        if (self.rootCompiler().paused_scope) |scope| if (scope.receiver == .lost) {
+            return self.fail(error.VariableNotCaptured, "this block doesn't use self, so what it is here isn't known", .{});
+        };
         if (self.is_method) return self.emitOpWithOperand(.op_get_local, .op_get_local_wide, 0);
         // A class or module body: the namespace being defined
         if (self.namespace_selfs.last()) |slot| return self.emitOpWithOperand(.op_get_local, .op_get_local_wide, slot);
@@ -2530,8 +2547,9 @@ pub const Compiler = struct {
         const scope = self.paused_scope orelse return null;
         const name = self.tree.getString(name_id);
         if (identifier.kindOf(name) != .local or self.resolveLocal(name_id) != null) return null;
+        try self.refuseLost(name_id);
         if (scope.indexOf(name) == null) {
-            if (!self.is_method and scope.hasGlobal(name)) return null;
+            if (!self.is_method and (scope.hasGlobal(name) or self.isScriptGlobal(name_id))) return null;
             scope.names.append(scope.allocator, name) catch return error.OutOfMemory;
         }
         return self.resolveUpvalue(name_id);
@@ -2604,7 +2622,8 @@ pub const Compiler = struct {
             },
             .global => {
                 if (self.enclosing == null) {
-                    try self.script_globals.put(self.allocator, name_str, {});
+                    const first = try self.script_globals.getOrPut(self.allocator, name_str);
+                    if (!first.found_existing) first.value_ptr.* = self.current_source_offset;
                 }
                 const name_idx = try self.makeStringConstant(name_str);
                 try self.emitSetGlobal(name_idx);
@@ -3114,6 +3133,7 @@ pub const Compiler = struct {
 
         var child_compiler = try self.childCompiler(child_chunk, func, is_method);
         defer child_compiler.deinit();
+        if (self.stops) |stops| try stops.opens(&child_compiler, self);
         for (params) |param| child_chunk.open_keywords = child_chunk.open_keywords or param.modifier == .double_splat;
         try child_compiler.declareParams(params, layout);
         if (layout.has_kwargs) try child_compiler.emitKeywordParams(params, layout.map_slot);
