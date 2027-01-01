@@ -108,6 +108,8 @@ const POLYGON_POINTS = 500;
 const STAR_SIDES = 4000;
 /// The corners of a star set into a plate in another material, one closed chain of its edges.
 const INLAY_CORNERS = 16;
+/// Its corners where many of its sides' boxes reach over each other.
+const SLANTED_CORNERS = 100;
 /// Points along a side that is one line within the zone (its runs are asked for each pair of them).
 const SIDE_POINTS = 24;
 const TREE_BOXES = 1000;
@@ -1729,4 +1731,12 @@ test "Complexity: a star set into a plate of another material asks only the runs
     talloc.begin();
     defer talloc.end();
     try expectGrowth(starInlaid, INLAY_CORNERS, 4 * INLAY_CORNERS, &.{ .runs_holds, .run_steps }, &.{});
+}
+
+test "Complexity: a star set into a pocket of its own shape orders only the edges that may meet, and reads each face's boundary once" {
+    // Its slanted sides' boxes overlap by the square of its corners, and each pair was ordered, apart
+    // or not; and the star's top and bottom were read whole at every wall: 15.7 s at 8000 corners
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(starInlaid, SLANTED_CORNERS, 4 * SLANTED_CORNERS, &.{ .pave_crossings, .pave_rings }, &.{});
 }
