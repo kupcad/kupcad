@@ -1092,3 +1092,35 @@ fn cornerOf(body: *const Body, at: Vec3) types.VertexIndex {
     }
     return types.VertexIndex.of(@intCast(best));
 }
+
+test "paves: crossings as near to rounding are taken the steeper first, of one sine the shorter edge's, and two are a tie only as near and as steep" {
+    const Crossing = pave.Crossing;
+    const Piercing = pave.Piercing;
+    // The gap, the sine and the span, in the order wanted: the first three as near to rounding
+    const noise = 1e-17;
+    const wanted = [_][3]f64{ .{ 1e-6 + noise, 0.9, 7 }, .{ 1e-6, 0.5, 1 }, .{ 1e-6, 0.5, 4 }, .{ 2e-6, 1, 1 } };
+    const at = struct {
+        fn at(w: [3]f64, i: usize) Crossing {
+            return .{ .ea = .of(i), .eb = .of(0), .gap = w[0], .mid = vec.ZERO3, .sine = w[1], .span = w[2], .at_a = undefined, .at_b = undefined, .verdict = .same };
+        }
+        fn through(w: [3]f64, i: usize) Piercing {
+            return .{ .k = 0, .e = .of(i), .f = .of(0), .steep = w[1], .span = w[2] };
+        }
+    };
+    // By gap, as they come: the run as near is the first three
+    for ([_][4]usize{ .{ 0, 1, 2, 3 }, .{ 1, 2, 0, 3 }, .{ 2, 1, 0, 3 }, .{ 2, 0, 1, 3 } }) |order| {
+        var crossings: [4]Crossing = undefined;
+        for (order, &crossings) |i, *c| c.* = at.at(wanted[i], i);
+        Crossing.steeperAsNear(&crossings, tol);
+        for (crossings, 0..) |c, i| try testing.expectEqual(types.EdgeIndex.of(i), c.ea);
+        // And so are an edge's crossings of a face, which have no gap between them
+        var piercings: [3]Piercing = undefined;
+        for (order[0..3], &piercings) |i, *c| c.* = at.through(wanted[i], i);
+        std.mem.sort(Piercing, &piercings, {}, Piercing.steeper);
+        for (piercings, 0..) |c, i| try testing.expectEqual(types.EdgeIndex.of(i), c.e);
+    }
+    const first = at.at(.{ 1e-6, 0.5, 1 }, 0);
+    try testing.expect(at.at(.{ 1e-6 + noise, 0.5, 4 }, 1).tiedWith(first, tol));
+    try testing.expect(!at.at(.{ 2e-6, 0.5, 1 }, 1).tiedWith(first, tol));
+    try testing.expect(!at.at(.{ 1e-6, 0.6, 1 }, 1).tiedWith(first, tol));
+}

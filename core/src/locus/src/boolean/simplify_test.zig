@@ -1314,3 +1314,21 @@ test "simplify: two chains ending at one vertex, one's join raising that vertex'
     }
     try testing.expect(orders[0] and orders[1]);
 }
+
+test "simplify: pairs of faces that may be one are taken best in one plane first, of those as good to rounding the longest edge's, of those as long by where it is, whatever order they came in" {
+    const Pair = simplify.Joining.Pair;
+    // In the order wanted: the off, the length and the middle's place along x; the third and fourth
+    // as good to rounding, as are the last three, two of them as long to rounding too
+    const noise = 1e-15;
+    const wanted = [_][3]f64{ .{ 0, 1, 9 }, .{ 1e-6, 1, 8 }, .{ 2e-6 + noise, 5, 7 }, .{ 2e-6, 3, 6 }, .{ 3e-6, 4, 5 }, .{ 3e-6 + noise, 2, 1 }, .{ 3e-6, 2 + noise, 2 } };
+    var pairs: [wanted.len]Pair = undefined;
+    var order: [wanted.len]usize = undefined;
+    for (&order, 0..) |*o, i| o.* = i;
+    var random = std.Random.DefaultPrng.init(1);
+    for (0..50) |_| {
+        random.random().shuffle(usize, &order);
+        for (order, &pairs) |i, *pair| pair.* = .{ .faces = .{ .of(i), .of(i) }, .off = wanted[i][0], .short = -wanted[i][1], .middle = .{ wanted[i][2], 0, 0 } };
+        Pair.sort(&pairs, tol);
+        for (pairs, 0..) |pair, i| try testing.expectEqual(types.FaceIndex.of(i), pair.faces[0]);
+    }
+}

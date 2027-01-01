@@ -772,7 +772,7 @@ fn runThrough(allocator: std.mem.Allocator, a: *const Body, b: *const Body, canc
 /// distance between the nearest points of the readings taken, the point halfway and where
 /// it lies along each edge, the sine of the angle between the readings and the length of the
 /// shorter, which the sine is read over, and whether the edges meet by any of their readings.
-const Crossing = struct {
+pub const Crossing = struct {
     ea: types.EdgeIndex,
     eb: types.EdgeIndex,
     gap: f64,
@@ -797,7 +797,7 @@ const Crossing = struct {
     /// first in place and steeper first 3e5 out, merged at different vertices, and find
     /// ft's chain with its top box tilted a hair was refused in place and made moved whole
     /// (the audit of 2026-12-06, A1).
-    fn steeperAsNear(sorted: []Crossing, tol: Tolerance) void {
+    pub fn steeperAsNear(sorted: []Crossing, tol: Tolerance) void {
         var i: usize = 0;
         while (i < sorted.len) {
             var j = i + 1;
@@ -810,7 +810,7 @@ const Crossing = struct {
     /// Steeper first, of one sine the shorter edge first: how far down a set reaches is read over
     /// its first's length (`tiedWith`), so of two edges at one sine, a long and a short, the set
     /// they start would else hang on which is numbered first.
-    fn steeper(_: void, x: Crossing, y: Crossing) bool {
+    pub fn steeper(_: void, x: Crossing, y: Crossing) bool {
         work.add(.pave_order, 1);
         return x.sine > y.sine or (x.sine == y.sine and x.span < y.span);
     }
@@ -818,7 +818,7 @@ const Crossing = struct {
     /// Whether this pair and `first` are as near and as steep to rounding: neither placed
     /// better than the other, a tie no measure breaks (`canonical.tieToRounding`, and
     /// `canonical.sinesTie` as edge–face's crossings as steep are, `Filler.edgeFace`).
-    fn tiedWith(self: Crossing, first: Crossing, tol: Tolerance) bool {
+    pub fn tiedWith(self: Crossing, first: Crossing, tol: Tolerance) bool {
         return canonical.tieToRounding(tol, self.gap, first.gap) and canonical.sinesTie(tol, self.sine, first.sine, @min(self.span, first.span));
     }
 };
@@ -826,7 +826,7 @@ const Crossing = struct {
 /// An edge of operand `k` whose ends lie either side of the plane of face `f` of the
 /// other, for edge–face: `steep` is the sine of the angle the edge crosses the plane at,
 /// read over the edge's length, `span`.
-const Piercing = struct {
+pub const Piercing = struct {
     k: usize,
     e: types.EdgeIndex,
     f: types.FaceIndex,
@@ -835,7 +835,7 @@ const Piercing = struct {
 
     /// Steeper first, of one sine the shorter edge first, as `Crossing.steeper`; the sort (a
     /// block sort, stable) keeps the rest in their order.
-    fn steeper(_: void, x: Piercing, y: Piercing) bool {
+    pub fn steeper(_: void, x: Piercing, y: Piercing) bool {
         return x.steep > y.steep or (x.steep == y.steep and x.span < y.span);
     }
 

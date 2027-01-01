@@ -300,7 +300,7 @@ const Starts = struct {
 
 /// The faces of a body that may be one (`oneFaces`), and those of them that whole would lie on
 /// another.
-const Joining = struct {
+pub const Joining = struct {
     allocator: std.mem.Allocator,
     body: *const Body,
     diag: *Diagnostics,
@@ -480,7 +480,7 @@ const Joining = struct {
     }
 
     /// Two faces an edge may go from between, and what orders them.
-    const Pair = struct {
+    pub const Pair = struct {
         faces: [2]types.FaceIndex,
         /// How far the farther's corners lie off their plane.
         off: f64,
@@ -502,7 +502,7 @@ const Joining = struct {
         }
 
         /// The best in one plane first, of those as good the longest, then by where it is.
-        fn sort(pairs: []Pair, tol: Tolerance) void {
+        pub fn sort(pairs: []Pair, tol: Tolerance) void {
             tied(pairs, "off", tol);
             var from: usize = 0;
             for (1..pairs.len + 1) |i| if (i == pairs.len or pairs[i].off != pairs[from].off) {
