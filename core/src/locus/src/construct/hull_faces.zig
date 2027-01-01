@@ -35,10 +35,10 @@ const Error = error{OutOfMemory};
 
 /// From how many triangles on a face keeps a list of its corners: a smaller one's are read from
 /// its triangles.
-const LISTED: usize = 8;
+pub const LISTED: usize = 8;
 /// The most of its triangles' planes a face keeps that hold it, the nearest: the plane that holds
 /// it and the next face may be another than the one nearest it alone.
-const PLANES: usize = 4;
+pub const PLANES: usize = 4;
 
 /// The triangles of `qh`, its hull found, merged into its faces: each triangle's `plane` set to
 /// the triangle whose plane its face lies in, and `kept_apart` on that one where the face was
@@ -54,19 +54,19 @@ pub fn merge(qh: *Quickhull) Error!void {
 }
 
 /// A plane a face may lie in, one of its triangles', and how far its farthest corner is off it.
-const Held = struct { triangle: u32, off: f64 };
+pub const Held = struct { triangle: u32, off: f64 };
 
 /// The planes that hold a face or two together, the nearest first, at most `PLANES` of them.
-const Planes = struct {
+pub const Planes = struct {
     items: [PLANES]Held = undefined,
     count: usize = 0,
 
-    fn slice(self: *const Planes) []const Held {
+    pub fn slice(self: *const Planes) []const Held {
         return self.items[0..self.count];
     }
 
     /// `held` in its place, after those as near; the farthest let go where there are too many.
-    fn add(self: *Planes, held: Held) void {
+    pub fn add(self: *Planes, held: Held) void {
         var i = self.count;
         if (i == PLANES) {
             i -= 1;
@@ -97,7 +97,7 @@ const Joint = struct {
 };
 
 /// Two neighbours that one plane holds, waiting to be joined.
-const Pair = struct {
+pub const Pair = struct {
     narrow: bool,
     /// How far their farthest corner is off that plane, 0 to rounding.
     off: f64,
@@ -107,7 +107,7 @@ const Pair = struct {
 
     /// The order pairs are joined in: with a face too narrow to stand alone first, then the
     /// nearest to one plane, then as they were made.
-    fn before(_: void, x: Pair, y: Pair) std.math.Order {
+    pub fn before(_: void, x: Pair, y: Pair) std.math.Order {
         if (x.narrow != y.narrow) return if (x.narrow) .lt else .gt;
         if (x.off != y.off) return std.math.order(x.off, y.off);
         if (x.parts[0] != y.parts[0]) return std.math.order(x.parts[0], y.parts[0]);
@@ -115,7 +115,8 @@ const Pair = struct {
     }
 };
 
-const Merging = struct {
+/// The faces as they are joined. What it keeps of each is for `hull_faces_test.zig` to ask anew.
+pub const Merging = struct {
     qh: *Quickhull,
     allocator: std.mem.Allocator,
     /// By triangle.
@@ -136,7 +137,7 @@ const Merging = struct {
     others: std.ArrayList(u32) = .empty,
     shared: std.ArrayList(Vec3) = .empty,
 
-    fn deinit(self: *Merging) void {
+    pub fn deinit(self: *Merging) void {
         for (self.parts) |*p| p.corners.deinit(self.allocator);
         self.allocator.free(self.parts);
         self.allocator.free(self.met);
@@ -150,7 +151,7 @@ const Merging = struct {
         self.shared.deinit(self.allocator);
     }
 
-    fn run(self: *Merging) Error!void {
+    pub fn run(self: *Merging) Error!void {
         const faces = self.qh.faces.items;
         self.parts = try self.allocator.alloc(Part, faces.len);
         @memset(self.parts, .{});

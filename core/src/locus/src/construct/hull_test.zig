@@ -33,6 +33,42 @@ const moves = @import("../test_moves.zig");
 const Body = @import("../topology/body.zig").Body;
 const Vec3 = vec.Vec3;
 
+/// Sets of points some of whose triangles lie in one plane to the zone and rounding when first asked,
+/// and are parts of other faces by the end.
+const SETTLED = [_][]const Vec3{ &.{
+    .{ 2357640.3242037157, -4721311.0416624015, 1181255.340314538 },
+    .{ 2359189.8060815204, -4718821.823059738, 1178739.6333013435 },
+    .{ 2359225.5628028023, -4721227.227307771, 1177427.514702916 },
+    .{ 2359349.8346659467, -4720088.848134953, 1177703.7485902347 },
+    .{ 2359067.0089232163, -4718755.465651197, 1179073.2423761026 },
+    .{ 2357806.374305941, -4722564.166621877, 1180211.8313472325 },
+    .{ 2359096.363259927, -4721600.8928237, 1177552.6991382712 },
+    .{ 2358635.1725844312, -4719293.054163142, 1179853.8734783593 },
+    .{ 2360733.498208796, -4721395.952209009, 1180003.1555255803 },
+}, &.{
+    .{ -4905.500649933222, 4884.315013622092, 2289.0669243559746 },
+    .{ -4245.306288025098, 4767.025678911242, 381.28280516046493 },
+    .{ -4303.865070705988, -2352.5195516392564, 2942.180516841844 },
+    .{ -1320.388684993671, 234.57864124400368, 3815.5682818537753 },
+    .{ 0.0000015170996856456948, 0.000001315483042563522, 0.0000004439413908618922 },
+    .{ -1980.5830205648192, 351.8679359294793, 5723.3523833366735 },
+} };
+
+/// Five points, one the zone to rounding from the hull of the others.
+const AT_ZONE = [_][5]Vec3{ .{
+    .{ 0.000008967810092724646, -0.00001796212820789838, 0.00017546966428115922 },
+    .{ 0.00006900757029275235, -0.00006824362883478319, 0.0001250465922745511 },
+    .{ -0.00006402520068808832, -0.00006326174942455447, 0.000182934221770861 },
+    .{ 0.00003904897134756938, -0.0000032334506926959264, 0.0001588124190170939 },
+    .{ 0.000004545186201193203, 0.00003088836372469566, 0.00009628912287981835 },
+}, .{
+    .{ 0.09216885769363466, -0.18435809775340994, 0.04613110375333311 },
+    .{ 0.09217207940558812, -0.18429686163104028, 0.04602322169925021 },
+    .{ 0.09221466202151045, -0.1843194354820689, 0.046133056216748625 },
+    .{ 0.09214740155533874, -0.18434353700888667, 0.04614940888627777 },
+    .{ 0.09211300490741407, -0.18429368936110474, 0.04616599536376667 },
+} };
+
 const tol = Tolerance.fromZone(1e-5);
 /// Shallow cones: how many sides, the radius and the height, 500 to 5,000 zones. Two facets about
 /// the rim lie within the zone of one plane, their three corners on the base 16 to 79 zones off one
@@ -1179,6 +1215,19 @@ test "hull: facets are kept apart over a floor that is still in triangles, whose
             }
         }
     }
+}
+
+test "hull: two faces whose one plane was the zone from a corner to rounding, and that another joining settled, leave no tie, and the hull is made (the sweep of the conditions)" {
+    for (SETTLED) |pts| try expectHolding(pts);
+}
+
+test "hull: a point the zone to rounding from the hull of the rest is refused in every order, a corner or passed by (the sweep of the conditions)" {
+    for (AT_ZONE) |five| for (0..five.len) |turn| {
+        var pts = five;
+        std.mem.rotate(Vec3, &pts, turn);
+        errdefer std.debug.print("turned {d}\n", .{turn});
+        try expectAtTolerance(&pts, OVER_FACE_LABEL);
+    };
 }
 
 test "hull: a point beyond a box's edge, the zone to rounding over one face there and clearly farther from the edge, is a corner however the box is turned, and over the face alone is refused (the sweep of the conditions: refused at_tolerance three turns in four, by its height over the face it was found outside of)" {
