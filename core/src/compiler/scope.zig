@@ -9,6 +9,7 @@ const limits = @import("../core/limits.zig");
 const identifier = @import("../core/identifier.zig");
 const Compiler = @import("compiler.zig").Compiler;
 const CompileError = @import("compiler.zig").CompileError;
+const VM = @import("../vm/vm.zig").VM;
 
 pub const Upvalue = struct {
     index: u16,
@@ -54,6 +55,40 @@ pub const EnsureRegion = struct {
 
     pub fn entryDepth(self: *const EnsureRegion) usize {
         return self.depth + 1;
+    }
+};
+
+/// What an expression typed at a debugger's pause can name besides globals: it is compiled as
+/// a block written where the code paused, and captures these as a block captures the variables
+/// around it (an upvalue's index is the name's place here). The debugger says where each is
+/// (debug/paused.zig).
+pub const PausedScope = struct {
+    allocator: std.mem.Allocator,
+    /// The names in reach, innermost first, none owned.
+    names: std.ArrayList([]const u8) = .empty,
+    /// Names from here on are new: assigned by the expression, which none was in reach of.
+    /// They borrow the expression's text.
+    made_from: usize = 0,
+    vm: *VM,
+    /// The frame the expression runs in, by its index in `vm.frames`.
+    frame: usize,
+
+    pub fn deinit(self: *PausedScope) void {
+        self.names.deinit(self.allocator);
+    }
+
+    /// The names before these were given; what the compiler adds is new.
+    pub fn given(self: *PausedScope) void {
+        self.made_from = self.names.items.len;
+    }
+
+    pub fn indexOf(self: *const PausedScope, name: []const u8) ?usize {
+        for (self.names.items, 0..) |known, i| if (std.mem.eql(u8, known, name)) return i;
+        return null;
+    }
+
+    pub fn hasGlobal(self: *const PausedScope, name: []const u8) bool {
+        return self.vm.globalSlot(&self.vm.frames.items[self.frame], name) != null;
     }
 };
 
@@ -139,19 +174,16 @@ pub fn addLocal(self: *Compiler, name_id: ast.StringId, slot: u16) CompileError!
 }
 
 pub fn resolveLocal(self: *Compiler, name_id: ast.StringId) ?u16 {
-    if (self.local_slots.get(name_id)) |slot| return slot;
-
-    const target_str = self.tree.getString(name_id);
-    for (self.seeded_locals, 0..) |seeded_name, idx| {
-        if (std.mem.eql(u8, seeded_name, target_str)) return @intCast(idx + self.seeded_slot_offset);
-    }
-
-    return null;
+    return self.local_slots.get(name_id);
 }
 
 pub fn resolveUpvalue(self: *Compiler, name_id: ast.StringId) CompileError!?u8 {
-    if (self.enclosing == null) return null;
-    const enclosing = self.enclosing.?;
+    const enclosing = self.enclosing orelse {
+        // At a pause, the variables of the code that paused are the ones around this
+        const scope = self.paused_scope orelse return null;
+        const index = scope.indexOf(self.tree.getString(name_id)) orelse return null;
+        return try self.addUpvalue(@intCast(index), true);
+    };
 
     // Look for it as a direct local variable in the parent
     if (enclosing.resolveLocal(name_id)) |local_idx| {
@@ -226,14 +258,6 @@ pub fn writesScriptGlobal(self: *Compiler, name_id: ast.StringId) bool {
     return self.isScriptGlobal(name_id) and !self.insideDef();
 }
 
-pub fn seedLocals(self: *Compiler, names: []const []const u8, offset: u16) void {
-    self.seeded_locals = names;
-    self.seeded_slot_offset = offset;
-    if (names.len > 0) {
-        self.max_local_slot = @intCast(names.len + offset - 1);
-    }
-}
-
 pub fn getNextLocalSlot(self: *Compiler) u16 {
-    return @as(u16, @intCast(self.locals.items.len + self.seeded_locals.len + self.seeded_slot_offset));
+    return @as(u16, @intCast(self.locals.items.len));
 }

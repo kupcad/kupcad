@@ -8,6 +8,9 @@
  * threads may make them at once. The library writes nothing to the host's stdout or stderr
  * and logs nothing: all it has to say is in the result.
  *
+ * A call that parses or runs a script does it on a thread of its own, with a 16 MiB stack,
+ * and waits for it: the calling thread's stack may be as small as the host makes it.
+ *
  * A script reads only the files given with its call, and its exports go nowhere. It runs in
  * the calling process: a bug the core stops on stops the host too. Where that matters, run
  * the `kupcad` CLI as a process of its own. A process may fork between builds (a preforking

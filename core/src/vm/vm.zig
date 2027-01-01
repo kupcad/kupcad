@@ -26,6 +26,7 @@ const profiler_mod = @import("profiler.zig");
 const kernel = @import("../kernel/kernel.zig");
 const kernel_interrupt = @import("../kernel/interrupt.zig");
 const RunWatch = @import("run_watch.zig").RunWatch;
+const PauseClock = @import("pause_clock.zig").PauseClock;
 const Vfs = @import("../vfs/vfs.zig").Vfs;
 const LineIndex = @import("../core/line_index.zig").LineIndex;
 const EngineConfig = @import("../core/engine_config.zig").EngineConfig;
@@ -40,12 +41,13 @@ const log = std.log.scoped(.vm);
 
 pub const Host = host_mod.Host;
 
-/// How runUntil's small helpers are called: inlined where the build optimises, and as calls
-/// in a debug build. Inlined there, each use keeps its own arguments and locals in
-/// runUntil's stack frame, and every run nested in a built-in's call holds one such frame:
-/// the helpers inlined took 6 KB more of each (vm_runtime_test keeps MAX_NESTED_RUNS of
-/// them within the native stack).
-const LOOP_HELPER: std.builtin.CallingConvention = if (builtin.mode == .debug) .auto else .@"inline";
+/// How the VM's helpers that are written to be inlined are called: inlined where the build
+/// optimises, and as calls in a debug build. Inlined there, each use keeps its own
+/// arguments and locals in its caller's stack frame, and nearly all of them are runUntil's,
+/// whose frame every run nested in a built-in's call holds: as calls, a level of a debug
+/// build takes 20 KiB where it took 33 (vm_runtime_test keeps MAX_NESTED_RUNS of them
+/// within the native stack). An optimised build is the same machine code either way.
+const RELEASE_INLINE: std.builtin.CallingConvention = if (builtin.mode == .debug) .auto else .@"inline";
 
 /// Where runUntil's code starts: at a memory page. The loop's speed depends on where its
 /// instructions lie, so code added anywhere before it in the binary moved the loop and
@@ -777,7 +779,7 @@ pub const VM = struct {
     /// local and a number constant) when the local is a Number and the result finite: the
     /// local stepped in place and the result pushed, true. False leaves the instruction
     /// unread for executeStepLocal.
-    fn numberStepLocal(self: *VM, op: chunk.OpCode, frame: *CallFrame, code: []const u8, ip: *usize, constants: []const value.Value, base: usize, stack: *[]value.Value, top: *usize) callconv(LOOP_HELPER) bool {
+    fn numberStepLocal(self: *VM, op: chunk.OpCode, frame: *CallFrame, code: []const u8, ip: *usize, constants: []const value.Value, base: usize, stack: *[]value.Value, top: *usize) callconv(RELEASE_INLINE) bool {
         const slot = base + code[ip.*];
         std.debug.assert(slot < top.*);
         const current = stack.*[slot];
@@ -819,7 +821,7 @@ pub const VM = struct {
 
     /// The instruction at the frame's ip, which it moves past: runUntil's next, fetched in
     /// a `continue :dispatch`.
-    fn nextOp(frame: *CallFrame, code: []const u8, ip: *usize) callconv(LOOP_HELPER) chunk.OpCode {
+    fn nextOp(frame: *CallFrame, code: []const u8, ip: *usize) callconv(RELEASE_INLINE) chunk.OpCode {
         const instruction = code[ip.*];
         ip.* += 1;
         frame.ip = ip.*;
@@ -830,7 +832,7 @@ pub const VM = struct {
     /// a sum, difference or product is finite: true when done. False leaves them for
     /// executeBinaryArithmetic or executeNumericBinary, which take every other case (a
     /// String's `+`, a shape's `-`) and raise the overflow.
-    fn numberStep(self: *VM, op: chunk.OpCode, stack: []value.Value, top: *usize) callconv(LOOP_HELPER) bool {
+    fn numberStep(self: *VM, op: chunk.OpCode, stack: []value.Value, top: *usize) callconv(RELEASE_INLINE) bool {
         const a = stack[top.* - 2];
         const b = stack[top.* - 1];
         if (!a.isNumber() or !b.isNumber()) return false;
@@ -860,7 +862,7 @@ pub const VM = struct {
 
     /// `push` for runUntil's arms that keep the stack's top in a local: stored to the VM,
     /// never loaded back.
-    fn pushAt(self: *VM, stack: *[]value.Value, top: *usize, val: value.Value) callconv(LOOP_HELPER) void {
+    fn pushAt(self: *VM, stack: *[]value.Value, top: *usize, val: value.Value) callconv(RELEASE_INLINE) void {
         if (top.* >= stack.len) {
             @branchHint(.cold);
             self.push(val);
@@ -873,7 +875,7 @@ pub const VM = struct {
         self.stack_top = top.*;
     }
 
-    fn popAt(self: *VM, stack: []value.Value, top: *usize) callconv(LOOP_HELPER) value.Value {
+    fn popAt(self: *VM, stack: []value.Value, top: *usize) callconv(RELEASE_INLINE) value.Value {
         top.* -= 1;
         self.stack_top = top.*;
         return stack[top.*];
@@ -943,7 +945,7 @@ pub const VM = struct {
         }
 
         /// Whether the next instruction may be taken straight away; it is counted if so.
-        fn take(self: *Onward, vm: *VM) callconv(LOOP_HELPER) bool {
+        fn take(self: *Onward, vm: *VM) callconv(RELEASE_INLINE) bool {
             if (self.free) return true;
             if (self.count == self.due) return false;
             self.count += 1;
@@ -1442,7 +1444,7 @@ pub const VM = struct {
     /// scratch memory, and the arena is the run's alone (runUntil). It was freed only as the
     /// outermost run ended, so a loop that rescued errors kept every message, a million of
     /// them outside the memory limit.
-    inline fn recycleScratch(self: *VM) void {
+    fn recycleScratch(self: *VM) callconv(RELEASE_INLINE) void {
         if (!self.scratch_asked) return;
         self.scratch_asked = false;
         if (self.scratch_arena.queryCapacity() <= SCRATCH_RECYCLE_BYTES) return;
@@ -1451,7 +1453,7 @@ pub const VM = struct {
 
     /// What ends the run after an instruction gave `res`: nothing when it is .ok (an error
     /// it raised was rescued, and the loop goes on at the handler).
-    fn ended(res: InterpretResult) callconv(LOOP_HELPER) ?InterpretResult {
+    fn ended(res: InterpretResult) callconv(RELEASE_INLINE) ?InterpretResult {
         return if (res == .ok) null else res;
     }
 
@@ -2119,7 +2121,7 @@ pub const VM = struct {
         }
     }
 
-    inline fn popAndRelease(self: *VM, count: usize) void {
+    fn popAndRelease(self: *VM, count: usize) callconv(RELEASE_INLINE) void {
         std.debug.assert(self.stack_top >= count);
         self.shrinkStack(self.stack_top - count);
     }
@@ -2240,7 +2242,7 @@ pub const VM = struct {
 
     /// Where `name` lives for code running in `frame` (see lookupGlobal); the slot stays
     /// put until the global tables' layout changes (`global_generation`).
-    fn globalSlot(self: *VM, frame: *const CallFrame, name: []const u8) ?*value.Value {
+    pub fn globalSlot(self: *VM, frame: *const CallFrame, name: []const u8) ?*value.Value {
         const ns = frame.closure.function.namespace orelse return self.globals.getPtr(name);
         return ns.globals.getPtr(name) orelse self.builtinSlot(name);
     }
@@ -2348,14 +2350,12 @@ pub const VM = struct {
         return error.Canceled;
     }
 
-    /// Opens `handler`, the host's debugger, with the run's time limit stopped: the time a
-    /// person spends at its prompt isn't the run's.
+    /// Opens `handler`, the host's debugger, with the run's time limit stopped (PauseClock):
+    /// the time a person spends at its prompt isn't the run's.
     pub fn openDebugger(self: *VM, handler: *const fn (vm: *VM) void) void {
-        const opened = std.Io.Clock.now(.awake, self.io);
+        const clock: PauseClock = .stop(self);
+        defer clock.start(self);
         handler(self);
-        const deadline = self.hooks.deadline orelse return;
-        const paused = opened.durationTo(std.Io.Clock.now(.awake, self.io));
-        self.hooks.setDeadline(deadline.addDuration(paused), self.hooks.time_limit_ms);
     }
 
     /// The limits of a run someone waits on (an editor's preview and hovers, the browser's,
@@ -2369,18 +2369,6 @@ pub const VM = struct {
     pub fn resetStack(self: *VM) void {
         self.shrinkStack(0);
         self.clearUnwindState();
-    }
-
-    /// Ends a nested run that failed, so the run it is nested in goes on (the debugger's
-    /// evaluation at a pause): its frames past `frame_count` dropped, the upvalues it opened
-    /// closed, the stack back to `base_slot` and its error forgotten. A failed run left its
-    /// frame on the stack, which the paused script then resumed into.
-    pub fn abandonNestedRun(self: *VM, frame_count: usize, base_slot: usize) void {
-        self.closeUpvalues(&self.stack[base_slot]);
-        self.frames.shrinkRetainingCapacity(frame_count);
-        self.shrinkStack(base_slot);
-        self.clearUnwindState();
-        self.clearLastError();
     }
 
     /// Forgets what a run left: the ghosts it put on display (display_list owns its
@@ -2584,12 +2572,8 @@ pub const VM = struct {
     pub fn runningPlace(self: *const VM) struct { position: ?LinePosition, module: ?[]const u8 } {
         if (self.frames.items.len > 0) {
             const frame = &self.frames.items[self.frames.items.len - 1];
-            if (frame.closure.function.namespace) |ns| if (ns.line_index) |*li| {
-                const position: ?LinePosition = if (frame.sourceOffset()) |offset| at: {
-                    const at = li.humanPosition(offset);
-                    break :at .{ .line = at.line, .column = at.column };
-                } else null;
-                return .{ .position = position, .module = ns.path };
+            if (frame.closure.function.namespace) |ns| if (ns.line_index != null) {
+                return .{ .position = self.positionOf(frame), .module = ns.path };
             };
         }
         return .{ .position = self.currentPosition(), .module = null };
@@ -2629,6 +2613,15 @@ pub const VM = struct {
         const stepped_to = self.paused_at_step and frame == &self.frames.items[self.frames.items.len - 1];
         const offset = (if (stepped_to) frame.nextOffset() else frame.sourceOffset()) orelse return null;
         const at = li.humanPosition(offset);
+        return .{ .line = at.line, .column = at.column };
+    }
+
+    /// Where `frame` is in its own file, an imported module's or the script's; null where that
+    /// file's lines aren't known.
+    pub fn positionOf(self: *const VM, frame: *const CallFrame) ?LinePosition {
+        const own = if (frame.closure.function.namespace) |ns| (if (ns.line_index) |*li| li else null) else self.line_index;
+        const li = own orelse return null;
+        const at = li.humanPosition(frame.sourceOffset() orelse return null);
         return .{ .line = at.line, .column = at.column };
     }
 
@@ -2704,7 +2697,7 @@ pub const VM = struct {
         return self.fail(.GeometryError, "this host builds shapes but doesn't evaluate them", .{});
     }
 
-    fn captureUpvalue(self: *VM, local_ptr: *value.Value) !*value.ObjUpvalue {
+    pub fn captureUpvalue(self: *VM, local_ptr: *value.Value) !*value.ObjUpvalue {
         // Ensure the pointer is strictly within the VM's active stack memory
         std.debug.assert(@intFromPtr(local_ptr) >= @intFromPtr(self.stack.ptr));
         std.debug.assert(@intFromPtr(local_ptr) < @intFromPtr(self.stack.ptr + self.stack.len));
@@ -2736,7 +2729,7 @@ pub const VM = struct {
     }
 
     // Add the Scope Closing algorithm
-    fn closeUpvalues(self: *VM, last_stack_slot: *value.Value) void {
+    pub fn closeUpvalues(self: *VM, last_stack_slot: *value.Value) void {
         while (self.open_upvalues != null and @intFromPtr(self.open_upvalues.?.location) >= @intFromPtr(last_stack_slot)) {
             var upvalue = self.open_upvalues.?;
             // Ensure the location we are closing actually belongs to the VM stack!
@@ -2783,7 +2776,7 @@ pub const VM = struct {
     /// then adds the keyword Map slot (when the function declares keywords; `kwargs_opt` is
     /// the call's Map) and the block slot. The Map used to be found by looking at the last
     /// argument, so a Map passed positionally landed in a later parameter's slot.
-    inline fn padClosureFrame(self: *VM, closure: *value.ObjClosure, provided_args_in: usize, base_slot: usize, kwargs_opt: ?value.Value, block_val_opt: ?value.Value) !void {
+    fn padClosureFrame(self: *VM, closure: *value.ObjClosure, provided_args_in: usize, base_slot: usize, kwargs_opt: ?value.Value, block_val_opt: ?value.Value) callconv(RELEASE_INLINE) !void {
         var provided_args = provided_args_in;
         const expected_args = closure.function.arity - @intFromBool(closure.function.has_kwargs);
         // A splat parameter takes whatever is left, possibly nothing, so its slot is never
@@ -2927,7 +2920,7 @@ pub const VM = struct {
     /// slot, the locals as nil, and room for the frame reserved once. False when the call is
     /// not one of these, or something would fail (too deep, out of memory), for
     /// dispatchClosure to make and report.
-    inline fn plainFrame(self: *VM, closure: *value.ObjClosure, arg_count: usize, base_slot: usize, is_constructor: bool, has_block: bool, has_kwargs: bool) bool {
+    fn plainFrame(self: *VM, closure: *value.ObjClosure, arg_count: usize, base_slot: usize, is_constructor: bool, has_block: bool, has_kwargs: bool) callconv(RELEASE_INLINE) bool {
         const func = closure.function;
         if (has_block or has_kwargs or func.has_kwargs or func.splat_pos != null or arg_count != func.arity) return false;
         if (self.profiler != null or self.frames.items.len >= self.max_call_frames or self.frames.items.len == self.frames.capacity) return false;
@@ -3191,7 +3184,7 @@ pub const VM = struct {
         return .ok;
     }
 
-    inline fn executeNumericBinary(self: *VM, op: chunk.OpCode) InterpretResult {
+    fn executeNumericBinary(self: *VM, op: chunk.OpCode) callconv(RELEASE_INLINE) InterpretResult {
         const b = self.pop();
         const a = self.pop();
         if (!a.isNumber() or !b.isNumber()) return self.binaryOnHost(op, a, b);
@@ -3359,7 +3352,7 @@ pub const VM = struct {
 
     /// `receiver.name`: an instance field, a reader method called, a module or class member, or a method of a value class.
     /// Null to go on to the next instruction; a result is runUntil's to return.
-    inline fn executeGetProperty(self: *VM, frame: *CallFrame, exec_chunk: *chunk.Chunk, is_wide: bool) ?InterpretResult {
+    fn executeGetProperty(self: *VM, frame: *CallFrame, exec_chunk: *chunk.Chunk, is_wide: bool) callconv(RELEASE_INLINE) ?InterpretResult {
         const name_val = self.readValueOperand(exec_chunk, frame, is_wide);
         const name_str = name_val.asString().chars;
         const ic = self.readInlineCache(exec_chunk, frame);
@@ -3552,7 +3545,7 @@ pub const VM = struct {
         return null;
     }
 
-    inline fn executeInvoke(self: *VM, frame: *CallFrame, exec_chunk: *chunk.Chunk, is_wide: bool) InterpretResult {
+    fn executeInvoke(self: *VM, frame: *CallFrame, exec_chunk: *chunk.Chunk, is_wide: bool) callconv(RELEASE_INLINE) InterpretResult {
         const method_name_val = self.readValueOperand(exec_chunk, frame, is_wide);
         const method_name_str = method_name_val.asString().chars;
         const raw_count = exec_chunk.code.items[frame.ip];
@@ -3959,24 +3952,24 @@ pub const VM = struct {
     }
 
     /// Extracts a String constant from the bytecode stream
-    inline fn readStringObjectOperand(self: *VM, exec_chunk: *chunk.Chunk, frame: *CallFrame, is_wide: bool) *value.ObjString {
+    fn readStringObjectOperand(self: *VM, exec_chunk: *chunk.Chunk, frame: *CallFrame, is_wide: bool) callconv(RELEASE_INLINE) *value.ObjString {
         const name_idx = self.readOperand(exec_chunk, frame, is_wide);
         const name_val = exec_chunk.constants.items[name_idx];
         return name_val.asString();
     }
 
     /// Extracts a String character slice from the bytecode stream
-    inline fn readStringOperand(self: *VM, exec_chunk: *chunk.Chunk, frame: *CallFrame, is_wide: bool) []const u8 {
+    fn readStringOperand(self: *VM, exec_chunk: *chunk.Chunk, frame: *CallFrame, is_wide: bool) callconv(RELEASE_INLINE) []const u8 {
         return self.readStringObjectOperand(exec_chunk, frame, is_wide).chars;
     }
 
     /// Extracts a direct Value (ObjString/ObjSymbol) from the constants pool
-    inline fn readValueOperand(self: *VM, exec_chunk: *chunk.Chunk, frame: *CallFrame, is_wide: bool) value.Value {
+    fn readValueOperand(self: *VM, exec_chunk: *chunk.Chunk, frame: *CallFrame, is_wide: bool) callconv(RELEASE_INLINE) value.Value {
         const idx = self.readOperand(exec_chunk, frame, is_wide);
         return exec_chunk.constants.items[idx];
     }
 
-    inline fn readOperand(self: *VM, exec_chunk: *chunk.Chunk, frame: *CallFrame, is_wide: bool) u16 {
+    fn readOperand(self: *VM, exec_chunk: *chunk.Chunk, frame: *CallFrame, is_wide: bool) callconv(RELEASE_INLINE) u16 {
         _ = self;
         if (is_wide) {
             std.debug.assert(frame.ip + 2 <= exec_chunk.code.items.len); // Hardened check
@@ -3990,14 +3983,14 @@ pub const VM = struct {
         }
     }
 
-    inline fn readJumpOffset(self: *VM, exec_chunk: *chunk.Chunk, frame: *CallFrame) usize {
+    fn readJumpOffset(self: *VM, exec_chunk: *chunk.Chunk, frame: *CallFrame) callconv(RELEASE_INLINE) usize {
         _ = self;
         std.debug.assert(frame.ip + chunk.JUMP_OPERAND_SIZE <= exec_chunk.code.items.len); // Hardened check
         defer frame.ip += chunk.JUMP_OPERAND_SIZE;
         return chunk.readU32(exec_chunk.code.items, frame.ip);
     }
 
-    inline fn executeCall(self: *VM, frame: *CallFrame, exec_chunk: *chunk.Chunk) InterpretResult {
+    fn executeCall(self: *VM, frame: *CallFrame, exec_chunk: *chunk.Chunk) callconv(RELEASE_INLINE) InterpretResult {
         const raw_count = exec_chunk.code.items[frame.ip];
         const flags: chunk.CallFlags = @bitCast(exec_chunk.code.items[frame.ip + 1]);
         frame.ip += 2;
@@ -4024,7 +4017,7 @@ pub const VM = struct {
     /// Applies a call site's CallFlags to the `arg_count` values above `base_slot`: spreads
     /// a packed positional Array onto the stack, and drops a nil block (`f(&nil)` passes
     /// none). Returns the final argument count and whether its last value is the block.
-    inline fn prepareCallArgs(self: *VM, base_slot: usize, arg_count: u8, flags: chunk.CallFlags) CallArgsError!PreparedCall {
+    fn prepareCallArgs(self: *VM, base_slot: usize, arg_count: u8, flags: chunk.CallFlags) callconv(RELEASE_INLINE) CallArgsError!PreparedCall {
         // Most calls give neither a block nor a spread: nothing to apply
         if (!flags.has_block and !flags.spread) return .{ .count = arg_count, .has_block = false, .has_kwargs = flags.has_kwargs };
         return self.applyCallFlags(base_slot, arg_count, flags);
@@ -4154,7 +4147,7 @@ pub const VM = struct {
     /// Calls `native_obj` on the `arg_count` arguments above `base_slot`, its receiver's slot
     /// (`has_block`: the last of them is the call's block), and pushes its result in their
     /// place.
-    inline fn executeNative(self: *VM, native_obj: *value.ObjNative, arg_count: u8, base_slot: usize, has_block: bool) InterpretResult {
+    fn executeNative(self: *VM, native_obj: *value.ObjNative, arg_count: u8, base_slot: usize, has_block: bool) callconv(RELEASE_INLINE) InterpretResult {
         switch (self.callNative(native_obj, arg_count, base_slot, has_block)) {
             .failed => |res| return res,
             .returned => |result| {
@@ -4169,7 +4162,7 @@ pub const VM = struct {
     /// runNative as the run calls a native, the one way it does (a call, a constructor's
     /// `initialize`): its failure turned into what the run does next (nativeFailure), a
     /// `break` in its block carried on or refused (nativeBroke).
-    inline fn callNative(self: *VM, native_obj: *value.ObjNative, arg_count: u8, base_slot: usize, has_block: bool) NativeOutcome {
+    fn callNative(self: *VM, native_obj: *value.ObjNative, arg_count: u8, base_slot: usize, has_block: bool) callconv(RELEASE_INLINE) NativeOutcome {
         // Depth of the calling frame, captured before an unwind can pop it
         const caller_depth = self.frames.items.len;
         const throw_seq = self.throw_seq;
@@ -4334,7 +4327,7 @@ pub const VM = struct {
 
     /// Leaves the top frame: its upvalues are closed, its slots dropped, and the handlers
     /// it set up forgotten.
-    inline fn popFrame(self: *VM) void {
+    fn popFrame(self: *VM) callconv(RELEASE_INLINE) void {
         if (self.profiler) |p| p.exitFrame() catch |err| {
             log.err("Profiler error: {}", .{err});
         };
@@ -4556,7 +4549,7 @@ pub const VM = struct {
         return self.valuesEqual(case_val, test_val);
     }
 
-    inline fn getPropertyCached(self: *VM, instance: *value.ObjInstance, name: value.Value, ic: *chunk.InlineCache) ?value.Value {
+    fn getPropertyCached(self: *VM, instance: *value.ObjInstance, name: value.Value, ic: *chunk.InlineCache) callconv(RELEASE_INLINE) ?value.Value {
         self.refreshInlineCache(ic);
         var offset: usize = 0;
 
@@ -4609,7 +4602,7 @@ pub const VM = struct {
     /// what the arithmetic rule raises instead: a NaN is a MathError (`+` and `-` gave
     /// `Number::NAN + 1` as NaN, where `*` raised), and Infinity from finite operands a
     /// RangeError (overflowed).
-    inline fn pushArithmetic(self: *VM, op: chunk.OpCode, a: f64, b: f64, res: f64) InterpretResult {
+    fn pushArithmetic(self: *VM, op: chunk.OpCode, a: f64, b: f64, res: f64) callconv(RELEASE_INLINE) InterpretResult {
         if (std.math.isNan(res)) return self.raiseError(.MathError, "Operation resulted in NaN.", .{});
         if (overflowed(a, b, res)) return self.overflowError(op, a, b);
         self.push(value.Value.initNumber(res));
@@ -4751,7 +4744,7 @@ pub const VM = struct {
 
     /// The method a frame's code is part of: the frame's own closure in a method, the
     /// method a block or lambda was written in, null for top-level code.
-    fn homeMethod(frame: *const CallFrame) ?*value.ObjClosure {
+    pub fn homeMethod(frame: *const CallFrame) ?*value.ObjClosure {
         const closure = frame.closure;
         if (closure.function.is_method) return closure;
         if (closure.function.is_lambda) return closure.home;
@@ -4759,13 +4752,13 @@ pub const VM = struct {
     }
 
     /// `self` as the code in `frame` sees it: a method's receiver, also from a block in it.
-    fn frameSelf(self: *const VM, frame: *const CallFrame) value.Value {
+    pub fn frameSelf(self: *const VM, frame: *const CallFrame) value.Value {
         if (frame.closure.function.is_lambda) return frame.closure.home_self;
         return self.stack[frame.base_slot];
     }
 
     /// The block a `yield` in `frame` calls: the method's own, also from a block in it.
-    fn frameBlock(self: *const VM, frame: *const CallFrame) value.Value {
+    pub fn frameBlock(self: *const VM, frame: *const CallFrame) value.Value {
         const closure = frame.closure;
         if (closure.function.is_method) return self.stack[frame.base_slot + closure.function.arity + 1];
         if (closure.function.is_lambda) return closure.home_block;
@@ -5081,12 +5074,12 @@ pub const VM = struct {
 
     // --- Inline Caching Helpers ---
 
-    inline fn readGlobalCache(exec_chunk: *chunk.Chunk, frame: *CallFrame) *chunk.GlobalCache {
+    fn readGlobalCache(exec_chunk: *chunk.Chunk, frame: *CallFrame) callconv(RELEASE_INLINE) *chunk.GlobalCache {
         defer frame.ip += 2;
         return &exec_chunk.global_caches.items[chunk.readU16(exec_chunk.code.items, frame.ip)];
     }
 
-    inline fn readInlineCache(self: *VM, exec_chunk: *chunk.Chunk, frame: *CallFrame) *chunk.InlineCache {
+    fn readInlineCache(self: *VM, exec_chunk: *chunk.Chunk, frame: *CallFrame) callconv(RELEASE_INLINE) *chunk.InlineCache {
         _ = self;
         std.debug.assert(frame.ip + 2 <= exec_chunk.code.items.len); // Hardened check
         defer frame.ip += 2;
@@ -5094,11 +5087,11 @@ pub const VM = struct {
     }
 
     /// Empties `ic` if a method table changed since it was filled.
-    inline fn refreshInlineCache(self: *const VM, ic: *chunk.InlineCache) void {
+    fn refreshInlineCache(self: *const VM, ic: *chunk.InlineCache) callconv(RELEASE_INLINE) void {
         if (ic.epoch != self.method_epoch) ic.* = .{ .epoch = self.method_epoch };
     }
 
-    inline fn findMethodCached(self: *VM, class: *value.ObjClass, name: value.Value, ic: *chunk.InlineCache) ?value.Value {
+    fn findMethodCached(self: *VM, class: *value.ObjClass, name: value.Value, ic: *chunk.InlineCache) callconv(RELEASE_INLINE) ?value.Value {
         self.refreshInlineCache(ic);
         if (ic.cachedMethod(class, .method)) |cached| return cached;
 

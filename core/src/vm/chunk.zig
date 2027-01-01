@@ -9,6 +9,11 @@ const value = @import("../core/value.zig");
 /// its default): a 32-bit distance, big-endian, counted from the byte after the operand.
 pub const JUMP_OPERAND_SIZE: usize = 4;
 
+/// Bytes of an op_switch's case: a 2-byte constant and its jump.
+pub const SWITCH_ENTRY_SIZE: usize = 2 + JUMP_OPERAND_SIZE;
+/// Bytes op_closure takes per upvalue: a local flag and a 2-byte index.
+pub const UPVALUE_DESCRIPTOR_SIZE: usize = 3;
+
 /// The byte after the argument count of op_call, op_invoke(_wide), op_super_invoke and
 /// op_yield, saying how the call site passed its arguments.
 pub const CallFlags = packed struct(u8) {
@@ -485,6 +490,43 @@ pub const Chunk = struct {
         }
 
         return result_offset;
+    }
+
+    /// How many bytes the instruction at `at` takes, its opcode's among them.
+    pub fn instructionSize(self: *const Chunk, at: usize) usize {
+        const code = self.code.items;
+        const operands: usize = switch (operandsOf(@fromBackingInt(code[at]))) {
+            .none => 0,
+            .constant, .local, .upvalue, .count => 1,
+            .constant_wide, .local_wide, .local_constant, .count_wide, .count_pair, .call, .kwarg => 2,
+            .kwarg_wide, .global, .property => 3,
+            .global_wide, .property_wide => 4,
+            .invoke => 5,
+            .invoke_wide => 6,
+            .for_next => 2 + JUMP_OPERAND_SIZE,
+            .jump, .loop => JUMP_OPERAND_SIZE,
+            .switch_table => 1 + @as(usize, code[at + 1]) * SWITCH_ENTRY_SIZE + JUMP_OPERAND_SIZE,
+            .switch_table_wide => 2 + @as(usize, readU16(code, at + 1)) * SWITCH_ENTRY_SIZE + JUMP_OPERAND_SIZE,
+            .closure => 1 + self.upvaluesOf(code[at + 1]) * UPVALUE_DESCRIPTOR_SIZE,
+            .closure_wide => 2 + self.upvaluesOf(readU16(code, at + 1)) * UPVALUE_DESCRIPTOR_SIZE,
+        };
+        return 1 + operands;
+    }
+
+    fn upvaluesOf(self: *const Chunk, function: usize) usize {
+        return self.constants.items[function].asFunction().upvalue_count;
+    }
+
+    /// Where the instruction that ends at `ip` starts: the one a frame ran last. Found from
+    /// the chunk's start, as code is read only forward: for a debugger, not for a run.
+    pub fn instructionBefore(self: *const Chunk, ip: usize) ?usize {
+        var at: usize = 0;
+        while (at < ip) {
+            const next = at + self.instructionSize(at);
+            if (next >= ip) return if (next == ip) at else null;
+            at = next;
+        }
+        return null;
     }
 
     pub fn addInlineCache(self: *Chunk, allocator: std.mem.Allocator) !usize {

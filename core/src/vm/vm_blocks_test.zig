@@ -1572,7 +1572,7 @@ test "VM/Compiler: Resolves pre-existing VM globals as variables, preventing fal
     try testing.expectEqual(@as(f64, 500.0), res.asNumber());
 }
 
-test "VM/Compiler: Assignments in a seeded context dynamically allocate new slots via getNextLocalSlot" {
+test "VM/Compiler: an assignment in a block takes the slot after the locals it has" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var b = ast.Builder.init(arena.allocator());
@@ -1606,9 +1606,10 @@ test "VM/Compiler: Assignments in a seeded context dynamically allocate new slot
     // Link safely
     comp.enclosing = &parent_comp;
 
-    // 1. Seed 2 variables at offset 1 -> meaning slots 1 and 2 are occupied.
-    const seeded = [_][]const u8{ "a", "b" };
-    comp.seedLocals(&seeded, 1);
+    // 1. The block itself and 2 variables: slots 0, 1 and 2 are occupied.
+    try comp.addLocal(.none, 0);
+    try comp.addLocal(try b.intern("a"), 1);
+    try comp.addLocal(try b.intern("b"), 2);
 
     try comp.compile(assign_node);
 

@@ -17,6 +17,20 @@ const HEAVY = "sphere(r: 50, segments: 512) - cube(60, center: true).translate(x
 /// How long a forked child may build before its alarm ends it: a child deadlocked in oneTBB
 /// after the fork left the parent waiting for good.
 const FORK_CHILD_SECONDS = 60;
+/// The stack of the small thread a host may call from: a Ruby thread's, and any thread's on
+/// Windows; less than the deepest script takes. No smaller: glibc takes a program's
+/// thread-locals out of it, 350 KiB in this test binary (256 of them the standard library's
+/// signal stack), and refuses to start a thread they don't fit.
+const SMALL_HOST_STACK = 1024 * 1024;
+/// More nesting than the parser takes (limits.MAX_AST_DEPTH).
+const DEEP_NESTING = 2000;
+/// Scripts that go as deep on the native stack as the limits let one: nesting the parser
+/// refuses, and runs nested in built-ins as deep as the VM lets them.
+const DEEPEST_SCRIPTS = [_][]const u8{
+    "x = " ++ @as([DEEP_NESTING]u8, @splat('(')) ++ "1" ++ @as([DEEP_NESTING]u8, @splat(')')),
+    "def dive(n) = n == 0 ? 0 : [1].map { |x| dive(n - 1) }[0]\ndive(100000)",
+    "class Deep\n  def to_s\n    \"#{Deep.new}\"\n  end\nend\nputs \"#{Deep.new}\"",
+};
 /// A loop a time limit must stop, and which ends by itself if it doesn't (seconds, not for
 /// good): `while true` hung the suite when the limit was lost.
 const LONG_LOOP = "i = 0\nwhile i < 100_000_000\n  i += 1\nend\ncube(1)";
@@ -594,4 +608,34 @@ fn expectOutOfMemorySafe(comptime call: fn () ?*c.kupcad_result) !void {
         }
         if (status != expected) try testing.expectEqual(@as(c_int, c.KUPCAD_OUT_OF_MEMORY), status);
     }
+}
+
+test "C API: a call from a thread with a small stack takes the deepest script, on a stack of its own" {
+    // A host's thread may have a megabyte of stack or less (a Ruby thread, any thread on
+    // Windows); the deepest script takes more, and overflowed it: the host's process died,
+    // or hung. Every call that parses or runs a script does it on its own thread.
+    const Caller = struct {
+        fn run(outcome: *?anyerror) void {
+            check() catch |err| {
+                outcome.* = err;
+            };
+        }
+
+        fn check() !void {
+            for (DEEPEST_SCRIPTS) |source| {
+                const built = build(source, "stl", .{});
+                defer built.deinit();
+                if (built.status() != c.KUPCAD_SCRIPT_ERROR) return error.BuildNotRefused;
+                inline for (.{ c.kupcad_format, c.kupcad_check, c.kupcad_params }) |call| {
+                    const result: Result = .of(call(source.ptr, source.len));
+                    defer result.deinit();
+                    if (result.status() == c.KUPCAD_INTERNAL_ERROR or result.status() == c.KUPCAD_OUT_OF_MEMORY) return error.CallFailed;
+                }
+            }
+        }
+    };
+    var outcome: ?anyerror = null;
+    const caller = try std.Thread.spawn(.{ .stack_size = SMALL_HOST_STACK }, Caller.run, .{&outcome});
+    caller.join();
+    try testing.expectEqual(null, outcome);
 }

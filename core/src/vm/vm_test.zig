@@ -42,10 +42,10 @@ fn steppingDebugger(vm: *VM) void {
     vm.hooks.setStep(debugged.calls <= 2);
 }
 
-/// A host's debugger a person answers after a while: longer than the run's time limit.
-/// A person at the prompt until the run's time limit has passed.
+/// A host's debugger a person answers after a while: longer than the run's time limit, by
+/// the clock, as the run has no deadline to pass while it is paused.
 fn slowDebugger(vm: *VM) void {
-    while (!vm.pastDeadline()) testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
+    testing.io.sleep(.fromMilliseconds(@intCast(vm.hooks.time_limit_ms + 200)), .awake) catch {};
 }
 
 test "VM: Comprehensive Ruby-like language features integration" {
@@ -295,43 +295,6 @@ test "VM: Inline Caching correctly populates and accelerates property getters an
 
     // There should be active caches for `self.x = x`, `p.x` (get), and `p.x =` (set)
     try testing.expect(populated_caches >= 2);
-}
-
-test "VM/Compiler: Seeded REPL locals correctly resolve to offset stack slots" {
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    var b = ast.Builder.init(arena.allocator());
-    defer b.deinit();
-
-    // AST: y + 5
-    const y_id = try b.intern("y");
-    const y_node = try b.createNode(.identifier, 0, @backingInt(y_id));
-    const five = try b.number("5", 0);
-    const add_node = try b.binary(.add, y_node, five, 0);
-
-    // --- NEW: Provide a mock symbols array ---
-    var symbols: std.ArrayList(resolver.ScopeKind) = .empty;
-    defer symbols.deinit(testing.allocator);
-    try symbols.appendNTimes(testing.allocator, .local, @backingInt(add_node) + 1);
-
-    var vm = try VM.init(testing.allocator, testing.io);
-    defer vm.deinit();
-
-    var out_chunk = chunk.Chunk.init();
-    defer out_chunk.free(testing.allocator);
-
-    var comp = Compiler.init(testing.allocator, &b.tree, symbols.items, &[_]u32{}, &out_chunk, &vm);
-    defer comp.deinit();
-
-    // 1. SEED 'y' at offset 1 (simulating slot 1 in the paused caller frame)
-    const seeded = [_][]const u8{"y"};
-    comp.seedLocals(&seeded, 1);
-
-    try comp.compile(add_node);
-
-    // 2. Verify it securely targeted the caller's stack slot without using globals
-    try testing.expectEqual(chunk.OpCode.op_get_local, @as(chunk.OpCode, @fromBackingInt(out_chunk.code.items[0])));
-    try testing.expectEqual(@as(u8, 1), out_chunk.code.items[1]); // Successfully pointed to Slot 1
 }
 
 test "VM: Lexical Constant Resolution Hierarchies" {
