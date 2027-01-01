@@ -1420,8 +1420,10 @@ the zone the cuts read it as on the longer, and the samples decide): two circles
 outside moved 2e6 out, the shorter's piece ending 1.5e-5 outside the longer's circle and
 so cut nowhere on it, were walked as a map of genus one where the samples decided (Leo,
 2026-11-27: the stored circle is the one notion of where a piece runs; eb). The offset's
-corners at a pinch sort by the same `sortAbout`, and a corner past a quarter turn reads
-the same predicate (`turnAt`); the nesting's ray reads two segments that share a vertex
+corners at a pinch sort by the same `sortAbout`, and a cusp (a corner whose tangents are
+opposite within the angular tolerance) reads the same predicate (`turnAt`; any other corner
+turns as its tangents do, as the sweeps either side of it run; a cusp whose curves never part
+by the zone is refused, `at_tolerance`); the nesting's ray reads two segments that share a vertex
 by it too (`orderAtSharedVertex`), the lists having no east to start from. A crossing
 of two curves that share a vertex is that
 vertex's own meeting only where they never part by more than the rounding between the two
