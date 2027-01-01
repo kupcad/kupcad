@@ -693,6 +693,27 @@ test "report: overlapping at a corner, the faces away from the other preserved, 
     try testing.expectEqual(@as(usize, 3), reversed);
 }
 
+test "report: two faces of one operand made one are split, neither preserved" {
+    // A pyramid whose base is two triangles, no face of them cut by the box: each is whole in
+    // the one face they make
+    var a = try polyhedron(&.{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 1, 1, 0 }, .{ 0, 1, 0 }, .{ 0.5, 0.5, 1 } }, &.{ .{ 0, 2, 1 }, .{ 0, 3, 2 }, .{ 0, 1, 4 }, .{ 1, 2, 4 }, .{ 2, 3, 4 }, .{ 3, 0, 4 } });
+    defer a.deinit();
+    try testing.expectEqual(@as(usize, 6), a.counts().faces);
+    var b = try box(.{ 0.25, 0.25, 0.25 }, .{ 0.75, 0.75, 2 });
+    defer b.deinit();
+    var r = pipeline.Report.init(talloc.allocator());
+    defer r.deinit();
+    var u = try reported(&a, &b, .@"union", .{}, &r);
+    defer u.deinit();
+    var halves: usize = 0;
+    for (r.faces.items) |m| {
+        if (m.operand != 0 or m.input != 0 and m.input != 1) continue;
+        try testing.expectEqual(pipeline.Role.split, m.role);
+        halves += 1;
+    }
+    try testing.expectEqual(@as(usize, 2), halves);
+}
+
 test "report: boxes touching face to face, coincident, their contacts the shared square's corners, the tops merged" {
     var a = try box(.{ 0, 0, 0 }, .{ 1, 1, 1 });
     defer a.deinit();

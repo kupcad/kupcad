@@ -1478,8 +1478,12 @@ test "degeneracy: a cut whose corner touches the face it was cut from is pinched
     defer through.deinit();
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), &a, &through, .difference, .{}, &diag, null));
+    var report = pipeline.Report.init(talloc.allocator());
+    defer report.deinit();
+    try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), &a, &through, .difference, .{}, &diag, &report));
     try testing.expectEqual(diagnostics.Code.pinched, diag.first().?.code);
+    // Known from the paves as the result is put together, before it is made one
+    try testing.expectEqual(@as(?pipeline.Stage, .assemble), report.failed_in);
     var u = try sound(&a, &through, .@"union");
     defer u.deinit();
     try testing.expectEqual([2]usize{ 1, 0 }, shellKinds(&u));
