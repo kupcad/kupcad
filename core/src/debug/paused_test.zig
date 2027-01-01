@@ -7,6 +7,7 @@ const test_pause = @import("test_pause.zig");
 const Paused = @import("paused.zig").Paused;
 const VM = @import("../vm/vm.zig").VM;
 const PausingRun = test_pause.PausingRun;
+const State = test_pause.State;
 const expectValue = test_pause.expectValue;
 const expectFailure = test_pause.expectFailure;
 
@@ -99,27 +100,6 @@ test "debug evaluate: a lambda made at a pause keeps what it captured when the r
     try testing.expectEqual(@as(f64, 14), try run.number("r"));
 }
 
-/// The state of a run an evaluation must leave as it was.
-const State = struct {
-    stack_top: usize,
-    frames: usize,
-    rescues: usize,
-    unwinds: usize,
-    throw_seq: u64,
-    instructions: usize,
-
-    fn of(vm: *const VM) State {
-        return .{
-            .stack_top = vm.stack_top,
-            .frames = vm.frames.items.len,
-            .rescues = vm.rescue_frames.items.len,
-            .unwinds = vm.unwind_stack.items.len,
-            .throw_seq = vm.throw_seq,
-            .instructions = vm.instruction_count,
-        };
-    }
-};
-
 test "debug evaluate: a value, an error and a compile error leave the run as it was" {
     var run = try PausingRun.init(struct {
         fn look(_: *PausingRun, paused: *Paused) !void {
@@ -190,4 +170,81 @@ test "debug evaluate: after a pause past the time limit, a kernel call is neithe
     run.vm.setTimeLimit(LIMIT_MS);
     try testing.expectEqual(.ok, try run.run("debugger\nr = cube(2).volume"));
     try testing.expectApproxEqAbs(@as(f64, 8), try run.number("r"), 1e-9);
+}
+
+/// What has to be as if nothing was evaluated, however it ended.
+fn expectUntouched(paused: *Paused, before: State) !void {
+    try testing.expectEqual(before, State.of(paused.vm));
+    try testing.expect(!paused.vm.attention.asked());
+    try testing.expect(!paused.vm.interrupt.requested());
+    try testing.expect(paused.vm.last_error == null);
+    try expectValue(paused, 0, "1 + 1", "2");
+    paused.forgetFrom(0);
+}
+
+test "debug evaluate: one ended by its cap, on request or by the memory limit leaves the run as it was" {
+    var run = try PausingRun.init(struct {
+        fn look(run: *PausingRun, paused: *Paused) !void {
+            if (run.pauses > 1) return;
+            const before: State = .of(paused.vm);
+            try testing.expectEqual(@as(usize, 1), before.rescues);
+
+            const late = try paused.evaluate(test_pause.frameIndex(paused, 0), "begin\n  while true\n  end\nrescue => e\n  1\nend", 50);
+            defer late.deinit(testing.allocator);
+            try testing.expectEqual(.limit, late.failed.kind);
+            try expectUntouched(paused, before);
+
+            var ender = try testing.io.concurrent(endSoon, .{&run.vm});
+            const ended = try paused.evaluate(test_pause.frameIndex(paused, 0), "while true\nend", null);
+            defer ended.deinit(testing.allocator);
+            ender.await(testing.io);
+            try testing.expectEqual(.ended, ended.failed.kind);
+            run.vm.interrupt.reset(); // the asking may end after what it ended (Paused.end)
+            try expectUntouched(paused, before);
+
+            run.vm.setMemoryLimit(run.vm.gc.bytes_allocated + 1024 * 1024);
+            try expectFailure(paused, "s = 'x'\nwhile true\n  s = s + s\nend", .run, "memory limit");
+            run.vm.setMemoryLimit(null);
+            try expectUntouched(paused, before);
+
+            run.debugging.?.goOn(&run.vm, .step_over, .line);
+        }
+
+        fn endSoon(vm: *VM) void {
+            testing.io.sleep(.fromMilliseconds(50), .awake) catch {};
+            Paused.end(vm);
+        }
+    }.look);
+    defer run.deinit();
+    _ = run.debug();
+    try testing.expectEqual(.ok, try run.run(
+        \\r = 0
+        \\begin
+        \\  debugger
+        \\  r = 1
+        \\  raise "own"
+        \\rescue => e
+        \\  r = 2 if e.message == "own"
+        \\end
+    ));
+    try testing.expectEqual(@as(f64, 2), try run.number("r"));
+    try testing.expectEqual(@as(usize, 2), run.pauses); // the step ended on the next line
+}
+
+test "debug evaluate: what is kept survives a collection during the pause, and is gone after" {
+    var run = try PausingRun.init(struct {
+        fn look(run: *PausingRun, paused: *Paused) !void {
+            if (run.pauses == 2) {
+                try testing.expectEqual(run.vm.stack_top, paused.base);
+                return expectFailure(paused, "made", .run, "made");
+            }
+            const result = try paused.evaluate(0, "made = [1, 'two' + '!']", null);
+            run.vm.gc.collectGarbage(&run.vm, false);
+            try testing.expectEqualStrings("two!", paused.kept(result.value).?.asArray().items.items[1].asString().chars);
+            try expectValue(paused, 0, "made", "[1, \"two!\"]");
+        }
+    }.look);
+    defer run.deinit();
+    try testing.expectEqual(.ok, try run.run("debugger\ndebugger"));
+    try testing.expectEqual(@as(usize, 2), run.pauses);
 }

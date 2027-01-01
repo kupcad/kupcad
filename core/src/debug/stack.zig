@@ -6,7 +6,7 @@ const std = @import("std");
 const chunk = @import("../vm/chunk.zig");
 const vm_mod = @import("../vm/vm.zig");
 const VM = vm_mod.VM;
-const CallFrame = vm_mod.CallFrame;
+pub const CallFrame = vm_mod.CallFrame;
 const chunkOf = vm_mod.chunkOf;
 
 /// What a frame that is no function's is called, as a backtrace calls it.

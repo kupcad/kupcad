@@ -141,6 +141,27 @@ pub fn expectPauses(given: DebugRun, expected: []const u8) !void {
     try testing.expectEqual(given.result, result);
 }
 
+/// The state of a run an evaluation must leave as it was.
+pub const State = struct {
+    stack_top: usize,
+    frames: usize,
+    rescues: usize,
+    unwinds: usize,
+    throw_seq: u64,
+    instructions: usize,
+
+    pub fn of(vm: *const VM) State {
+        return .{
+            .stack_top = vm.stack_top,
+            .frames = vm.frames.items.len,
+            .rescues = vm.rescue_frames.items.len,
+            .unwinds = vm.unwind_stack.items.len,
+            .throw_seq = vm.throw_seq,
+            .instructions = vm.instruction_count,
+        };
+    }
+};
+
 /// The frame `from_top` frames out, as an index of `vm.frames`.
 pub fn frameIndex(paused: *const Paused, from_top: usize) usize {
     return paused.vm.frames.items.len - 1 - from_top;

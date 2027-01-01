@@ -17,6 +17,7 @@ const Document = @import("../frontend/document.zig").Document;
 const compiler_mod = @import("../compiler/compiler.zig");
 const Evaluation = @import("evaluation.zig").Evaluation;
 const stack = @import("stack.zig");
+const Lazy = @import("variables.zig").Lazy;
 
 const VM = vm_mod.VM;
 const CallFrame = vm_mod.CallFrame;
@@ -24,13 +25,19 @@ const Value = value.Value;
 const Compiler = compiler_mod.Compiler;
 const PausedScope = compiler_mod.PausedScope;
 
+/// The name a shape measured at a pause is read by (`compute`); no script's variable is
+/// shadowed, as nothing else is read there.
+const SUBJECT = "subject";
+
 /// Why an expression has no value.
 pub const Failure = struct {
     kind: Kind,
     /// What the compiler or the run said, owned by the VM's allocator.
     message: []u8,
 
-    pub const Kind = enum { syntax, compile, run };
+    /// What stopped it: it doesn't read, doesn't compile, raised an error, took longer than it
+    /// might, or was asked to end.
+    pub const Kind = enum { syntax, compile, run, limit, ended };
 };
 
 pub const Result = union(enum) {
@@ -83,6 +90,25 @@ pub const Paused = struct {
     /// milliseconds at most when given. Its value is kept until the run goes on, or until
     /// forgotten; a failure leaves nothing kept. Fails only for want of memory.
     pub fn evaluate(self: *Paused, frame_index: usize, source: []const u8, limit_ms: ?u64) error{OutOfMemory}!Result {
+        return self.evaluateAbout(null, frame_index, source, limit_ms);
+    }
+
+    /// Works out a measure of the shape `shape`, as `evaluate` does an expression.
+    pub fn compute(self: *Paused, shape: Value, measure: Lazy, limit_ms: ?u64) error{OutOfMemory}!Result {
+        return self.evaluateAbout(shape, self.vm.frames.items.len - 1, switch (measure) {
+            inline else => |which| SUBJECT ++ "." ++ @tagName(which),
+        }, limit_ms);
+    }
+
+    /// Ends the evaluation going on, a kernel operation it is in too where that one hears.
+    /// From any thread, while `evaluate` or `compute` runs: its caller sees to that.
+    pub fn end(vm: *VM) void {
+        vm.attention.endEvaluation();
+        vm.interrupt.request();
+    }
+
+    /// `evaluate`, `subject` read under the name SUBJECT.
+    fn evaluateAbout(self: *Paused, subject: ?Value, frame_index: usize, source: []const u8, limit_ms: ?u64) error{OutOfMemory}!Result {
         const vm = self.vm;
         var doc = Document.parse(vm.allocator, source) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -100,6 +126,11 @@ pub const Paused = struct {
         var scope: PausedScope = .{ .allocator = vm.allocator, .vm = vm, .frame = frame_index };
         defer scope.deinit();
         try self.nameVariables(&scope, frame_index);
+        if (subject) |held| {
+            try self.keep(held);
+            try scope.names.append(scope.allocator, SUBJECT);
+            scope.given();
+        }
 
         const closure = switch (try self.compileIn(&doc, &scope, frame_index)) {
             .closure => |made| made,
@@ -110,14 +141,24 @@ pub const Paused = struct {
         };
         const receiver = vm.frameSelf(&vm.frames.items[frame_index]);
         const result = vm.callMethodSync(receiver, closure, &.{}) catch |err| {
+            // Asked to end, it says nothing; out of time or memory, it does
+            const kind: Failure.Kind = if (err == error.ExecutionLimitExceeded) .limit else if (!vm.attention.ending()) .run else if (vm.pastDeadline()) .limit else if (vm.last_error == null) .ended else .run;
             const message = vm.last_error orelse @errorName(err);
             const owned = try vm.allocator.dupe(u8, message);
             self.forgetAll(kept_before);
-            return failed(.run, owned);
+            return failed(kind, owned);
         };
         // In the closure's own place, which is done with
         vm.stack[vm.stack_top - 1] = result;
         return .{ .value = self.names.items.len - 1 };
+    }
+
+    /// Keeps `held` in a slot of its own, no variable's.
+    fn keep(self: *Paused, held: Value) error{OutOfMemory}!void {
+        try self.names.ensureUnusedCapacity(self.vm.allocator, 1);
+        try self.vm.ensureStackCapacity(self.vm.stack_top + 1);
+        self.names.appendAssumeCapacity(null);
+        self.vm.push(held);
     }
 
     /// Where a name of a PausedScope is: the scope has every name in reach, in the order they

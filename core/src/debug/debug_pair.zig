@@ -21,18 +21,38 @@ pub const Options = struct {
 
 const MEMORY_LIMIT = 64 * 1024 * 1024;
 
-const Kind = enum { normal, debug, stepped };
+const Kind = enum { normal, debug, stepped, driven };
+
+/// What a test does at each pause of a run.
+pub const Driver = struct {
+    /// Before the run: its breakpoints, its filters.
+    begin: *const fn (self: *Driver, vm: *VM) void,
+    pause: *const fn (self: *Driver, vm: *VM) void,
+};
+
+/// A debug run of `source` that `driver` takes through its pauses, reading and changing
+/// nothing, leaves what a normal one does.
+pub fn expectSameDriven(source: []const u8, options: Options, driver: *Driver) !void {
+    var doc = try Document.parse(testing.allocator, source);
+    defer doc.deinit();
+    if (doc.diagnostics.len > 0) return;
+    const normal = try trace(&doc, .normal, options, null) orelse return;
+    defer testing.allocator.free(normal);
+    const driven = (try trace(&doc, .driven, options, driver)).?;
+    defer testing.allocator.free(driven);
+    try testing.expectEqualStrings(normal, driven);
+}
 
 /// The three runs of `source` leave the same. A script that doesn't compile is left out.
 pub fn expectSame(source: []const u8, options: Options) !void {
     var doc = try Document.parse(testing.allocator, source);
     defer doc.deinit();
     if (doc.diagnostics.len > 0) return;
-    const normal = try trace(&doc, .normal, options) orelse return;
+    const normal = try trace(&doc, .normal, options, null) orelse return;
     defer testing.allocator.free(normal);
     for ([_]Kind{ .debug, .stepped }) |kind| {
         errdefer std.debug.print("as a {t} run:\n{s}\n", .{ kind, source });
-        const other = (try trace(&doc, kind, options)).?;
+        const other = (try trace(&doc, kind, options, null)).?;
         defer testing.allocator.free(other);
         try testing.expectEqualStrings(normal, other);
     }
@@ -50,21 +70,27 @@ pub fn compile(vm: *VM, doc: *const Document, code: *chunk.Chunk, debugging: ?*D
 const Traced = struct {
     vm: VM,
     printed: std.Io.Writer.Allocating = .init(testing.allocator),
+    driver: ?*Driver,
 
     fn print(vm: *VM, message: []const u8) void {
         const self: *Traced = @alignCast(@fieldParentPtr("vm", vm));
         if (std.mem.startsWith(u8, message, "[Benchmark]")) return; // how long it took
         self.printed.writer.writeAll(message) catch {};
     }
+
+    fn pause(vm: *VM) void {
+        const self: *Traced = @alignCast(@fieldParentPtr("vm", vm));
+        self.driver.?.pause(self.driver.?, vm);
+    }
 };
 
 /// What `doc` leaves as a run of `kind`, as text; null when the compiler refuses it.
-fn trace(doc: *const Document, kind: Kind, options: Options) !?[]u8 {
+fn trace(doc: *const Document, kind: Kind, options: Options, driver: ?*Driver) !?[]u8 {
     var debugging: Debugging = .init(testing.allocator, testing.io);
     defer debugging.deinit();
     var files: MemoryVfs = .init(testing.allocator);
     defer files.deinit();
-    var traced: Traced = .{ .vm = try support.initVm() };
+    var traced: Traced = .{ .vm = try support.initVm(), .driver = driver };
     defer traced.printed.deinit();
     const vm = &traced.vm;
     defer vm.deinit();
@@ -80,6 +106,10 @@ fn trace(doc: *const Document, kind: Kind, options: Options) !?[]u8 {
     if (kind == .stepped) {
         vm.debugger_handler = stepIn;
         vm.attention.pause();
+    }
+    if (driver) |given| {
+        vm.debugger_handler = Traced.pause;
+        given.begin(given, vm);
     }
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     errdefer out.deinit();

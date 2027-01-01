@@ -9,6 +9,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Paused = @import("../debug/paused.zig").Paused;
 const stack = @import("../debug/stack.zig");
+const variables = @import("../debug/variables.zig");
 const NO_NAME = @import("../vm/chunk.zig").NO_NAME;
 const VM = @import("../vm/vm.zig").VM;
 const progress = @import("progress.zig");
@@ -245,17 +246,15 @@ fn printStack(vm: *VM, out: *std.Io.Writer) !void {
     try out.writeAll("----------------\n");
 }
 
-fn printGlobals(vm: *VM, out: *std.Io.Writer) !void {
+fn printGlobals(paused: *const Paused, frame: usize, out: *std.Io.Writer) !void {
     try out.writeAll("--- User Globals ---\n");
 
-    var it = vm.globals.iterator();
-    while (it.next()) |entry| {
-        const val = entry.value_ptr.*;
-        if (val.isNative() or val.isClass() or val.isModule()) continue;
-        if (std.mem.eql(u8, entry.key_ptr.*, "GC") or std.mem.eql(u8, entry.key_ptr.*, "Math")) continue;
-
-        try out.print("{s}: ", .{entry.key_ptr.*});
-        try val.stringify(true, out);
+    const globals = try variables.page(paused, paused.vm.allocator, .{ .scope = .globals, .frame = frame }, 0, std.math.maxInt(usize)) orelse return;
+    defer globals.deinit(paused.vm.allocator);
+    for (globals.children) |global| {
+        try global.name.write(out);
+        try out.writeAll(": ");
+        try global.content.value.stringify(true, out);
         try out.writeAll("\n");
     }
     try out.writeAll("--------------------\n");
@@ -276,7 +275,7 @@ fn evaluate(paused: *Paused, input: []const u8, limit_ms: ?u64, out: *std.Io.Wri
         .failed => |failure| switch (failure.kind) {
             .syntax => try out.writeAll("Syntax error.\n"),
             .compile => try out.print("Compile error: {s}\n", .{failure.message}),
-            .run => try out.print("Evaluation failed: {s}\n", .{failure.message}),
+            .run, .limit, .ended => try out.print("Evaluation failed: {s}\n", .{failure.message}),
         },
     }
 }
@@ -355,7 +354,7 @@ pub fn session(vm: *VM, lines: anytype, out: *std.Io.Writer) void {
         else if (isCommand(trimmed, ".st", ".stack"))
             printStack(vm, out)
         else if (isCommand(trimmed, ".g", ".globals"))
-            printGlobals(vm, out)
+            printGlobals(&paused, stack.depth(vm) - 1, out)
         else if (isCommand(trimmed, ".h", ".help"))
             out.writeAll(HELP)
         else

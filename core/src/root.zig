@@ -223,7 +223,9 @@ test {
     _ = @import("debug/debugging_test.zig");
     _ = @import("debug/debug_compile_test.zig");
     _ = @import("debug/paused_test.zig");
+    _ = @import("debug/fuzz_test.zig");
     _ = @import("debug/stack_test.zig");
+    _ = @import("debug/variables_test.zig");
 
     // VFS
     _ = @import("vfs/memory_test.zig");
