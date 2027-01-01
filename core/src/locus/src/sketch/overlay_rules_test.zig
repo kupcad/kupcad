@@ -367,7 +367,7 @@ const BOWS = [_]BowClusters{
 };
 /// How near a cluster's edge bows to the member it is kept as, in zones.
 const BOW_CLOSE: f64 = 1e-3;
-const BOW_ORDERS: u64 = 12;
+const BOW_ORDERS: usize = 12;
 
 test "overlay: bows between two points in clusters clear of each other are each cluster's one edge, its middle member's, whatever order they come in" {
     talloc.begin();
@@ -483,7 +483,7 @@ test "overlay: a crossing has the same bits whichever input is first and whichev
             if (way == 0) {
                 try kept.appendSlice(talloc.allocator(), bits.items);
                 crossed += bits.items.len;
-            } else try testing.expectEqualSlices([2]u64, kept.items, bits.items);
+            } else try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(kept.items), std.mem.sliceAsBytes(bits.items));
         }
     }
     try testing.expect(crossed > 5 * ORDER_CASES);
