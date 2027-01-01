@@ -1542,9 +1542,15 @@ pub const Overlay = struct {
 
     /// Notes at the vertex crossing `c` made what it was computed at, the largest of the
     /// crossings welded there.
+    ///
+    /// A touch hangs on the band it was read at (`contact`), the whole overlay's size: two circles of
+    /// a few units from a sheet computed 4e5 out cross by 1e-10 and touch there. Said to be computed
+    /// at their own reach, the two were two crossings to the next step, 1.5e-4 apart, and the sheet
+    /// was refused as crossing itself.
     fn computeCrossing(self: *Overlay, c: Meeting) void {
         const at = &self.computed.items[c.v];
         at.* = @max(at.*, self.computedOn(self.given.items[c.i]), self.computedOn(self.given.items[c.j]));
+        if (c.touch) at.* = @max(at.*, self.source_size);
     }
 
     /// What a point made on the given edge `g` is computed at, as `Body.computedOn` for a body's:
