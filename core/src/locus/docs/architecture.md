@@ -3447,7 +3447,8 @@ importing only those before it, which the layering test holds):**
   tangent, the direction into it across the cross-section, as OCCT's `GetFaceDir` reads
   every face: a hull's face at 24° to a plate's corner edge 5e-5 long, the plate's corner
   and a wedge of two hulls touching along it; the ReleaseSafe session on a1444371, bz;
-  both did not pair before, 2026-11-21); a shell of negative volume
+  both did not pair before, 2026-11-21), with the other side of its wedge, kept or dropped
+  (`about_edge.Fans.needed`: a wedge is in the order whole or not at all); a shell of negative volume
   a void (`primitives.markVoids`). Shells of one solid touch nowhere (`overlap.Solids`: a
   void the innermost outer shell around a point inside one of its faces): a touch point
   whose face piece and faces about the vertex are of one solid, or where the body touches

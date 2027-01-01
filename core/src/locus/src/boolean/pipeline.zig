@@ -973,7 +973,7 @@ pub const Sides = struct {
     }
 
     /// Whether line `d` lies in the plane of fragment `i`'s face within the angular tolerance, or of
-    /// its twin's: the one region is in the order about it or out of it in both operands.
+    /// its twin's.
     fn holdsLine(self: Sides, i: u32, d: Vec3, tol: Tolerance) bool {
         for ([2]u32{ i, self.classes[i].twin }) |j| {
             if (j == classify.NONE) continue;
@@ -3406,10 +3406,26 @@ fn pairEdge(allocator: std.mem.Allocator, body: *const Body, specs: []sew.EdgeSp
         try about.append(allocator, sides.about(i, from != ends[0], u));
     }
     const line = body.geometry.curve(specs[uses[list[0]].spec].curve);
-    for (runs) |run| {
+    // Of the dropped across their planes those a side in the order needs: the other side of its
+    // wedge, or its twin. Half a wedge in it, the classes of the rest contradict each other (a slit
+    // of a hull's face at 24° to a plate's corner, one side kept and one dropped)
+    across.clearRetainingCapacity();
+    for (runs, 0..) |run, r| {
         if (sides.keeps[run.fragment] != .drop) continue;
-        if (line == .line and !sides.holdsLine(run.fragment, line.line.d, body.tol)) continue;
-        try about.append(allocator, sides.about(run.fragment, run.from != ends[0], null));
+        if (line == .line and !sides.holdsLine(run.fragment, line.line.d, body.tol)) {
+            try across.append(allocator, @intCast(r));
+        } else try about.append(allocator, sides.about(run.fragment, run.from != ends[0], null));
+    }
+    var i: usize = 0;
+    while (i < across.items.len) {
+        const run = runs[across.items[i]];
+        const side = sides.about(run.fragment, run.from != ends[0], null);
+        if (fans.needed(ends, side, about.items)) {
+            try about.append(allocator, side);
+            _ = across.swapRemove(i);
+            // One passed over may be needed by it
+            i = 0;
+        } else i += 1;
     }
     var pairs: std.ArrayList([2]u32) = .empty;
     defer pairs.deinit(allocator);
