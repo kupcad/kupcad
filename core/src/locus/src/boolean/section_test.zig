@@ -4655,6 +4655,39 @@ test "slice: a ring rounded up to beside its crown, or just past it, whole and i
     };
 }
 
+/// Parts of a ring whose highest point is between their ends: how far from the crown their walls are,
+/// in the tube's reach at the zone; how much of a turn they are; and how far under the crown the
+/// plane is, in zones, past the zone of it there and within the zone at the ends.
+const BOWED_AT = [_]f64{ -40, -1.21, 1.37, 40 };
+const BOWED_TURNS = [_]f64{ 4.4, 5.2, 6 };
+const BOWED_LEAN: f64 = 0.9;
+const BOWED_UNDER = [_]f64{ 0.87, 0.93, 1.03 };
+
+test "slice: a part of a ring leaning within the zone, its crown past the zone over the plane only between its ends, has its section, in every frame" {
+    // No end of it crossed the plane by the shared readings, and it was left out unsaid; its wall on the
+    // plane, a run of it took the only marks there were
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (ENDED_RINGS) |radii| for (BOWED_AT) |share| for (BOWED_TURNS) |turn| {
+        const major, const minor = radii;
+        const lean = BOWED_LEAN * tol.zone * major / (2 * (major + minor));
+        const it: EndedRing = .{ .major = major, .minor = minor, .at = major + share * @sqrt(2 * minor * tol.zone), .outside = share < 0, .turn = turn, .lean = lean, .way = turn / 2 };
+        var sheet = try endedSheet(it, &diag);
+        defer sheet.deinit();
+        var ring = try sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, turn, .{}, &diag);
+        defer ring.deinit();
+        const stand = Affine.rotate(vec.Y3, -lean / major).compose(&Affine.rotate(vec.Z3, -it.way)).compose(&Affine.rotate(vec.X3, PI / 2.0));
+        for (BOWED_UNDER) |under| {
+            errdefer std.debug.print("radii {any}, ended {d} reaches off, turn {d}, {d} zones under the crown\n", .{ radii, share, turn, under });
+            const least = it.area((under - 1) * tol.zone);
+            const most = it.area((under + 1) * tol.zone);
+            try nearFrames(&ring, stand, minor - under * tol.zone, (least + most) / 2, (most - least) / 2 + 4 * PI * major * LO_MOVED);
+        }
+    };
+}
+
 /// A roof's upper outline from left to right, `r` the radius of its domes: straight between two
 /// points, or bent up by an arc whose centre is under `c`.
 const RoofEdge = struct { a: Vec2, b: Vec2, c: ?Vec2 = null };

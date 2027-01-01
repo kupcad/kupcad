@@ -1136,6 +1136,14 @@ const Section = struct {
                 // The one circle between the patch's sides is in it; of a tube's two, as its
                 // rims and crowns say
                 const whole = if (surface == .torus) try self.tubeWhole(surface.torus) else [2]bool{ true, true };
+                // Over the plane and under it, with no mark left to end a piece: a part of a ring
+                // leaning within the zone, its crown past the zone over the plane between its two
+                // ends and within it at both. Left out, a ring of radii 8.2 and 10 had no section
+                // 1.17 zones under its crown, for 1.36 (the conditions' audit of 2027-01-01)
+                const marked = for (self.marks.items) |m| {
+                    if (!m.taken) break true;
+                } else false;
+                if (!marked and !whole[0] and !whole[1]) return self.exactly(f, trace_of, axis, whole);
                 var rounds: [2]Round = undefined;
                 const circles = trace_of.slice();
                 for (circles, 0..) |curve, k| {

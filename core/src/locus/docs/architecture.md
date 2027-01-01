@@ -2181,6 +2181,9 @@ flowchart LR
   from a ring whole round its axis is in it where no strand crosses it is read from the order round
   the tube of its rims and the circles it is highest and lowest on (`tubeWhole`), a pole a rim of
   no radius; a ring with a hole in it has no such order and is refused, `not_implemented`.
+  The ends of a ring part turned cross both circles, but one leaning within the zone may have its
+  highest point past the zone over the plane between two ends within the zone of it: with no mark
+  left to end a piece it is cut exactly (`exactly`), by the ends' own heights.
   No station over the plane: no section. None under it: its edges in the
   plane, each run as its coedge runs, the face and so the material on its left; two faces
   rising from one edge run it opposite ways and cancel (a groove's floor). No slope is read, so
