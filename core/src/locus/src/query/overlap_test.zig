@@ -2118,6 +2118,44 @@ test "overlap: a disc that touches the axis at a point, turned in part, is as th
     }
 }
 
+test "overlap: a solid whose tips on its axis are past the tolerance from each other and from its flanks is sound however near, turned whole and past the half, in every frame" {
+    // The stretch of the axis between two tips is a side of theirs alone: not of a tip and itself, nor of a
+    // generator's end off the axis
+    talloc.begin();
+    defer talloc.end();
+    const z = tol.zone;
+    const room = lines(8, .{ .{ 0, -3 }, .{ 1 + 2 * z, -3 }, .{ 1 + 2 * z, 5 }, .{ 0, 5 }, .{ 0, 2.5 * z }, .{ 2 * z, 4 }, .{ 2 * z, -2 }, .{ 0, 0 } });
+    const disc = lines(4, .{ .{ 0, 0 }, .{ 0.15, -3.1 * z }, .{ 0.15, 3.4 }, .{ 0, 4.7 * z } });
+    // A cone's tip under a shallow cap's, its rim a few zones from the axis
+    var cap = lines(3, .{ .{ 0, 0 }, .{ 2.4196 * z, 2.3129 * z }, .{ 0, 4.6258 * z } });
+    const Case = struct { profile: []const primitives.OutlineEdge, at: Tolerance, turn: f64 };
+    cap[1].arc = circleThrough(cap[1].a, cap[1].b, 3.33724 * z);
+    for ([_]Case{
+        .{ .profile = &room, .at = tol, .turn = 2 * std.math.pi },
+        .{ .profile = &disc, .at = tol, .turn = 4.5 },
+        .{ .profile = &cap, .at = fine, .turn = 2 * std.math.pi },
+    }, 0..) |case, k| for (test_moves.movesAt(OUT), 0..) |placed, m| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("profile {d}, move {d}: {f}\n", .{ k, m, diag });
+        var sheet = try primitives.outlines(talloc.allocator(), case.at, &.{case.profile}, &diag);
+        defer sheet.deinit();
+        var solid = try sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, case.turn, .{}, &diag);
+        defer solid.deinit();
+        var moved = try transform.transform(talloc.allocator(), &solid, &placed.affine, .{}, &diag);
+        defer moved.deinit();
+        try overlap.check(talloc.allocator(), &moved, .{ .tolerance = tol }, &diag);
+    };
+}
+
+/// The arc of radius `r` from `a` to `b` to the right of the way between, run clockwise.
+fn circleThrough(a: vec.Vec2, b: vec.Vec2, r: f64) primitives.OutlineArc {
+    const d = vec.sub2(b, a);
+    const l = vec.length2(d);
+    const back = @sqrt(r * r - l * l / 4) / l;
+    return .{ .c = .{ (a[0] + b[0]) / 2 + d[1] * back, (a[1] + b[1]) / 2 - d[0] * back }, .r = r, .ccw = false };
+}
+
 /// A box 2 by 2 by 1 whose top is a fan about its last point.
 const FAN_TRIANGLES = [_][3]u32{ .{ 0, 2, 1 }, .{ 0, 3, 2 }, .{ 0, 1, 5 }, .{ 0, 5, 4 }, .{ 1, 2, 6 }, .{ 1, 6, 5 }, .{ 2, 3, 7 }, .{ 2, 7, 6 }, .{ 3, 0, 4 }, .{ 3, 4, 7 }, .{ 4, 5, 8 }, .{ 5, 6, 8 }, .{ 6, 7, 8 }, .{ 7, 4, 8 } };
 const FAN_POINTS = [_]Vec3{ .{ 0, 0, 0 }, .{ 2, 0, 0 }, .{ 2, 2, 0 }, .{ 0, 2, 0 }, .{ 0, 0, 1 }, .{ 2, 0, 1 }, .{ 2, 2, 1 }, .{ 0, 2, 1 } };
@@ -2624,6 +2662,40 @@ test "overlap: a corner whose short side ends beside the long one and turns away
             defer solid.deinit();
             try overlap.check(talloc.allocator(), &solid, .{}, &diag);
         };
+    };
+}
+
+test "overlap: a slit whose round side rises past the tolerance and comes back within it before its flat side ends is a neck, refused in every frame, and one that never rises past it is a corner that opens" {
+    // The side between the two was read at its middle alone: under the limit there and over it at the
+    // crest, a neck straight up was let off as a corner's, and refused where the caps lay aslant
+    talloc.begin();
+    defer talloc.end();
+    const z = tol.zone;
+    // Where the arc ends, which the flat side goes on past: the crest over it is half of that, the sag
+    // and `END * END / 16 / sag` high, and at the least sag past the arc's end, on no part of it
+    const END = 1.9;
+    for ([_]struct { sag: f64, neck: bool }{ .{ .sag = 1.03, .neck = true }, .{ .sag = 0.9, .neck = true }, .{ .sag = 0.5, .neck = false }, .{ .sag = 0.1, .neck = false } }) |case| for ([_]f64{ 40, 1000 }) |length| for (test_moves.movesAt(OUT), 0..) |placed, m| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{any}, {d} zones long, move {d}: {f}\n", .{ case, length, m, diag });
+        const to: vec.Vec2 = .{ 1 + length * z, END * z };
+        var ring = lines(7, .{ .{ 0, -1 }, .{ 2, -1 }, .{ 2, 0 }, .{ 1, 0 }, to, .{ to[0], 2 }, .{ 0, 2 } });
+        const chord = vec.sub2(to, ring[3].a);
+        const l = vec.length2(chord);
+        const r = (l * l / 4 + case.sag * z * case.sag * z) / (2 * case.sag * z);
+        const back = (r - case.sag * z) / l;
+        ring[3].arc = .{ .c = .{ 1 + chord[0] / 2 + chord[1] * back, chord[1] / 2 - chord[0] * back }, .r = r, .ccw = false };
+        var flat = try primitives.outlines(talloc.allocator(), fine, &.{&ring}, &diag);
+        defer flat.deinit();
+        var sheet = try transform.transform(talloc.allocator(), &flat, &placed.affine, .{}, &diag);
+        defer sheet.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &sheet, placed.affine.vector(vec.Z3), .{}, &diag);
+        defer solid.deinit();
+        const found = overlap.check(talloc.allocator(), &solid, .{ .tolerance = tol }, &diag);
+        if (!case.neck) try found else {
+            try testing.expectError(error.Degenerate, found);
+            try testing.expectEqual(diagnostics.Code.pinched, diag.first().?.code);
+        }
     };
 }
 

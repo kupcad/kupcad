@@ -1566,7 +1566,8 @@ const Parted = struct {
     }
 
     /// Whether one edge joins the two and they are near each other all along it, each place of
-    /// it within `limit` of one of them: its ends and, an arc leaving a chord, its middle. A
+    /// it within `limit` of one of them: its ends and, an arc leaving a chord, its middle and its crest
+    /// (`keepsToOne`). A
     /// chord across a disc joins the arc to its own far end nowhere near it, and a wall
     /// between the two is one as between any others, and so is one whose sides are as near each other
     /// at their other ends: a slanting wall cut off square was let through as a blunt corner. Nor is
@@ -1588,10 +1589,9 @@ const Parted = struct {
                 .face => |f| try self.isCorner(f, joint.far),
             };
             if (!meets) continue;
-            const middle = joint.item.middle(body);
             const apart = @min(b.from(body, body.point(near)), a.from(body, body.point(joint.far)));
             const ends_near = self.decide.within(apart, limit) != .apart;
-            if (!ends_near or self.decide.within(@min(a.from(body, middle), b.from(body, middle)), limit) == .apart) continue;
+            if (!ends_near or !self.keepsToOne(joint.item, a, b, limit)) continue;
             // Near each other at their other ends too, they are the sides of a thin wall, whatever
             // way it is cut off here, but where one of them only crosses the tip the other
             // starts from
@@ -1607,6 +1607,14 @@ const Parted = struct {
             .edge => |e| b == .face and try self.joinedBySide(e, b.face, limit),
             .vertex, .face => false,
         };
+    }
+
+    /// Whether each place of `item` is within `limit` of `a` or of `b` (`Item.places`).
+    fn keepsToOne(self: *const Parted, item: Item, a: Feature, b: Feature, limit: f64) bool {
+        for ([_]Feature{ a, b }) |to| for (item.places(self.body, to).slice()) |p| {
+            if (self.decide.within(@min(a.from(self.body, p), b.from(self.body, p)), limit) == .apart) return false;
+        };
+        return true;
     }
 
     /// Whether one of the two is an arc and the other lies in its plane, so that the arc bends towards it or
