@@ -745,3 +745,21 @@ test "VM: a chunk owns its locals' names, which outlive the document they were r
     }
     try testing.expect(first and second);
 }
+
+test "VM: globals read and written in a loop, through a warm cache and a cold one" {
+    // A warm cache keeps the run in the dispatch loop (runUntil), a cold one and any
+    // instruction hook take the longer way: all of them give the same
+    const sum = "i = 0\ns = 0\nwhile i < 10\n  s += i\n  i += 1\nend\nr = [s, i]";
+    // A class stored where the cache is warm still takes the name of what it is assigned to
+    const named = "k = 0\ni = 0\nwhile i < 3\n  k = i < 2 ? i : Data.define(:x)\n  i += 1\nend\nr = \"#{k}\"";
+    // A global defined midway makes every cache cold again
+    const defined_midway = "i = 0\ns = 0\nwhile i < 6\n  if i == 3\n    late = 100\n  end\n  s += i\n  i += 1\nend\nr = s + late";
+    try test_support.expectScripts(&.{
+        .{ .src = sum, .expected = .{ .nums = &.{ 45, 10 } } },
+        .{ .src = sum, .expected = .{ .nums = &.{ 45, 10 } }, .gc_stress = true },
+        .{ .src = named, .expected = .{ .str = "k" } },
+        .{ .src = named, .expected = .{ .str = "k" }, .gc_stress = true },
+        .{ .src = defined_midway, .expected = .{ .num = 115 } },
+        .{ .src = test_support.rescued("i = 0\nwhile i < 3\n  i += 1\n  missing if i == 2\nend"), .expected = .{ .str = "NameError: Undefined variable 'missing'" } },
+    });
+}
