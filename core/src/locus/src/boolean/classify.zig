@@ -158,6 +158,9 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const 
     }
     const twin_of = try twins(allocator, fragments, pieces.items, ranges);
     defer allocator.free(twin_of);
+    // The fragments are asked in the operands' order and their faces', which ranks nothing:
+    // each pass over them gathers its refusals (`diagnostics.Refusals`)
+    var refusals: diagnostics.Refusals = .{};
     for (fragments.items.items, 0..) |fragment, i| {
         try options.checkCancel();
         const body = paves.operands[fragment.operand];
@@ -179,10 +182,17 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const 
         // other imprint has no region
         try paves.coplanarWith(fragment.operand, fragment.face, &partners);
         if (partners.items.len == 0) continue;
-        try samplesOf(allocator, paves, fragments, i, &samples, diag);
-        if (try sameDomain(paves, body, f, 1 - fragment.operand, samples.items, partners.items, diag) != null)
-            return diag.fail(error.IntersectionFailed, .{ .code = .imprint_unmatched, .entity = .of(.face, fragment.face), .label = "a fragment of a face in one plane with the other operand's, inside one of them, with no fragment of it over the same pieces: the two imprints disagree" });
+        const mark = diagnostics.Refusals.mark(diag);
+        const inside = alike: {
+            samplesOf(allocator, paves, fragments, i, &samples, diag) catch |err| break :alike err;
+            break :alike sameDomain(paves, body, f, 1 - fragment.operand, samples.items, partners.items, diag);
+        } catch |err| {
+            try refusals.caught(diag, mark, err);
+            continue;
+        };
+        if (inside != null) refusals.add(error.IntersectionFailed, .{ .code = .imprint_unmatched, .entity = .of(.face, fragment.face), .label = "a fragment of a face in one plane with the other operand's, inside one of them, with no fragment of it over the same pieces: the two imprints disagree" });
     }
+    try refusals.settle(diag);
 
     // The others' components, across the pieces the other operand touches nowhere but at
     // their ends
@@ -211,16 +221,21 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const 
     for (fragments.items.items, 0..) |fragment, i| {
         if (decided[i]) continue;
         try options.checkCancel();
-        const class = (try bySeam(allocator, paves, &seams, fragments, i, true, diag)) orelse continue;
+        const mark = diagnostics.Refusals.mark(diag);
+        const class = bySeam(allocator, paves, &seams, fragments, i, true, diag) catch |err| {
+            try refusals.caught(diag, mark, err);
+            continue;
+        } orelse continue;
         seam_of[i] = @backingInt(class);
         const root = union_find.rootOf(parent, @intCast(i));
         if (class_of[root] == NO_CLASS) {
             class_of[root] = @backingInt(class);
             seamed[root] = true;
         } else if (class_of[root] != @backingInt(class)) {
-            return diag.fail(error.IntersectionFailed, .{ .code = .unclassified, .entity = .of(.face, fragment.face), .label = "a fragment whose seams put it on the other side of the other operand from a fragment it shares a piece with that the other touches nowhere" });
+            refusals.add(error.IntersectionFailed, .{ .code = .unclassified, .entity = .of(.face, fragment.face), .label = "a fragment whose seams put it on the other side of the other operand from a fragment it shares a piece with that the other touches nowhere" });
         }
     }
+    try refusals.settle(diag);
 
     // The rest: by their component's seams, else by every reading of the component, which
     // must all agree. A fragment with no reading of its own (every sample and corner on the
@@ -247,23 +262,13 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const 
             stats.by_contagion += 1;
             continue;
         }
-        // A ray from a sample clear of the other operand by the intersection tolerance, the
-        // band within which the paves put points on its faces; else from a corner the paves
-        // put on nothing of it; else by every seam (a fragment within the tolerance of the
-        // other's boundary all over, its pieces on it agreeing, as OCCT's `IsInternalFace`
-        // reads a split face by the wedge at its section edge); last a ray from a sample
-        // clear by the zone (a sliver narrower than the tolerance beside a face of the
-        // other, whose pieces say nothing)
-        const zone = paves.operands[1 - fragment.operand].tol.zone;
-        const class = if (beyondBox(paves, fragments, &indexes, i, paves.tol.xsect)) .outside else read: {
-            try samplesOf(allocator, paves, fragments, i, &samples, diag);
-            break :read (try byRay(allocator, paves, &indexes, fragment.operand, samples.items, paves.tol.xsect, options, diag)) orelse
-                (try byCorner(allocator, paves, &indexes, fragments, i, on, &corners, options, diag)) orelse
-                (try bySeam(allocator, paves, &seams, fragments, i, false, diag)) orelse
-                (try byRay(allocator, paves, &indexes, fragment.operand, samples.items, zone, options, diag)) orelse {
-                try unread.append(allocator, @intCast(i));
-                continue;
-            };
+        const mark = diagnostics.Refusals.mark(diag);
+        const class = readingOf(allocator, paves, &indexes, &seams, fragments, i, on, &samples, &corners, options, diag) catch |err| {
+            try refusals.caught(diag, mark, err);
+            continue;
+        } orelse {
+            try unread.append(allocator, @intCast(i));
+            continue;
         };
         stats.rays += 1;
         classes[i].class = class;
@@ -273,8 +278,9 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const 
         }
         // Each further reading of the component checks the others
         stats.checks += 1;
-        if (@backingInt(class) != class_of[root]) return diag.fail(error.IntersectionFailed, .{ .code = .unclassified, .entity = .of(.face, fragment.face), .label = "a fragment whose ray disagrees with another ray of its component (fragments joined across pieces the other operand does not touch)" });
+        if (@backingInt(class) != class_of[root]) refusals.add(error.IntersectionFailed, .{ .code = .unclassified, .entity = .of(.face, fragment.face), .label = "a fragment whose ray disagrees with another ray of its component (fragments joined across pieces the other operand does not touch)" });
     }
+    try refusals.settle(diag);
     for (unread.items) |i| {
         const fragment = fragments.items.items[i];
         const root = union_find.rootOf(parent, i);
@@ -283,6 +289,24 @@ pub fn run(allocator: std.mem.Allocator, paves: *const Paves, fragments: *const 
         stats.by_contagion += 1;
     }
     return classes;
+}
+
+/// Fragment `i`'s own reading, null where nothing of it tells.
+/// A ray from a sample clear of the other operand by the intersection tolerance, the
+/// band within which the paves put points on its faces; else from a corner the paves
+/// put on nothing of it; else by every seam (a fragment within the tolerance of the
+/// other's boundary all over, its pieces on it agreeing, as OCCT's `IsInternalFace`
+/// reads a split face by the wedge at its section edge); last a ray from a sample
+/// clear by the zone (a sliver narrower than the tolerance beside a face of the
+/// other, whose pieces say nothing)
+fn readingOf(allocator: std.mem.Allocator, paves: *const Paves, indexes: *const [2]index_mod.FaceIndex, seams: *Seams, fragments: *const Fragments, i: usize, on: []const u2, samples: *std.ArrayList(Vec3), corners: *std.ArrayList(Vec3), options: diagnostics.Options, diag: *Diagnostics) Error!?Class {
+    const operand = fragments.items.items[i].operand;
+    if (beyondBox(paves, fragments, indexes, i, paves.tol.xsect)) return .outside;
+    try samplesOf(allocator, paves, fragments, i, samples, diag);
+    return (try byRay(allocator, paves, indexes, operand, samples.items, paves.tol.xsect, options, diag)) orelse
+        (try byCorner(allocator, paves, indexes, fragments, i, on, corners, options, diag)) orelse
+        (try bySeam(allocator, paves, seams, fragments, i, false, diag)) orelse
+        byRay(allocator, paves, indexes, operand, samples.items, paves.operands[1 - operand].tol.zone, options, diag);
 }
 
 /// Fragment `i`'s samples into `out`; a fragment with no area is refused.

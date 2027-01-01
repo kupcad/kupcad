@@ -7922,3 +7922,28 @@ test "degeneracy: two boxes in one plane to within the tolerance, with a corner 
         }
     }
 }
+
+test "degeneracy: a box on another turned a hair, an edge of one crossing an edge of the other at its limit to rounding and in an end strip of it, is refused too short whichever comes first" {
+    talloc.begin();
+    defer talloc.end();
+    // The crossing was asked of the first operand's edge alone before its refusal was taken:
+    // `at_tolerance` by the one edge, `edge_too_short` by the other (find 5 of the condition
+    // audit, 2027-01-01)
+    var upper = try fuzzHullPlaced(&cornersOf(.{ .{ 0.2412490000742138, 2.8181197490280345 }, .{ 1.770933374662572, 4.106555123519741 }, .{ 0.4824980001406849, 5.636239498143931 }, .{ -1.0471863744476733, 4.3478041236522245 } }, 1.99998, 3.0000000000458433), vec.Z3, 0, null, vec.ZERO3, vec.ZERO3);
+    defer upper.deinit();
+    var lower = try fuzzHullPlaced(&cornersOf(.{ .{ 0.24126710831676168, 2.818082572274008 }, .{ 1.7709281731985722, 4.1064983132707376 }, .{ 0.4824540812401872, 5.63622865485517 }, .{ -1.0472069836416233, 4.347812913858441 } }, 0.99999, 2), vec.Z3, 0, null, vec.ZERO3, vec.ZERO3);
+    defer lower.deinit();
+    for ([2][2]*const Body{ .{ &upper, &lower }, .{ &lower, &upper } }) |operands| {
+        try expectRefused(operands[0], operands[1], .edge_too_short);
+    }
+}
+
+/// The corners of an upright prism over `outline` from `lo` to `hi`.
+fn cornersOf(outline: [4]vec.Vec2, lo: f64, hi: f64) [8]Vec3 {
+    var out: [8]Vec3 = undefined;
+    for (outline, out[0..4], out[4..]) |q, *bottom, *top| {
+        bottom.* = .{ q[0], q[1], lo };
+        top.* = .{ q[0], q[1], hi };
+    }
+    return out;
+}

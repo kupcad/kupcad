@@ -1401,7 +1401,7 @@ fn pinchedAtPoint(allocator: std.mem.Allocator, paves: *const pave.Paves, fragme
 fn refuseCollapsed(allocator: std.mem.Allocator, paves: *const pave.Paves, fragments: *const imprint.Fragments, op: Op, options: diagnostics.Options, diag: *Diagnostics) Error!void {
     const sides = try classify.collapsedSides(allocator, paves, fragments.collapsed.items, options, diag);
     defer allocator.free(sides);
-    var at: ?diagnostics.Finding = null;
+    var refusals: diagnostics.Refusals = .{};
     for (fragments.collapsed.items, sides) |c, side| {
         const class = side orelse continue;
         if (select.keep(op, c.operand, class) == .drop) continue;
@@ -1409,13 +1409,13 @@ fn refuseCollapsed(allocator: std.mem.Allocator, paves: *const pave.Paves, fragm
         const long = vec.distance(paves.point(c.vertices[0]), paves.point(c.vertices[1]));
         switch (paves.decide.within(long, limit)) {
             .same => {},
-            .at_tolerance => |r| if (at == null) {
-                at = .{ .code = .at_tolerance, .entity = .of(.edge, c.edge), .label = if (c.operand == 0) "the tip of a needle of the first operand, past the one vertex the second operand crosses its edges at," else "the tip of a needle of the second operand, past the one vertex the first operand crosses its edges at,", .measured = r.measured, .threshold = r.limit };
+            .at_tolerance => |r| {
+                refusals.add(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, c.edge), .label = if (c.operand == 0) "the tip of a needle of the first operand, past the one vertex the second operand crosses its edges at," else "the tip of a needle of the second operand, past the one vertex the first operand crosses its edges at,", .measured = r.measured, .threshold = r.limit });
             },
-            .apart => return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.edge, c.edge), .label = if (c.operand == 0) "the edges of a needle of the first operand that the result keeps, one line past where the second operand crosses them," else "the edges of a needle of the second operand that the result keeps, one line past where the first operand crosses them,", .measured = widthAt(paves, c), .threshold = limit }),
+            .apart => refusals.add(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.edge, c.edge), .label = if (c.operand == 0) "the edges of a needle of the first operand that the result keeps, one line past where the second operand crosses them," else "the edges of a needle of the second operand that the result keeps, one line past where the first operand crosses them,", .measured = widthAt(paves, c), .threshold = limit }),
         }
     }
-    if (at) |finding| return diag.fail(error.Degenerate, finding);
+    return refusals.settle(diag);
 }
 
 /// How far apart the edges of `c`'s operand that closed onto it stand at its ends, at most: their
@@ -1555,32 +1555,37 @@ fn refuseLyingOnOwn(allocator: std.mem.Allocator, paves: *const pave.Paves, frag
     std.sort.pdq([2]u32, pairs.out.items, {}, vec.pairBefore);
     var samples: std.ArrayList(Vec3) = .empty;
     defer samples.deinit(allocator);
-    // A pair at the tolerance to rounding, refused once no pair lies clearly
-    var at: ?diagnostics.Finding = null;
+    var refusals: diagnostics.Refusals = .{};
     for (pairs.out.items) |pair| {
         const i = kept.items[pair[0]];
         const j = kept.items[pair[1]];
         const fi = fragments.items.items[i];
-        if (pairs.same(pair[0], pair[1])) return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, fi.face), .label = if (fi.operand == 0) "two pieces of faces of the first operand over the same edges, a feature of it the cut closed below the tolerance," else "two pieces of faces of the second operand over the same edges, a feature of it the cut closed below the tolerance,", .threshold = paves.tol.xsect });
+        if (pairs.same(pair[0], pair[1])) {
+            refusals.add(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, fi.face), .label = if (fi.operand == 0) "two pieces of faces of the first operand over the same edges, a feature of it the cut closed below the tolerance," else "two pieces of faces of the second operand over the same edges, a feature of it the cut closed below the tolerance,", .threshold = paves.tol.xsect });
+            continue;
+        }
         // Facing apart, the only others `visit` keeps: either lying on the other decides it,
         // whichever is asked first (`canonical.either`)
         const orders = [2][2]u32{ .{ i, j }, .{ j, i } };
         var lies: [2]canonical.Verdict = undefined;
-        for (orders, &lies) |order, *v| v.* = try lyingOn(allocator, paves, fragments, order[0], order[1], &samples, diag);
+        const mark = diagnostics.Refusals.mark(diag);
+        for (orders, &lies) |order, *v| v.* = lyingOn(allocator, paves, fragments, order[0], order[1], &samples, diag) catch |err| refused: {
+            try refusals.caught(diag, mark, err);
+            break :refused .apart;
+        };
         for (orders, lies) |order, v| {
             if (v != .same) continue;
             const fragment = fragments.items.items[order[0]];
-            return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, fragment.face), .label = if (fragment.operand == 0) "a piece of a face of the first operand lying on another face of it facing apart, a band of it thinner than the tolerance which the cut left on its own," else "a piece of a face of the second operand lying on another face of it facing apart, a band of it thinner than the tolerance which the cut left on its own,", .threshold = paves.tol.xsect });
+            refusals.add(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, fragment.face), .label = if (fragment.operand == 0) "a piece of a face of the first operand lying on another face of it facing apart, a band of it thinner than the tolerance which the cut left on its own," else "a piece of a face of the second operand lying on another face of it facing apart, a band of it thinner than the tolerance which the cut left on its own,", .threshold = paves.tol.xsect });
         }
-        if (at == null) for (orders, lies) |order, v| switch (v) {
+        for (orders, lies) |order, v| switch (v) {
             .at_tolerance => |c| {
-                at = .{ .code = .at_tolerance, .entity = .of(.face, fragments.items.items[order[1]].face), .label = "a piece of a face lying on another face of its operand or not, a corner at the reach of its plane to rounding", .measured = c.measured, .threshold = c.limit };
-                break;
+                refusals.add(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, fragments.items.items[order[1]].face), .label = "a piece of a face lying on another face of its operand or not, a corner at the reach of its plane to rounding", .measured = c.measured, .threshold = c.limit });
             },
             else => {},
         };
     }
-    if (at) |d| return diag.fail(error.Degenerate, d);
+    return refusals.settle(diag);
 }
 
 /// Whether fragment `i` lies in the plane of fragment `j`'s face (a verdict, at the
