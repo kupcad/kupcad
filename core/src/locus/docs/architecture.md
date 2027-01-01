@@ -4070,8 +4070,7 @@ through the middle is the corner only to rounding, so a face's boundary is read 
 edges' end vertices too (`in_face.boundaryEdgeDistance`: each vertex's ball, as OCCT's
 tolerance tube closes round an edge's ends): a ring's corner is on the boundary exactly,
 by its vertex.
-Free-form images keep the sampled acceptance until their pieces get control-polygon hulls
-(M5). So no polyline of the boundary stands in for it and
+So no polyline of the boundary stands in for it and
 lines, circles, ellipses and NURBS are one case; periodic parameters are moved by whole
 periods into the face's box. A planar face whose edges are lines and circles' arcs takes
 the same answer from the exact crossing parity of a ray in its plane, one count for
@@ -4849,7 +4848,12 @@ the edge's start to its end, lifts onto the edge's curve within `approx` (level 
 asks it at seven between the ends) and, at level 1, lies in its face's UV box within the zone over the surface's metric there (`pcurve_outside_box`), and consecutive coedges of a loop join
 in UV within that slack (`pcurves_disjoint`); a period apart is no joint, for every maker's loops
 close in UV and a piece of a seam drawn at the other end of the turn measured a cylinder at half
-its volume (2027-01-01). Where the
+its volume (2027-01-01). A degenerate edge has a pcurve (`pcurve_missing`), for the
+projection of a point says nothing of the places it runs through: passed by, a sphere's pole with none
+was sound and its mass refused (2027-01-02); any other edge's place is its curve's projection. Where
+the turn such an edge runs on cannot be told the face is `limit_exceeded` (its shell's error is infinite, so
+no way round is read off the other faces), and one whose measured area is negative is wound
+backwards (`integrals.runsBackwards`). Where the
 face is a point, from side to side of its box within the zone (a pole, an apex: the metric
 vanishes), the slack is the zone over the metric where the face is widest (`check.slackAt`): every parameter is one place in space there, so the lift
 says nothing of a degenerate edge's pcurve, but the face is measured and meshed by it. With

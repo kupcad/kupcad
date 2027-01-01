@@ -2534,3 +2534,23 @@ test "structural rules: a coedge's pcurve and the curve a surface is swept from,
         try expectRule(&body, .geometric, .index_out_of_range);
     }
 }
+
+test "geometric rules: a pole's or an apex's edge with no pcurve is named" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const primitives = @import("../construct/primitives.zig");
+    for ([_]bool{ false, true }) |cone| {
+        const whole = if (cone) try primitives.cone(testing.allocator, tol, 2, 0, 3, false, &diag) else try primitives.sphere(testing.allocator, tol, 2, &diag);
+        defer @constCast(&whole).deinit();
+        var poles: usize = 0;
+        for (whole.coedges.items, 0..) |c, i| {
+            if (!whole.edge(c.edge).flags.degenerate) continue;
+            poles += 1;
+            var body = try whole.clone(testing.allocator);
+            defer body.deinit();
+            body.coedges.items[i].pcurve = .none;
+            try testing.expectEqual(1, try countRule(&body, .pcurve_missing));
+        }
+        try testing.expect(poles > 0);
+    }
+}

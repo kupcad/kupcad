@@ -93,7 +93,7 @@ const RESULT_CHECKS = [_]Code{
     .pcurve_outside_box,        .pcurves_disjoint,          .uv_box_outside_domain,     .uv_box_wraps,
     .loop_winding,              .shell_inside_out,          .vertices_too_close,        .sliver_face,
     .hole_outside_outer,        .at_tolerance,              .seam_flag,                 .limit_exceeded,
-    .below_feature_size,        .not_positive,
+    .below_feature_size,        .not_positive,              .pcurve_missing,
 };
 /// The checker's failures its malformed cases do not break, and the checker's test that
 /// does (topology/check_test.zig; what the measure cannot say, measure/accuracy_test.zig).
@@ -102,6 +102,7 @@ const RESULT_CHECKS_ELSEWHERE = [_]struct { code: Code, by: []const u8 }{
     .{ .code = .uv_box_wraps, .by = "checker: UV boxes outside a cylinder's domain, and one that wraps" },
     .{ .code = .pcurve_outside_box, .by = "global rules: the pcurves of every curved primitive …: a box too small … named" },
     .{ .code = .pcurves_disjoint, .by = "global rules: the pcurves of every curved primitive …: a pcurve astray … named" },
+    .{ .code = .pcurve_missing, .by = "geometric rules: a pole's or an apex's edge with no pcurve is named" },
     .{ .code = .limit_exceeded, .by = "accuracy: a shell within its error has no sign, and one past the promise … unmeasured, not passed" },
 };
 

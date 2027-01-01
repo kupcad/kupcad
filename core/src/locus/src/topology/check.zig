@@ -994,6 +994,9 @@ const Checker = struct {
                 if (c == .none) continue;
                 const f = b.loop(b.coedge(c).loop).face;
                 const surface = b.geometry.surface(b.face(f).surface);
+                // A point is projected to no more than one place of those its pcurve runs through:
+                // passed by, a sphere or a cone with a pole's lost was sound, and its mass refused
+                if (e.flags.degenerate and surface != .plane and b.coedge(c).pcurve.isNone()) try self.add(.pcurve_missing, .of(.coedge, @backingInt(c)), 0, 0);
                 var sampled: f64 = 0;
                 var k: usize = 0;
                 while (k < EDGE_SAMPLES) : (k += 1) {
@@ -1406,8 +1409,8 @@ const Checker = struct {
     /// nothing of where a pcurve runs, by which the face is measured and meshed all the same:
     /// there the slack is the zone where the face is widest (`slackAt`): a sphere's pole a turn along measured half its volume with no finding, and
     /// with its degenerate edges left out none (find nq). A degenerate edge, and a joint
-    /// with one, is such a point by its flag, however far off it the metric is read. A coedge without a pcurve (on a
-    /// plane) takes no part. A level-1 rule, which every solid
+    /// with one, is such a point by its flag, however far off it the metric is read. A coedge without a pcurve takes no
+    /// part, its place being its curve's projection (a degenerate edge's has one, `pcurve_missing`). A level-1 rule, which every solid
     /// an operation makes is held to: a face is measured and meshed over its box and its
     /// pcurves, and one whose pcurves ran a turn past its box was made and measured wrong,
     /// every other rule of the level holding (find nd: a leaning disc of 4.18879 for 3.14159).
