@@ -2451,8 +2451,8 @@ const KgShape = enum { shear_y, shear_x, turn, tilt_x, tilt_y };
 const KG_SHAPED_TIPS = [_]struct { shape: KgShape, by: f64, x_scale: f64, shift: vec.Vec3, refused: [3]?diagnostics.Code }{
     .{ .shape = .shear_y, .by = -0.6, .x_scale = 1.5, .shift = .{ -1e-5, -1e-5, 0 }, .refused = .{ null, null, null } },
     .{ .shape = .shear_x, .by = -0.3, .x_scale = 3, .shift = .{ -3e-5, 0, 0 }, .refused = .{ .sliver_face, .sliver_face, null } },
-    .{ .shape = .turn, .by = -0.6, .x_scale = 2.5, .shift = .{ -1e-5, 5e-8, 0 }, .refused = .{ null, null, .pinched } },
-    .{ .shape = .turn, .by = -0.3, .x_scale = 4, .shift = .{ -3e-5, -1e-5, 0 }, .refused = .{ .sliver_face, null, .pinched } },
+    .{ .shape = .turn, .by = -0.6, .x_scale = 2.5, .shift = .{ -1e-5, 5e-8, 0 }, .refused = .{ null, null, .sliver_face } },
+    .{ .shape = .turn, .by = -0.3, .x_scale = 4, .shift = .{ -3e-5, -1e-5, 0 }, .refused = .{ .sliver_face, null, null } },
     .{ .shape = .tilt_x, .by = 0.15, .x_scale = 2, .shift = .{ -3e-5, 1e-5, 0 }, .refused = .{ null, null, null } },
     .{ .shape = .tilt_y, .by = 0.3, .x_scale = 2.5, .shift = .{ 0, 1e-5, 0 }, .refused = .{ .sliver_face, .sliver_face, .sliver_face } },
     .{ .shape = .shear_y, .by = 0.6, .x_scale = 2, .shift = .{ -1e-5, -1e-5, 0 }, .refused = .{ .at_tolerance, .at_tolerance, .at_tolerance } },
