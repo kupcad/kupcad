@@ -693,6 +693,27 @@ test "report: overlapping at a corner, the faces away from the other preserved, 
     try testing.expectEqual(@as(usize, 3), reversed);
 }
 
+test "report: two faces of one operand made one are split, neither preserved" {
+    // A pyramid whose base is two triangles, no face of them cut by the box: each is whole in
+    // the one face they make
+    var a = try polyhedron(&.{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 1, 1, 0 }, .{ 0, 1, 0 }, .{ 0.5, 0.5, 1 } }, &.{ .{ 0, 2, 1 }, .{ 0, 3, 2 }, .{ 0, 1, 4 }, .{ 1, 2, 4 }, .{ 2, 3, 4 }, .{ 3, 0, 4 } });
+    defer a.deinit();
+    try testing.expectEqual(@as(usize, 6), a.counts().faces);
+    var b = try box(.{ 0.25, 0.25, 0.25 }, .{ 0.75, 0.75, 2 });
+    defer b.deinit();
+    var r = pipeline.Report.init(talloc.allocator());
+    defer r.deinit();
+    var u = try reported(&a, &b, .@"union", .{}, &r);
+    defer u.deinit();
+    var halves: usize = 0;
+    for (r.faces.items) |m| {
+        if (m.operand != 0 or m.input != 0 and m.input != 1) continue;
+        try testing.expectEqual(pipeline.Role.split, m.role);
+        halves += 1;
+    }
+    try testing.expectEqual(@as(usize, 2), halves);
+}
+
 test "report: boxes touching face to face, coincident, their contacts the shared square's corners, the tops merged" {
     var a = try box(.{ 0, 0, 0 }, .{ 1, 1, 1 });
     defer a.deinit();
@@ -779,6 +800,37 @@ test "report: the result's faces carry their input faces' tags, split and merged
     try rootNames(&u.tags, u.face(@import("../topology/types.zig").FaceIndex.of(top)).tag, &names);
     try testing.expect(std.mem.indexOfScalar(u32, names.items, 100 + facing(&a, vec.Z3)) != null);
     try testing.expect(std.mem.indexOfScalar(u32, names.items, 200 + facing(&b, vec.Z3)) != null);
+}
+
+test "report: a face cut in two has a tag to each part, one left whole its own" {
+    // A bar standing across the plate's middle, out past both its sides and under it
+    var plate = try box(.{ 0, 0, 0 }, .{ 3, 1, 1 });
+    defer plate.deinit();
+    var bar = try box(.{ 1, -1, -1 }, .{ 2, 2, 2 });
+    defer bar.deinit();
+    for (plate.faces.items, 0..) |*f, i| f.tag = try plate.tags.named(talloc.allocator(), 1, @intCast(i));
+    var r = pipeline.Report.init(talloc.allocator());
+    defer r.deinit();
+    var u = try reported(&plate, &bar, .@"union", .{}, &r);
+    defer u.deinit();
+    for ([_]Vec3{ vec.Y3, vec.Z3, vec.X3 }) |n| for ([_]Vec3{ n, vec.neg(n) }) |way| {
+        const face = facing(&plate, way);
+        var tags: [2]@import("../topology/types.zig").Tag = undefined;
+        var count: usize = 0;
+        for (r.faces.items) |m| {
+            if (m.operand != 0 or m.input != face) continue;
+            tags[count] = u.face(@import("../topology/types.zig").FaceIndex.of(m.result)).tag;
+            count += 1;
+        }
+        const own = plate.face(@import("../topology/types.zig").FaceIndex.of(face)).tag;
+        if (n[0] != 0) {
+            try testing.expectEqual(@as(usize, 1), count);
+            try testing.expectEqual(own, tags[0]);
+            continue;
+        }
+        try testing.expectEqual(@as(usize, 2), count);
+        try testing.expect(tags[0] != tags[1] and tags[0] != own and tags[1] != own);
+    };
 }
 
 /// A trace sink keeping the phases' names, and the report's text.
@@ -1376,6 +1428,35 @@ test "boolean: an operand valid at its own tolerance but not at the larger one t
     var u = try sound(&tetra, &near, .@"union");
     defer u.deinit();
     try testing.expectEqual([2]usize{ 2, 0 }, shellKinds(&u));
+}
+
+test "boolean: two operands each with a gap too narrow, one at the minimum feature size to rounding and one below it, are refused below it whichever comes first" {
+    talloc.begin();
+    defer talloc.end();
+    // The first operand asked was the one reported: `at_tolerance` or `below_feature_size`
+    // by the order the operands came in (2027-01-01)
+    var at = try gapped(4e-5, 0);
+    defer at.deinit();
+    var below = try gapped(3.3e-5, 5);
+    defer below.deinit();
+    for ([2][2]*const Body{ .{ &at, &below }, .{ &below, &at } }) |operands| {
+        for ([_]Op{ .@"union", .intersection, .difference }) |op| {
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), operands[0], operands[1], op, .{}, &diag, null));
+            try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
+            try testing.expectApproxEqAbs(3.3e-5, diag.first().?.measured, 1e-9);
+        }
+    }
+}
+
+/// Two unit boxes `gap` apart along x, the first's corner at `x`.
+fn gapped(gap: f64, x: f64) !Body {
+    var left = try box(.{ x, 0, 0 }, .{ x + 1, 1, 1 });
+    defer left.deinit();
+    var right = try box(.{ x + 1 + gap, 0, 0 }, .{ x + 2 + gap, 1, 1 });
+    defer right.deinit();
+    return sound(&left, &right, .@"union");
 }
 
 test "boolean: the report keeps the result's nearest features that do not meet, which the next boolean with it refuses" {

@@ -24,6 +24,8 @@ const overlay_mod = @import("../sketch/overlay.zig");
 const overlap = @import("../query/overlap.zig");
 const test_moves = @import("../test_moves.zig");
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
+const face_edges = @import("../query/face_edges.zig");
+const in_face = @import("../query/in_face.zig");
 const planar_faces = @import("planar_faces.zig");
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
@@ -390,5 +392,153 @@ test "planar faces: the segments two faces lie on each other along past their ne
         for (want) |w| for (found.items) |f| {
             if (f.ends[0] == w.ends[0] and f.ends[1] == w.ends[1] and (f.at != null) == w.at_limit) break;
         } else return error.TestUnexpectedResult;
+    };
+}
+
+test "planar faces: a box's top in two triangles read as one face: a point in either or on the edge between them is inside, one past the outline outside, one on it on the boundary, indexed or not, mirrored and far (the condition sweep)" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    const corners = [8]Vec3{ .{ 0, 0, 0 }, .{ 2, 0, 0 }, .{ 2, 1, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 1 }, .{ 2, 0, 1 }, .{ 2, 1, 1 }, .{ 0, 1, 1 } };
+    const triangles = [12][3]u32{ .{ 4, 5, 6 }, .{ 4, 6, 7 }, .{ 0, 2, 1 }, .{ 0, 3, 2 }, .{ 0, 1, 5 }, .{ 0, 5, 4 }, .{ 1, 2, 6 }, .{ 1, 6, 5 }, .{ 2, 3, 7 }, .{ 2, 7, 6 }, .{ 3, 0, 4 }, .{ 3, 4, 7 } };
+    // Places on the top, whether each is in it, and how far its outline is
+    const asked = [_]struct { at: Vec2, place: std.meta.Tag(in_face.Placed), off: f64 }{
+        .{ .at = .{ 1.5, 0.25 }, .place = .inside, .off = 0.25 },
+        .{ .at = .{ 0.5, 0.75 }, .place = .inside, .off = 0.25 },
+        .{ .at = .{ 1, 0.5 }, .place = .inside, .off = 0.5 },
+        .{ .at = .{ 2.5, 0.5 }, .place = .outside, .off = 0.5 },
+        .{ .at = .{ -0.25, 0.5 }, .place = .outside, .off = 0.25 },
+        .{ .at = .{ 1, 1.25 }, .place = .outside, .off = 0.25 },
+        .{ .at = .{ 1, 0 }, .place = .boundary, .off = 0 },
+        .{ .at = .{ 0, 0.5 }, .place = .boundary, .off = 0 },
+    };
+    for (test_moves.MOVES) |move| {
+        errdefer std.debug.print("{s}\n", .{move.name});
+        var drawn = try primitives.polyhedron(allocator, tol, &corners, &triangles, &diag);
+        defer drawn.deinit();
+        var solid = try transform.transform(allocator, &drawn, &move.affine, .{}, &diag);
+        defer solid.deinit();
+        const up = vec.normalized(vec.sub(move.affine.point(vec.Z3), move.affine.point(vec.ZERO3))).?;
+        var faces: std.ArrayList(types.FaceIndex) = .empty;
+        defer faces.deinit(allocator);
+        var set = try std.DynamicBitSetUnmanaged.initEmpty(allocator, solid.faces.items.len);
+        defer set.deinit(allocator);
+        for (0..solid.faces.items.len) |i| if (vec.dot(planar_faces.outward(&solid, .of(i)), up) > 0.5) {
+            try faces.append(allocator, .of(i));
+            set.set(i);
+        };
+        try testing.expectEqual(2, faces.items.len);
+        var index = try face_edges.FaceEdges.buildJoined(allocator, &solid, faces.items, &set, tol.xsect, &diag);
+        defer index.deinit(allocator);
+        const scale = canonical.magnitude(&.{ move.affine.point(corners[0]), move.affine.point(corners[6]) });
+        const decide: incidence.Decider = .{ .tol = solid.tol, .scale = scale };
+        for ([_]?*const face_edges.FaceEdges{ null, &index }) |indexed| for (asked) |q| {
+            errdefer std.debug.print("  {any}, indexed {}\n", .{ q.at, indexed != null });
+            const side: planar_faces.Side = .{ .body = &solid, .f = faces.items[0], .index = indexed, .joined = .{ .faces = faces.items, .set = &set } };
+            const p = move.affine.point(.{ q.at[0], q.at[1], 1 });
+            try testing.expectEqual(q.place, std.meta.activeTag(try side.placeWithin(decide, p, 0, &diag)));
+            try testing.expectApproxEqAbs(q.off, try side.fromBoundary(p, &diag), tol.zone);
+        };
+    }
+}
+
+test "planar faces: a mark's vertices are of the bodies they name: one number in two bodies is two vertices, and no vertex is none of a body's (the condition sweep)" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var a = try primitives.box(allocator, tol, 1, 1, 1, false, &diag);
+    defer a.deinit();
+    var b = try primitives.box(allocator, tol, 2, 2, 2, false, &diag);
+    defer b.deinit();
+    const of_a: Vertices = .one(0, .{ .body = &a, .v = .of(3) });
+    const of_b: Vertices = .one(0, .{ .body = &b, .v = .of(3) });
+    const other: Vertices = .one(0, .{ .body = &a, .v = .of(4) });
+    for ([_]Vertices{ .one(0, .{ .body = null, .v = .of(3) }), .one(0, .{ .body = &a, .v = .none }) }) |none| {
+        try testing.expect(none.of[0] == .none and none.of[1] == .none);
+        try testing.expect(none.merged(of_a).of[0] == .vertex and of_a.merged(none).of[0] == .vertex);
+        try testing.expect(!none.isOf(&a) and !none.isOf(&b));
+    }
+    try testing.expect(of_a.merged(of_a).of[0] == .vertex);
+    for ([_][2]Vertices{ .{ of_a, of_b }, .{ of_b, of_a }, .{ of_a, other }, .{ other, of_a } }) |pair| {
+        try testing.expect(pair[0].merged(pair[1]).of[0] == .conflict);
+    }
+    try testing.expect(of_a.isOf(&a) and !of_a.isOf(&b));
+    try testing.expect(of_b.isOf(&b) and !of_b.isOf(&a));
+}
+
+test "planar faces: two faces in one plane asked along a segment the tolerance from the boundary of both to rounding: outside it they do not lie on each other, inside it is at the limit, mirrored and far (the condition sweep)" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    for (test_moves.MOVES) |move| {
+        errdefer std.debug.print("{s}\n", .{move.name});
+        var drawn = try primitives.polygon(allocator, tol, &.{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 1 }, .{ 0, 1 } }, &diag);
+        defer drawn.deinit();
+        var sheet = try transform.transform(allocator, &drawn, &move.affine, .{}, &diag);
+        defer sheet.deinit();
+        const side: planar_faces.Side = .{ .body = &sheet, .f = .of(0) };
+        // How far inside the sheet's front the segment is, in tolerances, and what is said of it
+        const cases = [_]struct { f64, std.meta.Tag(canonical.Verdict) }{ .{ -3, .apart }, .{ -1, .apart }, .{ 0, .apart }, .{ 1, .at_tolerance }, .{ 3, .same } };
+        for (cases) |case| {
+            errdefer std.debug.print("  {d}\n", .{case[0]});
+            const y = case[0] * tol.xsect;
+            var points = [2]planar_faces.Mark{
+                .{ .p = move.affine.point(.{ 0.5, y, 0 }), .gap = 0, .in_both = true },
+                .{ .p = move.affine.point(.{ 1.5, y, 0 }), .gap = 0, .in_both = true },
+            };
+            const said = try planar_faces.liesOver(allocator, .{ side, side }, &points, sheet.tol, &diag);
+            try testing.expectEqual(case[1], std.meta.activeTag(said));
+        }
+    }
+}
+
+test "planar faces: a segment past a bend of two faces' front, over a shallow round bite of it, is theirs where the bite's crown is under the tolerance past the segment and not where it is over, mirrored and far (the condition sweep)" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    // The front dips 12 tolerances from (0, 0) to (1, -12) and comes back at (2, 0), and has a bite
+    // in its first half between 0.3 and 0.6, along a circle that passes the segment from end to end
+    // on both its sides: its own ends are on one side of it, its crown on the other
+    const dip = 12 * tol.xsect;
+    const p: Vec2 = .{ 0.3, -0.3 * dip };
+    const q: Vec2 = .{ 0.6, -0.6 * dip };
+    for (test_moves.MOVES) |move| for ([_]f64{ 0.5, 1.25 }) |over| {
+        errdefer std.debug.print("{s}, {d}\n", .{ move.name, over });
+        const crown = over * tol.xsect;
+        // The parabola with that crown through both, and the circle that is it to rounding
+        const halves = [2]f64{ @sqrt(crown - p[1]), @sqrt(crown - q[1]) };
+        const steep = (halves[0] + halves[1]) / (q[0] - p[0]);
+        const r = 1 / (2 * steep * steep);
+        const arc: primitives.OutlineArc = .{ .c = .{ p[0] + halves[0] / steep, crown - r }, .r = r, .ccw = false };
+        var drawn = try primitives.outlines(allocator, tol, &.{&.{
+            .{ .a = .{ 0, 0 }, .b = p },
+            .{ .a = p, .b = q, .arc = arc },
+            .{ .a = q, .b = .{ 1, -dip } },
+            .{ .a = .{ 1, -dip }, .b = .{ 2, 0 } },
+            .{ .a = .{ 2, 0 }, .b = .{ 2, 1 } },
+            .{ .a = .{ 2, 1 }, .b = .{ 0, 1 } },
+            .{ .a = .{ 0, 1 }, .b = .{ 0, 0 } },
+        }}, &diag);
+        defer drawn.deinit();
+        var sheet = try transform.transform(allocator, &drawn, &move.affine, .{}, &diag);
+        defer sheet.deinit();
+        const from = move.affine.point(vec.ZERO3);
+        const line = vec.normalized(vec.sub(move.affine.point(vec.X3), from)).?;
+        var points: [3]planar_faces.Mark = undefined;
+        for (&points, [3]Vec2{ .{ 0, 0 }, .{ 1, -dip }, .{ 2, 0 } }) |*m, c| m.* = .{ .p = move.affine.point(.{ c[0], c[1], 0 }), .gap = 0, .in_both = true };
+        const side: planar_faces.Side = .{ .body = &sheet, .f = .of(0) };
+        var found: std.ArrayList(planar_faces.Across) = .empty;
+        defer found.deinit(allocator);
+        try planar_faces.acrossPlaces(allocator, .{ side, side }, line, &points, &.{ 0, 1, 2, 3 }, .shared, tol, &found, &diag);
+        try testing.expectEqual(@as(usize, if (over < 1) 1 else 0), found.items.len);
+        if (over < 1) try testing.expectEqual([2]usize{ 0, 2 }, found.items[0].ends);
     };
 }

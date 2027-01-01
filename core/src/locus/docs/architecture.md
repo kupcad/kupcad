@@ -1206,8 +1206,9 @@ star's point is within the tolerance of both its sides whatever their angle, ove
 tolerance divided by its sine, and the rule refused it at 0.0141 rad and not at 0.0142,
 for a notch as for a point. One reader does change at that angle, the assembly's order of
 the faces about an edge where the two solids touch (`pipeline.pairByWedges`): outside a
-knife a face is in front of both its sides, over the one and under the other, so its class
-against either tells nothing, and the knife's sides are read against the face, or each
+knife a face is in front of both its sides, over the one and under the other, and inside a
+solid behind both sides of a crack, so its class against either tells nothing (whether the
+other side is in the result or dropped), and the knife's sides are read against the face, or each
 solid's faces pair among their own where all are outside the other (the review of
 2026-12-30: a hull's edge 5e-5 long along a wedge's edge through its tip, `NotValid`). A
 feature thinner than twice the tolerance where its faces do not meet is the operand
@@ -3511,8 +3512,8 @@ importing only those before it, which the layering test holds):**
   longer than `2·zone`, the checker's minimum, when neither face is left a sliver, with
   its copies where solids touch along it, every solid's fan at the vertex gone moved
   (`kevMergeCopies`; one copy alone left the other solid's edges at a vertex gone, find
-  em, 2026-11-27); once the passes settle, a short edge that stays because a face about
-  it would be left a sliver is recorded (`recordSlivers`), and the checker's
+  em, 2026-11-27); once the passes settle, every short edge that stays (a face about it would
+  be left a sliver, say) is recorded (`recordSlivers`), and the checker's
   `edge_too_short` on it is refused by design (`TooSmallEdge`), after every fault, never
   taken for one: an intersection a tetrahedron 1e-4 across, its edge from the paves'
   crossing on two of a hull's edges 1.9e-5 along one's line, find ko, 2026-12-17)),

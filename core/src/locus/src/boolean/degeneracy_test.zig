@@ -1478,8 +1478,12 @@ test "degeneracy: a cut whose corner touches the face it was cut from is pinched
     defer through.deinit();
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), &a, &through, .difference, .{}, &diag, null));
+    var report = pipeline.Report.init(talloc.allocator());
+    defer report.deinit();
+    try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), &a, &through, .difference, .{}, &diag, &report));
     try testing.expectEqual(diagnostics.Code.pinched, diag.first().?.code);
+    // Known from the paves as the result is put together, before it is made one
+    try testing.expectEqual(@as(?pipeline.Stage, .assemble), report.failed_in);
     var u = try sound(&a, &through, .@"union");
     defer u.deinit();
     try testing.expectEqual([2]usize{ 1, 0 }, shellKinds(&u));
@@ -7854,4 +7858,92 @@ test "degeneracy: a roof in triangles whose front's corners are out alike is lef
             try testing.expectEqual(case.left, [3]usize{ left.vertices, left.edges, left.faces });
         }
     }
+}
+
+test "degeneracy: a corner a hair past a step's, near a plane its own edges' ends are on, is made with the volume of its boxes" {
+    talloc.begin();
+    defer talloc.end();
+    // Three boxes drawn a hair apart: a vertex already on a group of faces in one plane is no
+    // feature near that plane (`pipeline.Provenance`'s near features); taken for one, it
+    // refuses the union below the feature size
+    var top = try box(.{ 1, 1, 1.9999999999873963 }, .{ 2.0000000000958043, 3, 4 });
+    defer top.deinit();
+    var step = try box(.{ 2, -0.000000000019866587541568093, 1 }, .{ 3, 1.9999999999081, 1.99998 });
+    defer step.deinit();
+    var stepped = try sound(&top, &step, .@"union");
+    defer stepped.deinit();
+    var beside = try box(.{ 1.9999923881938375, 2.000015, 0.99997 }, .{ 3, 4, 1.999974190347209 });
+    defer beside.deinit();
+    try helpers.expectIdentitiesAtTolerance(&stepped, &beside);
+    var joined = try sound(&stepped, &beside, .@"union");
+    defer joined.deinit();
+    try testing.expectApproxEqAbs(8, try volume(&joined), 1e-4);
+}
+
+test "degeneracy: a box on another's top turned a hair about its corner, each face's edges near the other's, one at the tolerance to rounding and others under it, is refused below the feature size either way round" {
+    const transform = @import("../construct/transform.zig").transform;
+    talloc.begin();
+    defer talloc.end();
+    // The blocks of each of two faces in one plane are asked of the other, and the first refusal
+    // was reported: `at_tolerance` by the one face and `below_feature_size` by the other, the one
+    // asked first by the operands' order (2027-01-01)
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var lower = try box(.{ 0, 1, 2 }, .{ 1, 3, 4 });
+    defer lower.deinit();
+    const place = mat.Affine.translate(.{ 4.165106e-11, -3.95776e-11, 2.0000000000993685 }).compose(&mat.Affine.rotateAbout(vec.ZERO3, vec.Z3, 1e-5));
+    var upper = try transform(talloc.allocator(), &lower, &place, .{}, &diag);
+    defer upper.deinit();
+    for ([2][2]*const Body{ .{ &lower, &upper }, .{ &upper, &lower } }) |operands| {
+        try expectRefused(operands[0], operands[1], .below_feature_size);
+    }
+}
+
+test "degeneracy: two boxes in one plane to within the tolerance, with a corner in common, the one turned a hair about it, are refused below the feature size at each corner: their bottoms' edges from it end nearer each other than two pieces of one face may" {
+    const transform = @import("../construct/transform.zig").transform;
+    talloc.begin();
+    defer talloc.end();
+    // The turned box stands 1.9e-5 above the other's bottom, in one plane with it by the tolerance.
+    // Its shorter bottom edge, 0.5 long, turned 6e-5 rad into it, ends 3e-5 from the other's edge in
+    // that plane: off it, and under the reach (2e-5) and the gap between the two planes together.
+    // Each of the four quadrants, so the two edges meet at the first end of either or at the second
+    for ([4][2]f64{ .{ 1, 1 }, .{ -1, 1 }, .{ -1, -1 }, .{ 1, -1 } }) |q| {
+        var wide = try box(.{ @min(0, 5 * q[0]), @min(0, 2 * q[1]), 0 }, .{ @max(0, 5 * q[0]), @max(0, 2 * q[1]), 1 });
+        defer wide.deinit();
+        var long = try box(.{ @min(0, 0.5 * q[0]), @min(0, 14 * q[1]), 0 }, .{ @max(0, 0.5 * q[0]), @max(0, 14 * q[1]), 1.5 });
+        defer long.deinit();
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const turn = mat.Affine.translate(.{ 0, 0, 1.9e-5 }).compose(&mat.Affine.rotateAbout(vec.ZERO3, vec.Z3, 6e-5 * q[0] * q[1]));
+        var swung = try transform(talloc.allocator(), &long, &turn, .{}, &diag);
+        defer swung.deinit();
+        for ([2][2]*const Body{ .{ &wide, &swung }, .{ &swung, &wide } }) |operands| {
+            try expectRefused(operands[0], operands[1], .below_feature_size);
+        }
+    }
+}
+
+test "degeneracy: a box on another turned a hair, an edge of one crossing an edge of the other at its limit to rounding and in an end strip of it, is refused too short whichever comes first" {
+    talloc.begin();
+    defer talloc.end();
+    // The crossing was asked of the first operand's edge alone before its refusal was taken:
+    // `at_tolerance` by the one edge, `edge_too_short` by the other (find 5 of the condition
+    // audit, 2027-01-01)
+    var upper = try fuzzHullPlaced(&cornersOf(.{ .{ 0.2412490000742138, 2.8181197490280345 }, .{ 1.770933374662572, 4.106555123519741 }, .{ 0.4824980001406849, 5.636239498143931 }, .{ -1.0471863744476733, 4.3478041236522245 } }, 1.99998, 3.0000000000458433), vec.Z3, 0, null, vec.ZERO3, vec.ZERO3);
+    defer upper.deinit();
+    var lower = try fuzzHullPlaced(&cornersOf(.{ .{ 0.24126710831676168, 2.818082572274008 }, .{ 1.7709281731985722, 4.1064983132707376 }, .{ 0.4824540812401872, 5.63622865485517 }, .{ -1.0472069836416233, 4.347812913858441 } }, 0.99999, 2), vec.Z3, 0, null, vec.ZERO3, vec.ZERO3);
+    defer lower.deinit();
+    for ([2][2]*const Body{ .{ &upper, &lower }, .{ &lower, &upper } }) |operands| {
+        try expectRefused(operands[0], operands[1], .edge_too_short);
+    }
+}
+
+/// The corners of an upright prism over `outline` from `lo` to `hi`.
+fn cornersOf(outline: [4]vec.Vec2, lo: f64, hi: f64) [8]Vec3 {
+    var out: [8]Vec3 = undefined;
+    for (outline, out[0..4], out[4..]) |q, *bottom, *top| {
+        bottom.* = .{ q[0], q[1], lo };
+        top.* = .{ q[0], q[1], hi };
+    }
+    return out;
 }

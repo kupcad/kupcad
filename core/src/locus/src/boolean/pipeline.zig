@@ -276,7 +276,13 @@ pub fn boolean(allocator: std.mem.Allocator, a: *const Body, b: *const Body, op:
     }
     for ([2]*const Body{ a, b }, 0..) |operand, k| try validAt(allocator, operand, tol, k, common, diag);
     const decide: incidence.Decider = .{ .tol = tol, .scale = @max(check.computedAt(a), check.computedAt(b)) };
-    for ([2]*const Body{ a, b }, 0..) |operand, k| try featureSize(allocator, operand, decide, k, diag);
+    // Both asked, and what outranks the other reported, so the code hangs on no order of theirs
+    var refusals: diagnostics.Refusals = .{};
+    for ([2]*const Body{ a, b }, 0..) |operand, k| {
+        const mark = diagnostics.Refusals.mark(diag);
+        featureSize(allocator, operand, decide, k, diag) catch |err| try refusals.caught(diag, mark, err);
+    }
+    try refusals.settle(diag);
 
     var paves = try pave.runFor(allocator, a, b, select.cancels(op), tol, common, diag, &stage);
     defer paves.deinit();
@@ -504,7 +510,8 @@ const Groups = struct {
         defer allocator.free(group);
         // One of two, one of an intersection's, or a difference's first is a group of its own
         const alone: usize = if (op == .intersection or operands.len == 2) operands.len else if (op == .difference) 1 else 0;
-        for (group, 0..) |*g, k| g.* = if (k < alone) @intCast(k) else NONE;
+        // The others' are found in order below, each read by the operands after it alone
+        for (group[0..alone], 0..) |*g, k| g.* = @intCast(k);
         var count: u32 = @intCast(alone);
         var reordered = false;
         if (alone < operands.len) {
@@ -891,8 +898,15 @@ const Couple = struct {
     }
 };
 
-/// Pieces of edges by their merged ends (`pieceKey`).
-const DroppedPieces = std.AutoHashMapUnmanaged([2]u32, void);
+/// A fragment running along a piece of an edge, kept in the result or not.
+const EdgeRun = struct {
+    fragment: u32,
+    /// The merged vertex its loop comes to the piece at.
+    from: u32,
+};
+
+/// The fragments along pieces of edges, by the pieces' merged ends (`pieceKey`).
+const Pieces = std.AutoHashMapUnmanaged([2]u32, std.ArrayList(EdgeRun));
 
 fn pieceKey(u: u32, v: u32) [2]u32 {
     return .{ @min(u, v), @max(u, v) };
@@ -943,8 +957,10 @@ pub const Sides = struct {
     /// kept. Null for uses of two operands, not traced to such edges (`operandEdge`), or
     /// along one edge: its two faces bound a knife's wedge of material between them, each
     /// behind the other, or a crack's empty sliver, each in front, and the edge alone does
-    /// not tell which (their corners and classes do).
-    fn byOperandEdges(self: Sides, specs: []const sew.EdgeSpec, uses: []const Use, x: u32, y: u32) ?bool {
+    /// not tell which (their corners and classes do). `knives` says of each whether its solid is a
+    /// knife along its edge (`knifeAt`): the other is in front of both sides of one, over the one
+    /// or under the other, which tells no order.
+    fn byOperandEdges(self: Sides, specs: []const sew.EdgeSpec, uses: []const Use, x: u32, y: u32) ?struct { front: bool, knives: [2]bool } {
         const i = self.face_fragment[uses[x].face];
         const j = self.face_fragment[uses[y].face];
         const operand = self.fragments.items.items[i].operand;
@@ -956,17 +972,36 @@ pub const Sides = struct {
         const a = body.edge(ex);
         const b = body.edge(ey);
         if (!((a.start == b.start and a.end == b.end) or (a.start == b.end and a.end == b.start))) return null;
-        return self.keeps[i] != .flip;
+        return .{ .front = self.keeps[i] != .flip, .knives = .{ self.knifeAt(operand, ex), self.knifeAt(operand, ey) } };
+    }
+
+    /// Whether the two faces of `operand` along its straight edge `e` bound a knife there: parallel
+    /// within the angular tolerance, facing apart, leaving the edge on one side of it with the
+    /// material between them.
+    fn knifeAt(self: Sides, operand: u1, e: types.EdgeIndex) bool {
+        const body = self.paves.operands[operand];
+        const line = switch (body.geometry.curve(body.edge(e).curve)) {
+            .line => |l| l,
+            .circle, .ellipse, .nurbs => return false,
+        };
+        const first = body.edge(e).coedge;
+        const second = body.coedge(first).partner;
+        if (second == .none) return false;
+        const n1 = in_face.outwardNormal(body, body.loop(body.coedge(first).loop).face, .{ 0, 0 });
+        const n2 = in_face.outwardNormal(body, body.loop(body.coedge(second).loop).face, .{ 0, 0 });
+        if (vec.dot(n1, n2) >= 0 or !self.paves.tol.parallel(n1, n2)) return false;
+        const along = vec.scale(line.d, if (body.coedge(first).same_sense) 1 else -1);
+        return vec.dot(vec.cross(n1, n2), along) > 0;
     }
 
     /// Puts the first operand's uses before the second's in `list`, one edge's, where every
-    /// one's fragment is outside the other operand and kept as it is, and gives how many
+    /// one's fragment is outside the other operand, and gives how many
     /// they are; else 0, the list as it was.
     fn splitApart(self: Sides, uses: []const Use, list: []u32) usize {
         var first: usize = 0;
         for (list) |u| {
             const i = self.face_fragment[uses[u].face];
-            if (self.classes[i].class != .outside or self.keeps[i] != .keep) return 0;
+            if (self.classes[i].class != .outside) return 0;
             if (self.fragments.items.items[i].operand == 0) first += 1;
         }
         const ByOperand = struct {
@@ -1018,18 +1053,22 @@ pub const Sides = struct {
         return .{ .{ ahead[0].?, behind[1].? }, .{ ahead[1].?, behind[0].? } };
     }
 
-    /// The pieces of edges, by their merged ends, that a dropped fragment runs along.
-    fn droppedPieces(self: Sides, allocator: std.mem.Allocator) error{OutOfMemory}!DroppedPieces {
-        var pieces: DroppedPieces = .empty;
-        errdefer pieces.deinit(allocator);
-        for (self.keeps, 0..) |keep, i| {
-            if (keep != .drop) continue;
-            for (self.fragments.loopsOf(i)) |loop| {
-                const vertices = self.fragments.loopVertices(loop);
-                for (vertices, 0..) |v, j| try pieces.put(allocator, pieceKey(v, vertices[(j + 1) % vertices.len]), {});
+    /// Adds to each piece in `pieces` the fragments that run along it, kept and dropped.
+    fn gatherRuns(self: Sides, allocator: std.mem.Allocator, pieces: *Pieces) error{OutOfMemory}!void {
+        for (0..self.fragments.items.items.len) |i| for (self.fragments.loopsOf(i)) |loop| {
+            const vertices = self.fragments.loopVertices(loop);
+            for (vertices, 0..) |v, j| {
+                const list = pieces.getPtr(pieceKey(v, vertices[(j + 1) % vertices.len])) orelse continue;
+                try list.append(allocator, .{ .fragment = @intCast(i), .from = v });
             }
-        }
-        return pieces;
+        };
+    }
+
+    /// Whether every one of the fragments of `runs` is in the result.
+    fn allKept(self: Sides, runs: []const EdgeRun) bool {
+        return for (runs) |run| {
+            if (self.keeps[run.fragment] == .drop) break false;
+        } else true;
     }
 
     /// Whether one of the uses `list` is of a face kept turned over: a difference's.
@@ -1317,7 +1356,7 @@ fn pinchedAtPoint(allocator: std.mem.Allocator, paves: *const pave.Paves, fragme
         built: u32,
 
         fn lessThan(_: void, x: @This(), y: @This()) bool {
-            return order(x, y) == .lt or (order(x, y) == .eq and x.built < y.built);
+            return order(x, y) == .lt;
         }
 
         fn order(x: @This(), y: @This()) std.math.Order {
@@ -1383,7 +1422,7 @@ fn pinchedAtPoint(allocator: std.mem.Allocator, paves: *const pave.Paves, fragme
 fn refuseCollapsed(allocator: std.mem.Allocator, paves: *const pave.Paves, fragments: *const imprint.Fragments, op: Op, options: diagnostics.Options, diag: *Diagnostics) Error!void {
     const sides = try classify.collapsedSides(allocator, paves, fragments.collapsed.items, options, diag);
     defer allocator.free(sides);
-    var at: ?diagnostics.Finding = null;
+    var refusals: diagnostics.Refusals = .{};
     for (fragments.collapsed.items, sides) |c, side| {
         const class = side orelse continue;
         if (select.keep(op, c.operand, class) == .drop) continue;
@@ -1391,13 +1430,13 @@ fn refuseCollapsed(allocator: std.mem.Allocator, paves: *const pave.Paves, fragm
         const long = vec.distance(paves.point(c.vertices[0]), paves.point(c.vertices[1]));
         switch (paves.decide.within(long, limit)) {
             .same => {},
-            .at_tolerance => |r| if (at == null) {
-                at = .{ .code = .at_tolerance, .entity = .of(.edge, c.edge), .label = if (c.operand == 0) "the tip of a needle of the first operand, past the one vertex the second operand crosses its edges at," else "the tip of a needle of the second operand, past the one vertex the first operand crosses its edges at,", .measured = r.measured, .threshold = r.limit };
+            .at_tolerance => |r| {
+                refusals.add(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, c.edge), .label = if (c.operand == 0) "the tip of a needle of the first operand, past the one vertex the second operand crosses its edges at," else "the tip of a needle of the second operand, past the one vertex the first operand crosses its edges at,", .measured = r.measured, .threshold = r.limit });
             },
-            .apart => return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.edge, c.edge), .label = if (c.operand == 0) "the edges of a needle of the first operand that the result keeps, one line past where the second operand crosses them," else "the edges of a needle of the second operand that the result keeps, one line past where the first operand crosses them,", .measured = widthAt(paves, c), .threshold = limit }),
+            .apart => refusals.add(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.edge, c.edge), .label = if (c.operand == 0) "the edges of a needle of the first operand that the result keeps, one line past where the second operand crosses them," else "the edges of a needle of the second operand that the result keeps, one line past where the first operand crosses them,", .measured = widthAt(paves, c), .threshold = limit }),
         }
     }
-    if (at) |finding| return diag.fail(error.Degenerate, finding);
+    return refusals.settle(diag);
 }
 
 /// How far apart the edges of `c`'s operand that closed onto it stand at its ends, at most: their
@@ -1537,32 +1576,37 @@ fn refuseLyingOnOwn(allocator: std.mem.Allocator, paves: *const pave.Paves, frag
     std.sort.pdq([2]u32, pairs.out.items, {}, vec.pairBefore);
     var samples: std.ArrayList(Vec3) = .empty;
     defer samples.deinit(allocator);
-    // A pair at the tolerance to rounding, refused once no pair lies clearly
-    var at: ?diagnostics.Finding = null;
+    var refusals: diagnostics.Refusals = .{};
     for (pairs.out.items) |pair| {
         const i = kept.items[pair[0]];
         const j = kept.items[pair[1]];
         const fi = fragments.items.items[i];
-        if (pairs.same(pair[0], pair[1])) return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, fi.face), .label = if (fi.operand == 0) "two pieces of faces of the first operand over the same edges, a feature of it the cut closed below the tolerance," else "two pieces of faces of the second operand over the same edges, a feature of it the cut closed below the tolerance,", .threshold = paves.tol.xsect });
-        if (vec.dot(sides[pair[0]].normal, sides[pair[1]].normal) >= 0) continue;
-        // Either lying on the other decides it, whichever is asked first (`canonical.either`)
+        if (pairs.same(pair[0], pair[1])) {
+            refusals.add(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, fi.face), .label = if (fi.operand == 0) "two pieces of faces of the first operand over the same edges, a feature of it the cut closed below the tolerance," else "two pieces of faces of the second operand over the same edges, a feature of it the cut closed below the tolerance,", .threshold = paves.tol.xsect });
+            continue;
+        }
+        // Facing apart, the only others `visit` keeps: either lying on the other decides it,
+        // whichever is asked first (`canonical.either`)
         const orders = [2][2]u32{ .{ i, j }, .{ j, i } };
         var lies: [2]canonical.Verdict = undefined;
-        for (orders, &lies) |order, *v| v.* = try lyingOn(allocator, paves, fragments, order[0], order[1], &samples, diag);
+        const mark = diagnostics.Refusals.mark(diag);
+        for (orders, &lies) |order, *v| v.* = lyingOn(allocator, paves, fragments, order[0], order[1], &samples, diag) catch |err| refused: {
+            try refusals.caught(diag, mark, err);
+            break :refused .apart;
+        };
         for (orders, lies) |order, v| {
             if (v != .same) continue;
             const fragment = fragments.items.items[order[0]];
-            return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, fragment.face), .label = if (fragment.operand == 0) "a piece of a face of the first operand lying on another face of it facing apart, a band of it thinner than the tolerance which the cut left on its own," else "a piece of a face of the second operand lying on another face of it facing apart, a band of it thinner than the tolerance which the cut left on its own,", .threshold = paves.tol.xsect });
+            refusals.add(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, fragment.face), .label = if (fragment.operand == 0) "a piece of a face of the first operand lying on another face of it facing apart, a band of it thinner than the tolerance which the cut left on its own," else "a piece of a face of the second operand lying on another face of it facing apart, a band of it thinner than the tolerance which the cut left on its own,", .threshold = paves.tol.xsect });
         }
-        if (at == null) for (orders, lies) |order, v| switch (v) {
+        for (orders, lies) |order, v| switch (v) {
             .at_tolerance => |c| {
-                at = .{ .code = .at_tolerance, .entity = .of(.face, fragments.items.items[order[1]].face), .label = "a piece of a face lying on another face of its operand or not, a corner at the reach of its plane to rounding", .measured = c.measured, .threshold = c.limit };
-                break;
+                refusals.add(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, fragments.items.items[order[1]].face), .label = "a piece of a face lying on another face of its operand or not, a corner at the reach of its plane to rounding", .measured = c.measured, .threshold = c.limit });
             },
             else => {},
         };
     }
-    if (at) |d| return diag.fail(error.Degenerate, d);
+    return refusals.settle(diag);
 }
 
 /// Whether fragment `i` lies in the plane of fragment `j`'s face (a verdict, at the
@@ -1708,20 +1752,16 @@ fn faceMap(allocator: std.mem.Allocator, result: *Body, made: *const Made, log: 
         }
     };
     std.mem.sort(Source, sources.items, {}, Order.lessThan);
-    // Each result face's sources: the first, whether another is another face, and whether one is
-    // the other operand's
-    const Of = struct { first: ?Source = null, several: bool = false, both: bool = false };
+    // Each result face's first and last source in that order: one operand's both, every source is
+    // that operand's; one face, the only one
+    const Of = struct { first: ?Source = null, last: Source = undefined };
     const all = try allocator.alloc(Of, result.faces.items.len);
     defer allocator.free(all);
     @memset(all, .{});
     for (sources.items) |src| {
         const of = &all[src.result];
-        const first = of.first orelse {
-            of.first = src;
-            continue;
-        };
-        of.both = of.both or first.operand != src.operand;
-        of.several = of.several or first.operand != src.operand or first.input != src.input;
+        if (of.first == null) of.first = src;
+        of.last = src;
     }
     for (sources.items, 0..) |src, k| {
         if (k > 0) {
@@ -1730,10 +1770,10 @@ fn faceMap(allocator: std.mem.Allocator, result: *Body, made: *const Made, log: 
         }
         // Merged when the result face has a source of each operand; preserved when its
         // only source is this face, whole
-        const both = all[src.result].both;
-        const alone = !all[src.result].several;
+        const first = all[src.result].first.?;
+        const last = all[src.result].last;
         const whole = made.pieces[src.operand][src.input] == 1;
-        const role: Role = if (both) .merged else if (alone and whole) .preserved else .split;
+        const role: Role = if (first.operand != last.operand) .merged else if (first.input == last.input and whole) .preserved else .split;
         try r.faces.append(r.allocator, .{ .operand = src.operand, .input = src.input, .result = src.result, .role = role, .reversed = src.reversed });
     }
 }
@@ -3393,24 +3433,32 @@ pub fn pairTouching(allocator: std.mem.Allocator, body: *const Body, specs: []se
     // its refusals gathered and the first by `Code.outranks` reported
     // (`diagnostics.Refusals`, architecture §4.1)
     var refusals: diagnostics.Refusals = .{};
-    var dropped: ?DroppedPieces = null;
-    defer if (dropped) |*d| d.deinit(allocator);
+    // What runs along each such edge, the dropped with the kept
+    var pieces: Pieces = .empty;
+    defer {
+        var lists = pieces.valueIterator();
+        while (lists.next()) |list| list.deinit(allocator);
+        pieces.deinit(allocator);
+    }
+    if (sides) |s| {
+        for (groups.keys(), groups.values()) |key, list| {
+            if (list.items.len > 2) try pieces.put(allocator, pieceKey(s.merged_of[key.lo], s.merged_of[key.hi]), .empty);
+        }
+        if (pieces.count() > 0) try s.gatherRuns(allocator, &pieces);
+    }
     for (groups.keys(), groups.values()) |key, *list| {
         if (list.items.len <= 2) continue;
-        const whole = if (sides) |s| whole: {
-            if (dropped == null) dropped = try s.droppedPieces(allocator);
-            break :whole !dropped.?.contains(pieceKey(s.merged_of[key.lo], s.merged_of[key.hi]));
-        } else false;
+        const runs: []const EdgeRun = if (sides) |s| pieces.get(pieceKey(s.merged_of[key.lo], s.merged_of[key.hi])).?.items else &.{};
         const mark = diagnostics.Refusals.mark(diag);
-        pairEdge(allocator, body, specs, uses, normals, sides, whole, .{ key.lo, key.hi }, list.items, angle_of, &in_plane, &across, diag) catch |err| try refusals.caught(diag, mark, err);
+        pairEdge(allocator, body, specs, uses, normals, sides, runs, .{ key.lo, key.hi }, list.items, angle_of, &in_plane, &across, diag) catch |err| try refusals.caught(diag, mark, err);
     }
     return refusals.settle(diag);
 }
 
 /// `pairTouching` at one edge, from vertex `ends[0]` to `ends[1]`, its uses `list`
-/// (`in_plane`, `across` and `angle_of` the working lists); `whole` where no face of an
-/// operand along it was dropped.
-fn pairEdge(allocator: std.mem.Allocator, body: *const Body, specs: []sew.EdgeSpec, uses: []const Use, normals: []const Vec3, sides: ?Sides, whole: bool, ends: [2]u32, list: []u32, angle_of: []f64, in_plane: *std.ArrayList(u32), across: *std.ArrayList(u32), diag: *Diagnostics) Error!void {
+/// (`in_plane`, `across` and `angle_of` the working lists); `runs` the
+/// fragments along it, kept and dropped.
+fn pairEdge(allocator: std.mem.Allocator, body: *const Body, specs: []sew.EdgeSpec, uses: []const Use, normals: []const Vec3, sides: ?Sides, runs: []const EdgeRun, ends: [2]u32, list: []u32, angle_of: []f64, in_plane: *std.ArrayList(u32), across: *std.ArrayList(u32), diag: *Diagnostics) Error!void {
     if (list.len % 2 != 0) return diag.fail(error.NotValid, .{ .code = .edge_coedge_count, .label = "an edge of a boolean's result", .measured = @floatFromInt(list.len) });
     const origin = body.point(types.VertexIndex.of(ends[0]));
     const axis = vec.normalized(vec.sub(body.point(types.VertexIndex.of(ends[1])), origin)) orelse return diag.fail(error.Degenerate, .{ .code = .edge_too_short, .label = "an edge of a boolean's result" });
@@ -3476,6 +3524,7 @@ fn pairEdge(allocator: std.mem.Allocator, body: *const Body, specs: []sew.EdgeSp
     // where every face of both there is kept: of two solids each of two wedges along the
     // edge, crossing, one face of each wedge is dropped, and the four left are outside the
     // other as well, each wedge of the union from a face of the one to a face of the other
+    const whole = if (sides) |s| s.allKept(runs) else false;
     const first = if (sides) |s| (if (whole) s.splitApart(uses, in_plane.items) else 0) else 0;
     if (sides) |s| if (whole) if (s.voidsApart(specs, uses, normals, ends[0], axis, in_plane.items)) |couples_across| {
         for (couples_across) |couple| {
@@ -3484,8 +3533,8 @@ fn pairEdge(allocator: std.mem.Allocator, body: *const Body, specs: []sew.EdgeSp
         }
         return;
     };
-    if (first > 0) try pairByWedges(allocator, body.tol, specs, uses, normals, sides, ends[0], axis, in_plane.items[0..first], angle_of, &copy, list.len, diag);
-    try pairByWedges(allocator, body.tol, specs, uses, normals, sides, ends[0], axis, in_plane.items[first..], angle_of, &copy, list.len, diag);
+    if (first > 0) try pairByWedges(allocator, body.tol, specs, uses, normals, sides, runs, ends[0], axis, in_plane.items[0..first], angle_of, &copy, list.len, diag);
+    try pairByWedges(allocator, body.tol, specs, uses, normals, sides, runs, ends[0], axis, in_plane.items[first..], angle_of, &copy, list.len, diag);
 }
 
 /// The uses `list` of one edge from vertex `lo` along `axis`, each face holding it in its
@@ -3514,7 +3563,8 @@ fn pairEdge(allocator: std.mem.Allocator, body: *const Body, specs: []sew.EdgeSp
 /// (`BOPTools_AlgoTools::GetFaceOff`, its `FindPointInFace`), not by their tangents alone,
 /// and classifies a face on such an edge by the same reading (`IsInternalFace`): one
 /// reading for both.
-fn pairByWedges(allocator: std.mem.Allocator, tol: Tolerance, specs: []sew.EdgeSpec, uses: []const Use, normals: []const Vec3, sides: ?Sides, lo: u32, axis: Vec3, list: []u32, angle_of: []f64, copy: *u32, total: usize, diag: *Diagnostics) Error!void {
+fn pairByWedges(allocator: std.mem.Allocator, tol: Tolerance, specs: []sew.EdgeSpec, uses: []const Use, normals: []const Vec3, sides: ?Sides, runs: []const EdgeRun, lo: u32, axis: Vec3, list: []u32, angle_of: []f64, copy: *u32, total: usize, diag: *Diagnostics) Error!void {
+    if (list.len == 0) return;
     const r0 = vec.perpendicular(axis);
     const r1 = vec.cross(axis, r0);
     // Each use's face, as the direction into it from the edge, by its angle about the axis
@@ -3531,19 +3581,26 @@ fn pairByWedges(allocator: std.mem.Allocator, tol: Tolerance, specs: []sew.EdgeS
         angle_of[u] = trig.atan2(vec.dot(into, r1), vec.dot(into, r0));
     }
     std.mem.sort(u32, list, Sorted{ .angles = angle_of }, Sorted.lessThan);
-    // Neighbours parallel on one side, the last and the first neighbours too (the order
-    // is a cycle about the axis): in the order their corners tell
-    // in passes until none moves: a face past a knife passes both its sides
-    if (sides) |s| for (0..list.len) |_| {
-        var moved = false;
-        for (0..list.len) |k| {
-            const next = (k + 1) % list.len;
-            if (parallelAfter(tol, s, specs, uses, normals, lo, axis, list, list[next], list[k]) orelse true) continue;
-            std.mem.swap(u32, &list[k], &list[next]);
-            moved = true;
+    // Neighbours parallel on one side in the order their corners tell, in passes until none
+    // moves: a face past a knife passes both its sides. The order is a cycle about the axis
+    // cut at its widest turn, which no two faces along each other lie across: compared
+    // across it, the last of faces all along one another would pass the first, the whole
+    // turn about the axis behind it
+    if (sides) |s| {
+        const about: AboutEdge = .{ .tol = tol, .sides = s, .specs = specs, .uses = uses, .normals = normals, .lo = lo, .axis = axis, .list = list, .runs = runs };
+        const cut = afterWidestTurn(angle_of, list);
+        for (0..list.len) |_| {
+            var moved = false;
+            for (0..list.len - 1) |step| {
+                const k = (cut + step) % list.len;
+                const next = (k + 1) % list.len;
+                if (parallelAfter(about, list[next], list[k]) orelse true) continue;
+                std.mem.swap(u32, &list[k], &list[next]);
+                moved = true;
+            }
+            if (!moved) break;
         }
-        if (!moved) break;
-    };
+    }
     // Pair each use with its neighbour on its material side, turning about the axis
     const n = list.len;
     var paired = try allocator.alloc(bool, n);
@@ -3561,6 +3618,20 @@ fn pairByWedges(allocator: std.mem.Allocator, tol: Tolerance, specs: []sew.EdgeS
         copy.* += 1;
     }
     for (paired) |p| if (!p) return diag.fail(error.NotValid, .{ .code = .edge_coedge_count, .label = "an edge of a boolean's result (its faces do not pair)", .measured = @floatFromInt(total) });
+}
+
+/// The place in `list`, sorted by `angles`, of the use after the widest turn between two
+/// neighbours, the last and the first too; of turns as wide the one first in the list.
+fn afterWidestTurn(angles: []const f64, list: []const u32) usize {
+    var widest = angles[list[0]] + 2 * std.math.pi - angles[list[list.len - 1]];
+    var at: usize = 0;
+    for (list[0 .. list.len - 1], list[1..], 1..) |x, y, k| {
+        const turn = angles[y] - angles[x];
+        if (turn <= widest) continue;
+        widest = turn;
+        at = k;
+    }
+    return at;
 }
 
 /// Whether turning on about `axis` from use `u`'s face, its edge from vertex `lo` along the
@@ -3581,6 +3652,8 @@ const AboutEdge = struct {
     lo: u32,
     axis: Vec3,
     list: []const u32,
+    /// The fragments along the edge, kept and dropped.
+    runs: []const EdgeRun,
 
     /// Whether the faces of uses `x` and `y` are parallel within the angular tolerance and
     /// leave the edge on one side of it.
@@ -3599,18 +3672,39 @@ const AboutEdge = struct {
     fn together(self: AboutEdge, x: u32, y: u32) bool {
         if (self.along(x, y)) return true;
         return for (self.list) |z| {
-            if (z != x and z != y and self.along(x, z) and self.along(z, y)) break true;
+            if (self.along(x, z) and self.along(z, y)) break true;
         } else false;
     }
 
-    /// Whether use `u`'s face is a side of a knife of its operand there: another face of
-    /// the operand along it, facing apart, its material between the two.
-    fn ofKnife(self: AboutEdge, u: u32) bool {
-        const f = self.uses[u].face;
-        return for (self.list) |v| {
-            const g = self.uses[v].face;
-            if (v == u or !self.sides.oneOperand(f, g) or !self.along(u, v) or vec.dot(self.normals[f], self.normals[g]) >= 0) continue;
-            if (self.sides.inFront(f, g)) |front| if (front == self.sides.flipped(f)) break true;
+    /// Whether the class of use `v`'s face tells no side of use `u`'s, a face of the other
+    /// operand: another face of `u`'s operand lies along `u`'s and beyond it, facing apart,
+    /// so that `v`'s can be past the two. Outside the operand that is past a knife's wedge
+    /// of material behind `u`'s face, inside it past a crack's empty one in front. The
+    /// other face may be dropped from the result: knife and crack are the operand's, and which of
+    /// the two it is the turn from the one face to the other tells, both as the operand has them.
+    /// By the corners of the other's fragment, a corner on the line past the face's own end, 2.8e-6
+    /// off its plane where the other operand's line lay 6e-6 beside it, said no side, and a
+    /// difference was four coedges, `NotValid` (the review of this rule, 2027-01-01).
+    fn pastOther(self: AboutEdge, u: u32, v: u32) bool {
+        const sides = self.sides;
+        const beyond: classify.Class = switch (sides.classes[sides.face_fragment[self.uses[v].face]].class) {
+            .outside => .inside,
+            .inside => .outside,
+            .on_same, .on_opposite => return false,
+        };
+        const fragment = sides.fragments.items.items[sides.face_fragment[self.uses[u].face]];
+        const body = sides.paves.operands[fragment.operand];
+        const face = types.FaceIndex.of(fragment.face);
+        const normal = in_face.outwardNormal(body, face, .{ 0, 0 });
+        const toward = self.into(u, self.normals[self.uses[u].face]);
+        return for (self.runs) |run| {
+            const other = sides.fragments.items.items[run.fragment];
+            if (other.operand != fragment.operand) continue;
+            const n = in_face.outwardNormal(body, types.FaceIndex.of(other.face), .{ 0, 0 });
+            if (vec.dot(normal, n) >= 0 or !self.tol.parallel(normal, n)) continue;
+            const way = vec.cross(n, if (run.from == sides.merged_of[self.lo]) self.axis else vec.neg(self.axis));
+            if (vec.dot(toward, way) <= 0) continue;
+            if ((vec.dot(way, normal) > 0) == (beyond == .outside)) break true;
         } else false;
     }
 };
@@ -3636,27 +3730,36 @@ const AboutEdge = struct {
 /// top's plane past the wall's front, was ordered by that turn in the union's next
 /// boolean, even with a box far from it: four coedges, NotValid (the locus_solids session
 /// on 69e5705e, ki). OCCT intersects no two sub-shapes of one argument: an argument's
-/// edges where its own solids touch stay as it has them.
-fn parallelAfter(tol: Tolerance, sides: Sides, specs: []const sew.EdgeSpec, uses: []const Use, normals: []const Vec3, lo: u32, axis: Vec3, list: []const u32, y: u32, x: u32) ?bool {
+/// edges where its own solids touch stay as it has them. Where the one's solid is a knife only
+/// the other's tells, and of two knives their corners do: a union of two such to one
+/// operand, the sides between them inside a knife of the other and dropped, was paired with the
+/// second knife before the first, four coedges, `NotValid` (the review of 2027-01-01).
+fn parallelAfter(about: AboutEdge, y: u32, x: u32) ?bool {
+    const sides = about.sides;
+    const uses = about.uses;
+    const normals = about.normals;
+    const axis = about.axis;
     const fx = uses[x].face;
     const fy = uses[y].face;
-    const about: AboutEdge = .{ .tol = tol, .sides = sides, .specs = specs, .uses = uses, .normals = normals, .lo = lo, .axis = axis, .list = list };
     if (!about.together(x, y)) return null;
-    const into_x = vec.cross(normals[fx], if (@backingInt(specs[uses[x].spec].start) == lo) axis else vec.neg(axis));
-    const into_y = vec.cross(normals[fy], if (@backingInt(specs[uses[y].spec].start) == lo) axis else vec.neg(axis));
+    const into_x = about.into(x, normals[fx]);
+    const into_y = about.into(y, normals[fy]);
     if (vec.dot(into_x, into_y) <= 0) return null;
     // Turning on about the axis from a face turns toward its front
     const x_turns_front = vec.dot(vec.cross(axis, into_x), normals[fx]) > 0;
     const y_turns_front = vec.dot(vec.cross(axis, into_y), normals[fy]) > 0;
     // Two faces of one operand along its own edges there, as the operand has them
-    if (sides.byOperandEdges(specs, uses, x, y)) |front| {
-        return if ((front == x_turns_front) == (front != y_turns_front)) front == x_turns_front else null;
+    if (sides.byOperandEdges(about.specs, uses, x, y)) |own| {
+        const by_y: ?bool = if (own.knives[0]) null else own.front == x_turns_front;
+        const by_x: ?bool = if (own.knives[1]) null else own.front != y_turns_front;
+        if (by_y != null and by_x != null and by_y.? != by_x.?) return null;
+        if (by_y orelse by_x) |after| return after;
     }
-    // Against a knife's side a face of the other operand tells nothing: outside the knife it
-    // is in front of both its sides, over the one and under the other
+    // Against a knife's side a face of the other operand outside it tells nothing, in front
+    // of both its sides, over the one and under the other; nor one inside against a crack's
     const apart = !sides.oneOperand(fx, fy);
-    const by_y: ?bool = if (apart and about.ofKnife(x)) null else if (sides.inFront(fx, fy)) |front| front == x_turns_front else null;
-    const by_x: ?bool = if (apart and about.ofKnife(y)) null else if (sides.inFront(fy, fx)) |front| front != y_turns_front else null;
+    const by_y: ?bool = if (apart and about.pastOther(x, y)) null else if (sides.inFront(fx, fy)) |front| front == x_turns_front else null;
+    const by_x: ?bool = if (apart and about.pastOther(y, x)) null else if (sides.inFront(fy, fx)) |front| front != y_turns_front else null;
     if (by_y != null and by_x != null and by_y.? != by_x.?) return null;
     return by_y orelse by_x;
 }
