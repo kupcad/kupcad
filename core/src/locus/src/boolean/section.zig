@@ -1172,8 +1172,7 @@ const Section = struct {
             const s = try self.strandOf(b.strand);
             const cut = if (reading == .exact) try self.exactCut(b.strand) else try self.cutOf(b.strand);
             var step: Step = .{ .bound = at_bound, .lies_in = cut.lies_in };
-            for (0..cut.count) |i| {
-                const x = cut.items[if (b.ahead) i else cut.count - 1 - i];
+            for (cut.items[0..cut.count]) |x| {
                 const at = s.curve.eval(x.within);
                 const n = in_face.outwardNormal(body, b.f, in_face.uvOf(body, b.f, at));
                 if (x.t == s.t[if (b.ahead) 0 else 1]) step.first = self.marks.items.len;
