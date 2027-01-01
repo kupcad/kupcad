@@ -1043,6 +1043,10 @@ test "simplify: an edge the minimum feature size and the margin past it long to 
 /// a run may pass); its other three sides are straight.
 const INSET_OFF = [_]f64{ 0, 0.3, -0.9, -0.3, -0.9, 0 };
 const INSET_TOP: f64 = 0.3;
+/// The test of a run whose ends turn from its middle piece either way: an inset with a side of
+/// three pieces this long, and the turns, in the angular tolerance, with the edges the inset keeps.
+const BOWED_PIECE: f64 = 1e-3;
+const BOWED_TURNS = [_]struct { turn: f64, edges: usize }{ .{ .turn = 0.6, .edges = 4 }, .{ .turn = 0.99, .edges = 4 }, .{ .turn = 1.01, .edges = 6 } };
 
 /// The inset's loop counter-clockwise about +z, from its point `start`, turned a quarter
 /// `quarter` times about the z axis (exactly), mirrored in x when `mirrored`.
@@ -1152,6 +1156,33 @@ test "simplify: a closed chain's runs are decided over every start, not from its
     // The cube's 12 edges and the inset's four: its left side one edge, every point
     // within the tolerance of the line between its ends
     try testing.expectEqual(@as(usize, 12 + 4), want.?);
+}
+
+test "simplify: a run is held on its middle piece's line while its ends turn from it by less than the angular tolerance, twice that from each other" {
+    // No line holds two edges more than twice the tolerance apart (`simplify.bends`); nearer, the
+    // middle piece's holds all three
+    for (BOWED_TURNS) |case| {
+        errdefer std.debug.print("turned {d}\n", .{case.turn});
+        const angle = case.turn * std.math.acos(1.0 - tol.angle);
+        const in = BOWED_PIECE * @sin(angle);
+        const up = BOWED_PIECE * (0.5 + @cos(angle));
+        const wide = 4 * BOWED_PIECE;
+        const inner = [_]Vec3{
+            .{ wide, -up, 1 },           .{ wide, up, 1 }, .{ in, up, 1 }, .{ 0, BOWED_PIECE / 2, 1 },
+            .{ 0, -BOWED_PIECE / 2, 1 }, .{ in, -up, 1 },
+        };
+        for (0..inner.len) |start| {
+            var loop = inner;
+            std.mem.rotate(Vec3, &loop, start);
+            var body = try insetCube(&loop);
+            defer body.deinit();
+            var diag = Diagnostics.init(testing.allocator);
+            defer diag.deinit();
+            try simplify.run(&body, &diag, null);
+            try expectValidAt(&body, .global);
+            try testing.expectEqual(12 + case.edges, body.counts().edges);
+        }
+    }
 }
 
 /// The cube of `UNDECIDED_SPLITS` on `records`, simplified in every frame of `test_moves`,

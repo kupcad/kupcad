@@ -48,6 +48,7 @@ const types = @import("../topology/types.zig");
 const body_mod = @import("../topology/body.zig");
 const traverse = @import("../topology/traverse.zig");
 const euler = @import("../topology/euler.zig");
+const work = @import("../work.zig");
 const in_face = @import("../query/in_face.zig");
 const canonical = @import("../geometry/canonical.zig");
 const incidence = @import("../geometry/incidence.zig");
@@ -870,6 +871,7 @@ fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, ab
     for (edges[1..]) |e| {
         if (!body.edge(e).curve.eql(first)) break;
     } else return .{ .held = .{ .line = .{ .record = first } } };
+    if (bends(body, edges)) return .apart_beyond;
     // Every record of the run's edges whose line holds it, with how far it lies off the faces
     var holding: std.ArrayList(Holding) = .empty;
     defer holding.deinit(allocator);
@@ -948,6 +950,29 @@ fn hold(allocator: std.mem.Allocator, body: *const Body, chain: *const Chain, ab
     };
 }
 
+/// Whether the first or the last of `edges` lies more than twice the angular tolerance off
+/// another of them: no line has both within that tolerance, as `lineHolds` asks of every edge
+/// of a run on any line, so no run holding the two is held, however long (`apart_beyond`).
+/// Every two of a longer run need not be asked: the programme grows its runs an edge at a
+/// time, and each edge is the last, or the first, of one it asks. Unasked, every run of a
+/// chain was measured whole on each of its lines: a star set into a plate in another
+/// material, its `n` corners one closed chain, was asked of `n²` runs of up to `n` lines by
+/// up to `n` vertices, 1.3 s at 100 corners and 22 s at 200.
+fn bends(body: *const Body, edges: []const types.EdgeIndex) bool {
+    // `cos 2θ` of the largest θ `lineHolds` may take, what the directions' own rounding may
+    // add to it allowed for
+    const most = canonical.Comparison.angle(0, body.tol.angle);
+    const cos = 1.0 - (most.limit + 2 * most.band);
+    const least = 2 * cos * cos - 1;
+    const ends = [2]vec.Vec3{ lineOf(body, body.edge(edges[0]).curve).d, lineOf(body, body.edge(edges[edges.len - 1]).curve).d };
+    work.add(.run_steps, edges.len);
+    for (edges) |e| {
+        const d = lineOf(body, body.edge(e).curve).d;
+        for (ends) |end| if (@abs(vec.dot(d, end)) < least) return true;
+    }
+    return false;
+}
+
 /// Record `curve`'s line.
 fn lineOf(body: *const Body, curve: CurveRef) Line {
     return body.geometry.curve(curve).line;
@@ -1017,10 +1042,12 @@ fn lineHolds(body: *const Body, line: Line, curve: ?CurveRef, chain: *const Chai
     var tally: canonical.Tally = .{};
     var stray: Stray = .{};
     for (chain.vertices.items[lo .. hi + 1], lo..) |v, k| {
+        work.add(.run_steps, 1);
         if (onCurve(body, curve, chain, lo, hi, k)) continue;
         const p = body.point(v);
         const c = canonical.Comparison.distance(canonical.lineOffset(line, p), incidence.reach(tol, body.vertex(v).gap), known.scale(p, line.o));
         tally.add(c);
+        if (tally.apart) return .{ .verdict = .apart };
         stray.add(c);
     }
     for (chain.edges.items[lo..hi]) |e| {
@@ -1030,9 +1057,11 @@ fn lineHolds(body: *const Body, line: Line, curve: ?CurveRef, chain: *const Chai
             tally.add(c);
             stray.add(c);
         }
+        work.add(.run_steps, 1);
         const edge = body.edge(e);
         const own = body.geometry.curve(edge.curve).line;
         tally.add(canonical.Comparison.angle(1.0 - @abs(vec.dot(line.d, own.d)), tol.angle));
+        if (tally.apart) return .{ .verdict = .apart };
         // On `curve`, on its faces by its gap (`cover.coverEdge`)
         const on_record = if (curve) |record| edge.curve.eql(record) else false;
         for (traverse.coedgesOfEdge(body, e)) |c| {
