@@ -2624,6 +2624,40 @@ test "overlap: a corner whose short side ends beside the long one and turns away
     };
 }
 
+test "overlap: a slit whose round side rises past the tolerance and comes back within it before its flat side ends is a neck, refused in every frame, and one that never rises past it is a corner that opens" {
+    // The side between the two was read at its middle alone: under the limit there and over it at the
+    // crest, a neck straight up was let off as a corner's, and refused where the caps lay aslant
+    talloc.begin();
+    defer talloc.end();
+    const z = tol.zone;
+    // Where the arc ends, which the flat side goes on past: the crest over it is half of that, the sag
+    // and `END * END / 16 / sag` high, and at the least sag past the arc's end, on no part of it
+    const END = 1.9;
+    for ([_]struct { sag: f64, neck: bool }{ .{ .sag = 1.03, .neck = true }, .{ .sag = 0.9, .neck = true }, .{ .sag = 0.5, .neck = false }, .{ .sag = 0.1, .neck = false } }) |case| for ([_]f64{ 40, 1000 }) |length| for (test_moves.movesAt(OUT), 0..) |placed, m| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{any}, {d} zones long, move {d}: {f}\n", .{ case, length, m, diag });
+        const to: vec.Vec2 = .{ 1 + length * z, END * z };
+        var ring = lines(7, .{ .{ 0, -1 }, .{ 2, -1 }, .{ 2, 0 }, .{ 1, 0 }, to, .{ to[0], 2 }, .{ 0, 2 } });
+        const chord = vec.sub2(to, ring[3].a);
+        const l = vec.length2(chord);
+        const r = (l * l / 4 + case.sag * z * case.sag * z) / (2 * case.sag * z);
+        const back = (r - case.sag * z) / l;
+        ring[3].arc = .{ .c = .{ 1 + chord[0] / 2 + chord[1] * back, chord[1] / 2 - chord[0] * back }, .r = r, .ccw = false };
+        var flat = try primitives.outlines(talloc.allocator(), fine, &.{&ring}, &diag);
+        defer flat.deinit();
+        var sheet = try transform.transform(talloc.allocator(), &flat, &placed.affine, .{}, &diag);
+        defer sheet.deinit();
+        var solid = try sweep.extrude(talloc.allocator(), &sheet, placed.affine.vector(vec.Z3), .{}, &diag);
+        defer solid.deinit();
+        const found = overlap.check(talloc.allocator(), &solid, .{ .tolerance = tol }, &diag);
+        if (!case.neck) try found else {
+            try testing.expectError(error.Degenerate, found);
+            try testing.expectEqual(diagnostics.Code.pinched, diag.first().?.code);
+        }
+    };
+}
+
 test "overlap: a corner whose next side is an arc that bends back to the long side is refused however it is swept, and made where the arc leaves" {
     // The straight short side was let off as a corner's, and the arc after it as joined to the long side
     // there: a wall 0.35 zones thick farther on was made. Zones: where the short side ends, and the arc
