@@ -19,6 +19,9 @@ const SLACK = 2;
 /// How far from the plane a crown's cut may be taken, in zones: a point within the zone of the
 /// plane is on it, and from such a point at one end the cut runs straight to where a leaning
 /// crown is cut at the other, its own edge bending off that line by a part of a zone in height.
+/// From two such points on one side of the crown that is 1.25 zones. From a corner on the plane past
+/// the crown it is up to about 1.6, rare enough (2 of 80,000 lying roofs over 1.3) that the area
+/// judged here has not shown it: a find of a hair over the allowance may be that.
 const CROWN_SLACK = 1.25;
 /// The strips a crown's cut is summed over.
 const STRIPS = 4000;

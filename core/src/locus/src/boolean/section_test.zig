@@ -4688,6 +4688,42 @@ test "slice: a part of a ring leaning within the zone, its crown past the zone o
     };
 }
 
+/// Parts of a ring whose crown is past the zone over the plane at one of their ends alone: how far from
+/// the crown their walls are, in the tube's reach at the zone; how much of a turn they are; how far
+/// under the crown the plane is, in zones, at their middle; and the turns they are asked in.
+const ONE_END_AT = [_]f64{ -0.75, -0.6, 0.6, 0.75 };
+const ONE_END_TURNS = [_]f64{ 1.3, 2.9 };
+const ONE_END_UNDER = [_]f64{ 0.9, 1, 1.1 };
+const ONE_END_SPINS = 8;
+
+test "slice: a part of a ring leaning across its turn, its crown past the zone over the plane at one end alone, its wall within the zone of it, has its section, in every frame" {
+    // The crown of the end on the plane parts the two circles of the ring's trace, and was asked of
+    // the one it was on by what the ring leans, or by rounding: refused `below_feature_size` or made
+    // by which, in one frame of six made and in five not (the review of the conditions' audit)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (ENDED_RINGS) |radii| for (ONE_END_AT) |share| for (ONE_END_TURNS) |turn| {
+        const major, const minor = radii;
+        const lean = BOWED_LEAN * tol.zone * major / (2 * (major + minor));
+        const it: EndedRing = .{ .major = major, .minor = minor, .at = major + share * @sqrt(2 * minor * tol.zone), .outside = share < 0, .turn = turn, .lean = lean, .way = turn / 2 + PI / 2.0 };
+        var sheet = try endedSheet(it, &diag);
+        defer sheet.deinit();
+        var ring = try sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, turn, .{}, &diag);
+        defer ring.deinit();
+        for (0..ONE_END_SPINS) |spin| {
+            const stand = Affine.rotate(vec.Z3, @floatFromInt(spin)).compose(&Affine.rotate(vec.Y3, -lean / major)).compose(&Affine.rotate(vec.Z3, -it.way)).compose(&Affine.rotate(vec.X3, PI / 2.0));
+            for (ONE_END_UNDER) |under| {
+                errdefer std.debug.print("radii {any}, ended {d} reaches off, turn {d}, {d} zones under the crown, turned {d}\n", .{ radii, share, turn, under, spin });
+                const least = it.area((under - 1) * tol.zone);
+                const most = it.area((under + 1) * tol.zone);
+                try nearFrames(&ring, stand, minor - under * tol.zone, (least + most) / 2, (most - least) / 2 + 4 * PI * major * LO_MOVED);
+            }
+        }
+    };
+}
+
 /// A block with a scoop along its top: where its two lips are, across it and in height in zones; how far
 /// over them the scoop's axis is; the slope beside them, up to its ridge; how long it is, how far it
 /// rises along its length, in zones, and how far from the plane its lips are.

@@ -79,6 +79,10 @@ const MAX_RIMS = 2;
 /// (`Section.exactCut`), and the half zone an arc's end may lie off its circle.
 const BENT: f64 = 1.25;
 
+/// The sine of the angle from a crown under which a patch lies along it, on neither side: a rim runs
+/// along the crown, the patch square to it, and an end of a part turned across it.
+const ALONG_CROWN: f64 = 0.5;
+
 /// The section of `body` (a solid) by the plane `z = height`, as a sheet on `z = 0`: the
 /// solid just above the plane (see the file's comment). A plane that misses the solid gives
 /// the empty sheet.
@@ -216,7 +220,18 @@ const Strand = struct {
 
 /// A strand as a loop of the patch runs it: its way or back, bounding face `f` (of a strand's
 /// several the first the loop comes to), and whether the patch has drawn it whole (`runs`).
-const Bound = struct { strand: types.EdgeIndex, ahead: bool, f: types.FaceIndex, risen: bool = false };
+const Bound = struct {
+    strand: types.EdgeIndex,
+    ahead: bool,
+    f: types.FaceIndex,
+    risen: bool = false,
+
+    /// The way into the face from a point of the bound, where the face's normal is `n` and the
+    /// curve runs `d1`: the face is on the bound's left.
+    fn left(self: Bound, n: Vec3, d1: Vec3) Vec3 {
+        return vec.cross(n, if (self.ahead) d1 else vec.neg(d1));
+    }
+};
 
 /// A place round a torus's tube the patch's section turns on (`tubeWhole`): a rim or a crown.
 const TubeStation = struct {
@@ -229,8 +244,9 @@ const TubeStation = struct {
 };
 
 /// A station on the plane that is no crossing of its edge, `height` over the plane by its own
-/// numbers, and whether the edge's cut reads it as over the plane (`Section.strays`).
-const Passed = struct { t: f64, p: Vec3, height: f64, over: bool };
+/// numbers, whether the edge's cut reads it as over the plane (`Section.strays`), and whether it is a
+/// turn of the edge and no corner.
+const Passed = struct { t: f64, p: Vec3, height: f64, over: bool, turn: bool };
 
 /// Where an edge crosses the plane: from a station not over it to one over it (`up`), or
 /// back, as its parameter grows. `within` is a parameter inside the stretch that crosses,
@@ -422,14 +438,21 @@ const Axis = struct {
     /// inner, by its side of the crowns; of any other surface the one. At a crown to rounding, as all
     /// along a tube rounded up to it, by the side the patch is on: told by rounding, a leaning ring's
     /// rim there crossed the plane once on each circle or both times on the one the patch has not,
-    /// and the slice was refused (the
-    /// conditions' audit of 2027-01-01).
+    /// and the slice was refused (the conditions' audit of 2027-01-01). Where the patch lies along
+    /// the crown, on neither side of it (`alongCrown`), the point is on both.
     fn holds(self: Axis, tol: Tolerance, k: usize, p: Vec3, into: Vec3) bool {
         const crown = self.crown orelse return true;
         const off = self.out(p);
         const from = vec.length(off);
-        const inner = if (canonical.tieToRounding(tol, from, crown)) vec.dot(off, into) < 0 else from < crown;
-        return inner == (k == 1);
+        if (!canonical.tieToRounding(tol, from, crown)) return (from < crown) == (k == 1);
+        return self.alongCrown(p, into) or (vec.dot(off, into) < 0) == (k == 1);
+    }
+
+    /// Whether the patch lies along the surface's crown from `p`, a point of a bound of it `into` from
+    /// which it lies: `p` is on an end of a part turned about the axis, not on a rim.
+    fn alongCrown(self: Axis, p: Vec3, into: Vec3) bool {
+        const off = self.out(p);
+        return self.crown != null and @abs(vec.dot(off, into)) < vec.length(off) * vec.length(into) * ALONG_CROWN;
     }
 
     /// Whether `way` at `p` turns counter-clockwise about it, seen from over `plane`.
@@ -689,7 +712,7 @@ const Section = struct {
     }
 
     /// The angles about its axis the patch, of `surface`, goes from and to; null where it
-    /// goes all the way, or has no axis.
+    /// goes all the way. Nobody reads it of a surface without an axis.
     fn roundOf(self: *const Section, surface: surfaces.Surface) ?[2]f64 {
         const joined = self.joinedBox(surface);
         if (joined.isEmpty()) return null;
@@ -1010,7 +1033,7 @@ const Section = struct {
         }
         for (stations[0..count]) |x| {
             if (x.side != .on) continue;
-            cut.passed[cut.passed_count] = .{ .t = x.t, .p = x.p, .height = x.height, .over = !x.vertex and cut.overAt(x.t) };
+            cut.passed[cut.passed_count] = .{ .t = x.t, .p = x.p, .height = x.height, .over = !x.vertex and cut.overAt(x.t), .turn = !x.vertex };
             cut.passed_count += 1;
         }
         return cut;
@@ -1173,11 +1196,11 @@ const Section = struct {
             const cut = if (reading == .exact) try self.exactCut(b.strand) else try self.cutOf(b.strand);
             var step: Step = .{ .bound = at_bound, .lies_in = cut.lies_in };
             for (cut.items[0..cut.count]) |x| {
-                const at = s.curve.eval(x.within);
-                const n = in_face.outwardNormal(body, b.f, in_face.uvOf(body, b.f, at));
+                const sample = s.curve.sample(x.within);
+                const n = in_face.outwardNormal(body, b.f, in_face.uvOf(body, b.f, sample.p));
                 if (x.t == s.t[if (b.ahead) 0 else 1]) step.first = self.marks.items.len;
                 if (x.t == s.t[if (b.ahead) 1 else 0]) step.last = self.marks.items.len;
-                try self.marks.append(self.allocator, .{ .p = x.at.p, .computed_at = x.at.computed_at, .start = x.up != b.ahead, .at = at, .way = vec.cross(self.plane.n, n), .into = self.inward(b, s.curve, x.within), .ruling = s.curve == .line });
+                try self.marks.append(self.allocator, .{ .p = x.at.p, .computed_at = x.at.computed_at, .start = x.up != b.ahead, .at = sample.p, .way = vec.cross(self.plane.n, n), .into = b.left(n, sample.d1), .ruling = s.curve == .line });
             }
             try self.steps.append(self.allocator, step);
         }
@@ -1343,11 +1366,11 @@ const Section = struct {
         return false;
     }
 
-    /// The way into its face from bound `b`, of `curve`, at parameter `t`: the face is on its left.
+    /// The way into its face from bound `b`, of `curve`, at parameter `t` (`Bound.left`).
     fn inward(self: *const Section, b: Bound, curve: Curve, t: f64) Vec3 {
         const at = curve.sample(t);
         const n = in_face.outwardNormal(self.body, b.f, in_face.uvOf(self.body, b.f, at.p));
-        return vec.cross(n, if (b.ahead) at.d1 else vec.neg(at.d1));
+        return b.left(n, at.d1);
     }
 
     /// How far `p` lies from the plane's normal through `c`.
@@ -1466,10 +1489,14 @@ const Section = struct {
 
     /// Whether passed station `s` of bound `b` lies on the wrong side of `traced`'s circle beside a stretch
     /// of it that is run, `first` the times it is before the first mark, `level` the circle's
-    /// height over the plane (`strays`).
+    /// height over the plane (`strays`). The crown of an end of a part turned parts the two circles and
+    /// is asked of both. It lies off the crown circle by what the ring leans, and asked of the one
+    /// that puts it on, a part with its crown past the zone at one end alone was refused, or made by
+    /// the frame it was asked in (the review of the conditions' audit).
     fn outsideRound(self: *const Section, b: Bound, on: Along.OnRound, first: ?i32, level: f64, s: Passed) Error!bool {
         const curve = (try self.strandOf(b.strand)).curve;
-        if (!on.axis.holds(self.tol, on.k, s.p, self.inward(b, curve, s.t))) return false;
+        const into = self.inward(b, curve, s.t);
+        if (!(s.turn and on.axis.alongCrown(s.p, into)) and !on.axis.holds(self.tol, on.k, s.p, into)) return false;
         const along = on.along;
         if ((s.height > level) == s.over or @abs(self.fromAxis(along.c, s.p) - along.r) <= self.tol.zone) return false;
         // Starts and ends not as many, no stretch is known to be run or not: the face is cut by
