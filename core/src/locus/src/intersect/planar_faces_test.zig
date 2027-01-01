@@ -443,3 +443,29 @@ test "planar faces: a box's top in two triangles read as one face: a point in ei
         };
     }
 }
+
+test "planar faces: a mark's vertices are of the bodies they name: one number in two bodies is two vertices, and no vertex is none of a body's (the condition sweep)" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var a = try primitives.box(allocator, tol, 1, 1, 1, false, &diag);
+    defer a.deinit();
+    var b = try primitives.box(allocator, tol, 2, 2, 2, false, &diag);
+    defer b.deinit();
+    const of_a: Vertices = .one(0, .{ .body = &a, .v = .of(3) });
+    const of_b: Vertices = .one(0, .{ .body = &b, .v = .of(3) });
+    const other: Vertices = .one(0, .{ .body = &a, .v = .of(4) });
+    for ([_]Vertices{ .one(0, .{ .body = null, .v = .of(3) }), .one(0, .{ .body = &a, .v = .none }) }) |none| {
+        try testing.expect(none.of[0] == .none and none.of[1] == .none);
+        try testing.expect(none.merged(of_a).of[0] == .vertex and of_a.merged(none).of[0] == .vertex);
+        try testing.expect(!none.isOf(&a) and !none.isOf(&b));
+    }
+    try testing.expect(of_a.merged(of_a).of[0] == .vertex);
+    for ([_][2]Vertices{ .{ of_a, of_b }, .{ of_b, of_a }, .{ of_a, other }, .{ other, of_a } }) |pair| {
+        try testing.expect(pair[0].merged(pair[1]).of[0] == .conflict);
+    }
+    try testing.expect(of_a.isOf(&a) and !of_a.isOf(&b));
+    try testing.expect(of_b.isOf(&b) and !of_b.isOf(&a));
+}
