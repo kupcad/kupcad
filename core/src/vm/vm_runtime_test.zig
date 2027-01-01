@@ -24,8 +24,9 @@ var mock_last_destroyed_handle: ?geom.GeometryHandle = null;
 
 /// The native stack MAX_NESTED_RUNS levels may take: half of the 16 MiB a script runs on
 /// (Zig links executables with that main stack and spawns threads with it), leaving the
-/// rest to what runs inside the deepest level. A debug build takes about 32 KiB a level,
-/// a release one about 4 KiB.
+/// rest to what runs inside the deepest level. A debug build takes about 34 KiB a level on
+/// arm64 and 37 KiB on x86-64 (runUntil's frame is most of it, so an instruction written
+/// out in its loop adds to every level), a release one about 4 KiB.
 const NESTED_RUN_STACK_BUDGET = 8 * 1024 * 1024;
 
 fn mockMeshDestructor(handle: geom.GeometryHandle) void {

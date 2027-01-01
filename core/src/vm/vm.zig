@@ -40,6 +40,13 @@ const log = std.log.scoped(.vm);
 
 pub const Host = host_mod.Host;
 
+/// How runUntil's small helpers are called: inlined where the build optimises, and as calls
+/// in a debug build. Inlined there, each use keeps its own arguments and locals in
+/// runUntil's stack frame, and every run nested in a built-in's call holds one such frame:
+/// the helpers inlined took 6 KB more of each (vm_runtime_test keeps MAX_NESTED_RUNS of
+/// them within the native stack).
+const LOOP_HELPER: std.builtin.CallingConvention = if (builtin.mode == .debug) .auto else .@"inline";
+
 /// Stack slots every native call may push (GC roots) without reserving them (see VM.push).
 const NATIVE_STACK_RESERVE = 16;
 /// How much a run's scratch arena may hold before one of its loops frees it
@@ -803,7 +810,7 @@ pub const VM = struct {
 
     /// The instruction at the frame's ip, which it moves past: runUntil's next, fetched in
     /// a `continue :dispatch`.
-    inline fn nextOp(frame: *CallFrame, code: []const u8, ip: *usize) chunk.OpCode {
+    fn nextOp(frame: *CallFrame, code: []const u8, ip: *usize) callconv(LOOP_HELPER) chunk.OpCode {
         const instruction = code[ip.*];
         ip.* += 1;
         frame.ip = ip.*;
@@ -814,7 +821,7 @@ pub const VM = struct {
     /// a sum, difference or product is finite: true when done. False leaves them for
     /// executeBinaryArithmetic or executeNumericBinary, which take every other case (a
     /// String's `+`, a shape's `-`) and raise the overflow.
-    inline fn numberStep(self: *VM, op: chunk.OpCode, stack: []value.Value, top: *usize) bool {
+    fn numberStep(self: *VM, op: chunk.OpCode, stack: []value.Value, top: *usize) callconv(LOOP_HELPER) bool {
         const a = stack[top.* - 2];
         const b = stack[top.* - 1];
         if (!a.isNumber() or !b.isNumber()) return false;
@@ -844,7 +851,7 @@ pub const VM = struct {
 
     /// `push` for runUntil's arms that keep the stack's top in a local: stored to the VM,
     /// never loaded back.
-    inline fn pushAt(self: *VM, stack: *[]value.Value, top: *usize, val: value.Value) void {
+    fn pushAt(self: *VM, stack: *[]value.Value, top: *usize, val: value.Value) callconv(LOOP_HELPER) void {
         if (top.* >= stack.len) {
             @branchHint(.cold);
             self.push(val);
@@ -857,7 +864,7 @@ pub const VM = struct {
         self.stack_top = top.*;
     }
 
-    inline fn popAt(self: *VM, stack: []value.Value, top: *usize) value.Value {
+    fn popAt(self: *VM, stack: []value.Value, top: *usize) callconv(LOOP_HELPER) value.Value {
         top.* -= 1;
         self.stack_top = top.*;
         return stack[top.*];
@@ -927,7 +934,7 @@ pub const VM = struct {
         }
 
         /// Whether the next instruction may be taken straight away; it is counted if so.
-        inline fn take(self: *Onward, vm: *VM) bool {
+        fn take(self: *Onward, vm: *VM) callconv(LOOP_HELPER) bool {
             if (self.free) return true;
             if (self.count == self.due) return false;
             self.count += 1;
@@ -1428,7 +1435,7 @@ pub const VM = struct {
 
     /// What ends the run after an instruction gave `res`: nothing when it is .ok (an error
     /// it raised was rescued, and the loop goes on at the handler).
-    inline fn ended(res: InterpretResult) ?InterpretResult {
+    fn ended(res: InterpretResult) callconv(LOOP_HELPER) ?InterpretResult {
         return if (res == .ok) null else res;
     }
 
