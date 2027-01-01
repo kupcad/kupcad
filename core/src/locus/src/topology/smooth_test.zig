@@ -104,10 +104,19 @@ test "smooth: a vertex where seams alone meet decides nothing, one where a seam 
     for (b.edges.items) |*e| if (e.curve.kind == .circle and e.t0 > 1) {
         e.curve = try b.geometry.addCircle(testing.allocator, b.geometry.curve(e.curve).circle);
     };
-    var found = try Smooth.init(testing.allocator, &b);
-    defer found.deinit(testing.allocator);
-    try testing.expect(found.decidesNothing(middle));
-    for (ends) |v| try testing.expect(!found.decidesNothing(v));
+    // A vertex on no edge is on no seam
+    const lone = try b.addVertex(.{ .point = b.vertex(middle).point });
+    for ([_]bool{ true, false }) |arcs| {
+        // With its rims given as splines too, no arc anywhere
+        if (!arcs) for (b.edges.items) |*e| if (e.curve.kind == .circle) {
+            e.curve = try b.geometry.addNurbsCurve(testing.allocator, .{ .degree = 1, .knots = &.{ 0, 0, 1, 1 }, .points = &.{ .{ 0, 0, 0, 1 }, .{ 1, 0, 0, 1 } } });
+        };
+        var found = try Smooth.init(testing.allocator, &b);
+        defer found.deinit(testing.allocator);
+        try testing.expect(found.decidesNothing(middle));
+        for (ends) |v| try testing.expect(!found.decidesNothing(v));
+        try testing.expect(!found.decidesNothing(lone));
+    }
 }
 
 test "smooth: a run may be stopped in a body with none" {

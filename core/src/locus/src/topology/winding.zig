@@ -244,11 +244,7 @@ fn sweptAngle(image: Image, shape: Shape, ta: f64, tb: f64, a: Vec2, b: Vec2, de
             const meet = vec.addScaled2(centre, vec.sub2(m, centre), 1 / @cos((tb - ta) / 2));
             if (outsideHull(&.{ a, meet, b })) return whole;
         },
-        .free => |free| {
-            if (free.clears(ta, tb, a, b)) return whole;
-            // No place between the two
-            if (tm == ta or tm == tb) return null;
-        },
+        .free => |free| if (free.clears(ta, tb, a, b)) return whole,
         .sampled => {
             const left = angleBetween(a, m);
             const right = angleBetween(m, b);

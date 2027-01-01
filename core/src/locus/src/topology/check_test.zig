@@ -2225,6 +2225,8 @@ test "checker: a UV box past a whole turn is named in either direction that turn
     defer torus.deinit();
     var sphere = try primitives.sphere(testing.allocator, tol, 2, &diag);
     defer sphere.deinit();
+    var spline = try @import("../construct/test_bodies.zig").curveSheet(testing.allocator, tol, .{ .degree = 3, .knots = &.{ 0, 0, 0, 0, 1, 1, 1, 1 }, .points = &.{ .{ 4, 0, 0, 1 }, .{ 3.5, 1, 0, 1 }, .{ 0.5, 1, 0, 1 }, .{ 0, 0, 0, 1 } } }, &diag);
+    defer spline.deinit();
     // Each end of the box past the domain's by `past` of the zone: within an end at a seam's
     // limit, twice it, and together past a turn by more than the zone or not
     for ([_]struct { f64, bool }{ .{ 0.4, false }, .{ 1.5, true } }) |case| {
@@ -2244,6 +2246,20 @@ test "checker: a UV box past a whole turn is named in either direction that turn
             try testing.expectEqual(@intFromBool(wraps), try countRule(&b, .uv_box_wraps));
             try testing.expectEqual(0, try countRule(&b, .uv_box_outside_domain));
         }
+        // Along a spline is none either, nor round it: an extrusion's side ends where its spline does
+        var wall = try @import("../construct/sweep.zig").extrude(testing.allocator, &spline, .{ 0, 0, 1 }, .{}, &diag);
+        defer wall.deinit();
+        const side = for (wall.faces.items) |*f| {
+            if (f.surface.kind == .extrusion) break f;
+        } else unreachable;
+        const surface = wall.geometry.surface(side.surface);
+        const half = (side.uv_box.min[0] + side.uv_box.max[0]) / 2;
+        const ends = [2]f64{ side.uv_box.min[0], side.uv_box.max[0] };
+        side.uv_box.min[0] = ends[0] - past * tol.zone / vec.length(surface.sample(ends[0], 0).du);
+        side.uv_box.max[0] = ends[1] + past * tol.zone / vec.length(surface.sample(ends[1], 0).du);
+        // As fast at its ends as in its middle, or the zone is worth another width there
+        try testing.expect(vec.length(surface.sample(half, 0).du) >= vec.length(surface.sample(ends[0], 0).du));
+        try testing.expectEqual(0, try countRule(&wall, .uv_box_wraps));
         // From pole to pole is no turn
         var b = try sphere.clone(testing.allocator);
         defer b.deinit();
@@ -2410,4 +2426,40 @@ test "check: the numbers a body's features are computed from are its live curves
         const size = check.computedAt(&b);
         if (case == .line or case == .plane) try testing.expect(size >= far) else try testing.expectEqual(own, size);
     }
+}
+
+test "geometric rules: an edge that runs the other arc of its circle, its ends where they were, is named, its faces' boxes the whole turn" {
+    // On its curve, on its faces and in their boxes all the way; where it starts on the side, its
+    // pcurve is a turn from its neighbours': a period apart, so nothing named it, and a cylinder
+    // measured half its volume
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const primitives = @import("../construct/primitives.zig");
+    const turn = 2 * std.math.pi;
+    var cylinder = try primitives.cylinder(testing.allocator, tol, 1, 2, false, &diag);
+    defer cylinder.deinit();
+    var cone = try primitives.cone(testing.allocator, tol, 2, 1, 3, false, &diag);
+    defer cone.deinit();
+    var apex = try primitives.cone(testing.allocator, tol, 2, 0, 3, false, &diag);
+    defer apex.deinit();
+    for ([_]*const Body{ &cylinder, &cone, &apex }) |body| for (body.edges.items, 0..) |was, i| {
+        if (was.curve.kind != .circle or was.flags.degenerate) continue;
+        var b = try body.clone(testing.allocator);
+        defer b.deinit();
+        for (b.faces.items) |*f| if (f.surface.kind != .plane) {
+            f.uv_box.min[0] = 0;
+            f.uv_box.max[0] = turn;
+        };
+        var sound = try check.run(testing.allocator, &b, .global);
+        defer sound.deinit(testing.allocator);
+        try testing.expect(sound.ok());
+        const e = b.edge(.of(i));
+        e.* = .{ .curve = was.curve, .t0 = was.t1, .t1 = was.t0 + turn, .start = was.end, .end = was.start, .coedge = was.coedge, .flags = was.flags, .regularity = was.regularity, .tag = was.tag };
+        for (b.coedges.items) |*c| if (c.edge == types.EdgeIndex.of(i)) {
+            c.same_sense = !c.same_sense;
+        };
+        var report = try check.run(testing.allocator, &b, .geometric);
+        defer report.deinit(testing.allocator);
+        try testing.expect(!report.ok());
+    };
 }

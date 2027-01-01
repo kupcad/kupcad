@@ -570,6 +570,85 @@ fn toothed(round: bool, part: f64, off: f64, out: *[4 * TEETH + 2]primitives.Out
     return out[0..n];
 }
 
+/// The comb's hole, a round one in two arcs, and its side given in two arcs of one circle: runs
+/// across vertices that decide nothing (`topology/smooth.zig`).
+const BORE = [_]primitives.OutlineEdge{
+    .{ .a = .{ -3.5, 0.5 }, .b = .{ -4, 0.5 }, .arc = .{ .c = .{ -3.75, 0.5 }, .r = 0.25, .ccw = true } },
+    .{ .a = .{ -4, 0.5 }, .b = .{ -3.5, 0.5 }, .arc = .{ .c = .{ -3.75, 0.5 }, .r = 0.25, .ccw = true } },
+};
+
+test "planar faces: a face's boundary in trees, its arcs cut in two at vertices that decide nothing, gives what scans do and is crossed at the arcs" {
+    // A comb with a round hole and a bulging side, met with every face of boxes through the hole,
+    // the bulge and the teeth
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    var held: [4 * TEETH + 2]primitives.OutlineEdge = undefined;
+    const comb = toothed(false, 0.5, 0, &held);
+    var outline: [4 * TEETH + 3]primitives.OutlineEdge = undefined;
+    @memcpy(outline[0..comb.len], comb);
+    // Its bottom a shallow arc, in two pieces
+    const from = comb[comb.len - 2].a;
+    const long: f64 = -2.0 * std.math.pi;
+    const r = 10;
+    const centre: Vec2 = .{ long / 2, from[1] + @sqrt(r * r - long * long / 4) };
+    const low: Vec2 = .{ centre[0] + r * @cos(-1.5), centre[1] + r * @sin(-1.5) };
+    outline[comb.len - 2] = .{ .a = from, .b = low, .arc = .{ .c = centre, .r = r, .ccw = true } };
+    outline[comb.len - 1] = .{ .a = low, .b = .{ 0, 0 }, .arc = .{ .c = centre, .r = r, .ccw = true } };
+    outline[comb.len] = comb[comb.len - 1];
+    outline[comb.len].a = .{ 0, 0 };
+    var sheet = try primitives.outlines(allocator, tol, &.{ outline[0 .. comb.len + 1], &BORE }, &diag);
+    defer sheet.deinit();
+    var plate = try sweep.extrude(allocator, &sheet, .{ 0, 0, 1 }, .{}, &diag);
+    defer plate.deinit();
+    var plate_smooth = try Smooth.init(allocator, &plate);
+    defer plate_smooth.deinit(allocator);
+    var in_hole: usize = 0;
+    var in_bulge: usize = 0;
+    for ([_]Vec3{ .{ -3.9, 0.4, -1 }, .{ -3.6, 0.3, -1 }, .{ -2, -2, -1 }, .{ -5, -0.45, -1 } }) |corner| {
+        const small = corner[1] > 0;
+        const size: f64 = if (small) 0.2 else 1.9;
+        var cutter = try primitives.box(allocator, tol, size, size, 3, false, &diag);
+        defer cutter.deinit();
+        for (cutter.geometry.points.items) |*p| p.* = vec.add(p.*, corner);
+        for (cutter.geometry.lines.items) |*line| line.o = vec.add(line.o, corner);
+        for (cutter.geometry.planes.items) |*plane| plane.frame.origin = vec.add(plane.frame.origin, corner);
+        var smooth = try Smooth.init(allocator, &cutter);
+        defer smooth.deinit(allocator);
+        for (0..plate.faces.items.len) |i| {
+            var known = try planar_faces.Known.of(allocator, &plate, &plate_smooth, .of(i), planar_faces.Known.largestGap(&plate), tol, &diag) orelse continue;
+            defer known.deinit(allocator);
+            for (0..cutter.faces.items.len) |j| {
+                var got: [2]?planar_faces.Relation = undefined;
+                var lists: [2]std.ArrayList(planar_faces.Piece) = .{ .empty, .empty };
+                defer for (&lists) |*list| list.deinit(allocator);
+                for (&got, &lists, [2]?*const planar_faces.Known{ null, &known }) |*g, *list, k| {
+                    var of_pair = Diagnostics.init(allocator);
+                    defer of_pair.deinit();
+                    var band: planar_faces.Band = .{};
+                    g.* = planar_faces.meet(allocator, &plate, &plate_smooth, .of(i), &cutter, &smooth, .of(j), .{ k, null }, tol, &band, list, &of_pair) catch |err| switch (err) {
+                        error.OutOfMemory => return err,
+                        else => null,
+                    };
+                }
+                try testing.expect(std.meta.eql(got[0], got[1]));
+                try testing.expectEqual(lists[0].items.len, lists[1].items.len);
+                for (lists[0].items, lists[1].items) |x, y| {
+                    try testing.expect(std.meta.eql(x, y));
+                    for ([2]Vec3{ x.a, x.b }) |p| {
+                        // An end of a piece on the hole's rim, or on the bulge
+                        if (@abs(std.math.hypot(p[0] + 3.75, p[1] - 0.5) - 0.25) < 1e-9) in_hole += 1;
+                        if (p[1] < 0 and @abs(std.math.hypot(p[0] - centre[0], p[1] - centre[1]) - r) < 1e-9) in_bulge += 1;
+                    }
+                }
+            }
+        }
+    }
+    try testing.expect(in_hole > 0 and in_bulge > 0);
+}
+
 test "planar faces: a face's boundary in trees gives every pair of faces what scans of its edges do" {
     // Combs and gears made at a fine tolerance, their teeth and their height about the limits of the
     // one they are asked at: faces clear of each other, along each other's edges, in one plane and at
@@ -595,6 +674,11 @@ test "planar faces: a face's boundary in trees gives every pair of faces what sc
             if (planar_faces.frameOf(&body, .of(i)) == null) continue;
             var known = try planar_faces.Known.of(allocator, &body, &smooth, .of(i), planar_faces.Known.largestGap(&body), tol, &diag) orelse continue;
             defer known.deinit(allocator);
+            // The face's own vertices by record, which a measure only mostly tells
+            for (0..body.vertices.items.len) |v| {
+                const of: planar_faces.VertexOf = .{ .body = &body, .v = .of(v) };
+                try testing.expectEqual(try of.bounds(&body, .of(i), &diag), known.corners.contains(.of(v)));
+            }
             for (0..body.faces.items.len) |j| {
                 if (i == j or planar_faces.frameOf(&body, .of(j)) == null) continue;
                 for ([_]planar_faces.Band{ .{}, .{ .points = .loops }, .{ .angle = .apart } }) |world| for ([2]bool{ false, true }) |second| {

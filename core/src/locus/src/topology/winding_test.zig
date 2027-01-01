@@ -240,3 +240,67 @@ test "winding: a place on a turning surface is told by the face's box, a turn ei
     // No box, no place nearer it
     try testing.expectEqual(Vec2{ 1, 1 }, winding.unwrap(torus, .empty, .{ 1, 1 }));
 }
+
+test "winding: an edge on part of a spline, cut in a span or at a knot, is swept over that part" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const points = [_]vec.Vec4{ .{ 6, 0, 0, 1 }, .{ 5, 3, 0, 1 }, .{ 4, 0.5, 0, 1 }, .{ 2, 3, 0, 1 }, .{ 1, 1, 0, 1 }, .{ 0, 0, 0, 1 } };
+    const curve: nurbs.Curve = .{ .degree = 2, .knots = &.{ 0, 0, 0, 1, 2, 2, 3, 3, 3 }, .points = &points };
+    for ([_]f64{ 0.3, 1, 1.5, 2, 2.7 }) |cut| {
+        var sheet = try test_bodies.curveSheet(testing.allocator, tol, curve, &diag);
+        defer sheet.deinit();
+        const whole = try sheet.clone(testing.allocator);
+        defer @constCast(&whole).deinit();
+        const at = for (sheet.edges.items) |e| {
+            if (e.curve.kind == .nurbs) break e.coedge;
+        } else unreachable;
+        const point = try sheet.geometry.addPoint(testing.allocator, curve.eval(cut));
+        _ = try @import("euler.zig").mevSplitEdge(&sheet, at, cut, point);
+        for (0..40) |i| for (0..20) |j| {
+            const p: Vec2 = .{ -0.51 + 0.17 * @as(f64, @floatFromInt(i)), -0.52 + 0.13 * @as(f64, @floatFromInt(j)) };
+            try testing.expectEqual(try turns(&whole, p), try turns(&sheet, p));
+        };
+        // Under its first hump, under its second, and in the dip between them
+        try testing.expectEqual(1, try turns(&sheet, .{ 5, 1 }));
+        try testing.expectEqual(1, try turns(&sheet, .{ 2, 1.5 }));
+        try testing.expectEqual(0, try turns(&sheet, .{ 4, 2 }));
+    }
+}
+
+test "winding: a spline whose weights run it along its legs within a trillionth of its range is swept along them" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const points = [_]vec.Vec4{ vec.weighted(.{ 4, 0, 0 }, 1), vec.weighted(.{ 2, 2, 0 }, 1e14), vec.weighted(vec.ZERO3, 1) };
+    var sheet = try test_bodies.curveSheet(testing.allocator, tol, .{ .degree = 2, .knots = &.{ 0, 0, 0, 1, 1, 1 }, .points = &points }, &diag);
+    defer sheet.deinit();
+    // On its first leg, run in the first 1e-14 of the range
+    for ([_]f64{ 1e-3, 1e-5 }) |off| {
+        try testing.expectEqual(1, try turns(&sheet, .{ 3 - off, 1 }));
+        try testing.expectEqual(0, try turns(&sheet, .{ 3 + off, 1 }));
+    }
+}
+
+test "winding: a loop on a cylinder with a side that is no line in its UV, no pcurve drawn, holds what the surface says" {
+    // A band cut above by a leaning plane: its upper side an ellipse, a cosine in UV
+    const from = 0.5;
+    const lean = 0.6;
+    var prng = std.Random.DefaultPrng.init(0xe1);
+    const draw = prng.random();
+    var body = try patch(&.{&.{ .{ from, 0 }, .{ TURN - from, 0 }, .{ TURN - from, 4 }, .{ from, 4 } }}, .{ .min = .{ from, 0 }, .max = .{ TURN - from, 4 } });
+    defer body.deinit();
+    const r = body.geometry.cylinders.items[0].r;
+    for (body.coedges.items) |*c| c.pcurve = .none;
+    const top = for (body.edges.items) |*e| {
+        if (e.curve.kind == .circle and body.geometry.curve(e.curve).circle.c[2] == 4) break e;
+    } else unreachable;
+    const long: f64 = @sqrt(1.0 + lean * lean);
+    top.curve = try body.geometry.addEllipse(testing.allocator, .{ .c = .{ 0, 0, 4 - lean * r * @cos(from) }, .x = .{ 1 / long, 0, lean / long }, .y = vec.Y3, .a = r * long, .b = r });
+    for (0..400) |_| {
+        const u = TURN * draw.float(f64);
+        const rim = 4 + lean * r * (@cos(u) - @cos(from));
+        const v = if (draw.boolean()) rim + 0.02 * (2 * draw.float(f64) - 1) else 5 * draw.float(f64) - 0.5;
+        if (@min(@abs(v - rim), @abs(v), @abs(u - from), @abs(TURN - from - u)) < 1e-6) continue;
+        errdefer std.debug.print("about ({d}, {d})\n", .{ u, v });
+        try testing.expectEqual(@as(?f64, if (u > from and u < TURN - from and v > 0 and v < rim) 1 else 0), try turns(&body, .{ u, v }));
+    }
+}
