@@ -510,7 +510,8 @@ const Groups = struct {
         defer allocator.free(group);
         // One of two, one of an intersection's, or a difference's first is a group of its own
         const alone: usize = if (op == .intersection or operands.len == 2) operands.len else if (op == .difference) 1 else 0;
-        for (group, 0..) |*g, k| g.* = if (k < alone) @intCast(k) else NONE;
+        // The others' are found in order below, each read by the operands after it alone
+        for (group[0..alone], 0..) |*g, k| g.* = @intCast(k);
         var count: u32 = @intCast(alone);
         var reordered = false;
         if (alone < operands.len) {
@@ -1334,7 +1335,7 @@ fn pinchedAtPoint(allocator: std.mem.Allocator, paves: *const pave.Paves, fragme
         built: u32,
 
         fn lessThan(_: void, x: @This(), y: @This()) bool {
-            return order(x, y) == .lt or (order(x, y) == .eq and x.built < y.built);
+            return order(x, y) == .lt;
         }
 
         fn order(x: @This(), y: @This()) std.math.Order {
@@ -1561,8 +1562,8 @@ fn refuseLyingOnOwn(allocator: std.mem.Allocator, paves: *const pave.Paves, frag
         const j = kept.items[pair[1]];
         const fi = fragments.items.items[i];
         if (pairs.same(pair[0], pair[1])) return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, fi.face), .label = if (fi.operand == 0) "two pieces of faces of the first operand over the same edges, a feature of it the cut closed below the tolerance," else "two pieces of faces of the second operand over the same edges, a feature of it the cut closed below the tolerance,", .threshold = paves.tol.xsect });
-        if (vec.dot(sides[pair[0]].normal, sides[pair[1]].normal) >= 0) continue;
-        // Either lying on the other decides it, whichever is asked first (`canonical.either`)
+        // Facing apart, the only others `visit` keeps: either lying on the other decides it,
+        // whichever is asked first (`canonical.either`)
         const orders = [2][2]u32{ .{ i, j }, .{ j, i } };
         var lies: [2]canonical.Verdict = undefined;
         for (orders, &lies) |order, *v| v.* = try lyingOn(allocator, paves, fragments, order[0], order[1], &samples, diag);
@@ -1725,20 +1726,16 @@ fn faceMap(allocator: std.mem.Allocator, result: *Body, made: *const Made, log: 
         }
     };
     std.mem.sort(Source, sources.items, {}, Order.lessThan);
-    // Each result face's sources: the first, whether another is another face, and whether one is
-    // the other operand's
-    const Of = struct { first: ?Source = null, several: bool = false, both: bool = false };
+    // Each result face's first and last source in that order: one operand's both, every source is
+    // that operand's; one face, the only one
+    const Of = struct { first: ?Source = null, last: Source = undefined };
     const all = try allocator.alloc(Of, result.faces.items.len);
     defer allocator.free(all);
     @memset(all, .{});
     for (sources.items) |src| {
         const of = &all[src.result];
-        const first = of.first orelse {
-            of.first = src;
-            continue;
-        };
-        of.both = of.both or first.operand != src.operand;
-        of.several = of.several or first.operand != src.operand or first.input != src.input;
+        if (of.first == null) of.first = src;
+        of.last = src;
     }
     for (sources.items, 0..) |src, k| {
         if (k > 0) {
@@ -1747,10 +1744,10 @@ fn faceMap(allocator: std.mem.Allocator, result: *Body, made: *const Made, log: 
         }
         // Merged when the result face has a source of each operand; preserved when its
         // only source is this face, whole
-        const both = all[src.result].both;
-        const alone = !all[src.result].several;
+        const first = all[src.result].first.?;
+        const last = all[src.result].last;
         const whole = made.pieces[src.operand][src.input] == 1;
-        const role: Role = if (both) .merged else if (alone and whole) .preserved else .split;
+        const role: Role = if (first.operand != last.operand) .merged else if (first.input == last.input and whole) .preserved else .split;
         try r.faces.append(r.allocator, .{ .operand = src.operand, .input = src.input, .result = src.result, .role = role, .reversed = src.reversed });
     }
 }
@@ -3649,7 +3646,7 @@ const AboutEdge = struct {
     fn together(self: AboutEdge, x: u32, y: u32) bool {
         if (self.along(x, y)) return true;
         return for (self.list) |z| {
-            if (z != x and z != y and self.along(x, z) and self.along(z, y)) break true;
+            if (self.along(x, z) and self.along(z, y)) break true;
         } else false;
     }
 

@@ -104,7 +104,7 @@ pub const Report = struct {
     /// (`Degenerate`) by the builders and `transform`, where any other failure is the body's
     /// fault (`NotValid`). The boolean's own rule differs: its simplification collapses
     /// short edges, so only slivers are by design there, sliver faces and the short edges
-    /// whose collapse would leave one (`simplify.recordSlivers`, `pipeline.refuseInvalid`).
+    /// it could not collapse (`simplify.recordSlivers`, `pipeline.refuseInvalid`).
     pub fn onlySizes(self: *const Report) bool {
         for (self.findings.items) |f| {
             if (f.severity != .failure) continue;
@@ -1886,8 +1886,8 @@ const Holes = struct {
 
 /// The minimum feature size: an edge no longer than it is too short (`edge_too_short`).
 /// Simplify collapses by the same measure (`edgeLength`), so what the checker would find
-/// too short is gone or refused first (an edge whose collapse would leave a face a sliver,
-/// `simplify.recordSlivers`, refused by design by `pipeline.refuseInvalid`).
+/// too short is gone or refused by design (an edge left because its collapse would leave a face
+/// with too few edges, say, `simplify.recordSlivers`, refused by design by `pipeline.refuseInvalid`).
 pub fn shortest(tol: Tolerance) f64 {
     return 2.0 * tol.zone;
 }

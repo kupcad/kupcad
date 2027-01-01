@@ -3501,8 +3501,8 @@ importing only those before it, which the layering test holds):**
   longer than `2·zone`, the checker's minimum, when neither face is left a sliver, with
   its copies where solids touch along it, every solid's fan at the vertex gone moved
   (`kevMergeCopies`; one copy alone left the other solid's edges at a vertex gone, find
-  em, 2026-11-27); once the passes settle, a short edge that stays because a face about
-  it would be left a sliver is recorded (`recordSlivers`), and the checker's
+  em, 2026-11-27); once the passes settle, every short edge that stays (a face about it would
+  be left a sliver, say) is recorded (`recordSlivers`), and the checker's
   `edge_too_short` on it is refused by design (`TooSmallEdge`), after every fault, never
   taken for one: an intersection a tetrahedron 1e-4 across, its edge from the paves'
   crossing on two of a hull's edges 1.9e-5 along one's line, find ko, 2026-12-17)),

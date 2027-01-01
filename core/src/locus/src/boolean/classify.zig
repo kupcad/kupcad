@@ -335,7 +335,6 @@ fn byRay(allocator: std.mem.Allocator, paves: *const Paves, indexes: *const [2]i
 fn beyondBox(paves: *const Paves, fragments: *const Fragments, indexes: *const [2]index_mod.FaceIndex, i: usize, band: f64) bool {
     const fragment = fragments.items.items[i];
     const other = &indexes[1 - fragment.operand];
-    if (other.box.isEmpty()) return true;
     const frame = planar_faces.frameOf(paves.operands[fragment.operand], types.FaceIndex.of(fragment.face)).?;
     var box = geometry.Box3.empty;
     var off: f64 = 0;
@@ -344,7 +343,6 @@ fn beyondBox(paves: *const Paves, fragments: *const Fragments, indexes: *const [
         box.grow(p);
         off = @max(off, @abs(frame.toLocal(p)[2]));
     };
-    if (box.isEmpty()) return false;
     return !box.inflated(off + paves.operands[fragment.operand].tol.zone).overlaps(other.box.inflated(band));
 }
 

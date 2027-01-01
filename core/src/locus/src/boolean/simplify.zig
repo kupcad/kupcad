@@ -30,7 +30,7 @@
 //!   connected group), into the member nearer the lines moved to it, several as near into
 //!   their centroid (`settle`, an exception to D28 at that tie alone; `kevMergeCopies`),
 //!   the edges at the other members moved there, their ranges taken to it and its gap grown to hold their lines (`coverLine`), when neither of its faces is left with fewer than
-//!   three edges; one that would leave one is recorded (`recordSlivers`), and the
+//!   three edges; one left is recorded (`recordSlivers`), and the
 //!   checker's `edge_too_short` on it refused by design after its faults
 //!   (`pipeline.refuseInvalid`), never taken for one. Where solids
 //!   touch along it, its copies collapse with it, each solid's edges moved (OCCT's small
@@ -86,8 +86,7 @@ pub const Log = struct {
     faces: []u32 = &.{},
     /// The shortest edge `collapseShortEdges` took, null when it took none.
     collapsed: ?Collapsed = null,
-    /// The short edges simplification left (`recordSlivers`: a collapse would leave a face
-    /// a sliver, or was refused), by their index after compaction: the checker's
+    /// The short edges simplification left (`recordSlivers`), by their index after compaction: the checker's
     /// `edge_too_short` or `at_tolerance` on one is refused by design
     /// (`pipeline.refuseInvalid`).
     slivers: std.ArrayList(u32) = .empty,
@@ -1243,7 +1242,7 @@ fn collapseShortEdges(body: *Body, diag: *Diagnostics, log: ?*Log) Error!bool {
         if (!short[i]) continue;
         var copies: [MAX_COPIES]types.EdgeIndex = undefined;
         const n = copiesOf(body, types.EdgeIndex.of(i), &copies) orelse continue;
-        g.* = try collapsible(body, copies[0..n], short, diag) == .goes;
+        g.* = try collapsible(body, copies[0..n], short, diag);
     }
     // The clusters: the vertices the edges that go join, each cluster's run in `members`
     // by its least vertex, then by index
@@ -1490,23 +1489,18 @@ fn copiesOf(body: *const Body, e: types.EdgeIndex, out: *[MAX_COPIES]types.EdgeI
 /// end in place and at the other mirrored, the first edge taken going and the second left
 /// to a loop of three (the edge matrix's gapped-edge family, after F1 of the audit of
 /// 2026-12-06 took such edges in place). Both or neither go, whatever the order.
-fn collapsible(body: *const Body, copies: []const types.EdgeIndex, short: []const bool, diag: *Diagnostics) Error!Collapse {
-    var sliver = false;
+fn collapsible(body: *const Body, copies: []const types.EdgeIndex, short: []const bool, diag: *Diagnostics) Error!bool {
     for (copies) |copy| {
         const c = body.edge(copy).coedge;
-        if (c == .none) return .kept;
+        if (c == .none) return false;
         const p = body.coedge(c).partner;
-        if (p == .none) return .kept;
-        if (body.coedge(c).loop == body.coedge(p).loop and body.coedge(c).next != p and body.coedge(p).next != c) return .kept;
-        if ((try keptOf(body, body.coedge(c).loop, short, diag)) < 3) sliver = true;
-        if ((try keptOf(body, body.coedge(p).loop, short, diag)) < 3) sliver = true;
+        if (p == .none) return false;
+        if (body.coedge(c).loop == body.coedge(p).loop and body.coedge(c).next != p and body.coedge(p).next != c) return false;
+        if (try keptOf(body, body.coedge(c).loop, short, diag) < 3) return false;
+        if (try keptOf(body, body.coedge(p).loop, short, diag) < 3) return false;
     }
-    return if (sliver) .sliver else .goes;
+    return true;
 }
-
-/// Whether short edges collapse (`collapsible`): they go; a loop of theirs would be left
-/// with fewer than three edges (`sliver`); or they stay for another reason (`kept`).
-const Collapse = enum { goes, sliver, kept };
 
 /// Each live edge's length as the checker measures it (`check.edgeLength`, infinite for
 /// none) in `lengths`, and in `short` whether it is no longer than the minimum feature size
@@ -1534,55 +1528,32 @@ fn shortEdges(body: *const Body, short: []bool, lengths: []f64, scale: f64, diag
     }
 }
 
-/// Once the passes settle, the short edges (`shortEdges`) that stay because collapsing
-/// them would leave a loop of theirs with fewer than three edges, appended to `out` by
-/// their index before compaction. Each is a feature of the result below its minimum size
-/// that simplification cannot take away (a sliver it would leave): where the checker finds
-/// it too short, a result the model cannot hold, refused by design (`edge_too_short`,
-/// `TooSmallEdge`) as a sliver face is, by `pipeline.refuseInvalid` after the checker's
-/// faults, which outrank it, so a fault is never hidden behind it. A short edge that stays
-/// for another reason (`Collapse.kept`: no partner, not a spur in its loop) counts as
-/// staying in the loops, so it never makes a neighbour read as one. A box's front crossing
-/// a hull's three edges 4e-5 from their corner, where they run within 26 degrees of each
-/// other, made the intersection a tetrahedron 1e-4 across, the paves' crossing on two of
-/// the edges, whose edge from it along one edge's line was 1.9e-5 long on that line: two of
-/// its triangles left with two edges had it gone, and the checker's finding was the
-/// boolean's fault (`NotValid`; find ko, 2026-12-17).
-///
-/// So is every other short edge simplification leaves that the checker reads too short or
-/// at the minimum feature size to rounding (`check.lengthVerdict` at `check.extentOf`, the
-/// checker's own reading): kept (`Collapse.kept`), its cluster not whole, or its cluster's
-/// merges refused (no member they can keep, `collapseCluster`). A feature below the
-/// minimum the boolean could not take away, refused by design (`edge_too_short` or
-/// `at_tolerance`, `TooSmallEdge`) as a sliver's edge is, never the boolean's fault. A box
-/// united with a hull left such an edge 2e-5 and 5.7e-14 long, its cluster's merge refused,
-/// and the checker, reading it at the body's extent, found it at the tolerance: `NotValid`
-/// (the locus_solids smoke on 13ca768f, find lb's check).
+/// Once the passes settle, every short edge left (`shortEdges`), appended to `out` by its index
+/// before compaction. Each is a feature of the result below its minimum size that
+/// simplification could not take away: its collapse would leave a loop of its faces with fewer
+/// than three edges or its faces no pair to close over it (`collapsible`), its cluster was not
+/// whole, or its cluster's merges were refused (no member they can keep, `collapseCluster`).
+/// Where the checker finds it too short, or at the minimum to rounding, the model cannot hold the
+/// result: refused by design (`edge_too_short` or `at_tolerance`, `TooSmallEdge`) as a sliver face
+/// is, by `pipeline.refuseInvalid` after the checker's faults, which outrank it, so a fault is
+/// never hidden behind it. What the checker finds is in the list: both read one length
+/// (`check.edgeLength`) at one size (`check.extentOf`), and the list's limit is a margin over
+/// the checker's. A box's front crossing a hull's three edges 4e-5 from their corner, where they
+/// run within 26 degrees of each other, made the intersection a tetrahedron 1e-4 across, the
+/// paves' crossing on two of the edges, whose edge from it along one edge's line was 1.9e-5 long
+/// on that line: two of its triangles left with two edges had it gone, and the checker's finding
+/// was the boolean's fault (`NotValid`; find ko, 2026-12-17). A box united with a hull left such an
+/// edge 2e-5 and 5.7e-14 long, its cluster's merge refused, and the checker, reading it at the
+/// body's extent, found it at the tolerance: `NotValid` (the locus_solids smoke on 13ca768f, find
+/// lb's check).
 fn recordSlivers(body: *const Body, diag: *Diagnostics, out: *std.ArrayList(u32)) Error!void {
     const allocator = body.allocator;
     const short = try allocator.alloc(bool, body.edges.items.len);
     defer allocator.free(short);
     const lengths = try allocator.alloc(f64, body.edges.items.len);
     defer allocator.free(lengths);
-    const extent = check.extentOf(body);
-    try shortEdges(body, short, lengths, extent, diag);
-    // The edges that can go, by their copies' faces alone: a kept one stays in its loops
-    const going = try allocator.alloc(bool, body.edges.items.len);
-    defer allocator.free(going);
-    var copies: [MAX_COPIES]types.EdgeIndex = undefined;
-    for (going, short, 0..) |*g, s, i| {
-        g.* = false;
-        if (!s) continue;
-        const n = copiesOf(body, types.EdgeIndex.of(i), &copies) orelse continue;
-        g.* = try collapsible(body, copies[0..n], short, diag) != .kept;
-    }
-    for (going, short, lengths, 0..) |g, s, length, i| {
-        const sliver = g and sliver: {
-            const n = copiesOf(body, types.EdgeIndex.of(i), &copies) orelse break :sliver false;
-            break :sliver try collapsible(body, copies[0..n], going, diag) == .sliver;
-        };
-        if (sliver or (s and check.lengthVerdict(length, extent, body.tol) != .apart)) try out.append(allocator, @intCast(i));
-    }
+    try shortEdges(body, short, lengths, check.extentOf(body), diag);
+    for (short, 0..) |s, i| if (s) try out.append(allocator, @intCast(i));
 }
 
 /// How many edges of loop `l` are not `short`: what it keeps once they go.
