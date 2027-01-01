@@ -957,8 +957,10 @@ pub const Sides = struct {
     /// kept. Null for uses of two operands, not traced to such edges (`operandEdge`), or
     /// along one edge: its two faces bound a knife's wedge of material between them, each
     /// behind the other, or a crack's empty sliver, each in front, and the edge alone does
-    /// not tell which (their corners and classes do).
-    fn byOperandEdges(self: Sides, specs: []const sew.EdgeSpec, uses: []const Use, x: u32, y: u32) ?bool {
+    /// not tell which (their corners and classes do). `knives` says of each whether its solid is a
+    /// knife along its edge (`knifeAt`): the other is in front of both sides of one, over the one
+    /// or under the other, which tells no order.
+    fn byOperandEdges(self: Sides, specs: []const sew.EdgeSpec, uses: []const Use, x: u32, y: u32) ?struct { front: bool, knives: [2]bool } {
         const i = self.face_fragment[uses[x].face];
         const j = self.face_fragment[uses[y].face];
         const operand = self.fragments.items.items[i].operand;
@@ -970,7 +972,26 @@ pub const Sides = struct {
         const a = body.edge(ex);
         const b = body.edge(ey);
         if (!((a.start == b.start and a.end == b.end) or (a.start == b.end and a.end == b.start))) return null;
-        return self.keeps[i] != .flip;
+        return .{ .front = self.keeps[i] != .flip, .knives = .{ self.knifeAt(operand, ex), self.knifeAt(operand, ey) } };
+    }
+
+    /// Whether the two faces of `operand` along its straight edge `e` bound a knife there: parallel
+    /// within the angular tolerance, facing apart, leaving the edge on one side of it with the
+    /// material between them.
+    fn knifeAt(self: Sides, operand: u1, e: types.EdgeIndex) bool {
+        const body = self.paves.operands[operand];
+        const line = switch (body.geometry.curve(body.edge(e).curve)) {
+            .line => |l| l,
+            .circle, .ellipse, .nurbs => return false,
+        };
+        const first = body.edge(e).coedge;
+        const second = body.coedge(first).partner;
+        if (second == .none) return false;
+        const n1 = in_face.outwardNormal(body, body.loop(body.coedge(first).loop).face, .{ 0, 0 });
+        const n2 = in_face.outwardNormal(body, body.loop(body.coedge(second).loop).face, .{ 0, 0 });
+        if (vec.dot(n1, n2) >= 0 or !self.paves.tol.parallel(n1, n2)) return false;
+        const along = vec.scale(line.d, if (body.coedge(first).same_sense) 1 else -1);
+        return vec.dot(vec.cross(n1, n2), along) > 0;
     }
 
     /// Puts the first operand's uses before the second's in `list`, one edge's, where every
@@ -3659,7 +3680,11 @@ const AboutEdge = struct {
     /// operand: another face of `u`'s operand lies along `u`'s and beyond it, facing apart,
     /// so that `v`'s can be past the two. Outside the operand that is past a knife's wedge
     /// of material behind `u`'s face, inside it past a crack's empty one in front. The
-    /// other face may be dropped from the result: knife and crack are the operand's.
+    /// other face may be dropped from the result: knife and crack are the operand's, and which of
+    /// the two it is the turn from the one face to the other tells, both as the operand has them.
+    /// By the corners of the other's fragment, a corner on the line past the face's own end, 2.8e-6
+    /// off its plane where the other operand's line lay 6e-6 beside it, said no side, and a
+    /// difference was four coedges, `NotValid` (the review of this rule, 2027-01-01).
     fn pastOther(self: AboutEdge, u: u32, v: u32) bool {
         const sides = self.sides;
         const beyond: classify.Class = switch (sides.classes[sides.face_fragment[self.uses[v].face]].class) {
@@ -3677,8 +3702,9 @@ const AboutEdge = struct {
             if (other.operand != fragment.operand) continue;
             const n = in_face.outwardNormal(body, types.FaceIndex.of(other.face), .{ 0, 0 });
             if (vec.dot(normal, n) >= 0 or !self.tol.parallel(normal, n)) continue;
-            if (vec.dot(toward, vec.cross(n, if (run.from == sides.merged_of[self.lo]) self.axis else vec.neg(self.axis))) <= 0) continue;
-            if (classify.cornersSide(sides.paves, sides.fragments, run.fragment, body, face, normal) == beyond) break true;
+            const way = vec.cross(n, if (run.from == sides.merged_of[self.lo]) self.axis else vec.neg(self.axis));
+            if (vec.dot(toward, way) <= 0) continue;
+            if ((vec.dot(way, normal) > 0) == (beyond == .outside)) break true;
         } else false;
     }
 };
@@ -3704,7 +3730,10 @@ const AboutEdge = struct {
 /// top's plane past the wall's front, was ordered by that turn in the union's next
 /// boolean, even with a box far from it: four coedges, NotValid (the locus_solids session
 /// on 69e5705e, ki). OCCT intersects no two sub-shapes of one argument: an argument's
-/// edges where its own solids touch stay as it has them.
+/// edges where its own solids touch stay as it has them. Where the one's solid is a knife only
+/// the other's tells, and of two knives their corners do: a union of two such to one
+/// operand, the sides between them inside a knife of the other and dropped, was paired with the
+/// second knife before the first, four coedges, `NotValid` (the review of 2027-01-01).
 fn parallelAfter(about: AboutEdge, y: u32, x: u32) ?bool {
     const sides = about.sides;
     const uses = about.uses;
@@ -3720,8 +3749,11 @@ fn parallelAfter(about: AboutEdge, y: u32, x: u32) ?bool {
     const x_turns_front = vec.dot(vec.cross(axis, into_x), normals[fx]) > 0;
     const y_turns_front = vec.dot(vec.cross(axis, into_y), normals[fy]) > 0;
     // Two faces of one operand along its own edges there, as the operand has them
-    if (sides.byOperandEdges(about.specs, uses, x, y)) |front| {
-        return if ((front == x_turns_front) == (front != y_turns_front)) front == x_turns_front else null;
+    if (sides.byOperandEdges(about.specs, uses, x, y)) |own| {
+        const by_y: ?bool = if (own.knives[0]) null else own.front == x_turns_front;
+        const by_x: ?bool = if (own.knives[1]) null else own.front != y_turns_front;
+        if (by_y != null and by_x != null and by_y.? != by_x.?) return null;
+        if (by_y orelse by_x) |after| return after;
     }
     // Against a knife's side a face of the other operand outside it tells nothing, in front
     // of both its sides, over the one and under the other; nor one inside against a crack's

@@ -65,6 +65,42 @@ const KNIVES = [_]Fans{
     },
 };
 
+/// Two knives of one solid side by side about the line, a knife of the other's over the sides
+/// between them.
+const TWO_KNIVES = [_]Fans{
+    .{
+        .first = &.{.{ .p = .{ 0.4488345479913553, 0.05312484147416415 }, .q = .{ 1.1591629154912337, 0.1472972922903916 }, .lo = 0, .hi = 2 }},
+        .second = &.{ .{ .p = .{ 1.9006772247035058, 0.2248697312334308 }, .q = .{ 0.5039559270667185, 0.06071278414623757 }, .lo = 0, .hi = 2 }, .{ .p = .{ 0.6138052268970533, 0.07490479822857203 }, .q = .{ 0.3618353144358997, 0.047013169115852065 }, .lo = 0, .hi = 2 } },
+    },
+    .{
+        .first = &.{ .{ .p = .{ 1.5152689200814928, 0.20862954890296004 }, .q = .{ 1.4623965056223789, 0.20727052366771728 }, .lo = 0, .hi = 1 }, .{ .p = .{ 0.4488345479913553, 0.05312484147416415 }, .q = .{ 1.1591629154912337, 0.1472972922903916 }, .lo = 0, .hi = 2 } },
+        .second = &.{ .{ .p = .{ 1.9006772247035058, 0.2248697312334308 }, .q = .{ 0.5039559270667185, 0.06071278414623757 }, .lo = 0, .hi = 2 }, .{ .p = .{ 0.6138052268970533, 0.07490479822857203 }, .q = .{ 0.3618353144358997, 0.047013169115852065 }, .lo = 0, .hi = 2 } },
+    },
+    .{
+        .first = &.{ .{ .p = .{ 0.360752077935393, 0.7081372543442235 }, .q = .{ -0.9460924369486269, 0.0002691359434017857 }, .lo = 1, .hi = 3 }, .{ .p = .{ 0.2915655394059588, -0.18857996639986663 }, .q = .{ 1.8626075672374343, -1.1879850713158497 }, .lo = 1, .hi = 2 } },
+        .second = &.{ .{ .p = .{ 0.8450430561393897, -0.5401873720679435 }, .q = .{ 0.3619728171960048, -0.22943933385916596 }, .lo = 1, .hi = 3 }, .{ .p = .{ 0.49134947640332904, 0.9845458870816868 }, .q = .{ -0.7760016772887233, 0.2758320691717746 }, .lo = 0, .hi = 1 }, .{ .p = .{ 0.7548553772350229, -0.48896832982440797 }, .q = .{ 0.9043042106018744, -0.5790545101318081 }, .lo = 0, .hi = 2 } },
+    },
+};
+
+/// A side of the second's between two wedges of the first, its line `moved` from theirs by less
+/// than the tolerance.
+const MOVED = [_]struct { fans: Fans, moved: Vec2 }{
+    .{
+        .fans = .{
+            .first = &.{ .{ .p = .{ -1.0583184173644082, -2.295404830983913 }, .q = .{ -0.7274836717430272, -1.6192994478892726 }, .lo = 1, .hi = 2 }, .{ .p = .{ -1.1109742505713558, -2.4830888695100723 }, .q = .{ 0.2836079361778062, -0.20893822700431328 }, .lo = 1, .hi = 3 } },
+            .second = &.{.{ .p = .{ -0.8524244412231391, -1.9001583491051925 }, .q = .{ -0.8554636116372453, -1.927878096125055 }, .lo = 1, .hi = 3 }},
+        },
+        .moved = .{ -0.000004566256276042651, 0.0000035401189888935842 },
+    },
+    .{
+        .fans = .{
+            .first = &.{.{ .p = .{ -0.5923715629081835, 0.07490308413437824 }, .q = .{ -2.13918594906296, 0.2548990670257211 }, .lo = 1, .hi = 3 }},
+            .second = &.{ .{ .p = .{ -0.7592490836769312, 0.08667417770195979 }, .q = .{ 0.43390298707168024, -0.11322729006495502 }, .lo = 1, .hi = 2 }, .{ .p = .{ -2.6644882345128926, 0.3473184311796408 }, .q = .{ -1.1123577203253285, 0.13649009671553625 }, .lo = 1, .hi = 3 } },
+        },
+        .moved = .{ -0.0000022201536903132403, 0.000009101415947672757 },
+    },
+};
+
 /// Two wedges of one solid with a space between them no wider than the angular tolerance,
 /// and a side of the other solid's near it.
 const CRACKS = [_]Fans{
@@ -213,9 +249,18 @@ fn volumeOf(wedges: []const Wedge) f64 {
 /// Every operation of `first` and `second`, either way round, made with the volume the
 /// wedges have.
 fn expectFans(first: []const Wedge, second: []const Wedge) !void {
+    return expectFansMoved(first, second, .{ 0, 0 });
+}
+
+/// `expectFans`, the second's line `moved` from the first's.
+fn expectFansMoved(first: []const Wedge, second: []const Wedge, moved: Vec2) !void {
     var a = try fan(first);
     defer a.deinit();
-    var b = try fan(second);
+    var still = try fan(second);
+    defer still.deinit();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var b = try transform.transform(talloc.allocator(), &still, &mat.Affine.translate(.{ moved[0], moved[1], 0 }), .{}, &diag);
     defer b.deinit();
     var both: f64 = 0;
     for (first) |x| for (second) |y| {
@@ -291,5 +336,24 @@ test "fans: a hull touching a thin wedge along a short edge of it alone is joine
             try testing.expectEqual([2]usize{ 2, 0 }, helpers.shellKinds(&joined));
             try testing.expectApproxEqAbs(try helpers.volume(&thin) + try helpers.volume(&hull), try helpers.volume(&joined), 1e-9);
         }
+    }
+}
+
+test "fans: two knives of one solid side by side, the sides between them inside a knife of the other, are made with the volume the wedges have" {
+    talloc.begin();
+    defer talloc.end();
+    // Each knife in front of both sides of the other, as the solid's two copies of the edge have
+    // them, tells no order, and the first was paired after the second: `NotValid` (2027-01-01)
+    try expectEach(&TWO_KNIVES);
+}
+
+test "fans: a side of one solid in the crack between two wedges of the other, its line moved from theirs by less than the tolerance, is made with the volume the wedges have" {
+    talloc.begin();
+    defer talloc.end();
+    // The crack is told by the turn between its sides, not by a corner of one that the merged
+    // vertices put microns behind the other (2027-01-01: four coedges, `NotValid`)
+    for (MOVED, 0..) |case, i| {
+        errdefer std.debug.print("case {d}\n", .{i});
+        try expectFansMoved(case.fans.first, case.fans.second, case.moved);
     }
 }
