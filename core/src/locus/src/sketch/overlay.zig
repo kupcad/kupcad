@@ -5173,13 +5173,13 @@ fn canonicalEnds(ends: [2]Vec2) [2]Vec2 {
     return if (vec.pointBefore2(ends[1], ends[0])) .{ ends[1], ends[0] } else ends;
 }
 
-/// Two segments' ends (`canonicalEnds`), the segments in the order of their ends by x
-/// then y: the order their crossing is built in, whichever is given first (`lineLine`).
+/// Two segments' ends (`canonicalEnds`), the segments in the order of their lesser ends by x
+/// then y: the order their crossing is built in, whichever is given first (`lineLine`). Two from
+/// one point don't cross.
 fn canonicalPair(p: [2]Vec2, q: [2]Vec2) [2][2]Vec2 {
     const x = canonicalEnds(p);
     const y = canonicalEnds(q);
-    const y_first = vec.pointBefore2(y[0], x[0]) or (y[0][0] == x[0][0] and y[0][1] == x[0][1] and vec.pointBefore2(y[1], x[1]));
-    return if (y_first) .{ y, x } else .{ x, y };
+    return if (vec.pointBefore2(y[0], x[0])) .{ y, x } else .{ x, y };
 }
 
 /// Where the segment between `ends` crosses a line, by the ends' turns about it, of opposite signs:
