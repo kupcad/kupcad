@@ -207,7 +207,7 @@ pub const Feature = union(enum) {
                 const c = vec.addScaled(axis.o, axis.z, axis.up(at));
                 return .{ .arc = .{ .circle = .{ .c = c, .x = s.frame.x, .y = s.frame.y, .r = vec.distance(at, c) }, .from = 0, .to = geometry.TWO_PI } };
             },
-            else => {},
+            .plane, .cylinder, .cone, .sphere, .torus, .nurbs => {},
         };
         return .{ .point = .{ .p = at } };
     }
@@ -847,7 +847,7 @@ fn Keeping(comptime Features: type) type {
             };
             const ellipse = switch (edge.body.geometry.curve(edge.body.edge(edge.e).curve)) {
                 .ellipse => |x| x,
-                else => return by_middle,
+                .line, .circle, .nurbs => return by_middle,
             };
             const a = in_face.nearestAlongEdge(edge.body, edge.e, self.run.at(t0));
             const b = in_face.nearestAlongEdge(edge.body, edge.e, self.run.at(t1));
