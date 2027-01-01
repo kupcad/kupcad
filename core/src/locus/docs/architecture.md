@@ -3789,7 +3789,12 @@ cells. It runs once, whichever is chosen.
 
 An outline shrunk past its middle, or a hole grown shut, has no regions made at all. `cells.coversAll`
 asks squares of the plane, in quarters, whether every point the outline bounds is surely nearer to it than the
-offset; if so the outline goes into the band as it is, all its area covered. It judges nothing: where it
+offset; if so the outline goes into the band as it is, all its area covered. An outline of any size is asked:
+as long as only those of 16 pieces or more were, a triangle or a ring shrunk past its middle was refused
+where its regions met at a limit, outside of it. How far a place is from the outline and whether it is inside
+are the sketch's one reading of each (`overlay.InputEdge.distance` and `crossedFrom`: an arc measured where it
+runs, the crossings exact), never the side of an arc's chord: a place on a level chord has none, and was read as
+outside, so that nothing was left of a drop shrunk by less than it is deep. It judges nothing: where it
 cannot tell in a few hundred squares, the regions do. A miter or a square cap may reach past its own
 face into the next, so with them only a sheet of one face is asked. What stays slow is an outline of
 thousands of points shrunk by most of its size, where the fronts of many neighbours run

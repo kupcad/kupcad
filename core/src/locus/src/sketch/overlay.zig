@@ -26,6 +26,8 @@ const predicates = @import("../math/predicates.zig");
 const canonical = @import("../geometry/canonical.zig");
 const meeting_mod = @import("../geometry/meeting.zig");
 const union_find = @import("../math/union_find.zig");
+const ray_crossing = @import("../math/ray_crossing.zig");
+const segmentDistance2 = @import("../geometry/incidence.zig").segmentDistance2;
 const LineCircle = meeting_mod.LineCircle;
 const CommonChord = meeting_mod.CommonChord;
 const curves = @import("../geometry/curves.zig");
@@ -159,6 +161,23 @@ pub const InputEdge = struct {
     pub fn endTangent(self: InputEdge) Vec2 {
         if (self.arc) |arc| return arcTangent(self.b, arc);
         return vec.normalized2(vec.sub2(self.b, self.a)) orelse .{ 1, 0 };
+    }
+
+    /// How far `p` lies from the edge, an arc measured where it runs: from its circle within its
+    /// turn, which is told exactly (`onArcStrictly`), else from its nearer end. The one reading of
+    /// it in a sketch, either way the edge runs.
+    pub fn distance(self: InputEdge, p: Vec2) f64 {
+        const arc = self.arc orelse return segmentDistance2(self.a, self.b, p);
+        if (onArcStrictly(self.a, self.b, arc, p)) return offCircle(arc, p);
+        return @min(vec.distance2(p, self.a), vec.distance2(p, self.b));
+    }
+
+    /// Whether the ray from `p` to +x crosses the edge an odd number of times: over the edges of
+    /// closed loops, whether `p` is inside them (`math/ray_crossing.zig`, exact, an arc's chord no
+    /// part of it).
+    pub fn crossedFrom(self: InputEdge, p: Vec2) bool {
+        const arc = self.arc orelse return ray_crossing.line(self.a, self.b, p);
+        return ray_crossing.arc(self.a, self.b, arc.c, arc.r, arc.ccw, p);
     }
 
     /// The edge run the other way.
@@ -1890,10 +1909,7 @@ pub const Overlay = struct {
                     if (at.contains((@as(u64, v) << 32) | c.input)) shared = true;
                 }
                 if (shared) continue :vertices;
-                const d = if (e.arc) |arc|
-                    (if (onArcStrictly(pa, pb, arc, p)) offCircle(arc, p) else @min(vec.distance2(p, pa), vec.distance2(p, pb)))
-                else
-                    segmentDistance2(pa, pb, p);
+                const d = (InputEdge{ .a = pa, .b = pb, .arc = e.arc }).distance(p);
                 // On the edge or not the cutting decided (`cutAt`); past it, near or not
                 switch (canonical.verdict(&.{canonical.Comparison.distance(d, limit, band_size)})) {
                     .apart => {},
@@ -2027,10 +2043,7 @@ pub const Overlay = struct {
                     end = canonical.either(end, canonical.verdict(&.{canonical.Comparison.distance(vec.distance2(p, o.point(v)), o.tol.zone, size)}));
                 }
                 if (end == .same) continue;
-                const d = if (e.arc) |circle|
-                    (if (onArcStrictly(pa, pb, circle, p)) offCircle(circle, p) else @min(vec.distance2(p, pa), vec.distance2(p, pb)))
-                else
-                    segmentDistance2(pa, pb, p);
+                const d = (InputEdge{ .a = pa, .b = pb, .arc = e.arc }).distance(p);
                 // Within the zone of the edge the two meet there, the curve on it as a
                 // vertex within the zone is cut onto it: the overlay's (a touch, or pieces
                 // one to the zone)
@@ -6202,14 +6215,6 @@ fn footOn(a: Vec2, b: Vec2, p: Vec2) Vec2 {
 /// Whether `a` and `b`, two points, lie on one ray from `c`, exactly (`orient2d`).
 fn oneRay(a: Vec2, b: Vec2, c: Vec2) bool {
     return predicates.orient2d(c, a, b) == 0 and vec.dot2(vec.sub2(a, c), vec.sub2(b, c)) > 0;
-}
-
-/// How far `p` lies from the segment from `a` to `b`.
-fn segmentDistance2(a: Vec2, b: Vec2, p: Vec2) f64 {
-    const d = vec.sub2(b, a);
-    const len2 = vec.dot2(d, d);
-    const t = if (len2 > 0) std.math.clamp(vec.dot2(vec.sub2(p, a), d) / len2, 0, 1) else 0;
-    return vec.distance2(p, vec.addScaled2(a, d, t));
 }
 
 /// The size of a point, its length from the origin: what its distances are rounded at, as

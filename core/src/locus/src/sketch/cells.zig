@@ -75,9 +75,6 @@ const MOST_EDGES: usize = MOST_GIVEN + MOST_CUTS;
 /// slanted edge in parts, its one box holding everything beside it (a star's sides).
 const PARTS: usize = 8;
 
-/// The fewest pieces an outline has that is asked whether the band covers it (`coversAll`): with
-/// fewer, its regions cost no more than the asking.
-const FEWEST_COVERED: usize = 16;
 /// The most squares asked of the outline itself before it is left to its regions (`coversAll`).
 const MOST_SQUARES: usize = 512;
 
@@ -198,14 +195,22 @@ pub const Boundary = struct {
 /// band holds all of the region they bound, by a margin: a sheet shrunk to nothing, a hole grown shut.
 /// Its regions are then not wanted, only that it is covered. Where they all meet, at a round outline's
 /// middle, each lies over every other and no chord is clear, and a star of 1,600 points took a minute
-/// and gigabytes to say that nothing is left (find un).
+/// and gigabytes to say that nothing is left (find un). Nor is a distance between the regions of a
+/// covered outline asked: a triangle shrunk by more than its middle is deep, two corners' joins
+/// meeting to rounding outside of it, was refused `at_tolerance`, as long as only outlines of 16
+/// pieces or more were asked.
 ///
 /// No judgement: a square whose middle has a point of the outline nearer than `reach` less half its
 /// diagonal is covered, distance changing no faster than place; one clear of the outline with its
 /// middle outside holds nothing of the region; any other is asked in quarters. False where a middle
 /// is not covered, and where too many are asked, which says nothing: the regions say it then.
+///
+/// Both are read as everywhere in a sketch (`InputEdge.distance`, `InputEdge.crossedFrom`): an arc
+/// measured where it runs, and inside told by the exact crossings. By an arc's two ends, as the cells'
+/// witnesses are, a ring shrunk past its middle was not covered at a point of its own arc, and was
+/// refused; and by the side of an arc's chord, a place exactly on a level one was outside, so that
+/// nothing was left of a drop shrunk by less than it is deep.
 pub fn coversAll(allocator: std.mem.Allocator, edges: []const InputEdge, zone: f64, reach: f64) error{OutOfMemory}!bool {
-    if (edges.len < FEWEST_COVERED) return false;
     var area: f64 = 0;
     var around: f64 = 0;
     var box: Box3 = .empty;
@@ -218,26 +223,23 @@ pub fn coversAll(allocator: std.mem.Allocator, edges: []const InputEdge, zone: f
     }
     // Wider than that somewhere: a plate grown or shrunk by a little is asked nothing more
     if (@abs(area) > around * reach) return false;
-    var boundary = try Boundary.init(allocator, edges, zone, reach);
-    defer boundary.deinit(allocator);
-    if (boundary.of.len == 0) return false;
+    const margin = MARGIN * zone;
+    if (!(reach > margin)) return false;
     const Square = struct { middle: Vec2, half: f64 };
     var squares: std.ArrayList(Square) = .empty;
     defer squares.deinit(allocator);
     const size = vec.sub(box.max, box.min);
     try squares.append(allocator, .{ .middle = .{ (box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2 }, .half = @max(size[0], size[1]) / 2 });
-    const none: [2]Vec2 = @splat(@splat(std.math.nan(f64)));
     var asked: usize = 0;
     while (squares.pop()) |square| {
         const out = square.half * std.math.sqrt2;
-        const within = reach - boundary.margin - out;
-        if (within > 0 and boundary.nearest(square.middle, none, within, false) != null) continue;
+        if (isNear(edges, square.middle, reach - margin - out)) continue;
         asked += 1;
-        if (asked > MOST_SQUARES or out < boundary.margin) return false;
+        if (asked > MOST_SQUARES or out < margin) return false;
         work.add(.offset_cuts, 1);
-        const inside, const clear = lies(edges, square.middle);
-        if (!inside and clear > out) continue;
-        if (inside and boundary.nearest(square.middle, none, reach, false) == null) return false;
+        if (isInside(edges, square.middle)) {
+            if (!isNear(edges, square.middle, reach)) return false;
+        } else if (!isNear(edges, square.middle, out)) continue;
         const half = square.half / 2;
         for ([_]Vec2{ .{ -half, -half }, .{ half, -half }, .{ -half, half }, .{ half, half } }) |to| {
             try squares.append(allocator, .{ .middle = vec.add2(square.middle, to), .half = half });
@@ -246,25 +248,19 @@ pub fn coversAll(allocator: std.mem.Allocator, edges: []const InputEdge, zone: f
     return true;
 }
 
-/// Whether `p` is inside the closed outlines `edges`, by the ray from it along x, an arc's bulge past
-/// its chord counted by its disc, and a distance they surely keep from it: an arc's circle's. Said
-/// only of a point farther from them than any rounding.
-fn lies(edges: []const InputEdge, p: Vec2) struct { bool, f64 } {
+/// Whether a point of the closed outlines `edges` is nearer to `p` than `within`.
+fn isNear(edges: []const InputEdge, p: Vec2, within: f64) bool {
+    for (edges) |e| if (e.distance(p) < within) return true;
+    return false;
+}
+
+/// Whether `p` is inside the closed outlines `edges`.
+fn isInside(edges: []const InputEdge, p: Vec2) bool {
     var inside = false;
-    var clear = std.math.inf(f64);
     for (edges) |e| {
-        const along = vec.sub2(e.b, e.a);
-        const from = vec.sub2(p, e.a);
-        if ((e.a[1] > p[1]) != (e.b[1] > p[1]) and from[0] < from[1] * along[0] / along[1]) inside = !inside;
-        const arc = e.arc orelse {
-            clear = @min(clear, incidence.segmentDistance2(e.a, e.b, p));
-            continue;
-        };
-        const off = vec.distance2(p, arc.c) - arc.r;
-        clear = @min(clear, @abs(off));
-        if (off < 0 and (vec.cross2(along, from) < 0) == arc.ccw) inside = !inside;
+        if (e.crossedFrom(p)) inside = !inside;
     }
-    return .{ inside, clear };
+    return inside;
 }
 
 /// Whether `x` and `y` are one edge, either way round, their ends within `rounding` of each other.
