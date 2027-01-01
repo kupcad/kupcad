@@ -7968,3 +7968,36 @@ fn cornersOf(outline: [4]vec.Vec2, lo: f64, hi: f64) [8]Vec3 {
     }
     return out;
 }
+
+test "degeneracy: a wedge through a box's edge holds the two by a neck where its ridge comes out over the top a few zones in: refused, and made farther in" {
+    // The wedge's two flanks leave an edge each, one on the box's top and one on its front, askew; the
+    // edge that joins them is 2.1 zones from either's end, past the tolerance, and they pass each other
+    // 1.5 zones apart farther on. Read as a corner's two sides, joined there, they were let off
+    talloc.begin();
+    defer talloc.end();
+    const matrix = @import("matrix_test.zig");
+    const transform = @import("../construct/transform.zig");
+    for ([_]struct { over: f64, made: bool }{ .{ .over = 3.25, .made = false }, .{ .over = 3.5, .made = false }, .{ .over = 5, .made = true } }) |case| for (test_moves.MOVES) |move| for ([_]bool{ false, true }) |swapped| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{d} zones in, {s}, swapped {}: {f}\n", .{ case.over, move.name, swapped, diag });
+        var solids: [2]Body = undefined;
+        var built: usize = 0;
+        defer for (solids[0..built]) |*b| b.deinit();
+        for (0..2) |k| {
+            var made = if (k == 0) try helpers.boxAt(Tolerance.fromZone(1e-5), .{ 0, 0, 0 }, matrix.GAP_BOX) else try matrix.offEndMeeting(.{ .name = "", .across = matrix.GAP_RIDGE_ANGLE }, .{ matrix.GAP_ALONG, case.over * 1e-5, matrix.GAP_BOX[2] }, vec.X3);
+            defer made.deinit();
+            solids[k] = try transform.transform(talloc.allocator(), &made, &move.affine, .{}, &diag);
+            built += 1;
+        }
+        const first: usize = @intFromBool(swapped);
+        if (pipeline.boolean(talloc.allocator(), &solids[first], &solids[1 - first], .@"union", .{}, &diag, null)) |both| {
+            var made = both;
+            defer made.deinit();
+            try testing.expect(case.made);
+        } else |err| {
+            try testing.expectEqual(error.Degenerate, err);
+            try testing.expect(!case.made);
+        }
+    };
+}

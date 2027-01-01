@@ -1610,7 +1610,7 @@ const Parted = struct {
             .none => return false,
         };
         for (a.ends()) |near| for (joints.at(near)) |joint| {
-            if (!try self.joins(joint, a, b, limit)) continue;
+            if (!try self.joins(joint, near, a, b, limit)) continue;
             if (!try self.parts(joints, a, near, b, joint, limit)) continue;
             if (!try self.parts(joints, b, joint.far, a, .{ .far = near, .item = joint.item }, limit)) continue;
             switch (a) {
@@ -1643,9 +1643,14 @@ const Parted = struct {
         return self.decide.onPlane(off, other.gap(body)) != .apart;
     }
 
-    /// Whether `joint`, which ends at `a`, runs to an end of `b` within `limit` of one of the two all along.
-    fn joins(self: *const Parted, joint: Joint, a: Feature, b: Feature, limit: f64) Error!bool {
-        return try self.endsAt(b, joint.far) and try self.keepsTo(joint.item, beside.Few{ .items = &.{ a.measure(self.body), b.measure(self.body) } }, limit);
+    /// Whether `joint`, which leaves `a` at `near`, runs to an end of `b` within `limit` of one of the two all
+    /// along, and they are near each other there: two that are not, and are past that edge, have a neck between
+    /// them. A wedge's ridge through a box's edge leaves two skew edges 2.1 zones apart at the edge that joins
+    /// them and 1.5 farther on, all that holds the two together.
+    fn joins(self: *const Parted, joint: Joint, near: types.VertexIndex, a: Feature, b: Feature, limit: f64) Error!bool {
+        if (!try self.endsAt(b, joint.far)) return false;
+        const apart = @min(b.from(self.body, self.body.point(near)), a.from(self.body, self.body.point(joint.far)));
+        return self.decide.within(apart, limit) != .apart and try self.keepsTo(joint.item, beside.Few{ .items = &.{ a.measure(self.body), b.measure(self.body) } }, limit);
     }
 
     /// Whether `v` ends feature `b`, or is a corner of it.
@@ -1672,7 +1677,7 @@ const Parted = struct {
             .returns => {},
         }
         for (joints.at(other)) |second| {
-            if (second.item.edge == joint.item.edge or !try self.joins(second, side, to, limit)) continue;
+            if (second.item.edge == joint.item.edge or !try self.joins(second, other, side, to, limit)) continue;
             // Beside that edge too, it is near in two stretches: one at either joint
             if (try self.courseOf(side.edge, near, to, &.{ between, (Feature{ .edge = second.item }).measure(body) }, limit) == .closes) return true;
         }
