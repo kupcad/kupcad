@@ -1310,7 +1310,9 @@ test "overlap: a cavity's apex within the tolerance of a face is pinched in the 
         const map = mat.Affine.translate(.{ 4 - aside * tol.zone, 4 - CORNER_OVER, 0 }).compose(&mat.Affine.rotate(vec.Z3, -std.math.pi / 4.0)).compose(&mat.Affine.translate(.{ 0, -2, 0 }));
         var solid = try canWithCavity(&.{ .{ 0, 2 }, .{ 0.3, 1 }, .{ 0, 1 } }, &map, &diag);
         defer solid.deinit();
-        try testing.expectEqual(if (aside * tol.zone > tol.xsect) diagnostics.Code.pinched else null, try codeAt(&solid, &diag));
+        try testing.expectEqual(if (aside * tol.zone > tol.xsect) diagnostics.Code.pinched else null, try ruleAt(&solid, &diag));
+        // Two features of one solid too near each other all the same, as a flat-sided cavity's tip is
+        try testing.expectEqual(.pinched, try codeAt(&solid, &diag));
     }
 }
 
@@ -1991,6 +1993,7 @@ const Round = enum {
     split_hole,
     turned_hole,
     lens,
+    cones,
 
     fn make(self: Round, w: f64, diag: *Diagnostics) !Body {
         const allocator = talloc.allocator();
@@ -2013,13 +2016,14 @@ const Round = enum {
                 return sweep.extrude(allocator, &sheet, .{ 0, 0, 1 }, .{}, diag);
             },
             // Made at a finer tolerance, under which the profile stays off the axis, and may itself be half
-            // as wide as what it is turned to: an arc from the axis to the axis
-            .turned_hole, .lens => {
+            // as wide as what it is turned to: an arc from the axis to the axis, and two cones base to base
+            .turned_hole, .lens, .cones => {
                 const c: vec.Vec2 = .{ 1 + r, 0 };
                 const arc: primitives.OutlineArc = .{ .c = c, .r = 1, .ccw = true };
                 const bow = (0.01 + r * r) / (2 * r);
                 const profile: []const primitives.OutlineEdge = switch (self) {
                     .lens => &.{ .{ .a = .{ 0, -0.1 }, .b = .{ 0, 0.1 }, .arc = .{ .c = .{ r - bow, 0 }, .r = bow, .ccw = true } }, .{ .a = .{ 0, 0.1 }, .b = .{ 0, -0.1 } } },
+                    .cones => &.{ .{ .a = .{ 0, 0 }, .b = .{ 1, r } }, .{ .a = .{ 1, r }, .b = .{ 0, w } }, .{ .a = .{ 0, w }, .b = .{ 0, 0 } } },
                     else => &.{ .{ .a = .{ 2 + r, 0 }, .b = .{ r, 0 }, .arc = arc }, .{ .a = .{ r, 0 }, .b = .{ 2 + r, 0 }, .arc = arc } },
                 };
                 var sheet = try primitives.outlines(allocator, fine, &.{profile}, diag);
@@ -2034,7 +2038,7 @@ const Round = enum {
     }
 };
 
-test "overlap: a round solid and a round hole are kept the tolerance across by their diameter, a ring by its tube's and its hole's, a lens by its middle, wherever their circles are split (finds oy, td)" {
+test "overlap: a round solid and a round hole are kept the tolerance across by their diameter, a ring by its tube's and its hole's, a lens by its middle, two cones by their tips, wherever their circles are split (finds oy, td)" {
     talloc.begin();
     defer talloc.end();
     for (std.enums.values(Round)) |round| for ([_]f64{ 1.5, 1.9, 1.99, 2, 2.01, 3 }) |zones| {

@@ -921,7 +921,9 @@ fn arcNearFaces(allocator: std.mem.Allocator, body: *const Body, index: *const i
 /// rim is an edge, but a wall beside another's rim or bulge had no pair, and rings 0.5 to 1.99
 /// zones thick were made (the audit of thin features of 2026-12-27, D4). A generator's arc and a
 /// plane square to the axis are asked as an edge's is. Two full turns of one sweep are split at
-/// the same angles; two whose seams lie in different half planes are not asked (none is made
+/// the same angles. Two tips on the axis, no edge at either, are asked of each other: two cones base
+/// to base, 0.6 zones from tip to tip and a unit wide, were made till 2027-01, refused turned half way.
+/// Two whose seams lie in different half planes are not asked (none is made
 /// until M5's booleans). Lines and circles: a turned ellipse or spline is M5's, as its edges are.
 fn turnedNear(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, smooth: *const Smooth, faces: *FacesAsked, found: *Found, reach: f64, diag: *Diagnostics) Error!void {
     var items: std.ArrayList(Item) = .empty;
@@ -957,14 +959,6 @@ fn turnedNear(allocator: std.mem.Allocator, body: *const Body, index: *const ind
     for (items.items) |item| {
         if (item.arc != null) try arcNearFaces(allocator, body, index, smooth, faces, item, found, reach, diag);
     }
-    var joints: std.ArrayList(Item) = .empty;
-    defer joints.deinit(allocator);
-    if (found.parted) |parted| {
-        try joints.appendSlice(allocator, items.items);
-        try radials(allocator, body, index, sides.items, items.items, &joints, diag);
-        parted.turned = .{ .items = joints.items };
-    }
-    defer if (found.parted) |parted| parted.forgetTurned();
     var tree = try bvh_mod.Bvh.build(allocator, boxes.items);
     defer tree.deinit(allocator);
     var pairs: std.ArrayList([2]u32) = .empty;
@@ -973,6 +967,27 @@ fn turnedNear(allocator: std.mem.Allocator, body: *const Body, index: *const ind
     tree.selfPairs(&gathered, collect.Pairs.visit);
     try gathered.done();
     std.sort.pdq([2]u32, pairs.items, {}, vec.pairBefore);
+    var joints: std.ArrayList(Item) = .empty;
+    defer joints.deinit(allocator);
+    if (found.parted) |parted| {
+        try joints.appendSlice(allocator, items.items);
+        try radials(allocator, body, index, sides.items, items.items, &joints, diag);
+        for (pairs.items) |pair| {
+            const one = items.items[pair[0]];
+            const other = items.items[pair[1]];
+            if (!sides.items[pair[0]].same(sides.items[pair[1]], body.tol)) continue;
+            // The stretch of the axis between two tips, a side of the profile that is an edge of a part
+            // turn: two tips past the limit from each other, each within it of the other's flank, close a
+            // strip by it, and its own ends may not be near
+            for (one.ends) |v| for (other.ends) |w| {
+                if (v == w or !on_axis.isSet(@backingInt(v)) or !on_axis.isSet(@backingInt(w))) continue;
+                try joints.append(allocator, .{ .edge = one.edge, .ends = .{ v, w }, .arc = null });
+                try found.pairBy(.none, vec.distance(body.point(v), body.point(w)), reach + body.vertex(v).gap + body.vertex(w).gap, .{ .vertex = v }, .{ .vertex = w });
+            };
+        }
+        parted.turned = .{ .items = joints.items };
+    }
+    defer if (found.parted) |parted| parted.forgetTurned();
     for (pairs.items) |pair| {
         const one = items.items[pair[0]];
         const other = items.items[pair[1]];
@@ -1463,6 +1478,9 @@ const Parted = struct {
     /// The edges about each vertex, found on first asking: a body has few pairs so near, most
     /// none.
     edges: Joints = .{},
+    /// The seams that end at each vertex, which say what solid it is of where no edge does: the tip of a
+    /// cone turned whole.
+    seams: Joints = .{},
     /// The generators of faces turned about an axis and the lines square to it between them
     /// (`turnedNear`, `radials`), which join two generators as the profile's edges do on a part
     /// turn's cap.
@@ -1480,6 +1498,7 @@ const Parted = struct {
         if (self.smooth) |*s| s.deinit(self.allocator);
         if (self.solids) |*s| s.deinit(self.allocator);
         self.edges.deinit(self.allocator);
+        self.seams.deinit(self.allocator);
         self.turned.deinit(self.allocator);
     }
 
@@ -1505,14 +1524,21 @@ const Parted = struct {
         self.smooth = try Smooth.init(self.allocator, b);
         var items: std.ArrayList(Item) = .empty;
         defer items.deinit(self.allocator);
+        var seams: std.ArrayList(Item) = .empty;
+        defer seams.deinit(self.allocator);
         for (b.edges.items, 0..) |e, i| {
-            if (e.flags.tombstone or e.flags.degenerate or e.flags.seam or e.coedge == .none) continue;
+            if (e.flags.tombstone or e.flags.degenerate or e.coedge == .none) continue;
+            if (e.flags.seam) {
+                try seams.append(self.allocator, .{ .edge = .of(i), .ends = .{ e.start, e.end }, .arc = null });
+                continue;
+            }
             if (e.curve.kind == .circle) {
                 const arc = arcItem(b, &self.smooth.?, @intCast(i)) orelse continue;
                 try items.append(self.allocator, .{ .edge = .of(i), .ends = .{ arc.start, arc.end }, .arc = arc.arc });
             } else try items.append(self.allocator, .{ .edge = .of(i), .ends = .{ e.start, e.end }, .arc = null });
         }
         try self.edges.find(self.allocator, items.items, b.vertices.items.len);
+        try self.seams.find(self.allocator, seams.items, b.vertices.items.len);
     }
 
     fn at(self: *const Parted, v: types.VertexIndex) []const Joint {
@@ -1521,20 +1547,19 @@ const Parted = struct {
 
     /// Whether the two are of one solid: a vertex two solids touch at is of both.
     fn oneSolid(self: *const Parted, a: Feature, b: Feature) bool {
-        const one = switch (a) {
-            .vertex => |v| for (self.at(v)) |joint| {
-                if (self.holds(edgeShell(self.body, @backingInt(joint.item.edge)), b)) break true;
+        return switch (a) {
+            .vertex => |v| for ([_][]const Joint{ self.at(v), self.seams.at(v) }) |joints| {
+                for (joints) |joint| if (self.holds(edgeShell(self.body, @backingInt(joint.item.edge)), b)) return true;
             } else false,
             .edge => |e| self.holds(edgeShell(self.body, @backingInt(e.edge)), b),
             .face => |f| self.holds(self.body.face(f).shell, b),
         };
-        return one;
     }
 
     fn holds(self: *const Parted, shell: types.ShellIndex, b: Feature) bool {
         return switch (b) {
-            .vertex => |v| for (self.at(v)) |joint| {
-                if (self.solids.?.same(shell, edgeShell(self.body, @backingInt(joint.item.edge)))) break true;
+            .vertex => |v| for ([_][]const Joint{ self.at(v), self.seams.at(v) }) |joints| {
+                for (joints) |joint| if (self.solids.?.same(shell, edgeShell(self.body, @backingInt(joint.item.edge)))) return true;
             } else false,
             .edge => |e| self.solids.?.same(shell, edgeShell(self.body, @backingInt(e.edge))),
             .face => |f| self.solids.?.same(shell, self.body.face(f).shell),

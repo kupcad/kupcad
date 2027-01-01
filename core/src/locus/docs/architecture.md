@@ -1926,7 +1926,9 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   Faces turned about one axis are as far apart as their generators in one half plane of it
   (`overlap.turnedNear`), which a part turn has on its caps and a full turn nowhere: its seams
   are asked, whose place says nothing, since every half plane says the same (D7), the pieces a
-  latitude splits one into as one (`uniteTurned`). Arcs swept leaning are,
+  latitude splits one into as one (`uniteTurned`). The stretch of the axis between two tips is a side
+  of the profile too, a part turn's edge and no edge of a full turn: the two are asked of each
+  other, and a tip, where seams alone end, is of its seams' solid (`Parted.seams`). Arcs swept leaning are,
   seen along the sweep, ellipses of one shape, parallel at one angle or half a turn apart, so the distance of two, or of a round bar's two
   sides, is a point's from such an ellipse (`overlap.leaningNear`). A round solid or hole is
   its diameter wide, which its whole circles (`overlap.roundWidths`) or, where none lies, its
