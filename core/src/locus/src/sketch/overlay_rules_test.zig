@@ -446,6 +446,15 @@ test "overlay: a crossing has the same bits whichever input is first and whichev
         // Here and there two corners at one height or one x, or level with the other's
         if (case % 3 == 0) points[1][0][1] = points[0][1][1];
         if (case % 4 == 0) points[1][2][0] = points[1][1][0];
+        // Or a side of each as long as the other's to the last bit, leaving one x, the steeper from
+        // below: the edges are paired by their least x, and only such two as they are given
+        if (case % 5 == 1) {
+            const run_along = @round(64 * (1 + 2 * random.float(f64))) / 64;
+            const rise = @round(64 * (4 + 4 * random.float(f64))) / 64;
+            const past = @round(64 * (0.1 + 0.8 * random.float(f64)) * (rise - run_along * run_along / rise)) / 64;
+            points[0] = .{ .{ 1, 1 }, .{ 1 + run_along, 1 + rise }, .{ 9, 1 } };
+            points[1] = .{ .{ 1, 1 + past }, .{ 1 + rise, 1 + past + run_along }, .{ 9, 9.5 } };
+        }
         const first = polygon(3, points[0]);
         const second = polygon(3, points[1]);
         const disc = circle(.{ 5, 5 }, 1 + 3 * random.float(f64), 6 * random.float(f64));
