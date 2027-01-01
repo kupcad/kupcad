@@ -1378,6 +1378,35 @@ test "boolean: an operand valid at its own tolerance but not at the larger one t
     try testing.expectEqual([2]usize{ 2, 0 }, shellKinds(&u));
 }
 
+test "boolean: two operands each with a gap too narrow, one at the minimum feature size to rounding and one below it, are refused below it whichever comes first" {
+    talloc.begin();
+    defer talloc.end();
+    // The first operand asked was the one reported: `at_tolerance` or `below_feature_size`
+    // by the order the operands came in (2027-01-01)
+    var at = try gapped(4e-5, 0);
+    defer at.deinit();
+    var below = try gapped(3.3e-5, 5);
+    defer below.deinit();
+    for ([2][2]*const Body{ .{ &at, &below }, .{ &below, &at } }) |operands| {
+        for ([_]Op{ .@"union", .intersection, .difference }) |op| {
+            var diag = Diagnostics.init(talloc.allocator());
+            defer diag.deinit();
+            try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), operands[0], operands[1], op, .{}, &diag, null));
+            try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
+            try testing.expectApproxEqAbs(3.3e-5, diag.first().?.measured, 1e-9);
+        }
+    }
+}
+
+/// Two unit boxes `gap` apart along x, the first's corner at `x`.
+fn gapped(gap: f64, x: f64) !Body {
+    var left = try box(.{ x, 0, 0 }, .{ x + 1, 1, 1 });
+    defer left.deinit();
+    var right = try box(.{ x + 1 + gap, 0, 0 }, .{ x + 2 + gap, 1, 1 });
+    defer right.deinit();
+    return sound(&left, &right, .@"union");
+}
+
 test "boolean: the report keeps the result's nearest features that do not meet, which the next boolean with it refuses" {
     // research/consistent-tolerances.md, T3: a chain sees the step that will refuse before
     // it does. Two boxes 3e-5 apart, each far past the minimum feature size, joined: two

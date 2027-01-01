@@ -276,7 +276,13 @@ pub fn boolean(allocator: std.mem.Allocator, a: *const Body, b: *const Body, op:
     }
     for ([2]*const Body{ a, b }, 0..) |operand, k| try validAt(allocator, operand, tol, k, common, diag);
     const decide: incidence.Decider = .{ .tol = tol, .scale = @max(check.computedAt(a), check.computedAt(b)) };
-    for ([2]*const Body{ a, b }, 0..) |operand, k| try featureSize(allocator, operand, decide, k, diag);
+    // Both asked, and what outranks the other reported, so the code hangs on no order of theirs
+    var refusals: diagnostics.Refusals = .{};
+    for ([2]*const Body{ a, b }, 0..) |operand, k| {
+        const mark = diagnostics.Refusals.mark(diag);
+        featureSize(allocator, operand, decide, k, diag) catch |err| try refusals.caught(diag, mark, err);
+    }
+    try refusals.settle(diag);
 
     var paves = try pave.runFor(allocator, a, b, select.cancels(op), tol, common, diag, &stage);
     defer paves.deinit();
