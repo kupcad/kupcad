@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const lexer_mod = @import("lexer.zig");
+const EarlierNames = @import("../core/earlier_names.zig").EarlierNames;
 const limits = @import("../core/limits.zig");
 const ast = @import("../core/ast.zig");
 const common_token = @import("../core/token.zig");
@@ -145,6 +146,8 @@ pub const Parser = struct {
     locals: std.StringHashMapUnmanaged(void) = .empty,
     /// The names of `locals` in the order they were bound, so a scope drops exactly its own.
     local_order: std.ArrayList([]const u8) = .empty,
+    /// The names set before the source, in scope throughout it.
+    earlier: *const EarlierNames = &.none,
 
     // --- Zero-Waste Scratch Buffers ---
     scratch_nodes: std.ArrayList(ast.NodeIndex) = .empty,
@@ -364,7 +367,7 @@ pub const Parser = struct {
     /// a call, where the two would read differently (`x -1`, `X [0]`).
     fn isVariable(self: *const Parser, name_tok: u24) bool {
         const name = self.tokens.lexeme(self.source, name_tok);
-        return identifier.kindOf(name) != .local or self.locals.contains(name);
+        return identifier.kindOf(name) != .local or self.locals.contains(name) or self.earlier.isVariable(name);
     }
 
     fn spaceBefore(self: *const Parser, tok: u24) bool {

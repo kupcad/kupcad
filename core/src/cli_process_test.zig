@@ -1332,6 +1332,9 @@ test "kupcad: Ctrl+C stops what a repl on a terminal runs, a loop or a kernel op
     try dog.arm(&child, READ_DEADLINE);
     var buf: [1024]u8 = undefined;
     var said = child.stdout.?.readerStreaming(testing.io, &buf);
+    // A method chain pasted runs as one: its next lines are there already
+    try typing.keys.writeStreamingAll(testing.io, "[3, 1, 2]\n  .sort\n  .first\n");
+    try testing.expectEqualStrings("1\n", try said.interface.takeDelimiterInclusive('\n'));
     for ([_][]const u8{
         "while true\nend",
         // Half a minute and more, unless the kernel is told
@@ -1367,7 +1370,7 @@ test "kupcad: Ctrl+C ends a repl whose lines are piped in" {
     defer heard.restore();
     var talk: Conversation = undefined;
     try talk.start(sb.path, &.{"repl"});
-    try talk.writer.interface.writeAll("puts \"on\"; while true\nend\n");
+    try talk.writer.interface.writeAll("puts \"on\"; while true\nend\n\n");
     try talk.writer.interface.flush();
     var dog: Watchdog = undefined;
     try dog.arm(&talk.child, READ_DEADLINE);

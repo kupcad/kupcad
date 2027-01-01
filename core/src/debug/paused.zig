@@ -14,6 +14,7 @@ const value = @import("../core/value.zig");
 const chunk = @import("../vm/chunk.zig");
 const vm_mod = @import("../vm/vm.zig");
 const Document = @import("../frontend/document.zig").Document;
+const EarlierNames = @import("../core/earlier_names.zig").EarlierNames;
 const compiler_mod = @import("../compiler/compiler.zig");
 const Evaluation = @import("evaluation.zig").Evaluation;
 const stack = @import("stack.zig");
@@ -125,7 +126,15 @@ pub const Paused = struct {
     /// `evaluate`, `subject` read under the name SUBJECT.
     fn evaluateAbout(self: *Paused, subject: ?Value, frame_index: usize, source: []const u8, limit_ms: ?u64) error{OutOfMemory}!Result {
         const vm = self.vm;
-        var doc = Document.parse(vm.allocator, source) catch |err| switch (err) {
+        var scope: PausedScope = .{ .allocator = vm.allocator, .vm = vm, .frame = frame_index };
+        defer scope.deinit();
+        try self.nameVariables(&scope, frame_index);
+        var earlier: EarlierNames = .{};
+        defer earlier.deinit(vm.allocator);
+        try vm.nameTopLevel(vm.frames.items[frame_index].closure.function.namespace, vm.allocator, &earlier);
+        for (scope.names.items) |name| try earlier.put(vm.allocator, name, .variable);
+
+        var doc = Document.parseAfter(vm.allocator, source, &earlier) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             // Too long, or not text at all
             else => return failed(.syntax, try vm.allocator.dupe(u8, @errorName(err))),
@@ -138,9 +147,6 @@ pub const Paused = struct {
         const kept_before = self.names.items.len;
         errdefer self.forgetAll(kept_before);
 
-        var scope: PausedScope = .{ .allocator = vm.allocator, .vm = vm, .frame = frame_index };
-        defer scope.deinit();
-        try self.nameVariables(&scope, frame_index);
         if (subject) |held| {
             try self.keep(held);
             // The variables keep their places but not their names: one may be called `subject`

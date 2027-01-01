@@ -1025,7 +1025,8 @@ pub const Compiler = struct {
                 try self.addLocal(pair.alias, slot);
                 try self.emitVariableStore(pair.alias, .local);
             } else {
-                if (self.isScriptGlobal(pair.alias) or self.imported_symbols.contains(alias_str)) {
+                // Set by this source itself: one of a session's line before is imported over
+                if (self.script_globals.contains(alias_str) or self.imported_symbols.contains(alias_str)) {
                     return self.fail(error.VariableAlreadyDeclared, "import '{s}' collides with a variable of the same name", .{alias_str});
                 }
 

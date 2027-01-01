@@ -15,8 +15,10 @@ const log = std.log.scoped(.stop_key);
 const EXIT_INTERRUPTED = 130;
 const AVAILABLE = builtin.target.os.tag != .windows and builtin.target.os.tag != .wasi;
 
-/// The session Ctrl+C stops what runs of; with none, it ends the process as ever.
-var stopped: std.atomic.Value(?*ScriptSession) = .init(null);
+/// The session Ctrl+C stops what runs of; with none, it ends the process as ever. Under
+/// `mutex`, which is held while one is stopped: it may be gone as soon as `stops` returns.
+var stopped: ?*ScriptSession = null;
+var mutex: std.atomic.Mutex = .unlocked;
 
 /// Takes Ctrl+C for the process, before it starts another thread: each would be ended by it.
 pub fn listen() void {
@@ -31,16 +33,25 @@ pub fn listen() void {
     waiting.detach();
 }
 
-/// From now on Ctrl+C stops what runs of `session`, which outlives this until null is given.
+/// From now on Ctrl+C stops what runs of `session`, until null is given.
 pub fn stops(session: ?*ScriptSession) void {
-    stopped.store(session, .release);
+    lock();
+    defer mutex.unlock();
+    stopped = session;
+}
+
+/// Held for a pointer's change or for a `cancel`: never long enough to wait for.
+fn lock() void {
+    while (!mutex.tryLock()) std.atomic.spinLoopHint();
 }
 
 fn wait(interrupt: std.posix.sigset_t) void {
     var awaited = interrupt;
     var signal: c_int = undefined;
     while (std.c.sigwait(&awaited, &signal) == 0) {
-        const session = stopped.load(.acquire) orelse std.process.exit(EXIT_INTERRUPTED);
+        lock();
+        defer mutex.unlock();
+        const session = stopped orelse std.process.exit(EXIT_INTERRUPTED);
         session.cancel();
     }
 }

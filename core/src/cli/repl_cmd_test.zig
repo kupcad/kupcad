@@ -20,6 +20,11 @@ const Lines = struct {
         if (std.mem.eql(u8, self.lines[0], INTERRUPT)) return error.Interrupted;
         return try allocator.dupe(u8, self.lines[0]);
     }
+
+    /// All of them there from the start, as pasted.
+    pub fn peek(self: *Lines, _: std.mem.Allocator) !?[]const u8 {
+        return if (self.lines.len > 0) self.lines[0] else null;
+    }
 };
 
 const Said = struct {
@@ -72,4 +77,16 @@ test "kupcad repl: what is wrong with a line goes to stderr, and .help is a comm
         "  .exit   End the session",
         "Error: 2:4: Expected ']', but found the end of the file [unexpected-token]\n",
     }) |text| try testing.expect(std.mem.find(u8, said.err.written(), text) != null);
+}
+
+test "kupcad repl: a method chain's next lines, pasted, go on with the line before" {
+    var said = try typing(&.{}, &.{
+        "[3, 1, 2]",            "  .sort",   "  # the largest first",
+        "  .map { |n| n * 2 }", "  &.first", "n = 4",
+        "1..n",                 "",          "def f(a) = a",
+        "f [1, 2]",             ".exit",     "  .length",
+    });
+    defer said.deinit();
+    try testing.expectEqualStrings("2\n4\n1..4\nnil\n[1, 2]\n", said.out.written());
+    try testing.expectEqualStrings("", said.err.written()[std.mem.findScalar(u8, said.err.written(), '\n').? + 1 ..]);
 }

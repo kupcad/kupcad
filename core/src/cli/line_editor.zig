@@ -13,6 +13,8 @@ const MAX_HISTORY = 100;
 /// How long after an Esc the rest of an arrow key's sequence may come: an Esc alone (no more
 /// within it) waited for two more bytes.
 const ESCAPE_FOLLOW_MS = 50;
+/// How long after a line the next one of a paste may come: no one types one so soon.
+const PASTE_FOLLOW_MS = 10;
 
 const CTRL_C = 3;
 const CTRL_D = 4;
@@ -77,9 +79,11 @@ pub const History = struct {
 /// The lines typed on the terminal, one after the other.
 pub const LineEditor = struct {
     history: History = .{},
+    ahead: Ahead = .{},
 
     pub fn deinit(self: *LineEditor, allocator: std.mem.Allocator) void {
         self.history.deinit(allocator);
+        self.ahead.bytes.deinit(allocator);
     }
 
     /// A line typed at `prompt` on the terminal, owned and kept in the history; null at the end
@@ -94,10 +98,50 @@ pub const LineEditor = struct {
         else line: {
             const raw: RawTerminal = .begin();
             defer raw.end();
-            break :line try edit(allocator, Keyboard{ .io = io }, &writer.interface, prompt, progress.columnsOf(io, stderr), &self.history);
+            break :line try edit(allocator, Keyboard{ .io = io, .ahead = &self.ahead }, &writer.interface, prompt, progress.columnsOf(io, stderr), &self.history);
         };
         if (line) |typed| self.history.push(allocator, std.mem.trim(u8, typed, " \r\n\t")) catch |err| log.warn("History push failed: {}", .{err});
         return line;
+    }
+
+    /// The start of the line after the one read, where it is there already: the next of
+    /// several pasted. Null for one not typed yet. Borrowed until the next `read`.
+    pub fn peek(self: *LineEditor, allocator: std.mem.Allocator, io: std.Io) !?[]const u8 {
+        if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return null;
+        const raw: RawTerminal = .begin();
+        defer raw.end();
+        const keyboard: Keyboard = .{ .io = io, .ahead = &self.ahead };
+        while (self.ahead.line() == null and keyboard.typedWithin(PASTE_FOLLOW_MS)) {
+            try self.ahead.bytes.append(allocator, keyboard.typed() orelse break);
+        }
+        const pending = self.ahead.pending();
+        return self.ahead.line() orelse if (pending.len > 0) pending else null;
+    }
+};
+
+/// What `peek` read of the lines to come, which the next keys are taken from.
+const Ahead = struct {
+    bytes: std.ArrayList(u8) = .empty,
+    taken: usize = 0,
+
+    fn pending(self: *const Ahead) []const u8 {
+        return self.bytes.items[self.taken..];
+    }
+
+    /// The first line of it, once its end is there.
+    fn line(self: *const Ahead) ?[]const u8 {
+        const end = std.mem.findAny(u8, self.pending(), "\r\n") orelse return null;
+        return self.pending()[0..end];
+    }
+
+    fn take(self: *Ahead) ?u8 {
+        if (self.taken == self.bytes.items.len) {
+            self.bytes.clearRetainingCapacity();
+            self.taken = 0;
+            return null;
+        }
+        defer self.taken += 1;
+        return self.bytes.items[self.taken];
     }
 };
 
@@ -146,18 +190,27 @@ const RawTerminal = struct {
 /// The keys typed on the terminal.
 const Keyboard = struct {
     io: std.Io,
+    ahead: *Ahead,
 
     /// The next byte typed, or null at the end of input.
     pub fn next(self: Keyboard) ?u8 {
+        return self.ahead.take() orelse self.typed();
+    }
+
+    /// Whether another byte comes soon, as the rest of a key's sequence does.
+    pub fn follows(self: Keyboard) bool {
+        return self.ahead.pending().len > 0 or self.typedWithin(ESCAPE_FOLLOW_MS);
+    }
+
+    fn typed(self: Keyboard) ?u8 {
         var byte: [1]u8 = undefined;
         const count = std.Io.File.stdin().readStreaming(self.io, &.{&byte}) catch return null;
         return if (count == 1) byte[0] else null;
     }
 
-    /// Whether another byte comes soon, as the rest of a key's sequence does.
-    pub fn follows(_: Keyboard) bool {
+    fn typedWithin(_: Keyboard, ms: i32) bool {
         var polled = [_]std.posix.pollfd{.{ .fd = std.posix.STDIN_FILENO, .events = std.posix.POLL.IN, .revents = 0 }};
-        return (std.posix.poll(&polled, ESCAPE_FOLLOW_MS) catch 0) > 0;
+        return (std.posix.poll(&polled, ms) catch 0) > 0;
     }
 };
 
@@ -205,10 +258,16 @@ pub fn edit(allocator: std.mem.Allocator, keys: anytype, out: *std.Io.Writer, pr
                 if (key < ' ') continue;
                 const len = std.unicode.utf8ByteSequenceLength(key) catch continue;
                 for (character[1..len]) |*byte| byte.* = keys.next() orelse return null;
-                if (std.unicode.utf8ValidateSlice(character[0..len])) try line.insert(allocator, character[0..len]);
+                if (std.unicode.utf8ValidateSlice(character[0..len]) and !isControl(character[0..len])) try line.insert(allocator, character[0..len]);
             },
         }
     }
+}
+
+/// Whether `character` is one of U+0080 to U+009F, which a terminal may obey as it does an
+/// escape sequence: what is pasted isn't drawn so.
+fn isControl(character: []const u8) bool {
+    return character.len == 2 and character[0] == 0xc2 and character[1] < 0xa0;
 }
 
 /// The byte that ends the sequence after an Esc, which says what key it was; 0 for an Esc

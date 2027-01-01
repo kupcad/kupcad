@@ -6,7 +6,12 @@ const testing = std.testing;
 const support = @import("../test_support.zig");
 const ScriptSession = @import("session.zig").ScriptSession;
 const MemoryVfs = @import("../vfs/memory.zig").MemoryVfs;
-const Repl = @import("repl.zig").Repl;
+const repl_mod = @import("repl.zig");
+const Repl = repl_mod.Repl;
+const EarlierNames = @import("../core/earlier_names.zig").EarlierNames;
+const VM = @import("../vm/vm.zig").VM;
+const examples = @import("examples");
+const program = @import("../frontend/fuzz_program.zig");
 
 const SCRIPT = "main.kup";
 
@@ -267,7 +272,7 @@ fn stopOnce(session: *ScriptSession, started: *const std.atomic.Value(bool)) voi
 
 var loop_started: std.atomic.Value(bool) = .init(false);
 
-fn noteStarted(_: *@import("../vm/vm.zig").VM, _: []const u8) void {
+fn noteStarted(_: *VM, _: []const u8) void {
     loop_started.store(true, .release);
 }
 
@@ -284,4 +289,155 @@ test "repl: an input stopped from another thread ends, and the session goes on" 
         .{ "x", "5" },
         .{ "cube(2).volume", "8" },
     });
+}
+
+/// What mustn't depend on where a script is cut into inputs, besides the examples.
+const CUT_SCRIPTS = [_][]const u8{
+    // A name further up is a variable or a function, whatever follows it
+    "x = 5\npts = [1, 2]\na = x -1\nb = pts [0]\nc = x *2\nd = (x) + 1\ne = x [0] rescue 7\n",
+    "def show(*a) = a.inspect\na = show -1\nb = show [1]\nc = show\nd = show (1 + 2) * 3\n",
+    "def f = 8\na = f\nb = f + 1\nc = [f, -f]\nd = \"#{f}\"\ne = f if f > 3\nf = 2\ng = f -1\n",
+    "def f = 1\na = f\ndef f = 2\nb = f\n",
+    "a = 1\nb = 2\nt = a; a = b; b = t\na, b = b, a\nc = a; a = 9\n",
+    "n = 0\n[1, 2].each { |i| n += i }\n3.times do |i|\n  n = n * 2\n  m = n\nend\nn ||= 7\nn &&= n + 1\n",
+    "i = 0\nwhile i < 3\n  i += 1\n  next if i == 2\n  last = i\nend\nfor j in 1..3\n  i += j\nend\n",
+    "r = begin\n  raise \"no\"\nrescue => e\n  e.message\nensure\n  done = true\nend\ns = e.message\n",
+    "add = ->(a) { a + by }\nby = 2\nx = add.call(1)\nby = 5\ny = add.call(1)\n",
+    "def outer(v)\n  by = 100\n  v + by\nend\nby = 1\nx = outer(by)\n",
+    "A = 2\nclass P\n  B = A * 2\n  @@made = 0\n  def initialize\n    @@made += 1\n  end\n  def self.made = @@made\nend\nP.new\nclass P\n  def b = B\nend\nx = P.made\ny = P.new.b\nz = P::B\n",
+    "module M\n  module N\n    K = 3\n    def self.k = K\n  end\n  def self.n = N.k\nend\nx = M.n + M::N::K\n",
+    "$g = 1\ndef bump = $g += 1\nbump\nx = $g\n",
+    "t = <<~TEXT\n  one\n\n    two\nTEXT\nu = [\n  1,\n\n  2\n]\nv = { a: 1,\n  \"b\" => 2 }\n",
+    "x = [3, 1, 2]\n  .sort\n  # the largest first\n  .reverse\n  &.first\ny = case x\nwhen 3 then \"three\"\nelse \"other\"\nend\n",
+    "x = if false\n  1\nelsif true\n  2\nelse\n  3\nend\ny = x unless x == 2\na, *c = 1, 3, 4\n",
+};
+
+fn ignorePrint(_: *VM, _: []const u8) void {}
+
+/// The top-level variables of `vm`, each as `inspect` shows it, in the order of their names.
+fn variablesOf(vm: *VM) ![]u8 {
+    var names: EarlierNames = .{};
+    defer names.deinit(testing.allocator);
+    try vm.nameTopLevel(null, testing.allocator, &names);
+    var sorted: std.ArrayList([]const u8) = .empty;
+    defer sorted.deinit(testing.allocator);
+    var all = names.kinds.iterator();
+    while (all.next()) |entry| if (entry.value_ptr.* == .variable) try sorted.append(testing.allocator, entry.key_ptr.*);
+    std.mem.sort([]const u8, sorted.items, {}, struct {
+        fn before(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.before);
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    errdefer out.deinit();
+    for (sorted.items) |name| {
+        try out.writer.print("{s} = ", .{name});
+        try vm.writeInspect(vm.globals.get(name).?, &out.writer);
+        try out.writer.writeByte('\n');
+    }
+    return out.toOwnedSlice();
+}
+
+/// Types `source` into `repl` a line at a time, as it would be pasted, up to an input that
+/// fails as it runs. Whether none did.
+fn paste(repl: *Repl, source: []const u8) !bool {
+    var input: std.ArrayList(u8) = .empty;
+    defer input.deinit(testing.allocator);
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    while (lines.next()) |line| {
+        try input.appendSlice(testing.allocator, line);
+        if (lines.peek()) |following| if (repl_mod.goesOn(following)) {
+            try input.append(testing.allocator, '\n');
+            continue;
+        };
+        var shown: std.Io.Writer.Discarding = .init(&.{});
+        const answer = try repl.evaluate(input.items, &shown.writer);
+        defer answer.deinit(testing.allocator);
+        switch (answer) {
+            .shown => input.clearRetainingCapacity(),
+            .unfinished => try input.append(testing.allocator, '\n'),
+            .refused => |why| {
+                std.debug.print("{s}\n{s}\n", .{ input.items, why });
+                return error.TestUnexpectedResult;
+            },
+            .failed => return false,
+            .stopped => return error.TestUnexpectedResult,
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), input.items.len);
+    return true;
+}
+
+/// Instructions a script compared may take; one that takes more is left out, as each input
+/// has a budget of its own.
+const PARITY_INSTRUCTIONS = 200_000;
+
+/// `source` typed a line at a time leaves the variables, and ends in the error, that it does
+/// run whole. Whether it was compared: one that doesn't compile, or goes on too long, isn't.
+fn expectSameTyped(source: []const u8) !bool {
+    var whole = try support.initVm();
+    defer whole.deinit();
+    whole.host.print_handler = ignorePrint;
+    whole.mute_errors = true;
+    whole.evaluates_geometry = false;
+    whole.hooks.setLimit(PARITY_INSTRUCTIONS);
+    const result = support.runOn(&whole, source) catch |err| return if (err == error.OutOfMemory) err else false;
+    if (result != .ok and result != .runtime_error) return false;
+    const expected = try variablesOf(&whole);
+    defer testing.allocator.free(expected);
+
+    var begun: Begun = undefined;
+    try begun.begin("");
+    defer begun.deinit();
+    begun.session.vm.host.print_handler = ignorePrint;
+    begun.session.vm.evaluates_geometry = false;
+    begun.session.vm.hooks.setLimit(PARITY_INSTRUCTIONS);
+    try testing.expectEqual(result == .ok, try paste(&begun.repl, source));
+    if (result != .ok) try testing.expectEqualStrings(whole.last_error orelse "", begun.session.vm.last_error orelse "");
+    const typed = try variablesOf(&begun.session.vm);
+    defer testing.allocator.free(typed);
+    try testing.expectEqualStrings(expected, typed);
+    return true;
+}
+
+test "repl: a script typed a line at a time leaves what it does run whole" {
+    for (CUT_SCRIPTS) |source| {
+        errdefer std.debug.print("script:\n{s}\n", .{source});
+        try testing.expect(try expectSameTyped(source));
+    }
+}
+
+test "repl: every example typed a line at a time leaves what it does run whole" {
+    inline for (examples.names) |name| {
+        errdefer std.debug.print("example: {s}\n", .{name});
+        try testing.expect(try expectSameTyped(@embedFile("example/" ++ name)));
+    }
+}
+
+/// Generated programs a plain test run compares.
+const PLAIN_PROGRAMS = 60;
+
+test "repl: generated programs typed a line at a time leave what they do run whole" {
+    var compared: usize = 0;
+    for (0..PLAIN_PROGRAMS) |seed| {
+        var prng = std.Random.DefaultPrng.init(seed);
+        const source = try program.generate(testing.allocator, .{ .random = prng.random() });
+        defer testing.allocator.free(source);
+        errdefer std.debug.print("seed {d}:\n{s}\n", .{ seed, source });
+        if (try expectSameTyped(source)) compared += 1;
+    }
+    try testing.expect(compared > PLAIN_PROGRAMS / 4);
+}
+
+test "repl: an input past the memory limit fails, and the next one runs" {
+    var begun: Begun = undefined;
+    try begun.begin("kept = [1, 2]");
+    defer begun.deinit();
+    begun.session.vm.setMemoryLimit(4 * 1024 * 1024);
+    var buf: [1024]u8 = undefined;
+    for (0..3) |_| {
+        const said = try begun.said(&buf, "xs = []\nwhile true\n  xs.push(\"item #{xs.length}\")\nend");
+        try testing.expect(std.mem.find(u8, said, "memory") != null);
+        try begun.expect(&.{ .{ "xs = nil", "nil" }, .{ "kept.length", "2" } });
+    }
 }

@@ -6,6 +6,7 @@ const testing = std.testing;
 const test_pause = @import("test_pause.zig");
 const Paused = @import("paused.zig").Paused;
 const VM = @import("../vm/vm.zig").VM;
+const MemoryVfs = @import("../vfs/memory.zig").MemoryVfs;
 const PausingRun = test_pause.PausingRun;
 const State = test_pause.State;
 const expectValue = test_pause.expectValue;
@@ -69,6 +70,57 @@ test "debug evaluate: a bare name calls a function, as in the script, unless a v
         \\end
         \\pause(99)
     ));
+}
+
+test "debug evaluate: a name is a variable as it is where the script paused" {
+    var run = try PausingRun.init(struct {
+        fn look(_: *PausingRun, paused: *Paused) !void {
+            try expectValue(paused, 0, "n -1", "4");
+            try expectValue(paused, 0, "pts [0]", "7");
+            try expectValue(paused, 0, "top -1", "2");
+            try expectValue(paused, 0, "held = n -2", "3");
+            try expectValue(paused, 0, "held -1", "2");
+            // Read and then set in one line, which a file's first use of it can't
+            try expectValue(paused, 0, "t = n; n = held; held = t; n -1", "2");
+            // Where the script's own level paused, a block writes its variable
+            try expectValue(paused, 1, "[1, 2].each { |i| top += i }; top", "6");
+            try expectValue(paused, 1, "old = top; top = 9; old -1", "5");
+        }
+    }.look);
+    defer run.deinit();
+    try testing.expectEqual(.ok, try run.run(
+        \\top = 3
+        \\def pause(n, pts)
+        \\  debugger
+        \\  n
+        \\end
+        \\r = pause(5, [7, 8])
+    ));
+    try testing.expectEqual(@as(f64, 3), try run.number("r"));
+    try testing.expectEqual(@as(f64, 9), try run.number("top"));
+}
+
+test "debug evaluate: in an imported module a name is what the module has, not the script" {
+    var files: MemoryVfs = .init(testing.allocator);
+    defer files.deinit();
+    try files.vfs().writeFile("lib.kup", "size = 4\ndef twice(n = 1) = n * 2\ndef pause(n)\n  debugger\n  size\nend\nexport pause");
+    var run = try PausingRun.init(struct {
+        fn look(_: *PausingRun, paused: *Paused) !void {
+            try expectValue(paused, 0, "size -1", "3");
+            // A function there, though a variable of the script
+            try expectValue(paused, 0, "twice -3", "-6");
+            try expectValue(paused, 1, "twice -3", "7");
+        }
+    }.look);
+    defer run.deinit();
+    run.vm.vfs = files.vfs();
+    try testing.expectEqual(.ok, try run.run(
+        \\import { pause } from "./lib.kup"
+        \\twice = 10
+        \\r = pause(5)
+    ));
+    try testing.expectEqual(@as(usize, 1), run.pauses);
+    try testing.expectEqual(@as(f64, 4), try run.number("r"));
 }
 
 test "debug evaluate: a block's yield and a lambda typed at the pause mean what they do in the method" {

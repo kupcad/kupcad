@@ -100,7 +100,7 @@ const Terminal = struct {
     }
 };
 
-pub fn debuggerLoop(vm: *VM) void {
+fn debuggerLoop(vm: *VM) void {
     // The prompt has the terminal: the progress line would be drawn over it
     progress.pause();
     defer progress.unpause();

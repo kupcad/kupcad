@@ -13,6 +13,7 @@ const chunk = @import("../vm/chunk.zig");
 const Compiler = @import("../compiler/compiler.zig").Compiler;
 const ScriptSession = @import("session.zig").ScriptSession;
 const Document = api.Document;
+const EarlierNames = @import("../core/earlier_names.zig").EarlierNames;
 const LineIndex = api.LineIndex;
 const Diagnostic = api.Diagnostic;
 const VM = @import("../vm/vm.zig").VM;
@@ -80,7 +81,12 @@ pub const Repl = struct {
         const lines = try LineIndex.init(allocator, self.text.items);
         defer lines.deinit(allocator);
 
-        var doc = Document.parse(allocator, source) catch |err| switch (err) {
+        // What is set further up a script, for this one: `total += i` in a block of it writes
+        // the `total` of an input before
+        var earlier: EarlierNames = .{};
+        defer earlier.deinit(allocator);
+        try vm.nameTopLevel(null, allocator, &earlier);
+        var doc = Document.parseAfter(allocator, source, &earlier) catch |err| switch (err) {
             error.SourceTooLarge => return .{ .refused = try allocator.dupe(u8, TOO_LONG) },
             else => return err,
         };
@@ -98,7 +104,6 @@ pub const Repl = struct {
         var compiler = Compiler.forDocument(allocator, &doc, &code, vm);
         defer compiler.deinit();
         compiler.module_path = self.path;
-        try nameEarlierVariables(&compiler, &doc);
         compiler.compile(doc.tree.root) catch |err| {
             if (err == error.OutOfMemory) return err;
             return .{ .refused = compiler.errorLine(allocator, &lines) orelse return err };
@@ -122,32 +127,16 @@ pub const Repl = struct {
     }
 };
 
-/// Tells `compiler` the variables of the inputs before, as it knows those assigned further up
-/// a script: a block of this one assigning `total` writes that `total`, not one of its own.
-/// Neither a function, which a script's bare name calls, nor what this input imports, which
-/// may be imported again.
-fn nameEarlierVariables(compiler: *Compiler, doc: *const Document) !void {
-    const vm = compiler.vm;
-    var names = vm.script_defined_globals.keyIterator();
-    while (names.next()) |name| {
-        const held = vm.globals.get(name.*) orelse continue;
-        if (held.isDef()) continue;
-        if (!imports(doc, name.*)) try compiler.script_globals.put(compiler.allocator, name.*, {});
-    }
-}
-
-/// Whether `doc` imports something under `name`.
-fn imports(doc: *const Document, name: []const u8) bool {
-    for (doc.tree.nodes.items) |*node| {
-        if (node.tag != .import_stmt) continue;
-        for (doc.tree.getAliasPairs(doc.tree.importStmt(node).symbols)) |pair| {
-            if (std.mem.eql(u8, doc.tree.getString(pair.alias), name)) return true;
-        }
-    }
-    return false;
-}
-
 /// Whether `first`, the first thing wrong with a source of `len` bytes, is that it ends there.
 fn endsTooSoon(first: Diagnostic, len: usize) bool {
     return first.loc.offset >= len or first.code == .@"unterminated-string" or first.code == .@"unterminated-heredoc";
+}
+
+/// Whether `line` goes on with a finished input before it, as it does in a script: a method
+/// chain's `.name`, or a comment, which one may follow. What is typed by hand is run as soon
+/// as it is finished; a script's text, pasted or piped in, has the line after there already.
+pub fn goesOn(line: []const u8) bool {
+    const text = std.mem.trim(u8, line, " \t\r");
+    if (std.mem.startsWith(u8, text, "#") or std.mem.startsWith(u8, text, "&.")) return true;
+    return text.len > 1 and text[0] == '.' and text[1] != '.';
 }

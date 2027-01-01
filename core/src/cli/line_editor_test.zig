@@ -57,6 +57,8 @@ test "line editor: keys edit the line" {
         .{ "éx—", "é—" ++ LEFT ++ RIGHT ++ LEFT ++ "x\n" },
         // Not UTF-8: a byte that starts nothing, and a character broken off
         .{ "ab", "a\x80\xffb\n" },
+        // A control character of two bytes, which some terminals obey (CSI)
+        .{ "a2Jb\u{a0}", "a\u{9b}2Jb\u{a0}\n" },
         // A tab pasted keeps two words apart
         .{ "return x", "return\tx\n" },
         // Keys it has no use for leave nothing: Delete, F5, Ctrl+Right, a control character

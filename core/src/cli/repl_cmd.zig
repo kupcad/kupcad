@@ -13,7 +13,8 @@ const script_options = @import("script_options.zig");
 const ScriptOptions = script_options.ScriptOptions;
 const ScriptRoot = @import("script_root.zig").ScriptRoot;
 const ScriptSession = @import("../session/session.zig").ScriptSession;
-const Repl = @import("../session/repl.zig").Repl;
+const repl_mod = @import("../session/repl.zig");
+const Repl = repl_mod.Repl;
 const NativeVfs = @import("../vfs/native.zig").NativeVfs;
 const LineEditor = @import("line_editor.zig").LineEditor;
 const HardStop = @import("hard_stop.zig").HardStop;
@@ -24,6 +25,8 @@ const limits = @import("../core/limits.zig");
 const progress = @import("progress.zig");
 const stop_key = @import("stop_key.zig");
 
+/// What is typed to the session itself and not run, at the start of an input.
+const Command = enum { @".exit", @".help" };
 const PROMPT = "> ";
 /// For the rest of an input that isn't finished.
 const CONTINUED_PROMPT = ".. ";
@@ -69,7 +72,8 @@ pub fn execute(init: std.process.Init, allocator: std.mem.Allocator, args_iter: 
 
 /// Runs `kupcad repl` with the remaining CLI arguments (`next() ?[]const u8`) in `environ`, on
 /// the lines of `lines` (`next(allocator, prompt) !?[]u8`, each the allocator's; null at their
-/// end, error.Interrupted for Ctrl+C; `interactive`, whether a person types them). A script
+/// end, error.Interrupted for Ctrl+C; `peek(allocator) !?[]const u8`, the start of the one
+/// after where there is one already; `interactive`, whether a person types them). A script
 /// that fails is a failure, reported as `kupcad run` does; an input that fails isn't.
 pub fn run(allocator: std.mem.Allocator, args: anytype, environ: *const std.process.Environ.Map, lines: anytype, reporter: Reporter) !Outcome {
     var options = try ScriptOptions.parse(allocator, args, environ, reporter, .session, USAGE) orelse return .failure;
@@ -118,9 +122,9 @@ fn converse(allocator: std.mem.Allocator, repl: *Repl, lines: anytype, reporter:
     // The input typed so far, of several lines when the first ones don't finish it
     var input: std.ArrayList(u8) = .empty;
     defer input.deinit(allocator);
-    // Why it isn't finished, told if no more comes
-    var unfinished: ?[]u8 = null;
-    defer if (unfinished) |why| allocator.free(why);
+    // What it came to so far, told if no more comes
+    var unfinished: ?repl_mod.Answer = null;
+    defer if (unfinished) |answer| answer.deinit(allocator);
 
     while (true) {
         const next = lines.next(allocator, if (input.items.len == 0) PROMPT else CONTINUED_PROMPT) catch |err| {
@@ -131,15 +135,20 @@ fn converse(allocator: std.mem.Allocator, repl: *Repl, lines: anytype, reporter:
         const line = next orelse break;
         defer allocator.free(line);
         if (input.items.len == 0) {
-            const command = std.mem.trim(u8, line, " \t\r");
-            if (command.len == 0) continue;
-            if (std.mem.eql(u8, command, ".exit")) return;
-            if (std.mem.eql(u8, command, ".help")) {
-                reporter.err(HELP, .{});
-                continue;
-            }
+            if (trimmed(line).len == 0) continue;
+            if (commandOf(line)) |command| switch (command) {
+                .@".exit" => return,
+                .@".help" => {
+                    reporter.err(HELP, .{});
+                    continue;
+                },
+            };
         }
         try input.appendSlice(allocator, line);
+        if (try lines.peek(allocator)) |following| if (commandOf(following) == null and repl_mod.goesOn(following)) {
+            try input.append(allocator, '\n');
+            continue;
+        };
 
         var shown: std.Io.Writer.Allocating = .init(allocator);
         defer shown.deinit();
@@ -148,17 +157,17 @@ fn converse(allocator: std.mem.Allocator, repl: *Repl, lines: anytype, reporter:
             defer progress.stop();
             break :answer try repl.evaluate(input.items, &shown.writer);
         };
-        if (unfinished) |why| allocator.free(why);
+        if (unfinished) |before| before.deinit(allocator);
         unfinished = null;
         switch (answer) {
-            .unfinished => |why| {
-                unfinished = why;
+            .unfinished => {
+                unfinished = answer;
                 try input.append(allocator, '\n');
                 continue;
             },
             .shown => reporter.out("{s}\n", .{shown.written()}),
             .refused => |why| {
-                defer allocator.free(why);
+                defer answer.deinit(allocator);
                 reporter.err("Error: {s}\n", .{why});
             },
             .failed => {}, // the VM said why
@@ -166,7 +175,15 @@ fn converse(allocator: std.mem.Allocator, repl: *Repl, lines: anytype, reporter:
         }
         input.clearRetainingCapacity();
     }
-    if (input.items.len > 0) reporter.err("Error: {s}\n", .{unfinished.?});
+    if (input.items.len > 0) reporter.err("Error: {s}\n", .{unfinished.?.unfinished});
+}
+
+fn commandOf(line: []const u8) ?Command {
+    return std.meta.stringToEnum(Command, trimmed(line));
+}
+
+fn trimmed(line: []const u8) []const u8 {
+    return std.mem.trim(u8, line, " \t\r");
 }
 
 /// The lines typed on the terminal.
@@ -177,6 +194,10 @@ const Terminal = struct {
 
     pub fn next(self: *Terminal, allocator: std.mem.Allocator, prompt: []const u8) !?[]u8 {
         return self.editor.read(allocator, self.io, prompt);
+    }
+
+    pub fn peek(self: *Terminal, allocator: std.mem.Allocator) !?[]const u8 {
+        return self.editor.peek(allocator, self.io);
     }
 };
 
@@ -196,5 +217,14 @@ const Piped = struct {
         };
         if (ended == null and line.written().len == 0) return null;
         return try allocator.dupe(u8, std.mem.trimEnd(u8, line.written(), "\r"));
+    }
+
+    /// Waits for it, so a script piped in runs the same however fast it comes.
+    pub fn peek(self: *Piped, _: std.mem.Allocator) !?[]const u8 {
+        return self.reader.peekDelimiterInclusive('\n') catch |err| switch (err) {
+            // Longer than the buffer, or the last
+            error.StreamTooLong, error.EndOfStream => if (self.reader.bufferedLen() > 0) self.reader.buffered() else null,
+            error.ReadFailed => return err,
+        };
     }
 };
