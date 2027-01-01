@@ -221,6 +221,7 @@ test {
     _ = @import("mesh/chords_test.zig");
     _ = @import("math/poly_test.zig");
     _ = @import("query/raycast_test.zig");
+    _ = @import("query/ray_region_test.zig");
     _ = @import("query/distance_test.zig");
     _ = @import("query/faces_test.zig");
     _ = @import("query/overlap_test.zig");

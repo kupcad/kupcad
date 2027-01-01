@@ -209,6 +209,7 @@ pub fn cast(allocator: std.mem.Allocator, body: *const Body, index: *const FaceI
             try hits.append(allocator, cleanHit(origin, dir, length, place[0]));
             continue;
         }
+        if (try sides.pastEnd(place, length)) continue;
         // Decided by the sides: between it and the neighbouring places, and before the first and
         // past the last at the segment's own ends (`Sides.toEnd`). Never a fixed step from the place
         // alone: along a tangent the segment stays within the zone of a curved face for
@@ -429,6 +430,16 @@ const Sides = struct {
     fn along(self: *const Sides, from: f64, to: f64) Error!in_face.Place {
         const t = try clearBetween(self.allocator, self.body, self.index, self.origin, self.dir, from, to, self.diag) orelse return .boundary;
         return self.at(t);
+    }
+
+    /// Whether `place` is past the segment's own end, `length` on or its origin, which is clear of the
+    /// boundary: then it is no place of the segment. `cast` asks a zone past the ends for a face that
+    /// an end is on, and from there an edge is passed up to a zone farther on: a ray from 1.9 zones
+    /// under a sphere's seam, straight away from it, went out and in again where it started.
+    fn pastEnd(self: *const Sides, place: []const Candidate, length: f64) Error!bool {
+        if (place[place.len - 1].t < 0) return try self.at(0) != .boundary;
+        if (place[0].t > length) return try self.at(length) != .boundary;
+        return false;
     }
 
     /// The side before `place` toward the segment's origin (`end` 0) or after it toward its far

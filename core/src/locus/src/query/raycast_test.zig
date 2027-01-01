@@ -2298,3 +2298,24 @@ test "ray cast: a ray in the solid that ends on a step's inner corner's wall, to
         for (hits[1..], hits[0 .. hits.len - 1]) |hit, last| try testing.expectEqual(-last.crossing, hit.crossing);
     }
 }
+
+test "ray cast: a ray straight away from a ball's seam, from a place inside it up to two zones off, has only the place it goes out at" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var ball = try primitives.sphere(testing.allocator, tol, 1, &diag);
+    defer ball.deinit();
+    for (test_moves.AFFINES) |map| {
+        var solid = try Indexed.of(try transform.transform(testing.allocator, &ball, &map, .{}, &diag));
+        defer solid.deinit();
+        for ([_]f64{ 1.1, 1.5, 1.9, 2.5 }) |zones| for (0..24) |k| {
+            const angle = 2 * PI * @as(f64, @floatFromInt(k)) / 24;
+            const out: Vec3 = .{ @cos(angle), @sin(angle), 0 };
+            const hits = try solid.cast(map.point(vec.scale(out, 1 - zones * tol.zone)), map.point(vec.scale(out, -2)));
+            defer testing.allocator.free(hits);
+            errdefer std.debug.print("{d} zones, way {d}: {any}\n", .{ zones, k, hits });
+            try testing.expectEqual(1, hits.len);
+            try testing.expectEqual(-1, hits[0].crossing);
+            try testing.expectApproxEqAbs(2 - zones * tol.zone, hits[0].t, 1e-9);
+        };
+    }
+}
