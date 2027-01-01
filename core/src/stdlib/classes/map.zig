@@ -301,7 +301,7 @@ fn digStep(vm: *VM, current: value.Value, step: value.Value) !value.Value {
 /// longer. Written whole, a key that shares its parts took gigabytes outside the memory
 /// limit to say it wasn't found.
 fn shown(vm: *VM, v: value.Value) []const u8 {
-    const buf = vm.scratch_arena.allocator().alloc(u8, MAX_SHOWN_BYTES + CUT_MARK.len) catch return "?";
+    const buf = vm.scratch().alloc(u8, MAX_SHOWN_BYTES + CUT_MARK.len) catch return "?";
     var out: std.Io.Writer = .fixed(buf[0..MAX_SHOWN_BYTES]);
     v.stringify(true, &out) catch {
         // Cut where a character ends, not inside one
@@ -317,7 +317,7 @@ fn shown(vm: *VM, v: value.Value) []const u8 {
 /// The keys of `entries` as `shown` writes them, as an error lists them ("a, b", "..." past
 /// vm_mod.MAX_NAMES_LISTED).
 fn shownList(vm: *VM, entries: value.Entries) []const u8 {
-    var out: std.Io.Writer.Allocating = .init(vm.scratch_arena.allocator());
+    var out: std.Io.Writer.Allocating = .init(vm.scratch());
     var it = entries;
     var listed: usize = 0;
     while (it.next()) |entry| : (listed += 1) {

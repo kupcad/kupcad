@@ -231,7 +231,7 @@ pub fn meshRayCast(vm: *VM, receiver: value.Value, args: []const value.Value) !v
 
     const handle = try vm.ensureConcrete(receiver);
     try vm.requireFeature(handle.engine, .ray_cast);
-    const hits = kernel.rayCast(vm.scratch_arena.allocator(), handle, origin, end) orelse return value.Value.initNil();
+    const hits = kernel.rayCast(vm.scratch(), handle, origin, end) orelse return value.Value.initNil();
     // No need to free `hits`, scratch arena cleans it up!
 
     const hit_arr_obj = try vm.gc.allocateArray(vm);

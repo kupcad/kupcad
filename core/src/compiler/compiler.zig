@@ -291,6 +291,7 @@ pub const Compiler = struct {
     pub const emitInlineCacheIndex = emitter_mod.emitInlineCacheIndex;
     pub const emitGetGlobal = emitter_mod.emitGetGlobal;
     pub const emitDefineGlobal = emitter_mod.emitDefineGlobal;
+    pub const emitSetGlobal = emitter_mod.emitSetGlobal;
     pub const emitByte = emitter_mod.emitByte;
     pub const emitOp = emitter_mod.emitOp;
     pub const emitDropUnder = emitter_mod.emitDropUnder;
@@ -968,8 +969,7 @@ pub const Compiler = struct {
                     return self.fail(error.VariableAlreadyDeclared, "import '{s}' collides with a variable of the same name", .{alias_str});
                 }
 
-                try self.emitOp(.op_dup);
-                try self.emitDefineGlobal(alias_idx);
+                try self.emitSetGlobal(alias_idx);
                 try self.imported_symbols.put(self.allocator, alias_str, {}); // Track securely
             }
 
@@ -989,8 +989,7 @@ pub const Compiler = struct {
         if (!self.has_export_module) {
             const export_str_idx = try self.makeStringConstant("exports");
             try self.emitOpWithOperand(.op_module, .op_module_wide, export_str_idx);
-            try self.emitOp(.op_dup);
-            try self.emitDefineGlobal(mod_name);
+            try self.emitSetGlobal(mod_name);
             self.has_export_module = true;
         } else {
             try self.emitGetGlobal(mod_name);
@@ -2090,8 +2089,7 @@ pub const Compiler = struct {
         try self.compileNode(if_payload.condition);
         if (if_payload.is_unless) try self.emitOp(.op_not);
 
-        const then_jump = try self.emitJump(.op_jump_if_false);
-        try self.emitOp(.op_pop); // pop cond for true branch
+        const then_jump = try self.emitJump(.op_pop_jump_if_false);
 
         try self.compileNode(if_payload.then_branch);
 
@@ -2101,10 +2099,8 @@ pub const Compiler = struct {
 
         self.patchJump(then_jump);
 
-        // False branch: VM stack still has the condition on it
-        self.current_stack_depth = expected_entry_depth + 1;
-
-        try self.emitOp(.op_pop); // pop cond for false branch
+        // False branch: the jump popped the condition
+        self.current_stack_depth = expected_entry_depth;
 
         if (if_payload.else_branch != .none) {
             try self.compileNode(if_payload.else_branch);
@@ -2131,8 +2127,7 @@ pub const Compiler = struct {
         try self.compileNode(while_payload.condition);
         if (while_payload.is_until) try self.emitOp(.op_not);
 
-        const exit_jump = try self.emitJump(.op_jump_if_false);
-        try self.emitOp(.op_pop); // Clean up condition
+        const exit_jump = try self.emitJump(.op_pop_jump_if_false);
 
         try self.compileNode(while_payload.body);
 
@@ -2144,10 +2139,9 @@ pub const Compiler = struct {
 
         self.patchJump(exit_jump);
 
-        // VM stack still has the condition on it when it jumps here!
-        self.current_stack_depth = expected_entry_depth + 1;
+        // The jump here popped the condition
+        self.current_stack_depth = expected_entry_depth;
 
-        try self.emitOp(.op_pop);
         try self.emitOp(.op_nil); // Natural exit yields nil
 
         // Pop loop state and safely patch all 'break' jump addresses
@@ -2229,17 +2223,15 @@ pub const Compiler = struct {
     fn compileTernaryOp(self: *Compiler, node: *const ast.Node, expected_entry_depth: usize) CompileError!void {
         const ternary = self.tree.ternaryExpr(node);
         try self.compileNode(ternary.condition);
-        const then_jump = try self.emitJump(.op_jump_if_false);
-        try self.emitOp(.op_pop); // pop condition if true
+        const then_jump = try self.emitJump(.op_pop_jump_if_false);
         try self.compileNode(ternary.then_branch);
         const else_jump = try self.emitJump(.op_jump);
 
         self.patchJump(then_jump);
 
-        // False branch: VM stack still has the condition on it!
-        self.current_stack_depth = expected_entry_depth + 1;
+        // False branch: the jump popped the condition
+        self.current_stack_depth = expected_entry_depth;
 
-        try self.emitOp(.op_pop); // pop condition if false
         try self.compileNode(ternary.else_branch);
         self.patchJump(else_jump);
     }
@@ -2495,13 +2487,11 @@ pub const Compiler = struct {
                 defer self.allocator.free(fq_name);
                 const fq_name_idx = try self.makeStringConstant(fq_name);
 
-                try self.emitOp(.op_dup);
-                try self.emitDefineGlobal(fq_name_idx);
+                try self.emitSetGlobal(fq_name_idx);
 
                 if (self.namespace_stack.items.len == 0) {
-                    try self.emitOp(.op_dup);
                     const short_name_idx = try self.makeStringConstant(name_str);
-                    try self.emitDefineGlobal(short_name_idx);
+                    try self.emitSetGlobal(short_name_idx);
                 }
             },
             .class_var => {
@@ -2535,9 +2525,8 @@ pub const Compiler = struct {
                 if (self.enclosing == null) {
                     try self.script_globals.put(self.allocator, name_str, {});
                 }
-                try self.emitOp(.op_dup);
                 const name_idx = try self.makeStringConstant(name_str);
-                try self.emitDefineGlobal(name_idx);
+                try self.emitSetGlobal(name_idx);
             },
             .new_local => {
                 const slot = self.getNextLocalSlot();
@@ -2936,8 +2925,7 @@ pub const Compiler = struct {
 
         if (!std.mem.eql(u8, fq_name, short_name)) {
             const fq_name_idx = try self.makeStringConstant(fq_name);
-            try self.emitOp(.op_dup);
-            try self.emitDefineGlobal(fq_name_idx);
+            try self.emitSetGlobal(fq_name_idx);
         }
     }
 

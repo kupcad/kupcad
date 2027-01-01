@@ -16,15 +16,22 @@ sketches, sides union: sound ok 7090
 sketches, stars difference: sound ok 15000
 sketches, stars intersection: sound ok 15000
 sketches, stars union: sound ok 15000
-slices, ball: refused at_tolerance 237
-slices, ball: sound ok 12263
-slices, ends: refused at_tolerance 4885
-slices, ends: sound ok 57615
-slices, lying: refused pinched 1
-slices, lying: sound ok 12499
-slices, tilted: refused below_feature_size 7
-slices, tilted: refused not_implemented 5967
-slices, tilted: sound ok 6526
+slices, ball: refused at_tolerance 230
+slices, ball: sound ok 12270
+slices, ends: refused at_tolerance 4875
+slices, ends: sound ok 57625
+slices, lying: refused below_feature_size 2
+slices, lying: sound ok 12498
+slices, ring: refused at_tolerance 665
+slices, ring: refused not_implemented 1425
+slices, ring: sound ok 60410
+slices, roof: refused at_tolerance 1135
+slices, roof: refused below_feature_size 1120
+slices, roof: refused not_implemented 3190
+slices, roof: sound ok 57055
+slices, tilted: refused below_feature_size 8
+slices, tilted: refused not_implemented 5987
+slices, tilted: sound ok 6505
 solids, anyhow difference: sound ok 5600
 solids, anyhow intersection: sound ok 5600
 solids, anyhow union: sound ok 5600

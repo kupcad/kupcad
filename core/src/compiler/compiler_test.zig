@@ -154,8 +154,9 @@ test "Compiler: compiles compound assignment (x += 5)" {
     defer comp.deinit();
     try comp.compile(assign_node);
 
-    try expectOps(&out_chunk, &.{ .op_get_global, .op_constant, .op_add, .op_dup, .op_define_global, .op_return });
-    try testing.expectEqual(try instructionAt(&out_chunk, 6), out_chunk.code.items.len); // and nothing else
+    // The store keeps the value (it was op_dup before op_define_global)
+    try expectOps(&out_chunk, &.{ .op_get_global, .op_constant, .op_add, .op_set_global, .op_return });
+    try testing.expectEqual(try instructionAt(&out_chunk, 5), out_chunk.code.items.len); // and nothing else
 }
 
 test "Compiler: compiles safe navigation method call (obj&.cut())" {
@@ -971,7 +972,8 @@ test "Compiler: compiles export statement natively yielding module" {
     try comp.compile(export_node);
 
     try testing.expectEqual(chunk.OpCode.op_module, @as(chunk.OpCode, @fromBackingInt(out_chunk.code.items[0])));
-    try testing.expectEqual(chunk.OpCode.op_dup, @as(chunk.OpCode, @fromBackingInt(out_chunk.code.items[2])));
+    // The module stays on the stack as it is stored (it was op_dup before op_define_global)
+    try testing.expectEqual(chunk.OpCode.op_set_global, @as(chunk.OpCode, @fromBackingInt(out_chunk.code.items[2])));
 }
 
 test "Compiler: compiles STL asset import interception" {
@@ -997,7 +999,7 @@ test "Compiler: compiles STL asset import interception" {
 
     try comp.compile(import_node);
 
-    try expectOps(&out_chunk, &.{ .op_get_global, .op_constant, .op_call, .op_dup, .op_define_global, .op_pop, .op_nil, .op_return });
+    try expectOps(&out_chunk, &.{ .op_get_global, .op_constant, .op_call, .op_set_global, .op_pop, .op_nil, .op_return });
     const call = try instructionAt(&out_chunk, 2);
     try testing.expectEqual(@as(u8, 1), out_chunk.code.items[call + 1]); // 1 argument
     try testing.expectEqual(@as(u8, 0), out_chunk.code.items[call + 2]); // no block, no spread

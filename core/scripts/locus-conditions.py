@@ -6,6 +6,8 @@ some test must fail. From the repository root:
     python3 core/scripts/locus-conditions.py run --since origin/main --file 'boolean/*' --out FOLDER
     python3 core/scripts/locus-conditions.py report FOLDER
 
+A run that was stopped goes on with `--go-on` and a new --work.
+
 A site is a condition on a line that `git blame` gives to a commit after --since. All of them are
 written into one copy of the package and one ReleaseSafe test program, in which LOCUS_MUTANT picks
 the one that is live. A first run of every test, each in a process of its own, notes which
@@ -22,6 +24,7 @@ test-locus-pool.py's test client. Zig 0.17 on the PATH; no package beyond the st
 """
 
 import argparse
+import collections
 import concurrent.futures
 import fnmatch
 import importlib.util
@@ -387,8 +390,23 @@ def run(args: argparse.Namespace) -> None:
         f"{len(names)} tests in {time.monotonic() - started:.0f} s, {len(red)} fail with nothing live and judge nothing: {red}",
         file=sys.stderr,
     )
-    asked = [(n, k, t) for n, s in enumerate(sites) if n not in out for k, t in enumerate(s.to)]
-    results = []
+    results = before(folder) if args.go_on else []
+    told = collections.Counter(
+        (r["path"], r["line"], r["what"], r["to"], r["text"]) for r in results
+    )
+    asked = []
+    for n, s in enumerate(sites):
+        if n in out:
+            continue
+        for k, t in enumerate(s.to):
+            key = (s.path, s.line, s.what, t, s.text)
+            if told[key]:
+                told[key] -= 1
+            else:
+                asked.append((n, k, t))
+    if told.total():
+        sys.exit(f"{told.total()} earlier results are of other code: start anew, without --go-on")
+    total = len(results) + len(asked)
     lock = threading.Lock()
 
     def judge(one: tuple[int, int, bool]) -> None:
@@ -426,7 +444,7 @@ def run(args: argparse.Namespace) -> None:
             )
             if len(results) % 200 == 0:
                 print(
-                    f"{len(results)} of {len(asked)}, {time.monotonic() - started:.0f} s",
+                    f"{len(results)} of {total}, {time.monotonic() - started:.0f} s",
                     file=sys.stderr,
                     flush=True,
                 )
@@ -440,6 +458,13 @@ def run(args: argparse.Namespace) -> None:
         file=sys.stderr,
     )
     report(folder)
+
+
+def before(folder: pathlib.Path) -> list[dict[str, typing.Any]]:
+    """An earlier run's results in `folder`, but for those out of time, which are asked again."""
+    told = folder / "results.json"
+    earlier = json.loads(told.read_text()) if told.exists() else []
+    return [r for r in earlier if r["fate"] != "timed out"]
 
 
 def save(folder: pathlib.Path, results: list[dict[str, typing.Any]]) -> None:
@@ -493,6 +518,11 @@ def main() -> None:
     command.add_argument("--cache", help="Zig's cache folder")
     command.add_argument("--budget", type=float, default=60, help="seconds of tests for a mutant")
     command.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 2))
+    command.add_argument(
+        "--go-on",
+        action="store_true",
+        help="keep what an earlier run of the same code left in --out, and ask the rest",
+    )
     command.add_argument("--list", action="store_true", help="the conditions alone")
     command.add_argument("--zig", default="zig")
     command = commands.add_parser("report")

@@ -2189,6 +2189,12 @@ flowchart LR
   from a ring whole round its axis is in it where no strand crosses it is read from the order round
   the tube of its rims and the circles it is highest and lowest on (`tubeWhole`), a pole a rim of
   no radius; a ring with a hole in it has no such order and is refused, `not_implemented`.
+  The ends of a ring part turned cross both circles, but one leaning within the zone may have its
+  highest point past the zone over the plane between two ends within the zone of it: with no mark
+  left to end a piece it is cut exactly (`exactly`), by the ends' own heights. So it is where the
+  crown is past the zone at one end alone: an end's crown parts the two circles, and where it is on
+  the plane it is asked of both (`outsideRound`), never of the one it lies on by the lean or by
+  rounding.
   No station over the plane: no section. None under it: its edges in the
   plane, each run as its coedge runs, the face and so the material on its left; two faces
   rising from one edge run it opposite ways and cancel (a groove's floor). No slope is read, so
@@ -2269,8 +2275,12 @@ flowchart LR
 What the section leaves out is bounded in height, not in width. A strip whose every station
 is within the zone of the plane is dropped, or a gap as deep filled: it is up to `2√(2·r·zone)`
 wide under a crown of radius `r` (0.9 for 1e4 at a zone of 1e-5), and every point of it is
-within the zone of the solid's surface. A crown past the zone is kept, at its whole width. A
-corner off its arc's circle adds its distance from it to the bound. OCCT's pave filler
+within the zone of the solid's surface. Along a leaning crown a piece is drawn straight from a mark
+at one end to a mark at the other, where the crown's own edge bends: from two marks on one side of
+the crown it strays by up to 1.25 zones in height, and from a corner on the plane past the crown to
+a mark before it by up to about 1.6 (1.3 to 1.4 seen, the review of the conditions' audit). A crown
+past the zone is kept, at its whole width. A corner off its arc's circle adds its distance from it
+to the bound. OCCT's pave filler
 settles the same questions in the same order (vertices on the face first, then each edge with
 the face once, `BOPAlgo_PaveFiller::PerformEF`; read in its source, 2026-12-24), and a crossing
 beside a vertex already on the face makes no new vertex there either. It grows that vertex's

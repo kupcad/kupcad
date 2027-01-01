@@ -1338,3 +1338,52 @@ test "VM: a budget counts the same instructions whether or not the run goes stra
     try testing.expectEqual(InterpretResult.ok, try support.runOn(&timed, src));
     try testing.expectEqual(counts[0], timed.instruction_count);
 }
+
+test "VM: a loop looks at the scratch arena again after a native's block ran" {
+    // A loop skips the look while nobody asked for scratch memory (scratch_asked). A
+    // native that asked before it called its block may fill its arena after the block's
+    // run, which has looked at its own: the look must be due again when that run ends.
+    const support = @import("../test_support.zig");
+    var vm = try support.initVm();
+    defer vm.deinit();
+    try testing.expectEqual(InterpretResult.ok, try support.runOn(&vm, "i = 0\nwhile i < 3\n  i += 1\nend"));
+    try testing.expect(!vm.scratch_asked);
+    try testing.expectEqual(InterpretResult.ok, try support.runOn(&vm, "i = 0\nwhile i < 3\n  i += 1\nend\n[1, 2].each { |x| j = 0\n  while j < 2\n    j += 1\n  end }"));
+    try testing.expect(vm.scratch_asked);
+}
+
+test "Compiler: `if`, `while` and `? :` pop their condition with the jump, and a global's store keeps its value" {
+    // They jumped on the condition and popped it with an op_pop on each branch; a global
+    // was stored by op_dup and op_define_global. One instruction does each now.
+    const support = @import("../test_support.zig");
+    const cases = [_]struct { src: []const u8, ops: []const chunk.OpCode, global: []const u8, expected: f64 }{
+        .{
+            .src = "x = 1\nwhile x < 3\n  x += 1\nend",
+            .ops = &.{ .op_constant, .op_set_global, .op_pop, .op_get_global, .op_constant, .op_less, .op_pop_jump_if_false, .op_get_global, .op_constant, .op_add, .op_set_global, .op_pop, .op_loop, .op_nil, .op_return },
+            .global = "x",
+            .expected = 3,
+        },
+        .{
+            .src = "y = 0\nif y\n  y = 1\nelse\n  y = 2\nend",
+            .ops = &.{ .op_constant, .op_set_global, .op_pop, .op_get_global, .op_pop_jump_if_false, .op_constant, .op_set_global, .op_jump, .op_constant, .op_set_global, .op_return },
+            .global = "y",
+            .expected = 1,
+        },
+        .{
+            .src = "z = nil ? 1 : 2",
+            .ops = &.{ .op_nil, .op_pop_jump_if_false, .op_constant, .op_jump, .op_constant, .op_set_global, .op_return },
+            .global = "z",
+            .expected = 2,
+        },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("script:\n{s}\n", .{case.src});
+        var vm = try support.initVm();
+        defer vm.deinit();
+        var out_chunk = chunk.Chunk.init();
+        defer out_chunk.free(testing.allocator);
+        try testing.expectEqual(InterpretResult.ok, try helpers.compileAndRun(&vm, &out_chunk, case.src));
+        try support.expectOps(&out_chunk, case.ops);
+        try testing.expectEqual(case.expected, vm.globals.get(case.global).?.asNumber());
+    }
+}

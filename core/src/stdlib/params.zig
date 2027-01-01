@@ -175,5 +175,5 @@ fn described(vm: *VM, v: value.Value) []const u8 {
     if (v.isNil()) return "nil";
     const type_name = vm.typeName(v);
     const vowel = type_name.len > 0 and std.mem.findScalar(u8, "AEIOUaeiou", type_name[0]) != null;
-    return vm.scratch_arena.allocator().print("a{s} {s}", .{ if (vowel) "n" else "", type_name }) catch type_name;
+    return vm.scratch().print("a{s} {s}", .{ if (vowel) "n" else "", type_name }) catch type_name;
 }
