@@ -426,7 +426,7 @@ const Band = struct {
     /// The band's regions, each a stretch of `edges`, and which piece's they are.
     regions: std.ArrayList(Region) = .empty,
     edges: std.ArrayList(InputEdge) = .empty,
-    /// Which of `edges` are chords a region was cut by.
+    /// Which of `edges` are chords a region was cut by: none of a whole region's.
     chords: std.DynamicBitSetUnmanaged = .{},
     piece: u32 = 0,
 
@@ -446,7 +446,7 @@ const Band = struct {
         /// What it is cut by: its element, if it can be, and that one's ends.
         element: ?cells.Element,
         ends: [2]Vec2,
-        /// Which of its two sides a neighbour has too (`findBoth`), and which of
+        /// Which of its two sides a neighbour has too, noted for both at once (`findBoth`), and which of
         /// those go in with neither (`joinSides`).
         both: [2]bool = .{ false, false },
         /// How often it was cut again, each time by a wider margin (`settleCuts`).
@@ -754,7 +754,7 @@ const Band = struct {
                 const loop = r.loop();
                 for (0..loop.count) |k| {
                     const at = loop.start + k;
-                    const chord = r.trimmed != null and self.chords.isSet(at);
+                    const chord = self.chords.isSet(at);
                     if (isLeftOut(r, k)) continue;
                     try placed.append(allocator, .{ .edge = self.edges.items[at], .region = @intCast(i), .chord = chord });
                 }
@@ -826,7 +826,7 @@ const Band = struct {
     /// is the same without them, and the two regions are one across it. The nearer cut's end moves
     /// out along the side, so that its region leaves out less than it may and nothing more.
     fn joinSides(self: *Band, x: *Region, i: usize, y: *Region, j: usize, _: f64) void {
-        if (!x.both[i] or !y.both[j] or (x.trimmed == null and y.trimmed == null)) return;
+        if (!x.both[i] or (x.trimmed == null and y.trimmed == null)) return;
         const p = self.farEnd(x, i);
         const q = self.farEnd(y, j);
         const v = x.ends[i];
