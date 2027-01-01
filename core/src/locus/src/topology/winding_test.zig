@@ -244,9 +244,14 @@ test "winding: a place on a turning surface is told by the face's box, a turn ei
 test "winding: an edge on part of a spline, cut in a span or at a knot, is swept over that part" {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
-    const points = [_]vec.Vec4{ .{ 6, 0, 0, 1 }, .{ 5, 3, 0, 1 }, .{ 4, 0.5, 0, 1 }, .{ 2, 3, 0, 1 }, .{ 1, 1, 0, 1 }, .{ 0, 0, 0, 1 } };
-    const curve: nurbs.Curve = .{ .degree = 2, .knots = &.{ 0, 0, 0, 1, 2, 2, 3, 3, 3 }, .points = &points };
-    for ([_]f64{ 0.3, 1, 1.5, 2, 2.7 }) |cut| {
+    const bent = [_]vec.Vec4{ .{ 6, 0, 0, 1 }, .{ 5, 3, 0, 1 }, .{ 4, 0.5, 0, 1 }, .{ 2, 3, 0, 1 }, .{ 1, 1, 0, 1 }, .{ 0, 0, 0, 1 } };
+    const swung = [_]vec.Vec4{ .{ 6, 0, 0, 1 }, .{ 6, 2, 0, 1 }, .{ 5, 4, 0, 1 }, .{ 4, -1, 0, 1 }, .{ 2, 4, 0, 1 }, .{ 1, 3, 0, 1 }, .{ 0, 0, 0, 1 } };
+    const curves = [_]nurbs.Curve{
+        .{ .degree = 2, .knots = &.{ 0, 0, 0, 1, 2, 2, 3, 3, 3 }, .points = &bent },
+        // Past its end, a span's Bézier points swing round places the curve is not by
+        .{ .degree = 3, .knots = &.{ 0, 0, 0, 0, 1, 2, 2, 3, 3, 3, 3 }, .points = &swung },
+    };
+    for (curves, 0..) |curve, n| for ([_]f64{ 0.3, 1, 1.5, 2, 2.7 }) |cut| {
         var sheet = try test_bodies.curveSheet(testing.allocator, tol, curve, &diag);
         defer sheet.deinit();
         const whole = try sheet.clone(testing.allocator);
@@ -257,14 +262,97 @@ test "winding: an edge on part of a spline, cut in a span or at a knot, is swept
         const point = try sheet.geometry.addPoint(testing.allocator, curve.eval(cut));
         _ = try @import("euler.zig").mevSplitEdge(&sheet, at, cut, point);
         for (0..40) |i| for (0..20) |j| {
-            const p: Vec2 = .{ -0.51 + 0.17 * @as(f64, @floatFromInt(i)), -0.52 + 0.13 * @as(f64, @floatFromInt(j)) };
+            const p: Vec2 = .{ -0.51 + 0.17 * @as(f64, @floatFromInt(i)), -0.52 + 0.19 * @as(f64, @floatFromInt(j)) };
+            errdefer std.debug.print("curve {d} cut at {d}, about ({d}, {d})\n", .{ n, cut, p[0], p[1] });
             try testing.expectEqual(try turns(&whole, p), try turns(&sheet, p));
         };
+        if (n > 0) continue;
         // Under its first hump, under its second, and in the dip between them
         try testing.expectEqual(1, try turns(&sheet, .{ 5, 1 }));
         try testing.expectEqual(1, try turns(&sheet, .{ 2, 1.5 }));
         try testing.expectEqual(0, try turns(&sheet, .{ 4, 2 }));
+    };
+}
+
+test "winding: a cubic run in the first trillionths of its range holds what it does at an even pace" {
+    // Weights in powers of one number move a Bézier curve's parameter and no point of it
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var prng = std.Random.DefaultPrng.init(0xb1);
+    const draw = prng.random();
+    const corners = [_]vec.Vec3{ .{ 4, 0, 0 }, .{ 4, 4, 0 }, .{ 0, 4, 0 }, .{ 0, 0, 0 } };
+    for ([_]f64{ 1, 1e6, 1e15 }) |pace| {
+        var points: [4]vec.Vec4 = undefined;
+        for (&points, corners, 0..) |*q, corner, k| q.* = vec.weighted(corner, std.math.pow(f64, pace, @floatFromInt(k)));
+        var sheet = try test_bodies.curveSheet(testing.allocator, tol, .{ .degree = 3, .knots = &.{ 0, 0, 0, 0, 1, 1, 1, 1 }, .points = &points }, &diag);
+        defer sheet.deinit();
+        for (0..100) |_| {
+            const s = 0.05 + 0.9 * draw.float(f64);
+            const off = (2 * draw.float(f64) - 1) * std.math.pow(f64, 10, -3 * draw.float(f64));
+            if (@abs(off) < 1e-6) continue;
+            const p: Vec2 = .{ 4 * (1 - s) * (1 - s) * (1 + 2 * s), 12 * s * (1 - s) * (1 - 0.9 * off) };
+            errdefer std.debug.print("pace {d}, at {d}, off by {d}\n", .{ pace, s, off });
+            try testing.expectEqual(@as(?f64, if (off > 0) 1 else 0), try turns(&sheet, p));
+        }
     }
+}
+
+test "winding: a curved face's side with a thin spline in its UV holds what that does, by its tip too" {
+    const thin = 100;
+    var prng = std.Random.DefaultPrng.init(0xc7);
+    const draw = prng.random();
+    // Half an ellipse about (5, 2), or what is left of it past its first bit, run from 4 to 6 as
+    // the side is: its tip anywhere between the places its halvings part it at
+    for (0..12) |k| {
+        const from = 0.4 * @as(f64, @floatFromInt(k)) / 12;
+        var body = try patch(&.{&.{ .{ 4, 0 }, .{ 6, 0 }, .{ 6, 2 }, .{ 4, 2 } }}, .{ .min = .{ 4, 0 }, .max = .{ 6, 2 + thin } });
+        defer body.deinit();
+        var arc = try nurbs.ellipseArc(testing.allocator, .{ 5, 2, 0 }, .{ -1, 0, 0 }, vec.Y3, 1, thin, from, std.math.pi);
+        defer arc.deinit(testing.allocator);
+        const drawn = arc.view();
+        var points: [16]vec.Vec3 = undefined;
+        for (points[0..drawn.points.len], drawn.points) |*q, h| q.* = .{ h[0], h[1], h[3] };
+        var knots: [24]f64 = undefined;
+        const range = drawn.domain();
+        for (knots[0..drawn.knots.len], drawn.knots) |*knot, t| knot.* = 4 + 2 * (t - range.t0) / (range.t1 - range.t0);
+        const side = try body.geometry.addNurbs2(testing.allocator, .{ .degree = drawn.degree, .knots = knots[0..drawn.knots.len], .points = points[0..drawn.points.len] });
+        var found: usize = 0;
+        for (body.coedges.items) |*c| {
+            const line = body.geometry.lines2.items[c.pcurve.index];
+            const e = body.edge(c.edge);
+            if (line.eval(e.t0)[1] != 2 or line.eval(e.t1)[1] != 2) continue;
+            c.pcurve = side;
+            found += 1;
+        }
+        try testing.expectEqual(1, found);
+        for (0..500) |_| {
+            const at = std.math.pi / 2.0 + 0.3 * (2 * draw.float(f64) - 1);
+            const off = (2 * draw.float(f64) - 1) * std.math.pow(f64, 10, -6 * draw.float(f64));
+            if (@abs(off) < 1e-9) continue;
+            const p: Vec2 = .{ 5 - @cos(at) * (1 + off), 2 + thin * @sin(at) * (1 + off) };
+            // Near the middle of the ellipse, what is cut off its first bit is not in it
+            if (off < -0.5) continue;
+            errdefer std.debug.print("from {d}, at {d}, off by {d}\n", .{ from, at, off });
+            try testing.expectEqual(@as(?f64, if (off < 0) 1 else 0), try turns(&body, p));
+        }
+    }
+}
+
+test "winding: a place on a spline's next span run back past its start is not on an edge that ends before it" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const points = [_]vec.Vec4{ .{ 4, 0, 0, 1 }, .{ 4, 4, 0, 1 }, .{ 0, 4, 0, 1 }, .{ 0, 0, 0, 1 } };
+    const curve: nurbs.Curve = .{ .degree = 2, .knots = &.{ 0, 0, 0, 1, 2, 2, 2 }, .points = &points };
+    var sheet = try test_bodies.curveSheet(testing.allocator, tol, curve, &diag);
+    defer sheet.deinit();
+    const at = for (sheet.edges.items) |e| {
+        if (e.curve.kind == .nurbs) break e.coedge;
+    } else unreachable;
+    _ = try @import("euler.zig").mevSplitEdge(&sheet, at, 0.5, try sheet.geometry.addPoint(testing.allocator, curve.eval(0.5)));
+    // The curve is at (3.5, 3) there, its second span's parabola at (4.5, 3)
+    try testing.expectEqual(Vec2{ 3.5, 3 }, curve.eval(0.5)[0..2].*);
+    try testing.expectEqual(1, try turns(&sheet, .{ 3, 3 }));
+    try testing.expectEqual(0, try turns(&sheet, .{ 4, 3 }));
 }
 
 test "winding: a spline whose weights run it along its legs within a trillionth of its range is swept along them" {
