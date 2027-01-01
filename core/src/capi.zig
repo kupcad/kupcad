@@ -22,7 +22,10 @@ pub const ABI_VERSION: u32 = 1;
 /// call does when memory runs out. Nothing else writes it.
 pub var allocator: std.mem.Allocator = if (builtin.is_test) std.testing.allocator else std.heap.c_allocator;
 
-pub const std_options: std.Options = .{ .logFn = logNothing };
+/// No signal stack for the threads the library starts: it installs no signal handler to run
+/// on one, and the standard library keeps it thread-local, 256 KiB that glibc takes out of
+/// the stack of every thread of a host linked with the library.
+pub const std_options: std.Options = .{ .logFn = logNothing, .signal_stack_size = null };
 
 /// What a call returns when even its result can't be allocated: static, so a call never
 /// returns NULL, and never freed.
