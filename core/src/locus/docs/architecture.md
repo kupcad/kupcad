@@ -4050,7 +4050,11 @@ short way, so a whole and a half off by the same turn agree: a disc's long arc w
 fuzzer, dg, 2026-11-22; and the acceptance that mended it, a piece and its halves all under
 a quarter radian, holds for a circle and not for an ellipse 12 to 1, whose piece's ends and
 middle lay one way from a point near its end while it went round it, the audit of
-2026-11-22). A point no halving puts outside is on the image to rounding: on the boundary.
+2026-11-22). A spline's piece, in one span, lies in the hull of its Bézier points
+(`nurbs.Curve.bezierPiece`), its ends the two the angle is measured between: left to that
+acceptance longer, one point in twenty by the tip of a thin ellipse given as a spline was on the wrong side
+(2027-01-01). Only an edge with no pcurve on a curved face, which no maker leaves, is sampled. A
+point no halving puts outside is on the image to rounding: on the boundary.
 A construction's straight edge lies on the line through its middle
 (`curves.Line.throughMiddle`: `primitives.Builder.straight`, and the interner's own record
 of a line asked by two ends), the same line, its direction negated exactly, whichever end

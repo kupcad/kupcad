@@ -302,6 +302,13 @@ fn blossom(p: usize, knots: []const f64, from: NearKnot, to: NearKnot, j: usize,
     return d[p];
 }
 
+/// The `p + 1` Bézier points of the curve of span `span`, its own points `local`, between `from` and
+/// `to` in it.
+fn pieceOf(p: usize, knots: []const f64, span: usize, from: f64, to: f64, local: *const [MAX_DEGREE + 1]Vec4, out: *[MAX_DEGREE + 1]Vec4) []const Vec4 {
+    for (out[0 .. p + 1], 0..) |*q, j| q.* = blossom(p, knots, .{ .span = span, .base = from, .past = 0 }, .{ .span = span, .base = to, .past = 0 }, j, local);
+    return out[0 .. p + 1];
+}
+
 /// The corners of the upper hull over the logarithms `height` of the coefficients of a sum of
 /// powers: where the largest term is handed over from one to the next. How many answered.
 fn hull(height: []const f64, out: []WeightChange) usize {
@@ -469,6 +476,15 @@ pub const Curve = struct {
             before = on;
         }
         return true;
+    }
+
+    /// The Bézier points, homogeneous, of the curve between `from` and `to`, two places of span `span`
+    /// in either order: the curve there lies in their hull.
+    pub fn bezierPiece(self: Curve, span: usize, from: f64, to: f64, out: *[MAX_DEGREE + 1]Vec4) []const Vec4 {
+        const p: usize = self.degree;
+        var local: [MAX_DEGREE + 1]Vec4 = undefined;
+        @memcpy(local[0 .. p + 1], self.points[span - p .. span + 1]);
+        return pieceOf(p, self.knots, span, from, to, &local, out);
     }
 
     /// `weightChanges` in span `span`.
@@ -750,6 +766,14 @@ pub const Curve2 = struct {
         const w = a[2];
         const pt = Vec2{ a[0] / w, a[1] / w };
         return .{ .p = pt, .d1 = .{ (da[0] - da[2] * pt[0]) / w, (da[1] - da[2] * pt[1]) / w } };
+    }
+
+    /// `Curve.bezierPiece`, the points `(wx, wy, 0, w)`.
+    pub fn bezierPiece(self: Curve2, span: usize, from: f64, to: f64, out: *[MAX_DEGREE + 1]Vec4) []const Vec4 {
+        const p: usize = self.degree;
+        var local: [MAX_DEGREE + 1]Vec4 = undefined;
+        for (local[0 .. p + 1], self.points[span - p .. span + 1]) |*q, h| q.* = .{ h[0], h[1], 0, h[2] };
+        return pieceOf(p, self.knots, span, from, to, &local, out);
     }
 
     pub fn bounds(self: Curve2, t0: f64, t1: f64) Box2 {
