@@ -1094,11 +1094,16 @@ pub const Conversation = struct {
 
     /// In place: the reader and writer point into it.
     pub fn start(self: *Conversation, cwd: []const u8, args: []const []const u8) !void {
-        return self.startWith(cwd, args, &.{});
+        return self.startWith(cwd, args, &.{}, .ignore);
+    }
+
+    /// `start`, what it says on stderr written to `log`.
+    pub fn startLogged(self: *Conversation, cwd: []const u8, args: []const []const u8, log: std.Io.File) !void {
+        return self.startWith(cwd, args, &.{}, .{ .file = log });
     }
 
     /// `start` with the variables `set` (name, value) in its environment.
-    fn startWith(self: *Conversation, cwd: []const u8, args: []const []const u8, set: []const [2][]const u8) !void {
+    fn startWith(self: *Conversation, cwd: []const u8, args: []const []const u8, set: []const [2][]const u8, stderr: std.process.SpawnOptions.StdIo) !void {
         const exe = try kupcadPath();
         defer testing.allocator.free(exe);
         var argv: std.ArrayList([]const u8) = .empty;
@@ -1109,7 +1114,7 @@ pub const Conversation = struct {
         defer env.deinit();
         stripKupcadEnv(&env);
         for (set) |variable| try env.put(variable[0], variable[1]);
-        self.* = .{ .child = try std.process.spawn(testing.io, .{ .argv = argv.items, .cwd = .{ .path = cwd }, .environ_map = &env, .stdin = .pipe, .stdout = .pipe, .stderr = .ignore }) };
+        self.* = .{ .child = try std.process.spawn(testing.io, .{ .argv = argv.items, .cwd = .{ .path = cwd }, .environ_map = &env, .stdin = .pipe, .stdout = .pipe, .stderr = stderr }) };
         self.reader = self.child.stdout.?.readerStreaming(testing.io, &self.in_buf);
         self.writer = self.child.stdin.?.writerStreaming(testing.io, &self.out_buf);
     }
@@ -1363,7 +1368,7 @@ test "kupcad: lsp gives a document values with kupcad.setParams, a new worker is
 /// Starts `kupcad lsp args...` (with `set` in its environment) and initializes it with `sb` as
 /// its folder; the messages it sent meanwhile go to `seen`.
 fn startServer(server: *Conversation, sb: *const Sandbox, args: []const []const u8, set: []const [2][]const u8, seen: *std.ArrayList(u8)) !void {
-    try server.startWith(sb.path, args, set);
+    try server.startWith(sb.path, args, set, .ignore);
     errdefer server.child.kill(testing.io);
     var msg_buf: [2048]u8 = undefined;
     try server.sendJson(try std.mem.print(&msg_buf, "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"capabilities\":{{}},\"rootUri\":\"file://{s}\"}}}}", .{sb.path}));

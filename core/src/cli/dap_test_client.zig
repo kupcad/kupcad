@@ -18,6 +18,9 @@ pub const TestClient = struct {
     adapter: Adapter,
     serving: std.Io.Future(void),
     seq: i64 = 0,
+    /// How long the client takes to read an output event: cut short, it is read no further,
+    /// as a write to a pipe isn't.
+    reads_output_in: ?std.Io.Duration = null,
 
     mutex: std.Io.Mutex = .init,
     came: std.Io.Condition = .init,
@@ -84,6 +87,7 @@ pub const TestClient = struct {
 
     fn received(context: *anyopaque, json: []const u8) void {
         const self: *TestClient = @ptrCast(@alignCast(context));
+        if (self.reads_output_in) |time| if (std.mem.find(u8, json, "\"event\":\"output\"") != null) testing.io.sleep(time, .awake) catch return;
         self.mutex.lockUncancelable(testing.io);
         defer self.mutex.unlock(testing.io);
         const own = self.arena.allocator().dupe(u8, json) catch @panic("out of memory");

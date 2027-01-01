@@ -227,9 +227,8 @@ pub const CallFrame = struct {
     /// Where in the source the instruction the frame last ran came from; null for a frame
     /// of no chunk.
     pub fn sourceOffset(self: *const CallFrame) ?u32 {
-        const chunk_ptr = self.closure.function.chunk orelse return null;
-        const exec_chunk: *chunk.Chunk = @ptrCast(@alignCast(chunk_ptr));
-        return exec_chunk.getOffset(if (self.ip > 0) self.ip - 1 else 0);
+        const code = chunkOf(self) orelse return null;
+        return code.getOffset(if (self.ip > 0) self.ip - 1 else 0);
     }
 };
 
@@ -911,8 +910,7 @@ pub const VM = struct {
     /// budget ends the run at the statement after it, as it does any other run.
     fn nextIsStop(self: *const VM) bool {
         const frame = &self.frames.items[self.frames.items.len - 1];
-        const code: *const chunk.Chunk = @ptrCast(@alignCast(frame.closure.function.chunk.?));
-        return code.code.items[frame.ip] == @backingInt(chunk.OpCode.op_stop);
+        return chunkOf(frame).?.code.items[frame.ip] == @backingInt(chunk.OpCode.op_stop);
     }
 
     /// The run ends before its next instruction: an error is placed there. After a jump back,

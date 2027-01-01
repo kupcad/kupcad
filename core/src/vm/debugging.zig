@@ -31,7 +31,16 @@ pub const Granularity = enum { line, statement };
 pub const Place = stops_mod.Place;
 
 /// A breakpoint asked for: on a line, or in it at a column.
-pub const Wanted = struct { line: u32, column: ?u32 = null };
+pub const Wanted = struct {
+    line: u32,
+    column: ?u32 = null,
+    /// What its host tells it apart by, when it is hit (`Debugging.hit`).
+    id: u32 = 0,
+};
+
+/// A breakpoint of a file: where it is, null past the file's last stop, and in a file the run
+/// hasn't compiled.
+pub const Placed = struct { wanted: Wanted, place: ?Place };
 
 /// Told that a file was compiled, on the VM's thread: its breakpoints have their places now.
 pub const Compiled = struct {
@@ -54,6 +63,8 @@ pub const Debugging = struct {
 
     /// Why the run is paused, while it is.
     reason: Reason = .debugger_call,
+    /// The breakpoint it is paused at, by its id; null at any other pause.
+    hit: ?u32 = null,
     /// The step going on, if the run is in one.
     step: ?Step = null,
     /// The error last stopped at, by its bits: thrown on by an `ensure`, it isn't stopped at
@@ -69,22 +80,30 @@ pub const Debugging = struct {
     };
 
     const File = struct {
-        wanted: std.ArrayList(Wanted) = .empty,
+        breakpoints: std.ArrayList(Breakpoint) = .empty,
         /// Null until the run compiles the file.
         table: ?*StopTable = null,
 
-        /// Sets the breakpoints of the stops wanted, and clears the others'.
+        /// Finds where each breakpoint is, sets those stops' and clears the others'.
         fn apply(self: *const File) void {
             const table = self.table orelse return;
-            for (table.stops.items) |*stop| {
-                const set = for (self.wanted.items) |wanted| {
-                    const at = stopFor(table, wanted) orelse continue;
-                    // Code compiled twice, as a macro's is, has a stop for each
-                    if (at.offset == stop.offset) break true;
-                } else false;
-                stop.breakpoint.store(@intFromBool(set), .release);
-            }
+            for (self.breakpoints.items) |*breakpoint| breakpoint.offset = if (stopFor(table, breakpoint.wanted)) |stop| stop.offset else null;
+            for (table.stops.items) |*stop| stop.breakpoint.store(@intFromBool(self.at(stop) != null), .release);
         }
+
+        /// The breakpoint at `stop`: code compiled twice, as a macro's is, has a stop for each.
+        fn at(self: *const File, stop: *const Stop) ?*const Breakpoint {
+            for (self.breakpoints.items) |*breakpoint| {
+                if (breakpoint.offset == stop.offset) return breakpoint;
+            }
+            return null;
+        }
+    };
+
+    const Breakpoint = struct {
+        wanted: Wanted,
+        /// Where its stop is in the file, once it is compiled.
+        offset: ?u32 = null,
     };
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io) Debugging {
@@ -96,7 +115,7 @@ pub const Debugging = struct {
         var files = self.files.iterator();
         while (files.next()) |entry| {
             if (entry.value_ptr.table) |table| table.release();
-            entry.value_ptr.wanted.deinit(self.allocator);
+            entry.value_ptr.breakpoints.deinit(self.allocator);
             self.allocator.free(entry.key_ptr.*);
         }
         self.files.deinit(self.allocator);
@@ -107,21 +126,23 @@ pub const Debugging = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         const entry = try self.fileEntry(file);
-        try entry.wanted.ensureTotalCapacity(self.allocator, wanted.len);
-        entry.wanted.clearRetainingCapacity();
-        entry.wanted.appendSliceAssumeCapacity(wanted);
+        try entry.breakpoints.ensureTotalCapacity(self.allocator, wanted.len);
+        entry.breakpoints.clearRetainingCapacity();
+        for (wanted) |one| entry.breakpoints.appendAssumeCapacity(.{ .wanted = one });
         entry.apply();
     }
 
-    /// Where the breakpoint `wanted` of `file` is: the first stop on its line, or at its
-    /// column or after, and on the next line that has one where the line has none. Null past
-    /// the last, and in a file the run hasn't compiled.
-    pub fn placeOf(self: *Debugging, file: []const u8, wanted: Wanted) ?Place {
+    /// The breakpoints of `file`, in the order they were given, and where each is; owned by
+    /// the caller.
+    pub fn breakpointsOf(self: *Debugging, allocator: std.mem.Allocator, file: []const u8) error{OutOfMemory}![]Placed {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        const entry = self.files.getPtr(file) orelse return null;
-        const stop = stopFor(entry.table orelse return null, wanted) orelse return null;
-        return .{ .line = stop.line, .column = stop.column };
+        const entry = self.files.getPtr(file) orelse return &.{};
+        const placed = try allocator.alloc(Placed, entry.breakpoints.items.len);
+        for (entry.breakpoints.items, placed) |breakpoint, *to| {
+            to.* = .{ .wanted = breakpoint.wanted, .place = if (breakpoint.offset) |offset| entry.table.?.placeOf(offset) else null };
+        }
+        return placed;
     }
 
     /// The places from line `first` to line `last` of `file` a breakpoint can be at, in order,
@@ -227,6 +248,8 @@ pub const Debugging = struct {
                 step.depth == vm.frames.items.len and step.line == stop.line) return;
             break :stepped .step;
         } else .pause;
+        self.hit = if (reason == .breakpoint) self.breakpointAt(code.debug.?.table, stop) else null;
+        defer self.hit = null;
         self.open(vm, reason);
     }
 
@@ -246,8 +269,21 @@ pub const Debugging = struct {
         if (wanted) self.open(vm, .raised);
     }
 
+    /// The id of the breakpoint at `stop` of `table`; null where it was taken back just now.
+    fn breakpointAt(self: *Debugging, table: *const StopTable, stop: *const Stop) ?u32 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        var files = self.files.valueIterator();
+        while (files.next()) |file| {
+            if (file.table == table) return (file.at(stop) orelse return null).wanted.id;
+        }
+        return null;
+    }
+
     fn open(self: *Debugging, vm: *VM, reason: Reason) void {
         const handler = vm.debugger_handler orelse return;
+        // One asked for while a built-in ran, which then raised, is this pause
+        _ = vm.attention.takePause();
         self.reason = reason;
         defer self.reason = .debugger_call;
         vm.openDebugger(handler);
@@ -264,8 +300,8 @@ fn uncaught(vm: *const VM) bool {
     return true;
 }
 
-/// The stop a breakpoint asked for is at: the nearest not before it, by line, and by column
-/// where one is given.
+/// The stop a breakpoint asked for is at: the first on its line, or at its column or after
+/// where one is given, and on the next line that has one where the line has none.
 fn stopFor(table: *const StopTable, wanted: Wanted) ?*const Stop {
     var found: ?*const Stop = null;
     for (table.stops.items) |*stop| {

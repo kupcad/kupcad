@@ -6,6 +6,7 @@ const testing = std.testing;
 const options = @import("cli_test_options");
 const process = @import("cli_process_test.zig");
 const transcripts = @import("cli/dap_transcripts.zig");
+const MAX_MESSAGE_BYTES = @import("cli/dap_protocol.zig").MAX_MESSAGE_BYTES;
 
 const Conversation = process.Conversation;
 const Sandbox = process.Sandbox;
@@ -96,4 +97,59 @@ test "kupcad dap: only the protocol is on its stdout" {
     try testing.expectEqualStrings("the protocol's\n", run.stdout);
     try testing.expect(std.mem.find(u8, run.stderr, "from C") != null);
     try testing.expect(std.mem.find(u8, run.stderr, "from Zig") != null);
+}
+
+/// A session that reads `value` of a script's variable.
+const READS_A_VALUE =
+    \\> {"seq":1,"type":"request","command":"launch","arguments":{"program":"$DIR/told.kup"}}
+    \\< "event":"initialized"
+    \\> {"seq":2,"type":"request","command":"configurationDone"}
+    \\< "event":"stopped"
+    \\> {"seq":3,"type":"request","command":"evaluate","arguments":{"expression":"told","context":"repl"}}
+    \\< "result":"\"sesame\""
+    \\> {"seq":4,"type":"request","command":"disconnect"}
+    \\< "request_seq":4,"success":true
+;
+
+test "kupcad dap: the script's values are in its log only when asked for" {
+    var sb = try Sandbox.init();
+    defer sb.deinit();
+    try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "told.kup", .data = "told = \"ses\" + \"ame\"\ndebugger\ntold\n" });
+    for ([_]struct { args: []const []const u8, requests: bool, values: bool }{
+        .{ .args = &.{"dap"}, .requests = false, .values = false },
+        .{ .args = &.{ "dap", "--trace", "requests" }, .requests = true, .values = false },
+        .{ .args = &.{ "dap", "--trace", "values" }, .requests = true, .values = true },
+    }) |case| {
+        const log = try sb.tmp.dir.createFile(testing.io, "log", .{});
+        {
+            defer log.close(testing.io);
+            var adapter: Conversation = undefined;
+            try adapter.startLogged(sb.path, case.args, log);
+            errdefer adapter.child.kill(testing.io);
+            try replay(&adapter, READS_A_VALUE, sb.path);
+            _ = try adapter.child.wait(testing.io);
+        }
+        const logged = try sb.tmp.dir.readFileAlloc(testing.io, "log", testing.allocator, .limited(1024 * 1024));
+        defer testing.allocator.free(logged);
+        try testing.expectEqual(case.requests, std.mem.find(u8, logged, "evaluate") != null);
+        try testing.expectEqual(case.values, std.mem.find(u8, logged, "sesame") != null);
+    }
+}
+
+test "kupcad dap: a message too long is refused, and the session goes on" {
+    var sb = try Sandbox.init();
+    defer sb.deinit();
+    try projectIn(&sb);
+    var adapter: Conversation = undefined;
+    try adapter.start(sb.path, &.{"dap"});
+    errdefer adapter.child.kill(testing.io);
+    const long = try testing.allocator.alloc(u8, MAX_MESSAGE_BYTES + 1);
+    defer testing.allocator.free(long);
+    @memset(long, ' ');
+    try adapter.sendJson(long);
+    const answer = try adapter.receiveJson();
+    defer testing.allocator.free(answer);
+    try testing.expect(std.mem.find(u8, answer, "a message longer than") != null);
+    try replay(&adapter, transcripts.WHOLE, sb.path);
+    try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try adapter.child.wait(testing.io));
 }

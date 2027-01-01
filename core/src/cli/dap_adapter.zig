@@ -14,7 +14,6 @@ const debugging_mod = @import("../vm/debugging.zig");
 const run_report = @import("../vm/run_report.zig");
 const VM = @import("../vm/vm.zig").VM;
 const Paused = @import("../debug/paused.zig").Paused;
-const stack = @import("../debug/stack.zig");
 const ScriptSession = @import("../session/session.zig").ScriptSession;
 const Stopwatch = @import("../core/stopwatch.zig").Stopwatch;
 const build_cmd = @import("build_cmd.zig");
@@ -31,6 +30,8 @@ const SCRIPT = debugging_mod.SCRIPT;
 
 /// KupCAD's one thread, as the protocol names threads.
 pub const THREAD_ID = 1;
+/// Why a request the run ended before is refused.
+const ENDED = "the run has ended";
 /// A body that says nothing: `.{}` is an empty list.
 const NOTHING: struct {} = .{};
 /// The exception filters a client sets.
@@ -113,6 +114,16 @@ pub fn argumentsOf(comptime T: type, request: Request) Failed!T {
     };
 }
 
+/// What the client is told of `err`.
+fn whyOf(err: anyerror) []const u8 {
+    return switch (err) {
+        error.OutOfMemory => "out of memory",
+        error.BadArguments => "its arguments aren't the protocol's",
+        error.NotAvailable => "not available",
+        else => @errorName(err),
+    };
+}
+
 const Breakpoint = struct {
     id: u32,
     verified: bool,
@@ -120,9 +131,6 @@ const Breakpoint = struct {
     column: ?u32 = null,
     message: ?[]const u8 = null,
 };
-
-/// A breakpoint the client set, by the number it is told apart by.
-const Set = struct { id: u32, wanted: debugging_mod.Wanted };
 
 pub const Adapter = struct {
     allocator: std.mem.Allocator,
@@ -143,11 +151,11 @@ pub const Adapter = struct {
     stopping: bool = false,
     /// What the VM's thread has yet to answer.
     queue: std.ArrayList(Request) = .empty,
-    /// The request that evaluates now, for a cancel of it.
-    evaluating: ?i64 = null,
-    /// By module; each list owned.
-    breakpoints: std.StringHashMapUnmanaged([]Set) = .empty,
+    /// The request of a paused run answered now, for a cancel of it.
+    answering: ?i64 = null,
     last_breakpoint: u32 = 0,
+    /// The errors the client asked to stop at, before or after it launched.
+    stops_on: struct { uncaught: bool = false, raised: bool = false } = .{},
     /// From `launch` on.
     paths: ?Paths = null,
 
@@ -181,16 +189,7 @@ pub const Adapter = struct {
     pub fn deinit(self: *Adapter) void {
         for (self.queue.items) |request| request.deinit();
         self.queue.deinit(self.allocator);
-        if (self.launched) |launched| {
-            launched.deinit(self.io, self.allocator);
-            self.allocator.destroy(launched);
-        }
-        var files = self.breakpoints.iterator();
-        while (files.next()) |file| {
-            self.allocator.free(file.key_ptr.*);
-            self.allocator.free(file.value_ptr.*);
-        }
-        self.breakpoints.deinit(self.allocator);
+        if (self.launched) |launched| launched.destroy();
         if (self.paths) |*paths| paths.deinit();
         self.output.deinit();
     }
@@ -205,15 +204,12 @@ pub const Adapter = struct {
             return true;
         }
         const request = self.parse(json) catch |err| {
-            self.refuseUnread(if (err == error.OutOfMemory) "out of memory" else "a message that isn't a request");
+            self.refuseUnread(if (err == error.OutOfMemory) whyOf(err) else "a message that isn't a request");
             return true;
         } orelse return true;
         var taken = false;
         defer if (!taken) request.deinit();
-        self.take(request, &taken) catch |err| self.refuse(request, switch (err) {
-            error.OutOfMemory => "out of memory",
-            error.BadArguments => "its arguments aren't the protocol's",
-        });
+        self.take(request, &taken) catch |err| self.refuse(request, whyOf(err));
         return request.command != .disconnect;
     }
 
@@ -329,78 +325,60 @@ pub const Adapter = struct {
             breakpoints: []const struct { line: u32, column: ?u32 = null } = &.{},
         }, request);
         const arena = request.arena.allocator();
-        const answers = try arena.alloc(Breakpoint, given.breakpoints.len);
-        {
-            self.mutex.lockUncancelable(self.io);
-            defer self.mutex.unlock(self.io);
-            const module = if (self.paths) |*paths| try paths.moduleOf(given.source.path orelse "") else null;
-            const debugging = self.debuggingLocked();
-            if (module == null or debugging == null) {
-                const why = if (self.state == .idle) "nothing is launched yet" else if (debugging == null) "the script runs without debugging" else "no file of the script's project";
-                for (answers) |*unplaced| {
-                    self.last_breakpoint += 1;
-                    unplaced.* = .{ .id = self.last_breakpoint, .verified = false, .message = why };
-                }
-            } else {
-                const sets = try self.allocator.alloc(Set, given.breakpoints.len);
-                errdefer self.allocator.free(sets);
-                const wanted = try arena.alloc(debugging_mod.Wanted, given.breakpoints.len);
-                for (given.breakpoints, sets, wanted) |asked, *set, *want| {
-                    self.last_breakpoint += 1;
-                    want.* = .{ .line = asked.line +| (1 - self.first_line), .column = if (asked.column) |column| column +| (1 - self.first_column) else null };
-                    set.* = .{ .id = self.last_breakpoint, .wanted = want.* };
-                }
-                try self.breakpoints.ensureUnusedCapacity(self.allocator, 1);
-                const key = try self.allocator.dupe(u8, module.?);
-                errdefer self.allocator.free(key);
-                try debugging.?.setBreakpoints(module.?, wanted);
-                const entry = self.breakpoints.getOrPutAssumeCapacity(key);
-                if (entry.found_existing) {
-                    self.allocator.free(key);
-                    self.allocator.free(entry.value_ptr.*);
-                }
-                entry.value_ptr.* = sets;
-                for (sets, answers) |set, *placed_at| placed_at.* = self.placed(debugging.?, module.?, set);
-            }
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const wanted = try arena.alloc(debugging_mod.Wanted, given.breakpoints.len);
+        for (given.breakpoints, wanted) |asked, *want| {
+            self.last_breakpoint += 1;
+            want.* = .{ .line = self.lineIn(asked.line), .column = if (asked.column) |column| self.columnIn(column) else null, .id = self.last_breakpoint };
         }
+        const answers = try self.placeBreakpoints(arena, given.source.path orelse "", wanted);
+        // Under the mutex: an event about a breakpoint comes after the client was told its id
         self.respond(request, .{ .breakpoints = answers });
     }
 
-    /// Where the breakpoint `set` of `module` is.
-    fn placed(self: *const Adapter, debugging: *Debugging, module: []const u8, set: Set) Breakpoint {
-        const place = debugging.placeOf(module, set.wanted) orelse
-            return .{ .id = set.id, .verified = false, .message = "no statement there in what the script has run so far" };
-        return .{
-            .id = set.id,
-            .verified = true,
-            .line = self.lineOut(place.line),
-            .column = if (set.wanted.column != null) self.columnOut(place.column) else null,
-        };
+    /// Makes `wanted` the breakpoints of the client's file `path`; where each is. Under the
+    /// mutex.
+    fn placeBreakpoints(self: *Adapter, arena: std.mem.Allocator, path: []const u8, wanted: []const debugging_mod.Wanted) error{OutOfMemory}![]Breakpoint {
+        const debugging = self.debuggingLocked() orelse
+            return unplaced(arena, wanted, if (self.state == .idle) "nothing is launched yet" else "the script runs without debugging");
+        const module = try self.paths.?.moduleOf(path) orelse
+            return unplaced(arena, wanted, "no file of the script's project");
+        try debugging.setBreakpoints(module, wanted);
+        return self.breakpointsOf(arena, debugging, module);
+    }
+
+    fn unplaced(arena: std.mem.Allocator, wanted: []const debugging_mod.Wanted, why: []const u8) error{OutOfMemory}![]Breakpoint {
+        const answers = try arena.alloc(Breakpoint, wanted.len);
+        for (wanted, answers) |want, *answer| answer.* = .{ .id = want.id, .verified = false, .message = why };
+        return answers;
+    }
+
+    /// The breakpoints of `module` as the client is told them.
+    fn breakpointsOf(self: *const Adapter, arena: std.mem.Allocator, debugging: *Debugging, module: []const u8) error{OutOfMemory}![]Breakpoint {
+        const placed = try debugging.breakpointsOf(arena, module);
+        const told = try arena.alloc(Breakpoint, placed.len);
+        for (placed, told) |breakpoint, *to| {
+            const id = breakpoint.wanted.id;
+            const at = breakpoint.place orelse {
+                to.* = .{ .id = id, .verified = false, .message = "no statement there in what the script has run so far" };
+                continue;
+            };
+            // A breakpoint of a whole line is shown as one
+            to.* = .{ .id = id, .verified = true, .line = self.lineOut(at.line), .column = if (breakpoint.wanted.column != null) self.columnOut(at.column) else null };
+        }
+        return told;
     }
 
     /// A file was compiled: its breakpoints have their places now. On the VM's thread.
     fn fileCompiled(context: *anyopaque, file: []const u8) void {
         const self: *Adapter = @ptrCast(@alignCast(context));
+        var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena_state.deinit();
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        const sets = self.breakpoints.get(file) orelse return;
-        for (sets) |set| self.event("breakpoint", .{ .reason = "changed", .breakpoint = self.placed(&self.launched.?.session.debugging.?, file, set) });
-    }
-
-    /// The client's breakpoint the run is at, by its number, in `hit`.
-    pub fn breakpointAt(self: *Adapter, vm: *VM, hit: *[1]u32) ?[]const u32 {
-        const frame = &vm.frames.items[vm.frames.items.len - 1];
-        const at = stack.placeOf(frame) orelse return null;
-        const module = if (frame.closure.function.namespace) |namespace| namespace.path else SCRIPT;
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        for (self.breakpoints.get(module) orelse return null) |set| {
-            const place = vm.debugging.?.placeOf(module, set.wanted) orelse continue;
-            if (!std.meta.eql(place, at)) continue;
-            hit[0] = set.id;
-            return hit;
-        }
-        return null;
+        const told = self.breakpointsOf(arena_state.allocator(), self.debuggingLocked().?, file) catch return; // they stay grey, and stop
+        for (told) |breakpoint| self.event("breakpoint", .{ .reason = "changed", .breakpoint = breakpoint });
     }
 
     fn setExceptionBreakpoints(self: *Adapter, request: Request) Failed!void {
@@ -408,12 +386,17 @@ pub const Adapter = struct {
         {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
-            if (self.debuggingLocked()) |debugging| {
-                debugging.stop_on_uncaught.store(holds(given.filters, UNCAUGHT), .release);
-                debugging.stop_on_raised.store(holds(given.filters, RAISED), .release);
-            }
+            self.stops_on = .{ .uncaught = holds(given.filters, UNCAUGHT), .raised = holds(given.filters, RAISED) };
+            self.applyFilters();
         }
         self.respond(request, NOTHING);
+    }
+
+    /// Has the run, once there is one, stop at the errors the client asked for. Under the mutex.
+    fn applyFilters(self: *Adapter) void {
+        const debugging = self.debuggingLocked() orelse return;
+        debugging.stop_on_uncaught.store(self.stops_on.uncaught, .release);
+        debugging.stop_on_raised.store(self.stops_on.raised, .release);
     }
 
     fn holds(filters: []const []const u8, name: []const u8) bool {
@@ -430,8 +413,8 @@ pub const Adapter = struct {
             endColumn: ?u32 = null,
         }, request);
         const arena = request.arena.allocator();
-        const first = given.line +| (1 - self.first_line);
-        const last = (given.endLine orelse given.line) +| (1 - self.first_line);
+        const first = self.lineIn(given.line);
+        const last = self.lineIn(given.endLine orelse given.line);
         var found: std.ArrayList(struct { line: u32, column: u32 }) = .empty;
         {
             self.mutex.lockUncancelable(self.io);
@@ -483,7 +466,7 @@ pub const Adapter = struct {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
             const id = given.requestId orelse break :taken null;
-            if (self.evaluating == id) Paused.end(&self.launched.?.session.vm);
+            if (self.answering == id) Paused.end(&self.launched.?.session.vm);
             for (self.queue.items, 0..) |queued, i| {
                 // One that lets the run go on, or begin, is no work to spare
                 if (queued.seq == id and reads(queued.command)) break :taken self.queue.orderedRemove(i);
@@ -497,17 +480,11 @@ pub const Adapter = struct {
         self.respond(request, NOTHING);
     }
 
-    /// `request` evaluates from here on, until `evaluated`: a cancel of it ends what runs.
-    pub fn evaluates(self: *Adapter, request: Request) void {
+    /// The request taken last is answered: an end asked of it ends nothing after it.
+    fn answered(self: *Adapter, vm: *VM) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        self.evaluating = request.seq;
-    }
-
-    pub fn evaluated(self: *Adapter, vm: *VM) void {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        self.evaluating = null;
+        self.answering = null;
         Paused.forgetEnd(vm);
     }
 
@@ -568,6 +545,14 @@ pub const Adapter = struct {
         self.event("output", .{ .category = category, .output = line, .source = source, .line = if (position) |at| @as(?u32, self.lineOut(at.line)) else null });
     }
 
+    fn lineIn(self: *const Adapter, line: u32) u32 {
+        return line +| (1 - self.first_line);
+    }
+
+    fn columnIn(self: *const Adapter, column: u32) u32 {
+        return column +| (1 - self.first_column);
+    }
+
     pub fn lineOut(self: *const Adapter, line: u32) u32 {
         return line - (1 - self.first_line);
     }
@@ -598,7 +583,10 @@ pub const Adapter = struct {
     /// ended. Returns once it is over, or the client is done.
     pub fn serve(self: *Adapter) !void {
         while (true) {
-            const request = self.nextRequest() orelse return;
+            const request = self.nextRequest() orelse {
+                self.refuseQueued(ENDED);
+                return self.event("terminated", NOTHING);
+            };
             defer request.deinit();
             var clock = Stopwatch.start(self.io);
             defer self.logTime(request, &clock);
@@ -606,20 +594,43 @@ pub const Adapter = struct {
                 self.respond(request, NOTHING);
                 break;
             }
-            self.launch(request) catch |err| self.refuse(request, if (err == error.BadArguments) "its arguments aren't the protocol's" else @errorName(err));
+            self.launch(request) catch |err| self.refuse(request, whyOf(err));
         }
-        var ticking = try self.io.concurrent(tickOutput, .{self});
+        var over: std.Io.Event = .unset;
+        var ticking = try self.io.concurrent(tickOutput, .{ self, &over });
         const ok = self.run();
-        ticking.cancel(self.io);
+        // Told, not canceled: a cancel would cut the message it is writing short, and be over
+        over.set(self.io);
+        ticking.await(self.io);
         self.output.flush();
+        self.refuseQueued(ENDED);
         self.event("exited", .{ .exitCode = @as(u8, @intFromBool(!ok)) });
         self.event("terminated", NOTHING);
     }
 
-    fn tickOutput(self: *Adapter) void {
+    /// Sends what the script prints as it runs, until it is `over`.
+    fn tickOutput(self: *Adapter, over: *std.Io.Event) void {
         while (true) {
-            self.io.sleep(dap_output.INTERVAL, .awake) catch return;
-            self.output.tick();
+            over.waitTimeout(self.io, .{ .duration = .{ .raw = dap_output.INTERVAL, .clock = .awake } }) catch {
+                self.output.tick();
+                continue;
+            };
+            return;
+        }
+    }
+
+    /// Refuses what waits for an answer the run can't give any more.
+    fn refuseQueued(self: *Adapter, why: []const u8) void {
+        var late: std.ArrayList(Request) = .empty;
+        defer late.deinit(self.allocator);
+        {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            std.mem.swap(std.ArrayList(Request), &late, &self.queue);
+        }
+        for (late.items) |request| {
+            self.refuse(request, why);
+            request.deinit();
         }
     }
 
@@ -628,7 +639,10 @@ pub const Adapter = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         while (self.queue.items.len == 0 and !self.stopping) self.arrived.waitUncancelable(self.io, &self.mutex);
-        return if (self.stopping) null else self.queue.orderedRemove(0);
+        if (self.stopping) return null;
+        const request = self.queue.orderedRemove(0);
+        if (reads(request.command)) self.answering = request.seq;
+        return request;
     }
 
     /// Sets the script up as `kupcad run` does, and lets the client set its breakpoints.
@@ -647,20 +661,13 @@ pub const Adapter = struct {
         }
         var said: std.Io.Writer.Allocating = .init(self.allocator);
         defer said.deinit();
-        const launched = try self.allocator.create(Launched);
-        const opened = launched.open(self, given.program, given.params.map, .{ .io = self.io, .capture = &said.writer }) catch |err| {
-            self.allocator.destroy(launched);
-            return err;
-        };
-        if (!opened) {
-            self.allocator.destroy(launched);
+        const launched = try Launched.create(self, given.program, given.params.map, .{ .io = self.io, .capture = &said.writer }) orelse
             return self.refuse(request, std.mem.trim(u8, said.written(), &std.ascii.whitespace));
-        }
         const paths = Paths.of(self.allocator, self.io, &launched.root) catch |err| {
-            launched.deinit(self.io, self.allocator);
-            self.allocator.destroy(launched);
+            launched.destroy();
             return err;
         };
+        // Nothing fails from here on: it is the adapter's
         if (!given.noDebug) {
             const debugging = launched.session.debugRun();
             debugging.compiled = .{ .context = self, .call = fileCompiled };
@@ -673,10 +680,11 @@ pub const Adapter = struct {
             self.paths = paths;
             self.debugs = !given.noDebug;
             self.state = .ready;
+            self.applyFilters();
         }
         self.respond(request, NOTHING);
         for (given.unsaved) |file| {
-            const text = try request.arena.allocator().print("{s} has changes that aren't saved: the script runs as it is on disk.", .{std.fs.path.basename(file)});
+            const text = request.arena.allocator().print("{s} has changes that aren't saved: the script runs as it is on disk.", .{std.fs.path.basename(file)}) catch break;
             self.note(.console, text, null);
         }
         self.event("initialized", NOTHING);
@@ -735,6 +743,7 @@ pub const Adapter = struct {
             defer self.mutex.unlock(self.io);
             if (self.stopping) return;
             self.state = .paused;
+            _ = vm.attention.takePause(); // asked for as this one opened
         }
         var pause: Pause = .init(self, vm);
         defer pause.deinit();
@@ -749,31 +758,22 @@ pub const Adapter = struct {
                 .next => return self.goOn(vm, request, .step_over),
                 .stepIn => return self.goOn(vm, request, .step_in),
                 .stepOut => return self.goOn(vm, request, .step_out),
-                else => pause.answer(request) catch |err| self.refuse(request, switch (err) {
-                    error.OutOfMemory => "out of memory",
-                    error.BadArguments => "its arguments aren't the protocol's",
-                    error.NotAvailable => "not available",
-                }),
+                else => pause.answer(request) catch |err| self.refuse(request, whyOf(err)),
             }
+            self.answered(vm);
         }
     }
 
     fn goOn(self: *Adapter, vm: *VM, request: Request, how: debugging_mod.Resume) void {
         const given = argumentsOf(struct { granularity: enum { statement, line, instruction } = .line }, request) catch null;
         vm.debugging.?.goOn(vm, how, if (given != null and given.?.granularity != .line) .statement else .line);
-        // What was asked of this pause after is asked of none
-        var late: std.ArrayList(Request) = .empty;
         {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
             self.state = .running;
-            std.mem.swap(std.ArrayList(Request), &late, &self.queue);
         }
-        defer late.deinit(self.allocator);
-        for (late.items) |missed| {
-            self.refuse(missed, "the script went on");
-            missed.deinit();
-        }
+        // What was asked of this pause after is asked of none
+        self.refuseQueued("the script went on");
         if (how == .run) self.respond(request, .{ .allThreadsContinued = true }) else self.respond(request, NOTHING);
     }
 };

@@ -24,6 +24,8 @@ const CUT = "…";
 const LENGTH_FORMAT = CUT ++ "\" ({d} bytes)";
 
 const AXES = [_][]const u8{ "x", "y", "z" };
+const MIN_NAMES = [_][]const u8{ "min x", "min y", "min z" };
+const MAX_NAMES = [_][]const u8{ "max x", "max y", "max z" };
 
 pub const Scope = enum {
     /// The frame's own variables.
@@ -94,7 +96,7 @@ pub const Page = struct {
 
 /// What is at `place`, from child `first` on, `count` at most; null when `place` is no more.
 /// Owned by the caller, its names and values borrowed from the run.
-pub fn page(paused: *const Paused, allocator: std.mem.Allocator, place: Place, first: usize, count: usize) error{OutOfMemory}!?Page {
+pub fn page(paused: *Paused, allocator: std.mem.Allocator, place: Place, first: usize, count: usize) error{OutOfMemory}!?Page {
     var list: Lister = .{ .allocator = allocator, .first = first, .count = count };
     errdefer list.children.deinit(allocator);
     if (place.steps.len == 0) {
@@ -107,7 +109,7 @@ pub fn page(paused: *const Paused, allocator: std.mem.Allocator, place: Place, f
 }
 
 /// The value at `place`; null when there is none any more, or not one computed yet.
-pub fn valueAt(paused: *const Paused, allocator: std.mem.Allocator, place: Place) error{OutOfMemory}!?Value {
+pub fn valueAt(paused: *Paused, allocator: std.mem.Allocator, place: Place) error{OutOfMemory}!?Value {
     const child = try childAt(paused, allocator, place) orelse return null;
     return switch (child.content) {
         .value => |found| found,
@@ -115,7 +117,7 @@ pub fn valueAt(paused: *const Paused, allocator: std.mem.Allocator, place: Place
     };
 }
 
-pub fn childAt(paused: *const Paused, allocator: std.mem.Allocator, place: Place) error{OutOfMemory}!?Child {
+pub fn childAt(paused: *Paused, allocator: std.mem.Allocator, place: Place) error{OutOfMemory}!?Child {
     if (place.steps.len == 0 or place.frame >= paused.vm.frames.items.len) return null;
     var found: ?Child = null;
     for (place.steps, 0..) |step, level| {
@@ -143,7 +145,7 @@ pub const Found = struct {
 
 /// What `name` is in the frame `frame`, `self`, `@field` or a variable in reach, found as an
 /// expression there finds it, nothing evaluated; null for anything else.
-pub fn named(paused: *const Paused, allocator: std.mem.Allocator, frame_index: usize, name: []const u8) error{OutOfMemory}!?Found {
+pub fn named(paused: *Paused, allocator: std.mem.Allocator, frame_index: usize, name: []const u8) error{OutOfMemory}!?Found {
     const vm = paused.vm;
     if (frame_index >= vm.frames.items.len) return null;
     const frame = &vm.frames.items[frame_index];
@@ -156,7 +158,7 @@ pub fn named(paused: *const Paused, allocator: std.mem.Allocator, frame_index: u
     return .{ .value = global.*, .scope = .globals, .at = null };
 }
 
-fn findIn(paused: *const Paused, allocator: std.mem.Allocator, place: Place, name: []const u8) error{OutOfMemory}!?Found {
+fn findIn(paused: *Paused, allocator: std.mem.Allocator, place: Place, name: []const u8) error{OutOfMemory}!?Found {
     const all = (try page(paused, allocator, place, 0, std.math.maxInt(usize))).?;
     defer all.deinit(allocator);
     for (all.children) |child| {
@@ -254,7 +256,7 @@ const Lister = struct {
     }
 };
 
-fn scopeChildren(paused: *const Paused, place: Place, list: *Lister) error{OutOfMemory}!void {
+fn scopeChildren(paused: *Paused, place: Place, list: *Lister) error{OutOfMemory}!void {
     const vm = paused.vm;
     const frame = &vm.frames.items[place.frame];
     switch (place.scope) {
@@ -276,7 +278,7 @@ fn scopeChildren(paused: *const Paused, place: Place, list: *Lister) error{OutOf
             if (name == null and list.wanted == null) continue;
             try list.addValue(slot, .{ .text = name orelse "" }, paused.kept(slot).?);
         },
-        .globals => try globalChildren(vm, frame, list),
+        .globals => try globalChildren(paused, frame, list),
     }
 }
 
@@ -284,9 +286,10 @@ fn hidden(name: []const u8) bool {
     return std.mem.eql(u8, name, chunk.NO_NAME);
 }
 
-/// A file's top-level variables in order of name: their table has none, and a name given
-/// while paused would move them.
-fn globalChildren(vm: *const VM, frame: *const stack.CallFrame, list: *Lister) error{OutOfMemory}!void {
+/// A file's top-level variables in order of name, as their table has none; the step to each is
+/// its name's, which one made while paused doesn't move (Paused.stepOf).
+fn globalChildren(paused: *Paused, frame: *const stack.CallFrame, list: *Lister) error{OutOfMemory}!void {
+    const vm = paused.vm;
     const globals = if (frame.closure.function.namespace) |namespace| &namespace.globals else &vm.globals;
     const Global = struct {
         name: []const u8,
@@ -305,7 +308,7 @@ fn globalChildren(vm: *const VM, frame: *const stack.CallFrame, list: *Lister) e
         if (own and isVariable(entry.value_ptr.*)) try found.append(list.allocator, .{ .name = entry.key_ptr.*, .held = entry.value_ptr.* });
     }
     std.mem.sort(Global, found.items, {}, Global.before);
-    for (found.items, 0..) |global, at| try list.addValue(at, .{ .text = global.name }, global.held);
+    for (found.items) |global| try list.addValue(try paused.stepOf(global.name), .{ .text = global.name }, global.held);
 }
 
 /// Whether a top-level name that holds `held` is a variable: no function, class or module.
@@ -354,8 +357,8 @@ fn valueChildren(of: Value, list: *Lister) error{OutOfMemory}!void {
         .vector => for (obj.as(value.ObjVector).components(), 0..) |n, i| try list.addNumber(i, AXES[i], n),
         .bbox => {
             const box = obj.as(value.ObjBBox);
-            for (AXES, 0..) |_, i| try list.addNumber(i, ([_][]const u8{ "min x", "min y", "min z" })[i], box.min[i]);
-            for (AXES, 0..) |_, i| try list.addNumber(AXES.len + i, ([_][]const u8{ "max x", "max y", "max z" })[i], box.max[i]);
+            for (MIN_NAMES, box.min, 0..) |name, n, i| try list.addNumber(i, name, n);
+            for (MAX_NAMES, box.max, MIN_NAMES.len..) |name, n, i| try list.addNumber(i, name, n);
         },
         .bound_method => try list.addValue(0, .{ .text = "receiver" }, obj.as(value.ObjBoundMethod).receiver),
         .geometry => {

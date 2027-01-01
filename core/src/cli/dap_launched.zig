@@ -23,9 +23,17 @@ pub const Launched = struct {
     session: ScriptSession,
     source: []u8,
 
-    /// Makes it, in place, of the script `program` with the values `params`; false, why told
-    /// to `reporter`, where that can't be.
-    pub fn open(self: *Launched, adapter: *Adapter, program: []const u8, params: std.json.ObjectMap, reporter: Reporter) !bool {
+    /// Makes it, in a place of its own, of the script `program` with the values `params`; null, why
+    /// told to `reporter`, where that can't be.
+    pub fn create(adapter: *Adapter, program: []const u8, params: std.json.ObjectMap, reporter: Reporter) !?*Launched {
+        const self = try adapter.allocator.create(Launched);
+        errdefer adapter.allocator.destroy(self);
+        if (try self.open(adapter, program, params, reporter)) return self;
+        adapter.allocator.destroy(self);
+        return null;
+    }
+
+    fn open(self: *Launched, adapter: *Adapter, program: []const u8, params: std.json.ObjectMap, reporter: Reporter) !bool {
         const allocator = adapter.allocator;
         if (!std.fs.path.isAbsolute(program)) {
             reporter.err("'{s}' is no absolute path", .{program});
@@ -71,11 +79,13 @@ pub const Launched = struct {
         self.options.deinit(allocator);
     }
 
-    pub fn deinit(self: *Launched, io: std.Io, allocator: std.mem.Allocator) void {
+    pub fn destroy(self: *Launched) void {
+        const allocator = self.adapter.allocator;
         allocator.free(self.source);
         self.session.deinit();
-        self.root.deinit(io, allocator);
+        self.root.deinit(self.adapter.io, allocator);
         self.freeOptions(allocator);
+        allocator.destroy(self);
     }
 
     fn outputOf(vm: *VM) *Output {

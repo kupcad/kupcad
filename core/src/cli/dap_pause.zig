@@ -66,7 +66,6 @@ pub const Pause = struct {
             shown.print("{s}: {s}", .{ vm.typeName(raised.value), raised.shownMessage() }) catch {};
             text = shown.buffered();
         }
-        var hit: [1]u32 = undefined;
         self.adapter.event("stopped", .{
             .reason = switch (debugging.reason) {
                 .breakpoint, .debugger_call => "breakpoint",
@@ -82,7 +81,7 @@ pub const Pause = struct {
             .text = text,
             .threadId = adapter_mod.THREAD_ID,
             .allThreadsStopped = true,
-            .hitBreakpointIds = if (debugging.reason == .breakpoint) self.adapter.breakpointAt(vm, &hit) else null,
+            .hitBreakpointIds = if (debugging.hit) |*id| @as(?[]const u32, id[0..1]) else null,
         });
     }
 
@@ -247,19 +246,41 @@ pub const Pause = struct {
         switch (child.content) {
             .lazy => return .{ .name = name, .value = "", .variablesReference = try self.referenceTo(place) orelse 0, .presentationHint = .{ .lazy = true } },
             .value => |held| {
-                const counts = variables.countOf(held);
+                const shown = try self.shownOf(arena, held, place);
                 return .{
                     .name = name,
-                    .value = try shownText(arena, held),
-                    .type = self.paused.vm.typeName(held),
+                    .value = shown.text,
+                    .type = shown.type,
                     // A name of the frame's is an expression there; what is inside a value has none
                     .evaluateName = if (place.steps.len == 1 and name.len > 0) name else null,
-                    .variablesReference = if (counts.named + counts.indexed > 0) try self.referenceTo(place) orelse 0 else 0,
-                    .namedVariables = if (counts.named > 0) counts.named else null,
-                    .indexedVariables = if (counts.indexed > 0) counts.indexed else null,
+                    .variablesReference = shown.reference,
+                    .namedVariables = shown.named,
+                    .indexedVariables = shown.indexed,
                 };
             },
         }
+    }
+
+    const Shown = struct {
+        text: []const u8,
+        type: []const u8,
+        /// What its children are asked for by; 0 for a value that has none.
+        reference: u32,
+        named: ?usize,
+        indexed: ?usize,
+    };
+
+    /// `held`, at `place`, null for a place the client can't look into.
+    fn shownOf(self: *Pause, arena: std.mem.Allocator, held: Value, place: ?variables.Place) error{OutOfMemory}!Shown {
+        const counts = variables.countOf(held);
+        const opens = place != null and counts.named + counts.indexed > 0;
+        return .{
+            .text = try shownText(arena, held),
+            .type = self.paused.vm.typeName(held),
+            .reference = if (opens) try self.referenceTo(place.?) orelse 0 else 0,
+            .named = if (counts.named > 0) counts.named else null,
+            .indexed = if (counts.indexed > 0) counts.indexed else null,
+        };
     }
 
     fn textOf(arena: std.mem.Allocator, name: variables.Child.Name) error{OutOfMemory}![]const u8 {
@@ -298,13 +319,13 @@ pub const Pause = struct {
     }
 
     fn respondValue(self: *Pause, request: Request, held: Value, place: ?variables.Place) error{OutOfMemory}!void {
-        const counts = variables.countOf(held);
+        const shown = try self.shownOf(request.arena.allocator(), held, place);
         self.adapter.respond(request, .{
-            .result = try shownText(request.arena.allocator(), held),
-            .type = self.paused.vm.typeName(held),
-            .variablesReference = if (place != null and counts.named + counts.indexed > 0) try self.referenceTo(place.?) orelse 0 else 0,
-            .namedVariables = if (counts.named > 0) @as(?usize, counts.named) else null,
-            .indexedVariables = if (counts.indexed > 0) @as(?usize, counts.indexed) else null,
+            .result = shown.text,
+            .type = shown.type,
+            .variablesReference = shown.reference,
+            .namedVariables = shown.named,
+            .indexedVariables = shown.indexed,
         });
     }
 
@@ -315,12 +336,10 @@ pub const Pause = struct {
 
     /// The slot of what `work` gives; null, `request` answered, when it gives nothing.
     fn evaluated(self: *Pause, request: Request, work: Work, limit_ms: u64) error{OutOfMemory}!?usize {
-        self.adapter.evaluates(request);
         const outcome = switch (work) {
             .expression => |expression| self.paused.evaluate(expression[0], expression[1], limit_ms),
             .measure => |measure| self.paused.compute(measure[0], measure[1], limit_ms),
         };
-        self.adapter.evaluated(self.paused.vm);
         const result = try outcome;
         defer result.deinit(self.paused.vm.allocator);
         switch (result) {

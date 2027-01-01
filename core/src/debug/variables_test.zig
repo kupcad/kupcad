@@ -12,11 +12,11 @@ const expectValue = test_pause.expectValue;
 const MANY = std.math.maxInt(usize);
 
 /// The children of `place`, a line for each: its step, its name and its value.
-fn expectChildren(paused: *const Paused, place: variables.Place, expected: []const u8) !void {
+fn expectChildren(paused: *Paused, place: variables.Place, expected: []const u8) !void {
     try expectPage(paused, place, 0, MANY, expected);
 }
 
-fn expectPage(paused: *const Paused, place: variables.Place, first: usize, count: usize, expected: []const u8) !void {
+fn expectPage(paused: *Paused, place: variables.Place, first: usize, count: usize, expected: []const u8) !void {
     const page = try variables.page(paused, testing.allocator, place, first, count) orelse return error.PlaceNotFound;
     defer page.deinit(testing.allocator);
     var text: std.Io.Writer.Allocating = .init(testing.allocator);
@@ -36,14 +36,14 @@ fn expectPage(paused: *const Paused, place: variables.Place, first: usize, count
 }
 
 /// The step to the child of `place` named `name`.
-fn stepTo(paused: *const Paused, place: variables.Place, name: []const u8) !u32 {
+fn stepTo(paused: *Paused, place: variables.Place, name: []const u8) !u32 {
     const page = (try variables.page(paused, testing.allocator, place, 0, MANY)).?;
     defer page.deinit(testing.allocator);
     for (page.children) |child| if (child.name == .text and std.mem.eql(u8, child.name.text, name)) return child.at;
     return error.NoSuchChild;
 }
 
-fn valueNamed(paused: *const Paused, frame: usize, name: []const u8) !?value.Value {
+fn valueNamed(paused: *Paused, frame: usize, name: []const u8) !?value.Value {
     return if (try variables.named(paused, testing.allocator, frame, name)) |found| found.value else null;
 }
 
@@ -113,10 +113,13 @@ test "debug variables: every type of value, and what it holds" {
         .{ "line([0, 0], [3, 4])", "#<Path 1 segment from [0, 0] to [3, 4]>", "0 bbox = ?\n" },
         .{ "Random.new(4)", "#<Random seed: 4>", "" },
         .{ "Part", "Part", "" },
+        .{ "Transform.translate(1, 2, 3)", "Transform(1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 2, 3)", "" },
+        .{ "assemble(name: 'a', parts: [cube(2)])", "#<Assembly a, 1 part>", "0 parts = [#<Solid>]\n1 volume = ?\n2 bbox = ?\n" },
+        .{ "Part.new.method(:size)", "#<Method Part#size>", "0 receiver = #<Part>\n" },
     };
     inline for (shown) |case| {
         errdefer std.debug.print("{s}\n", .{case[0]});
-        try lookAt("class Part\nend\nv = " ++ case[0] ++ "\ndebugger", struct {
+        try lookAt("class Part\n  def size = 1\nend\nv = " ++ case[0] ++ "\ndebugger", struct {
             fn look(_: *PausingRun, paused: *Paused) !void {
                 const held = try valueNamed(paused, 0, "v") orelse return error.NoSuchName;
                 var text: std.Io.Writer.Allocating = .init(testing.allocator);
@@ -244,4 +247,31 @@ test "debug variables: a shape's measure is worked out when asked for, and ended
             try testing.expect(paused.kept(box.value).?.asObj().obj_type == .bbox);
         }
     }.look);
+}
+
+test "debug variables: a shape's measure is its own where the script has a variable called subject" {
+    const State = struct {
+        fn look(_: *PausingRun, paused: *Paused) !void {
+            const part = (try valueNamed(paused, paused.vm.frames.items.len - 1, "part")).?;
+            const volume = try paused.compute(part, .volume, null);
+            try testing.expectApproxEqAbs(@as(f64, 8), paused.kept(volume.value).?.asNumber(), 1e-9);
+        }
+    };
+    try lookAt("def f(subject)\n  part = cube(2)\n  debugger\n  part\nend\nf(cube(10))", State.look);
+}
+
+test "debug variables: a top-level variable made at the pause moves no other's place" {
+    const State = struct {
+        fn look(_: *PausingRun, paused: *Paused) !void {
+            const globals: variables.Place = .{ .scope = .globals, .frame = 0 };
+            const before = try stepTo(paused, globals, "CCC");
+            const made = try paused.evaluate(0, "AAA = [9]", null);
+            defer made.deinit(testing.allocator);
+            try testing.expect(made == .value);
+            try testing.expectEqual(before, try stepTo(paused, globals, "CCC"));
+            try expectChildren(paused, .{ .scope = .globals, .frame = 0, .steps = &.{before} }, "0 [0] = 3\n");
+            _ = try stepTo(paused, globals, "AAA");
+        }
+    };
+    try lookAt("BBB = [1]\nCCC = [3]\ndebugger", State.look);
 }

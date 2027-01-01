@@ -67,6 +67,14 @@ pub const Evaluation = struct {
         return self;
     }
 
+    /// What was asked of an evaluation to end is asked no more. A kernel call was asked too,
+    /// and the run's next one is not to be: also where the evaluation ended between the two
+    /// (Paused.end), so whether or not the bit was there yet.
+    pub fn forgetEnd(vm: *VM) void {
+        _ = vm.attention.clearEvaluation();
+        if (!vm.attention.ending()) vm.interrupt.reset();
+    }
+
     /// Puts the run back, its stack as the caller left it. A frame a failed expression left
     /// is dropped; the upvalues of its slots are the caller's to close first.
     pub fn end(self: *Evaluation) void {
@@ -88,8 +96,7 @@ pub const Evaluation = struct {
         vm.hooks.setDeadline(self.deadline, self.time_limit_ms);
         vm.stop_within = self.stop_within;
         vm.evaluating = self.evaluating;
-        // Asked to end: a kernel call was stopped too, and the run's next one is not to be
-        if (vm.attention.clearEvaluation() and !vm.attention.ending()) vm.interrupt.reset();
+        forgetEnd(vm);
         vm.run_watch.overrun = self.overrun;
         vm.mute_errors = self.mute_errors;
         self.* = undefined;

@@ -12,6 +12,33 @@ const transcripts = @import("dap_transcripts.zig");
 /// main.kup, which imports lib.kup.
 const PROJECT = transcripts.FILES;
 const ENDLESS = "i = 0\nwhile true\n  i += 1\nend\n";
+/// A tetrahedron without a side, which an import closes, and warns of.
+const OPEN_MESH =
+    \\solid open
+    \\facet normal 0 0 0
+    \\outer loop
+    \\vertex 0 0 0
+    \\vertex 0 1 0
+    \\vertex 1 0 0
+    \\endloop
+    \\endfacet
+    \\facet normal 0 0 0
+    \\outer loop
+    \\vertex 0 0 0
+    \\vertex 1 0 0
+    \\vertex 0 0 1
+    \\endloop
+    \\endfacet
+    \\facet normal 0 0 0
+    \\outer loop
+    \\vertex 0 0 0
+    \\vertex 0 0 1
+    \\vertex 0 1 0
+    \\endloop
+    \\endfacet
+    \\endsolid open
+    \\
+;
 /// The longest an answer about any one value may be.
 const MAX_ANSWER_BYTES = 256 * 1024;
 
@@ -170,7 +197,7 @@ test "adapter: a script that prints in a loop is paused at once, its output in f
 
 test "adapter: a huge string and a huge array are answered in bounded messages" {
     var client: TestClient = undefined;
-    try client.start(&.{.{ .path = "main.kup", .text = "long = \"0123456789\"\n23.times { |i| long = long + long }\nmany = (1..1_000_000).to_a\nmany\n" }});
+    try client.start(&.{.{ .path = "main.kup", .text = "long = \"0123456789ab\"\n23.times { |i| long = long + long }\nmany = (1..1_000_000).to_a\nmany\n" }});
     defer client.deinit();
     try client.launch();
     _ = try client.breakAt("main.kup", &.{4});
@@ -262,4 +289,179 @@ test "adapter: a client that is done ends a run that wouldn't, paused or not" {
         // The client ended it: nothing failed
         try testing.expectEqualStrings("", (try client.output("stderr")).text);
     }
+}
+
+test "adapter: an end before the script ran is told as any other" {
+    var client: TestClient = undefined;
+    try client.start(&.{.{ .path = "main.kup", .text = ENDLESS }});
+    defer client.deinit();
+    try client.launch();
+    _ = try client.ask("terminate", .{});
+    _ = try client.event("terminated");
+}
+
+test "adapter: a cancel right behind its evaluation ends it, however far it has come" {
+    var client: TestClient = undefined;
+    try client.start(&.{.{ .path = "main.kup", .text = "x = 1\nx\n" }});
+    defer client.deinit();
+    try client.launch();
+    _ = try client.breakAt("main.kup", &.{2});
+    _ = try client.runToPause();
+    const began = std.Io.Clock.now(.awake, testing.io);
+    for (0..100) |_| {
+        const typed = try client.send("evaluate", .{ .expression = "while true\nend", .context = "repl" });
+        _ = try client.ask("cancel", .{ .requestId = typed });
+        try expectText("cancelled", try client.answerTo(typed), "message");
+        // What comes after isn't ended by it
+        try testing.expectEqualStrings("1", try client.evaluate("x", "watch"));
+    }
+    // One that was lost would have run its ten seconds
+    try testing.expect(began.durationTo(std.Io.Clock.now(.awake, testing.io)).toMilliseconds() < 10_000);
+}
+
+test "adapter: breakpoints set as their file compiles are told before any event about them" {
+    // The file compiles on the VM's thread before, while or after they are set
+    for (0..20) |_| {
+        var client: TestClient = undefined;
+        try client.start(&PROJECT);
+        defer client.deinit();
+        try client.launch();
+        _ = try client.send("configurationDone", .{});
+        _ = try client.breakAt("lib.kup", &.{ 2, 3 });
+        client.adapter.stop();
+        _ = try client.event("terminated");
+
+        var told = false;
+        for (client.messages.items) |json| {
+            const message = (try std.json.parseFromSliceLeaky(std.json.Value, client.arena.allocator(), json, .{})).object;
+            if (message.get("command")) |command| told = told or std.mem.eql(u8, command.string, "setBreakpoints");
+            const event = message.get("event") orelse continue;
+            if (std.mem.eql(u8, event.string, "breakpoint")) try testing.expect(told);
+        }
+    }
+}
+
+test "adapter: many breakpoints in a long script are set at once" {
+    const lines = 5_000;
+    var text: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer text.deinit();
+    for (0..lines) |i| try text.writer.print("x = {d}\n", .{i});
+    var client: TestClient = undefined;
+    try client.start(&.{.{ .path = "main.kup", .text = text.written() }});
+    defer client.deinit();
+    try client.launch();
+    _ = try client.breakAt("main.kup", &.{lines});
+    _ = try client.runToPause();
+    var every_tenth: [lines / 10]u32 = undefined;
+    for (&every_tenth, 0..) |*line, i| line.* = @intCast(10 * i + 1);
+    const set = try client.breakAt("main.kup", &every_tenth);
+    for (set, every_tenth) |breakpoint, line| try expectNumber(line, breakpoint.object, "line");
+}
+
+test "adapter: the stack by parts, and an expression in the frame it names" {
+    var client: TestClient = undefined;
+    try client.start(&.{.{ .path = "main.kup", .text = "class Box\n  def initialize\n    @size = 4\n  end\n  def open(n)\n    n\n  end\nend\nwidth = 3\n[1].each { |x| Box.new.open(x + 1) }\n" }});
+    defer client.deinit();
+    try client.launch();
+    _ = try client.breakAt("main.kup", &.{6});
+    _ = try client.runToPause();
+    const whole = try client.ask("stackTrace", .{ .threadId = 1 });
+    try expectNumber(4, whole, "totalFrames"); // open, the block, each, the script
+    const part = (try client.ask("stackTrace", .{ .threadId = 1, .startFrame = 1, .levels = 2 })).get("stackFrames").?.array.items;
+    try testing.expectEqual(@as(usize, 2), part.len);
+    try expectText("block", part[0].object, "name");
+    try expectText("each", part[1].object, "name");
+    // The built-in's line holds nothing
+    const none = try client.ask("scopes", .{ .frameId = part[1].object.get("id").?.integer });
+    try testing.expectEqual(@as(usize, 0), none.get("scopes").?.array.items.len);
+
+    const block = part[0].object.get("id").?.integer;
+    try expectText("13", try client.ask("evaluate", .{ .expression = "x + width * 4", .frameId = block, .context = "repl" }), "result");
+    try expectText("4", try named(try client.scope("self"), "@size"), "value");
+    try testing.expectEqualStrings("4", try client.evaluate("@size", "hover"));
+    try testing.expectEqualStrings("not available", try client.refusal("evaluate", .{ .expression = "n", .frameId = 99 }));
+}
+
+test "adapter: a value is looked into level by level, and a name made at the pause is listed" {
+    var client: TestClient = undefined;
+    try client.start(&.{.{ .path = "main.kup", .text = "m = { a: [1, { b: 2 }], \"c\" => 1..3 }\nm\nm\n" }});
+    defer client.deinit();
+    try client.launch();
+    _ = try client.breakAt("main.kup", &.{2});
+    _ = try client.runToPause();
+    const m = try client.inside(try named(try client.scope("Globals"), "m"));
+    const inner = (try client.inside(m[0].object))[1].object;
+    try expectText("2", (try client.inside(inner))[0].object, "value");
+    try expectText("3", try named(try client.inside(m[1].object), "last"), "value");
+    _ = try client.evaluate("made = [7]", "repl");
+    try expectText("7", (try client.inside(try named(try client.scope("This Pause"), "made")))[0].object, "value");
+    // A step later, its references and what was made there are gone
+    _ = try client.goOn("next");
+    try testing.expectEqualStrings("not available", try client.refusal("variables", .{ .variablesReference = m[0].object.get("variablesReference").?.integer }));
+    try testing.expectError(error.NoSuchScope, client.scope("This Pause"));
+}
+
+test "adapter: a run past its time limit says so, the time at a pause not counted" {
+    var client: TestClient = undefined;
+    try client.start(&.{.{ .path = "main.kup", .text = "debugger\nputs(\"on\")\nwhile true\nend\n" }});
+    defer client.deinit();
+    try client.environ.put("KUPCAD_TIMEOUT", "300ms");
+    try client.launch();
+    try expectText("Paused at a debugger call", try client.runToPause(), "description");
+    try testing.io.sleep(.fromMilliseconds(400), .awake);
+    try testing.expectEqual(@as(i64, 1), try client.runToEnd());
+    try testing.expectEqualStrings("on\n", (try client.output("stdout")).text);
+    try testing.expect(std.mem.find(u8, (try client.output("stderr")).text, "Time limit: the run took longer than 300 ms") != null);
+}
+
+test "adapter: a warning is told as it is made, before the run goes on" {
+    var client: TestClient = undefined;
+    try client.start(&.{
+        .{ .path = "main.kup", .text = "import part from \"./open.stl\"\ndebugger\nputs(1)\n" },
+        .{ .path = "open.stl", .text = OPEN_MESH },
+    });
+    defer client.deinit();
+    try client.launch();
+    _ = try client.runToPause();
+    try testing.expect(std.mem.startsWith(u8, (try client.output("stderr")).text, "warning: "));
+    try testing.expectEqual(@as(i64, 0), try client.runToEnd());
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, (try client.output("stderr")).text, "warning:"));
+}
+
+test "adapter: a run that ends while its output is being sent is told whole, and as over" {
+    var client: TestClient = undefined;
+    try client.start(&.{.{ .path = "main.kup", .text = "puts(\"first\")\ni = 0\nwhile i < 400000\n  i += 1\nend\n" }});
+    defer client.deinit();
+    // Longer than the script runs, which prints nothing more that would wait for it
+    client.reads_output_in = .fromMilliseconds(1500);
+    try client.launch();
+    _ = try client.ask("configurationDone", .{});
+    try expectNumber(0, try client.event("exited"), "exitCode");
+    _ = try client.event("terminated");
+    try testing.expectEqualStrings("first\n", (try client.output("stdout")).text);
+}
+
+test "adapter: what waits as the run is ended is answered" {
+    var client: TestClient = undefined;
+    try client.start(&.{.{ .path = "main.kup", .text = "x = 1\nx\n" }});
+    defer client.deinit();
+    try client.launch();
+    _ = try client.breakAt("main.kup", &.{2});
+    _ = try client.runToPause();
+    const endless = try client.send("evaluate", .{ .expression = "while true\nend", .context = "repl" });
+    const stack = try client.send("stackTrace", .{ .threadId = 1 });
+    const watch = try client.send("evaluate", .{ .expression = "x", .context = "watch" });
+    _ = try client.ask("terminate", .{});
+    for ([_]i64{ endless, stack, watch }) |request| try testing.expect(!(try client.answerTo(request)).get("success").?.bool);
+    try expectText("the run has ended", try client.answerTo(watch), "message");
+    _ = try client.event("terminated");
+}
+
+test "adapter: the errors to stop at may be set before the launch" {
+    var client: TestClient = undefined;
+    try client.start(&.{.{ .path = "main.kup", .text = "raise \"no\"\n" }});
+    defer client.deinit();
+    _ = try client.ask("setExceptionBreakpoints", .{ .filters = .{"uncaught"} });
+    try client.launch();
+    try expectText("exception", try client.runToPause(), "reason");
 }

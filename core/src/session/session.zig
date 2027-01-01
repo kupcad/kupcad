@@ -528,7 +528,7 @@ pub const ScriptSession = struct {
 
         // A terminal's debugger steps from where the script opens it
         if (self.vm.debugger_handler != null and self.debugging == null and
-            try debugger_calls.inRun(self.allocator, self.vm.vfs, mod.path, mod.source)) _ = self.debugRun();
+            try debugger_calls.inRun(self.allocator, self.vm.vfs, mod.path, &doc)) _ = self.debugRun();
         var comp = Compiler.forDocument(self.allocator, &doc, &out_chunk, &self.vm);
         defer comp.deinit();
         comp.module_path = mod.path;
