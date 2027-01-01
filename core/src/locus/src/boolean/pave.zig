@@ -3379,14 +3379,12 @@ const Filler = struct {
     /// the two.
     fn besidePiece(self: *Filler, k: usize, f: types.FaceIndex, x: [2]u32, y: [2]u32) bool {
         const p = self.p;
-        const shared: [2]bool = .{ x[0] == y[0] or x[0] == y[1], x[1] == y[0] or x[1] == y[1] };
-        if (shared[0] and shared[1]) return false;
         const frame = planar_faces.frameOf(self.body(k), f).?;
         var at: [2][2]Vec2 = undefined;
         for ([2][2]u32{ x, y }, &at) |piece, *out| for (piece, out) |v, *q| {
             q.* = planar_faces.flat(frame, p.point(v));
         };
-        const gap = if (shared[0] or shared[1]) hingedGap(at[0], @intFromBool(shared[0]), at[1], @intFromBool(y[0] == x[0] or y[0] == x[1])) else segmentGap(at[0][0], at[0][1], at[1][0], at[1][1]);
+        const gap = piecesGap(x, at[0], y, at[1]) orelse return false;
         return p.decide.within(gap, p.tol.xsect) == .same;
     }
 
@@ -3934,12 +3932,9 @@ const Filler = struct {
                 for (flat.items, 0..) |x, i| for (flat.items[i + 1 ..]) |y| {
                     if (!scan.scanning() and y.lo > x.hi + p.tol.xsect) break;
                     if (x.own and y.own and !x.paved and !y.paved) continue;
-                    const x_shared: [2]bool = .{ x.ends[0] == y.ends[0] or x.ends[0] == y.ends[1], x.ends[1] == y.ends[0] or x.ends[1] == y.ends[1] };
-                    const hinged = x_shared[0] or x_shared[1];
                     const with_own = x.own or y.own;
                     // A segment along a block, or along another segment, is that piece
-                    if (x_shared[0] and x_shared[1]) continue;
-                    const gap = if (hinged) hingedGap(x.at, @intFromBool(x_shared[0]), y.at, @intFromBool(y.ends[0] == x.ends[0] or y.ends[0] == x.ends[1])) else segmentGap(x.at[0], x.at[1], y.at[0], y.at[1]);
+                    const gap = piecesGap(x.ends, x.at, y.ends, y.at) orelse continue;
                     switch (p.decide.within(gap, p.tol.xsect)) {
                         .apart => {},
                         .same => refusals.add(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = apartLabel(k, with_own, x.own and y.own), .measured = gap, .threshold = p.tol.xsect }),
@@ -4163,14 +4158,7 @@ const Filler = struct {
         try in_plane.near(self.allocator, a, b, self.edgeGapOf(k, e) + p.rounding, &self.near_blocks);
         for (self.near_blocks.items) |item| {
             const near = in_plane.blocks[item];
-            const piece = near.ends;
-            const shared_0 = piece[0] == block[0] or piece[0] == block[1];
-            const shared_1 = piece[1] == block[0] or piece[1] == block[1];
-            if (shared_0 and shared_1) continue;
-            const u = near.at[0];
-            const w = near.at[1];
-            // Sharing one: the ends the two do not share, each against the other
-            const gap = if (shared_0 or shared_1) hingedGap(.{ u, w }, @intFromBool(shared_0), .{ a, b }, @intFromBool(block[0] == piece[0] or block[0] == piece[1])) else segmentGap(a, b, u, w);
+            const gap = piecesGap(block, .{ a, b }, near.ends, near.at) orelse continue;
             switch (p.decide.edgesMeet(gap, self.edgeGapOf(k, e), self.edgeGapOf(other, near.edge))) {
                 .apart => {},
                 .at_tolerance => |cmp| if (at == null) {
@@ -4233,6 +4221,16 @@ fn apartLabel(k: usize, with_own: bool, both_own: bool) []const u8 {
     if (both_own) return if (k == 0) "a vertex the second operand leaves on the boundary of a face of the first, nearer another piece of that boundary in its plane than the reach where the paves did not join them," else "a vertex the first operand leaves on the boundary of a face of the second, nearer another piece of that boundary in its plane than the reach where the paves did not join them,";
     if (with_own) return if (k == 0) "a piece the second operand leaves on a face of the first, nearer the face's own boundary in its plane than the reach where the paves did not join them," else "a piece the first operand leaves on a face of the second, nearer the face's own boundary in its plane than the reach where the paves did not join them,";
     return if (k == 0) "two of the pieces the second operand leaves on a face of the first, nearer each other in its plane than the reach away from where they meet," else "two of the pieces the first operand leaves on a face of the second, nearer each other in its plane than the reach away from where they meet,";
+}
+
+/// How far apart in a plane two pieces are, `x` and `y` their ends' merged vertices and `at_x` and
+/// `at_y` where those lie in it: sharing one, by their other ends (`hingedGap`); null for one piece,
+/// both ends shared. The one measure the paves hold pieces of a face apart by.
+fn piecesGap(x: [2]u32, at_x: [2]Vec2, y: [2]u32, at_y: [2]Vec2) ?f64 {
+    const shared: [2]bool = .{ x[0] == y[0] or x[0] == y[1], x[1] == y[0] or x[1] == y[1] };
+    if (shared[0] and shared[1]) return null;
+    if (!shared[0] and !shared[1]) return segmentGap(at_x[0], at_x[1], at_y[0], at_y[1]);
+    return hingedGap(at_x, @intFromBool(shared[0]), at_y, @intFromBool(y[0] == x[0] or y[0] == x[1]));
 }
 
 /// The distance in a plane between two segments sharing one end, `x`'s other end its

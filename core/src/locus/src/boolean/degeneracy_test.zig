@@ -74,6 +74,60 @@ const CROWDED = [_]vec.Vec2{ .{ 5, 0.97 }, .{ 30, 1.94 }, .{ 155, 2.91 }, .{ 780
 const LIMIT_FRONT = [_]vec.Vec2{ .{ 0, 0 }, .{ 0.0016948771570549808, 0.000052667014858701525 }, .{ 0.021203252615371385, -0.000050130215661839674 }, .{ 0.030807485009586636, -0.000004541207390776848 }, .{ 0.058671199466331314, -0.00006076214718535531 }, .{ 3.712719547628635, 0.000014492628095707946 }, .{ 4.756240888754636, -0.00005952100462006266 }, .{ 5.833352192370971, -0.00003324088542537724 }, .{ 5.845429532543051, 0 } };
 const LIMIT_SLOPE_SINE: f64 = 0.14253000586443243;
 
+/// Two boxes end to end, `BESIDE_LONG` each, overlapping along that way by each of `BESIDE_OVER`
+/// zones, their tops in one plane, the second's edge beside the first's by each of `BESIDE_IN` zones both ways across,
+/// so within the tolerance of it: the piece they share has a plane of each on its two faces
+/// (find ve).
+const BESIDE_LONG: f64 = 24;
+const BESIDE_OVER = [_]f64{ 4.5, 6, 40 };
+const BESIDE_IN = [_]f64{ 0.5, 0.99, 1.2 };
+
+/// A roof `ROOF_SIZE` wide and deep, given in triangles, whose front falls to its floor at the sine
+/// `ROOF_SLOPE`, just past the angular tolerance, along corners at even places so many zones out:
+/// in how many faces the front is left when a tool far from it leaves its shape. Within the
+/// tolerance of one line it is one face, and so is a roof steep enough to clear its floor; past it
+/// the front as one would lie on the floor between its corners (find vc2).
+const ROOF_SIZE: Vec3 = .{ 20, 19.6, 0 };
+const ROOF_TOP_AT: f64 = 14;
+pub const ROOF_SLOPE: f64 = 0.0145;
+const ROOF_STEEP: f64 = 0.5;
+const ROOF_FRONTS = [_]struct { out: []const f64, slope: f64 = ROOF_SLOPE, front: usize }{
+    .{ .out = &.{0}, .front = 1 },
+    .{ .out = &.{1.8}, .front = 1 },
+    // At the tolerance to rounding either would do, and the front stays two
+    .{ .out = &.{2}, .front = 2 },
+    .{ .out = &.{5}, .front = 2 },
+    .{ .out = &.{5}, .slope = ROOF_STEEP, .front = 2 },
+    .{ .out = &.{ 5, 5 }, .front = 3 },
+    .{ .out = &.{ 5, 0, 5 }, .front = 3 },
+    .{ .out = &.{ 5, 0, 5, 0, 5, 0, 5, 0, 5 }, .front = 6 },
+    .{ .out = &.{ 1.8, 3.2, 4.2, 4.8, 5, 4.8, 4.2, 3.2, 1.8 }, .front = 3 },
+};
+/// The tools: a hole through its middle, the half of it on one side, a box over its back, a notch
+/// across its floor.
+pub const ROOF_TOOLS = [_][2]Vec3{
+    .{ .{ 9, 7.9, -1 }, .{ 10, 8.9, 20 } },
+    .{ .{ -1, -1, -1 }, .{ 8.7, 21, 20 } },
+    .{ .{ 6, 17, -1 }, .{ 11, 21, 1 } },
+    .{ .{ 7.2, -1, -1 }, .{ 7.7, 1.3, 1 } },
+};
+
+/// Roofs in triangles over `ROOF_LONG`: the corners of the front, each but its ends `RIDGED_OUT` zones
+/// out, of the ridge and of the back, by where along; a hole's near corner, `RIDGED_HOLE` its size;
+/// and the vertices, edges and faces left. In the first two, corners out alike whose heights off the
+/// front's plane are a rounding apart; in the others, the front's first corner beside the hole's
+/// cut-out (the review of find vc2).
+const ROOF_LONG: f64 = 20;
+const RIDGED_RIDGE_AT: f64 = 14;
+const RIDGED_OUT: f64 = 20;
+const RIDGED_HOLE: Vec3 = .{ 2, 3, 20 };
+const RIDGED = [_]struct { slope: f64 = 0.003, front: []const f64, ridge: []const f64, back: []const f64, hole: vec.Vec2, left: [3]usize }{
+    .{ .slope = ROOF_SLOPE, .front = &.{ 0, 6, 8, 20 }, .ridge = &.{ 0, 4, 20 }, .back = &.{ 0, 2, 20 }, .hole = .{ 4, 10 }, .left = .{ 19, 28, 10 } },
+    .{ .front = &.{ 0, 6, 8, 20 }, .ridge = &.{ 0, 3, 7, 20 }, .back = &.{ 0, 8, 20 }, .hole = .{ 3, 6 }, .left = .{ 19, 28, 10 } },
+    .{ .front = &.{ 0, 5, 6, 20 }, .ridge = &.{ 0, 4, 20 }, .back = &.{ 0, 6, 20 }, .hole = .{ 4, 2 }, .left = .{ 18, 27, 10 } },
+    .{ .front = &.{ 0, 7, 8, 20 }, .ridge = &.{ 0, 2, 3, 20 }, .back = &.{ 0, 5, 20 }, .hole = .{ 6, 3 }, .left = .{ 18, 27, 10 } },
+};
+
 /// The middle of the solids fuzzer's grid, which it turns a placement about.
 const FUZZ_GRID_MIDDLE: Vec3 = .{ 2, 2, 2 };
 /// The solids fuzzer's turn at the angular tolerance (`1 − cos` of it is the tolerance less
@@ -7491,6 +7545,42 @@ test "degeneracy: a solid sloping up from a block's bent front is cut along the 
     };
 }
 
+test "degeneracy: a solid sloping up from a block's front, one of its corners the tolerance from its line to rounding and the other past it, is refused at_tolerance where the two would be cut along the line, turned, mirrored and far (the review of find vc)" {
+    // Whether the corner leaves room for the cut hangs on a hair either way: left uncut, the difference and
+    // the wedge were made, and the union refused for what the crack left touching
+    const transform = @import("../construct/transform.zig").transform;
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    for ([_][2]f64{ .{ 1, 5 }, .{ 6, 1 } }) |bends| for (SHARED_SLOPES) |slope| {
+        var block = try bentBlock(&bends, 1, -1, 0, &diag);
+        defer block.deinit();
+        var over = try bentBlock(&bends, 1, 0, 1, &diag);
+        defer over.deinit();
+        var tall = try bentBlock(&bends, 2, -2, 2, &diag);
+        defer tall.deinit();
+        var above = try overSlope(slope / @sqrt(1 + slope * slope), 20, &diag);
+        defer above.deinit();
+        var sloped = try pipeline.boolean(allocator, &tall, &above, .difference, .{}, &diag, null);
+        defer sloped.deinit();
+        var upper = try pipeline.boolean(allocator, &tall, &above, .intersection, .{}, &diag, null);
+        defer upper.deinit();
+        for (test_moves.MOVES) |move| {
+            var moved: [4]Body = undefined;
+            for ([_]*const Body{ &block, &over, &sloped, &upper }, &moved) |given, *to| to.* = try transform(allocator, given, &move.affine, .{}, &diag);
+            defer for (&moved) |*b| b.deinit();
+            for ([_]struct { [2]usize, pipeline.Op }{ .{ .{ 2, 0 }, .difference }, .{ .{ 2, 1 }, .intersection }, .{ .{ 1, 2 }, .intersection }, .{ .{ 0, 3 }, .@"union" }, .{ .{ 3, 0 }, .@"union" } }) |case| {
+                errdefer std.debug.print("out {any}, slope {d}, {t} of {any}, {s}\n", .{ bends, slope, case[1], case[0], move.name });
+                diag.clear();
+                try testing.expectError(error.Degenerate, pipeline.boolean(allocator, &moved[case[0][0]], &moved[case[0][1]], case[1], .{}, &diag, null));
+                try testing.expectEqual(diagnostics.Code.at_tolerance, diag.first().?.code);
+            }
+        }
+    };
+}
+
 test "degeneracy: a comb sharpened along its tips is made, its faces no more on each other from one tooth's tip to another's over the gaps between, though the middle of the two is in a tooth, turned, mirrored and far (find vc)" {
     const transform = @import("../construct/transform.zig").transform;
     talloc.begin();
@@ -7610,5 +7700,158 @@ test "degeneracy: a segment past the neighbours at its limit to rounding, with n
         defer wedge.deinit();
         const height = LIMIT_SLOPE_SINE / @sqrt(1 - LIMIT_SLOPE_SINE * LIMIT_SLOPE_SINE) * w / 2;
         try testing.expectApproxEqAbs(w * w / 2 * height / 2, try volume(&wedge), 100 * tol.xsect * w);
+    }
+}
+
+test "degeneracy: two boxes end to end, an edge of each beside the other's by less than the tolerance where they overlap a few zones, are one the same far out as in place (find ve)" {
+    // The pieces of the two edges where the boxes overlap are one, on the line between them, which
+    // the joined edge takes, as near the faces of both. Drawn through the few zones between its ends
+    // it was known 3.7e5 out to 4e-3 at the boxes' far ends, and so held them or not to rounding
+    const transform = @import("../construct/transform.zig").transform;
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    for (BESIDE_OVER) |over| for (BESIDE_IN) |in| {
+        const d = in * tol.zone;
+        const from = BESIDE_LONG - over * tol.zone;
+        var boxes = [2]Body{ try helpers.boxAt(tol, vec.ZERO3, .{ 2, BESIDE_LONG, 2 }), try helpers.boxAt(tol, .{ d, from, -d }, .{ 1, 2 * BESIDE_LONG, 2 }) };
+        defer for (&boxes) |*b| b.deinit();
+        const whole = 4 * BESIDE_LONG + (1 - d) * (2 + d) * BESIDE_LONG;
+        var counts: ?@TypeOf(boxes[0].counts()) = null;
+        for (test_moves.MOVES) |move| {
+            var a = try transform(allocator, &boxes[0], &move.affine, .{}, &diag);
+            defer a.deinit();
+            var b = try transform(allocator, &boxes[1], &move.affine, .{}, &diag);
+            defer b.deinit();
+            for ([2][2]*const Body{ .{ &a, &b }, .{ &b, &a } }) |operands| {
+                errdefer std.debug.print("over {d} zones, beside by {d}, {s}\n", .{ over, in, move.name });
+                var made = try sound(operands[0], operands[1], .@"union");
+                defer made.deinit();
+                try testing.expectApproxEqAbs(whole, try volume(&made), 4 * BESIDE_LONG * tol.zone);
+                if (counts) |c| try testing.expectEqual(c, made.counts()) else counts = made.counts();
+            }
+        }
+    };
+}
+
+/// The roof of `ROOF_FRONTS` whose front's corners are `out` zones out: the front and the floor in
+/// triangles from the top's point and from the back's far corner.
+pub fn frontRoof(out: []const f64, slope: f64) !Body {
+    const allocator = talloc.allocator();
+    var points: std.ArrayList(Vec3) = .empty;
+    defer points.deinit(allocator);
+    var triangles: std.ArrayList([3]u32) = .empty;
+    defer triangles.deinit(allocator);
+    const last: u32 = @intCast(out.len + 1);
+    for (0..last + 1) |i| {
+        const at = ROOF_SIZE[0] * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(last));
+        try points.append(allocator, .{ at, if (i == 0 or i == last) 0 else -out[i - 1] * tol.zone, 0 });
+    }
+    try points.appendSlice(allocator, &.{ .{ ROOF_SIZE[0], ROOF_SIZE[1], 0 }, .{ 0, ROOF_SIZE[1], 0 }, .{ ROOF_SIZE[0] / 2, ROOF_TOP_AT, ROOF_TOP_AT * slope } });
+    const right, const left, const top = [3]u32{ last + 1, last + 2, last + 3 };
+    for (0..last) |k| {
+        const i: u32 = @intCast(k);
+        try triangles.appendSlice(allocator, &.{ .{ i, i + 1, top }, .{ i + 1, i, left } });
+    }
+    try triangles.appendSlice(allocator, &.{ .{ last, right, top }, .{ right, left, top }, .{ left, 0, top }, .{ right, last, left } });
+    return polyhedron(points.items, triangles.items);
+}
+
+test "degeneracy: a roof given in triangles whose front's corners bend off one line is made with a hole, half of it, a box on it and a notch, its front in pieces that lie not on its floor and its floor one face, turned, mirrored and far (find vc2)" {
+    // The two triangles of the front lie in one plane, and simplify joined them: with the hole's
+    // edges far from the bend, the front as one lay on the floor and every result was refused
+    const transform = @import("../construct/transform.zig").transform;
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    for (ROOF_FRONTS) |case| {
+        var roof = try frontRoof(case.out, case.slope);
+        defer roof.deinit();
+        for (ROOF_TOOLS, 0..) |ends, k| {
+            var tool = try box(ends[0], ends[1]);
+            defer tool.deinit();
+            for (test_moves.MOVES) |move| {
+                errdefer std.debug.print("front {any} at {d}, tool {d}, {s}\n", .{ case.out, case.slope, k, move.name });
+                var a = try transform(allocator, &roof, &move.affine, .{}, &diag);
+                defer a.deinit();
+                var b = try transform(allocator, &tool, &move.affine, .{}, &diag);
+                defer b.deinit();
+                try helpers.expectIdentitiesAtTolerance(&a, &b);
+                if (k != 0) continue;
+                // Four walls of the hole, the floor, the three other sides and the front
+                var holed = try sound(&a, &b, .difference);
+                defer holed.deinit();
+                try testing.expectEqual(4 + 1 + 3 + case.front, holed.counts().faces);
+            }
+        }
+    }
+}
+
+/// The roof of `RIDGED`, its front, back and floor each in triangles between two rows of corners, the
+/// row whose next corner is first going on.
+fn ridgedRoof(front: []const f64, ridge: []const f64, back: []const f64, slope: f64) !Body {
+    const allocator = talloc.allocator();
+    var points: std.ArrayList(Vec3) = .empty;
+    defer points.deinit(allocator);
+    var triangles: std.ArrayList([3]u32) = .empty;
+    defer triangles.deinit(allocator);
+    const rows = [3][]const f64{ front, ridge, back };
+    const starts = [3]u32{ 0, @intCast(front.len), @intCast(front.len + ridge.len) };
+    for (rows, [3]Vec3{ .{ 0, 0, 0 }, .{ 0, RIDGED_RIDGE_AT, RIDGED_RIDGE_AT * slope }, .{ 0, ROOF_LONG, 0 } }, 0..) |row, at, k| for (row, 0..) |x, i| {
+        const out = if (k == 0 and i > 0 and i + 1 < row.len) RIDGED_OUT * tol.zone else 0;
+        try points.append(allocator, .{ x, at[1] - out, at[2] });
+    };
+    for ([3][2]usize{ .{ 0, 1 }, .{ 1, 2 }, .{ 0, 2 } }, [3]bool{ false, false, true }) |pair, under| {
+        var i: u32 = 0;
+        var j: u32 = 0;
+        const low = rows[pair[0]];
+        const high = rows[pair[1]];
+        while (i + 1 < low.len or j + 1 < high.len) {
+            const first = j + 1 == high.len or (i + 1 < low.len and low[i + 1] <= high[j + 1]);
+            const a = starts[pair[0]] + i;
+            const b = starts[pair[1]] + j;
+            const next = if (first) a + 1 else b + 1;
+            try triangles.append(allocator, if (under) .{ next, a, b } else .{ a, next, b });
+            if (first) i += 1 else j += 1;
+        }
+    }
+    const last: u32 = @intCast(points.items.len - 1);
+    try triangles.appendSlice(allocator, &.{ .{ 0, starts[1], starts[2] }, .{ starts[1] - 1, last, starts[2] - 1 } });
+    return polyhedron(points.items, triangles.items);
+}
+
+test "degeneracy: a roof in triangles whose front's corners are out alike is left by a hole in the same faces turned, mirrored and far, and made with the hole beside its first corner (the review of find vc2)" {
+    // Which triangles of the front are one goes by how far off their plane they lie: read to the last
+    // bit, corners out alike were joined one way in place and another way turned. And a front whose
+    // segment from its first corner leaves it beside the hole was joined, and refused by the rules,
+    // which read that segment by its middle
+    const transform = @import("../construct/transform.zig").transform;
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    for (RIDGED) |case| {
+        var roof = try ridgedRoof(case.front, case.ridge, case.back, case.slope);
+        defer roof.deinit();
+        const from: Vec3 = .{ case.hole[0], case.hole[1], -RIDGED_HOLE[2] / 2 };
+        var tool = try box(from, vec.add(from, RIDGED_HOLE));
+        defer tool.deinit();
+        for (test_moves.MOVES) |move| {
+            errdefer std.debug.print("front {any}, slope {d}, {s}\n", .{ case.front, case.slope, move.name });
+            var a = try transform(allocator, &roof, &move.affine, .{}, &diag);
+            defer a.deinit();
+            var b = try transform(allocator, &tool, &move.affine, .{}, &diag);
+            defer b.deinit();
+            try helpers.expectIdentitiesAtTolerance(&a, &b);
+            var holed = try sound(&a, &b, .difference);
+            defer holed.deinit();
+            const left = holed.counts();
+            try testing.expectEqual(case.left, [3]usize{ left.vertices, left.edges, left.faces });
+        }
     }
 }

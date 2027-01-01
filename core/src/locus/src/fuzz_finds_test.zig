@@ -3262,35 +3262,35 @@ const NT_SLOPE_AT = @sqrt(1.0 / ((1.0 - tol.angle) * (1.0 - tol.angle)) - 1.0);
 const NT_MADE = [oracle.OPS.len]?diagnostics.Code{ null, null, null };
 const NT_AT = [oracle.OPS.len]?diagnostics.Code{ .at_tolerance, .at_tolerance, .at_tolerance };
 const NT_NEAR = [oracle.OPS.len]?diagnostics.Code{ .below_feature_size, .below_feature_size, .below_feature_size };
-const NT_FOLDED = [oracle.OPS.len]?diagnostics.Code{ .below_feature_size, null, .below_feature_size };
+/// The plate less the box: its bottom, back and three sides, and the chamfer beside the top.
+const NT_LEFT_FACES = 6;
 const NT_CASES = [_]NtCase{
     // The find's own nudge, and less of it, the top and the chamfer's far edge both within
-    // the tolerance of the box's bottom
-    .{ .top = NT_NUDGE / tol.xsect, .refused = NT_FOLDED },
-    .{ .top = 0.9, .refused = NT_FOLDED },
-    .{ .top = 0.9, .drop = 1, .refused = NT_FOLDED },
-    .{ .top = 0.25, .drop = 2.5, .refused = NT_FOLDED },
+    // the tolerance of the box's bottom: refused, the two joined, until find vc2
+    .{ .top = NT_NUDGE / tol.xsect, .refused = NT_MADE },
+    .{ .top = 0.9, .refused = NT_MADE },
+    .{ .top = 0.9, .drop = 1, .refused = NT_MADE },
+    .{ .top = 0.25, .drop = 2.5, .refused = NT_MADE },
     // The chamfer's far edge past the tolerance: the top alone in the box's plane
     .{ .top = 0.9, .drop = 2.5, .refused = NT_MADE },
     // The top at the tolerance, and past it: the paves' question
     .{ .top = 1, .refused = NT_AT },
     .{ .top = 1.1, .refused = NT_MADE },
-    // The bottom's angle within the angular tolerance, at it and past it: folded alike, its
+    // The bottom's angle within the angular tolerance, at it and past it: decided alike, its
     // corners on the top's edge and the chamfer's off one line by the tolerance over the slope, 18
-    // tolerances at 0.1 (made past it, and refused for the angle at it, until find vc)
-    .{ .slope = 0.001, .top = 0.9, .refused = NT_FOLDED },
-    .{ .slope = 0.0141, .top = 0.9, .refused = NT_FOLDED },
-    .{ .slope = NT_SLOPE_AT, .top = 0.9, .refused = NT_FOLDED },
-    .{ .slope = 0.0142, .top = 0.9, .refused = NT_FOLDED },
-    .{ .slope = 0.1, .top = 0.9, .refused = NT_FOLDED },
+    // tolerances at 0.1
+    .{ .slope = 0.001, .top = 0.9, .refused = NT_MADE },
+    .{ .slope = 0.0141, .top = 0.9, .refused = NT_MADE },
+    .{ .slope = NT_SLOPE_AT, .top = 0.9, .refused = NT_MADE },
+    .{ .slope = 0.0142, .top = 0.9, .refused = NT_MADE },
+    .{ .slope = 0.1, .top = 0.9, .refused = NT_MADE },
     // The box under the plate's top, its own top there, past the corner, which the
     // intersection leaves out; and over the corner, where the paves refuse the box's top
-    // itself (`heldToPlane`), or make it where no rule holds, but the intersection folded as over
-    // it (find vc)
-    .{ .top = 0.9, .shift = NT_UNDER, .refused = NT_FOLDED },
+    // itself (`heldToPlane`), or make it where no rule holds
+    .{ .top = 0.9, .shift = NT_UNDER, .refused = NT_MADE },
     .{ .top = 0.9, .shift = NT_UNDER_CORNER, .refused = NT_NEAR },
     .{ .top = 0.25, .drop = 2.5, .shift = NT_UNDER_CORNER, .refused = NT_NEAR },
-    .{ .slope = 0.1, .top = 0.9, .shift = NT_UNDER_CORNER, .refused = .{ null, .below_feature_size, null } },
+    .{ .slope = 0.1, .top = 0.9, .shift = NT_UNDER_CORNER, .refused = NT_MADE },
 };
 /// The solids beside the find's that must not be refused, each with the find's box:
 /// a face going on from the top and its chamfer on their other side, falling 0.0085 rad from
@@ -3316,14 +3316,15 @@ const NT_HINGE_CASES = [_]struct { off: f64, refused: [oracle.OPS.len]?diagnosti
     .{ .off = 0, .refused = NT_MADE },
     .{ .off = 0.9, .refused = NT_MADE },
     // Past the tolerance, and the middle of the chord between the ends within it of the
-    // hinge still: sound by the rules, up to 1.5 tolerances
+    // hinge still: sound by the rules, up to 1.5 tolerances; there to rounding and past it, the two
+    // faces are left apart (find vc2)
     .{ .off = 1.0 / @sqrt(1.0 + NT_SLOPE * NT_SLOPE), .refused = NT_MADE },
     .{ .off = 1.4, .refused = NT_MADE },
-    .{ .off = 1.5 / @sqrt(1.0 + NT_SLOPE * NT_SLOPE), .refused = .{ .at_tolerance, null, .at_tolerance } },
-    .{ .off = 1.6, .refused = NT_FOLDED },
+    .{ .off = 1.5 / @sqrt(1.0 + NT_SLOPE * NT_SLOPE), .refused = NT_MADE },
+    .{ .off = 1.6, .refused = NT_MADE },
 };
 /// The review of find nt's first rule: solids no face of which is in a coplanar group, the
-/// faces of a polyhedron on one plane record, which a boolean's simplification joins. The
+/// faces of a polyhedron on one plane record, which a boolean's simplification may join. The
 /// wedge's top over z = 0 hinged along a chain, its corners past the ends' line by `offs`
 /// tolerances at `NT_JOINED_AT` of its length (as many as it has; `NT_SLOPE` for the
 /// bottom), with a post through it and with a box clear of it.
@@ -3333,12 +3334,13 @@ const NT_POST = [2]vec.Vec3{ .{ 0.3, 0.4, -1 }, .{ 0.6, 0.6, 1 } };
 const NT_JOINED_CASES = [_]struct { offs: [3]f64, refused: [oracle.OPS.len]?diagnostics.Code }{
     .{ .offs = .{ 0, 0, 0 }, .refused = NT_MADE },
     .{ .offs = .{ 0, 0.9, 0 }, .refused = NT_MADE },
-    .{ .offs = .{ 0, 2, 0 }, .refused = NT_FOLDED },
-    .{ .offs = .{ 2, 2, 2 }, .refused = NT_FOLDED },
-    .{ .offs = .{ 0, 40, 0 }, .refused = NT_FOLDED },
+    .{ .offs = .{ 0, 2, 0 }, .refused = NT_MADE },
+    // The first corner a tolerance off the chord of the two strips beside it, to rounding: left apart
+    .{ .offs = .{ 2, 2, 2 }, .refused = NT_MADE },
+    .{ .offs = .{ 0, 40, 0 }, .refused = NT_MADE },
     // Every corner within the tolerance of the line, on either side of it: two of them are
     // farther than the tolerance from the chain between them
-    .{ .offs = .{ 0.95, -0.95, 0.95 }, .refused = NT_FOLDED },
+    .{ .offs = .{ 0.95, -0.95, 0.95 }, .refused = NT_MADE },
     .{ .offs = .{ 0.4, -0.4, 0.4 }, .refused = NT_MADE },
 };
 /// The review's plate, `NT_PLATE_SIDE` by it holes of `NT_PLATE_HOLE_SIDES` sides, and its
@@ -3356,8 +3358,8 @@ const NT_PLATE_WEDGE_FACES = 5;
 const NT_SPLIT_CORNERS = [_]vec.Vec3{ .{ 0, -1, 0 }, .{ 1.5, -1, 0 }, .{ 3, -1, 0 }, .{ 0, 2, 0 }, .{ 1.5, 2, 0 }, .{ 3, 2, 0 }, .{ 0, -1, -1 }, .{ 3, -1, -1 }, .{ 0, 2, -1 }, .{ 3, 2, -1 } };
 const NT_SPLIT_TRIANGLES = [_][3]u32{ .{ 0, 1, 4 }, .{ 0, 4, 3 }, .{ 1, 2, 5 }, .{ 1, 5, 4 }, .{ 0, 6, 1 }, .{ 1, 6, 7 }, .{ 1, 7, 2 }, .{ 2, 7, 9 }, .{ 2, 9, 5 }, .{ 0, 3, 8 }, .{ 0, 8, 6 }, .{ 3, 4, 8 }, .{ 4, 9, 8 }, .{ 4, 5, 9 }, .{ 6, 8, 9 }, .{ 6, 9, 7 } };
 const NT_SPLIT_CASES = [_]struct { off: f64, refused: [oracle.OPS.len]?diagnostics.Code }{
-    .{ .off = 10, .refused = .{ .below_feature_size, null, null } },
-    .{ .off = 2, .refused = .{ .below_feature_size, null, null } },
+    .{ .off = 10, .refused = NT_MADE },
+    .{ .off = 2, .refused = NT_MADE },
     .{ .off = 0, .refused = NT_MADE },
 };
 /// Find nx (the fix of nt, its probe): a plate's top 1 by `length`, `top` over z = 0, a
@@ -14412,14 +14414,15 @@ fn ntWithBox(solid: *const Body, shift: vec.Vec3, move: *const Affine, diag: *Di
     return .{ a, try transform.transform(talloc.allocator(), &box, move, .{}, diag) };
 }
 
-test "Fuzz solids: a plate's top and the chamfer along its end, both in a box's bottom's plane, their corner on the plate's bottom at 0.0085 rad, are refused, never made one face the bottom lies on, either way round, renumbered, mirrored, turned and far (find nt)" {
+test "Fuzz solids: a plate's top and the chamfer along its end, both in a box's bottom's plane, their corner on the plate's bottom at 0.0085 rad, are left two faces, never made one the bottom lies on, either way round, renumbered, mirrored, turned and far (find nt)" {
     // The third step of the find's chain, its operand's one corner that matters: the top and
     // the chamfer share an edge, so both may lie in the box's plane and not in one
     // (`pave.Filler.coplanarTogether`), D28 gives both that plane, and the plate's bottom,
     // parallel to it within the angular tolerance, met it along the top's edge and along the
     // chamfer's, 4e-3 off one line: the union and the plate less the box were made with the
-    // bottom and that face on each other (`faces_intersect`). Refused by the overlap rules,
-    // run on a made solid with a face folded back so (`overlap.foldsBack`)
+    // bottom and that face on each other (`faces_intersect`). Refused then by the overlap
+    // rules, run on a made solid with a face folded back so (`overlap.foldsBack`); since find vc2
+    // the simplification does not join the two (`simplify.oneFaces`), as the hull does not
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
@@ -14432,7 +14435,8 @@ test "Fuzz solids: a plate's top and the chamfer along its end, both in a box's 
         outcomes[m] = try expectStepRenumbered(&solids[0], &solids[1], &diag);
     }
     try expectMovedAlike(&outcomes);
-    try expectKoOutcomes(NT_FOLDED, &outcomes[0]);
+    try expectKoOutcomes(NT_CASES[0].refused, &outcomes[0]);
+    try testing.expectEqual(NT_LEFT_FACES, outcomes[0][2].made.faces);
 }
 
 test "Fuzz solids: a plate's top and chamfer within, at and past the tolerance of a box's bottom or top, the plate's bottom within, at and past the angular tolerance of it, decided alike mirrored, turned, far, renumbered and either way round (find nt's family)" {
@@ -14549,8 +14553,9 @@ fn expectNtPair(first: *const Body, second: *const Body, refused: [oracle.OPS.le
 
 test "Fuzz solids: a wedge whose top is faces on one plane record, hinged with its bottom along corners off one line, is not made with the top one face the bottom lies on, a post through it or a box clear of it (find nt's review)" {
     // Sound as built, each face of the top sharing one edge with the bottom. No face of it is
-    // in a plane of the box's, so no coplanar group is made; the simplification joins the
-    // top by its record, and the union was made `faces_intersect`, the box anywhere
+    // in a plane of the box's, so no coplanar group is made; the simplification joined
+    // the top by its record, and the union was made `faces_intersect`, the box anywhere; now it
+    // joins of the top what does not lie on the bottom
     talloc.begin();
     defer talloc.end();
     var diag = Diagnostics.init(talloc.allocator());
@@ -14600,7 +14605,8 @@ test "Fuzz solids: a plate of 256 holes and a sound wedge clear of it, its hinge
 
 test "Fuzz solids: a hull hinged at 0.0085 rad on a block's top of four faces on one plane record, along corners off one line, is not joined to it with the two lying on each other (find nt's review)" {
     // The hull's bottom shares the chain with the block's top, over two of its faces: along
-    // each one line. The union joined the top, `faces_intersect`; the block built as one box
+    // each one line. The union joined the top, `faces_intersect`, and now leaves in two what
+    // the hull's bottom would lie on; the block built as one box
     // is refused by the paves, which read the two faces' corners off one line
     talloc.begin();
     defer talloc.end();

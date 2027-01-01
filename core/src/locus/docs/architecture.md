@@ -1034,7 +1034,13 @@ refusals below are what an operand
 past the minimum can still bring about, the two operands together: properties of the pair
 and its merged vertices (whose gaps reach up to the zone beyond the tolerance), kept in the
 paves where that state lives (Leo, 2026-11-15: the precondition stays at `2·xsect`; at
-`3·xsect` it would subsume them but refuse valid thin walls). Edges shorter than the checker's minimum are
+`3·xsect` it would subsume them but refuse valid thin walls). Two faces
+parallel within the angle that lie within the tolerance of each other over a part of their overlap
+and past it over the rest are a hinge, not such a feature: the height of one plane over another is
+least over the overlap at a corner of it, so there the two solids touch, and the strip's length
+hangs on the slope alone. A rule against the strip (find ld's first proposal) would refuse every
+solid resting on another by an edge a little off level, sound and an operand for the next
+operation. Edges shorter than the checker's minimum are
 collapsed by `simplify` at the end of a boolean (H p.117–118).
 
 **Small pave blocks (decided design, Leo 2026-11-28; code waits for a find).** A pave
@@ -1876,7 +1882,8 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   such a body by a union with a box anywhere, no face of it in a coplanar group. The hull
   gave a top and the chamfer beside it one face the same way, and so refused shallow cones and
   lenses thousands of zones thick; it keeps such faces apart now (`hull_faces.merge`, below;
-  find oa, 2026-12-31). A first rule in the boolean's
+  find oa, 2026-12-31), and `simplify` those of a boolean's result (`simplify.oneFaces`, §7.4;
+  find vc2, 2026-12-31). A first rule in the boolean's
   provenance, asked of the coplanar groups' planes, saw neither, and refused sound bodies
   too. After the rules, the distance `nearest` measured decides by itself (`overlap.Parted`):
   two features of one solid that do not meet, `xsect` apart or nearer, are the solid touching
@@ -3418,7 +3425,17 @@ importing only those before it, which the layering test holds):**
   solid), is a pinch and refused (`pinched`); then the
   checker's structural level on the assembled body, so no Euler operator runs on a body it
   fails (a fuzz find: a pinch the paves missed tripped `kef`'s debug check). Then `simplify.zig` (`kef` across edges between faces on one plane record of one
-  sense and attribute, never across an edge with a copy, whose line the touching solid
+  sense and attribute, asked first of all the faces at once whether those that would be one would as
+  one lie on a third folded back over them (`simplify.oneFaces`, by `planar_faces.liesOver`, the
+  overlap rules' question put before the faces are made): the faces of such a one are joined two by
+  two, those best in one plane first, as the hull joins its triangles (as good or as long to
+  rounding are a tie, `canonical.tieToRounding`: read to the last bit, corners out alike were joined
+  one way in place and another way turned), and those left apart stay so, as do two that would lie on
+  it or not to rounding: apart they are sound either way, and refusing took 126 of 255,428 answers
+  that were made before (the review of vc2, 2027-01-01). Asked before the chains of
+  edges are joined: a corner a chain then takes away may yet put a fold past the tolerance, and the
+  result is refused (open; the review of vc2, 2 of 2,500 drawn). A roof given in triangles, its front falling to its floor along corners 5 zones off one line,
+  lost its front's edge to a hole far from it and was refused, find vc2, 2026-12-31; never across an edge with a copy, whose line the touching solid
   needs; spurs, each whole, its far vertex with it unless another shell's edges use it, a
   hole that was a lone slit then a point that goes too (`kvh`, its vertex kept likewise:
   a point of two shells' faces needs only one's boundary, and a slit kept to another
@@ -3464,7 +3481,9 @@ importing only those before it, which the layering test holds):**
   its origin their middle whichever is numbered first: from the lesser-numbered one the
   band's size at the origin read 2.25 out renumbered and 1.75 as stored, a run's far vertex the tolerance
   less 5.69e-14 off held as stored and at the tolerance renumbered, find kw, 2026-12-20;
-  a line given, a model's edge, copied or moved, everywhere), and off it to their
+  a line given, a model's edge, copied or moved, or the line between two such, everywhere:
+  drawn through its piece's few zones the line between was unknown far out, find ve,
+  2026-12-31), and off it to their
   rounding times the lever, (|t − t0| + |t − t1|) / (t1 − t0), the bound of a line
   through two points each known to its rounding (`simplify.Known`): a section 4.2e-4
   long down a thin plate's upright edge, taken for a run, held a hull's vertices 0.5 away
@@ -4690,7 +4709,8 @@ reach of their boundaries, no other shared point is within `xsect` of it in eith
 (`planar_faces.passesNear`; the rules pass over one only where its middle is within reach of a boundary in the
 face's plane too, `planar_faces.narrow`: corners crowded towards one end, each near the segment from the one before
 it, hid a front 3.9 tolerances over the floor), and all of it is in both: by the middle alone a comb sharpened along uneven tips,
-sound, was refused from tip to tip over its gaps. In the paves only of faces whose twins the
+sound, was refused from tip to tip over its gaps. Clear at the middle, so one bend near an end of a
+segment passes to about twice the reach (open; the review of vc). In the paves only of faces whose twins the
 operation drops: of two facing the other way one bounds the result cut or not, and the choice of
 its plane can tie but by the operands' order, find jl), and an edge lying over the
 other face within `xsect` crosses its boundary where it passes over it (`planar_faces.passings`:

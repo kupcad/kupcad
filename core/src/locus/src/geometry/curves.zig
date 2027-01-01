@@ -38,7 +38,8 @@ pub const Line = struct {
     /// parameters of the two points it was drawn through (`centred`), its direction their
     /// difference, known to their rounding over that span alone and to it times the lever
     /// off it; null, everywhere, for a line given, a model's edge or a copy or a move of
-    /// one, its direction one rounding off. Carried with the record wherever it is copied
+    /// one, or the line between two such (`pipeline.Provenance.betweenLine`), its direction one
+    /// rounding off. Carried with the record wherever it is copied
     /// or moved.
     known: ?[2]f64 = null,
 

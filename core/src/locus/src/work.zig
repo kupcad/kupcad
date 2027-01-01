@@ -120,6 +120,8 @@ pub const Counter = enum {
     /// Points two planar faces share past their neighbours, off one line, taken in twos
     /// (intersect/planar_faces.zig, `acrossPlaces`).
     shared_pairs,
+    /// Those near the segment between two of them measured from it (`passesNear`).
+    shared_near,
     /// The merged vertices of one face looked for among another's (boolean/pave.zig, `facePair`).
     pave_shared,
     /// Corners touching a face of the result (boolean/pipeline.zig, `pinchedAtPoint`): pieces of the

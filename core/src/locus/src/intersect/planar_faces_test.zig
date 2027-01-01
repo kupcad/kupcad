@@ -38,6 +38,23 @@ const GAP_SHARES = [_]f64{ -0.5, 0, 0.5 };
 const SEEN_WITHIN: f64 = 0.01;
 /// How many places of each piece of it are looked at.
 const SEEN_PLACES = 64;
+/// Fronts of a sheet, `x` and tolerances up, the sheet over them, whose corners are the points two
+/// faces share; the gaps of the corners, in tolerances; and the segments past the neighbours the two
+/// lie on each other along, by the corners' places and whether at a limit to rounding.
+const Segment = struct { ends: [2]usize, at_limit: bool = false };
+const ACROSS_BACK: f64 = 1;
+const ACROSS = [_]struct { front: []const Vec2, gap: f64 = 0, rules: []const Segment, cut: ?[]const Segment = null }{
+    // A bend past the tolerance and within it, or within it and the ends' gaps
+    .{ .front = &.{ .{ 0, 0 }, .{ 1, -1.3 }, .{ 2, 0 } }, .rules = &.{.{ .ends = .{ 0, 2 } }} },
+    .{ .front = &.{ .{ 0, 0 }, .{ 1, -0.9 }, .{ 2, 0 } }, .rules = &.{} },
+    .{ .front = &.{ .{ 0, 0 }, .{ 1, -1.3 }, .{ 2, 0 } }, .gap = 0.5, .rules = &.{} },
+    // The segment over the second corner at the tolerance from it, the shorter one before it clear
+    .{ .front = &.{ .{ 0, 0 }, .{ 1, -6 }, .{ 2, 0 }, .{ 3, -6 }, .{ 4, 2 } }, .rules = &.{ .{ .ends = .{ 0, 2 } }, .{ .ends = .{ 0, 4 }, .at_limit = true }, .{ .ends = .{ 2, 4 } } } },
+    // Between the two corners in the valley the middle of all the corners' heights is under the
+    // sheet, and the segment over the valley in it
+    .{ .front = &.{ .{ 0, 30 }, .{ 1, 0 }, .{ 2, 0 }, .{ 3, 30 }, .{ 4, -40 }, .{ 5, 30 } }, .rules = &.{.{ .ends = .{ 0, 5 } }}, .cut = &.{ .{ .ends = .{ 0, 3 } }, .{ .ends = .{ 3, 5 } } } },
+};
+
 /// The first tetrahedron: its face `MEET_FIRST_FACE` in z = 0, its apex under it.
 const MEET_FIRST_APEX: Vec3 = .{ 0, 0, -1 };
 const MEET_FIRST_FACE = [3]Vec3{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 } };
@@ -336,5 +353,42 @@ test "planar faces: a small disc's circle read in a plane it leans to is drawn w
             }
         }
         try testing.expectApproxEqAbs(2 * std.math.pi, turned, 1e-9);
+    };
+}
+
+test "planar faces: the segments two faces lie on each other along past their neighbours, by the bend, the ends' gaps, one at its limit beside a shorter clear one, and over a valley, mirrored and far (the review of find vc)" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    for (ACROSS) |case| for (test_moves.MOVES) |move| for ([_]planar_faces.Room{ .shared, .cut }) |room| {
+        errdefer std.debug.print("{any}, {s}, {t}\n", .{ case.front, move.name, room });
+        var outline: std.ArrayList(Vec2) = .empty;
+        defer outline.deinit(allocator);
+        for (case.front) |c| try outline.append(allocator, .{ c[0], c[1] * tol.xsect });
+        const long = case.front[case.front.len - 1][0];
+        try outline.appendSlice(allocator, &.{ .{ long, ACROSS_BACK }, .{ 0, ACROSS_BACK } });
+        var drawn = try primitives.polygon(allocator, tol, outline.items, &diag);
+        defer drawn.deinit();
+        var sheet = try transform.transform(allocator, &drawn, &move.affine, .{}, &diag);
+        defer sheet.deinit();
+        var points: std.ArrayList(planar_faces.Mark) = .empty;
+        defer points.deinit(allocator);
+        for (outline.items[0..case.front.len]) |c| try points.append(allocator, .{ .p = move.affine.point(.{ c[0], c[1], 0 }), .gap = case.gap * tol.xsect, .in_both = true });
+        const from = move.affine.point(vec.ZERO3);
+        const line = vec.normalized(vec.sub(move.affine.point(vec.X3), from)).?;
+        var starts: [8]usize = undefined;
+        for (&starts, 0..) |*s, i| s.* = i;
+        const side: planar_faces.Side = .{ .body = &sheet, .f = .of(0) };
+        var found: std.ArrayList(planar_faces.Across) = .empty;
+        defer found.deinit(allocator);
+        try planar_faces.acrossPlaces(allocator, .{ side, side }, line, points.items, starts[0 .. points.items.len + 1], room, tol, &found, &diag);
+        const want = if (room == .cut) case.cut orelse case.rules else case.rules;
+        errdefer for (found.items) |f| std.debug.print("  {any} {}\n", .{ f.ends, f.at != null });
+        try testing.expectEqual(want.len, found.items.len);
+        for (want) |w| for (found.items) |f| {
+            if (f.ends[0] == w.ends[0] and f.ends[1] == w.ends[1] and (f.at != null) == w.at_limit) break;
+        } else return error.TestUnexpectedResult;
     };
 }

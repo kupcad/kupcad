@@ -109,6 +109,9 @@ const TREE_BOXES = 1000;
 /// thirty at four times that.
 const STAR_OFFSET: f64 = 1;
 const COMB_TEETH = 100;
+/// The corners of a saw and how far either side of its line they are, in tolerances (`sawSloped`).
+const SAW_CORNERS = 48;
+const SAW_OUT: f64 = 3;
 /// The slope a comb is sharpened at, a little past the angular tolerance (`combSharpened`).
 const SHARP_SLOPE = 0.0145;
 /// Discs in a row, one hull.
@@ -1020,6 +1023,32 @@ fn combSharpened(n: usize) !void {
     try overlap.check(allocator, &made, .{}, &diag);
 }
 
+/// A plate whose front zigzags `SAW_OUT` tolerances either side of a line, `n` corners, less what is
+/// over a plane that falls to that line: the plate's top and the plane share every corner.
+fn sawSloped(n: usize) !void {
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    const long: f64 = @floatFromInt(n);
+    const points = try allocator.alloc(Vec2, n + 3);
+    defer allocator.free(points);
+    for (points[0 .. n + 1], 0..) |*p, i| p.* = .{ @floatFromInt(i), if (i % 2 == 0) SAW_OUT * tol.xsect else -SAW_OUT * tol.xsect };
+    points[n + 1] = .{ long, long };
+    points[n + 2] = .{ 0, long };
+    var sheet = try primitives.polygon(allocator, tol, points, &diag);
+    defer sheet.deinit();
+    var block = try sweep.extrude(allocator, &sheet, .{ 0, 0, long }, .{}, &diag);
+    defer block.deinit();
+    var big = try primitives.box(allocator, tol, 10 * long, 10 * long, 10 * long, true, &diag);
+    defer big.deinit();
+    const place = mat.Affine.rotate(vec.X3, SHARP_SLOPE).compose(&mat.Affine.translate(.{ 0, 0, 5 * long }));
+    var over = try transform.transform(allocator, &big, &place, .{}, &diag);
+    defer over.deinit();
+    work.reset();
+    var made = try pipeline.boolean(allocator, &block, &over, .difference, .{}, &diag, null);
+    defer made.deinit();
+}
+
 /// A comb of `n` teeth joined to a bar across every tooth, clear of its ends.
 fn combBarred(n: usize) !void {
     const allocator = talloc.allocator();
@@ -1521,6 +1550,13 @@ test "Complexity: a comb sharpened along its uneven tips takes no two of the poi
     talloc.begin();
     defer talloc.end();
     try expectNone(combSharpened, COMB_TEETH, .face_marks, &.{.shared_pairs});
+}
+
+test "Complexity: a segment between two of a saw's corners two faces share is measured from the corners near it, the first beside it (the review of find vc)" {
+    // From every corner in turn, 1,600 of them took 15.7 s in all
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(sawSloped, SAW_CORNERS, 4 * SAW_CORNERS, &.{}, &.{.shared_near});
 }
 
 test "Complexity: a region's inner points are measured from the edges beside them (find uy)" {

@@ -1581,6 +1581,24 @@ test "overlap: an arc a rounding past the reach over a face is a nearest pair fo
     try testing.expectApproxEqAbs(2 * tol.xsect + past, near.distance, 0.1 * past);
 }
 
+/// The faces of `body` on one plane record, none with a hole, joined across their edges as they
+/// stand, and the edges that leaves then simplified: what `simplify` makes of triangles but where
+/// the one face would lie on another, which it asks first (find vc2) and the rules here are asked of.
+fn joinWhole(body: *Body, diag: *Diagnostics) !void {
+    for (0..body.edges.items.len) |i| {
+        const e = body.edges.items[i];
+        if (e.flags.tombstone) continue;
+        const dying = body.loop(body.coedge(e.coedge).loop).face;
+        const kept = body.loop(body.coedge(body.coedge(e.coedge).partner).loop).face;
+        if (dying == kept or !body.face(dying).surface.eql(body.face(kept).surface) or body.face(dying).same_sense != body.face(kept).same_sense) continue;
+        body.face(kept).uv_box = body.face(kept).uv_box.merge(body.face(dying).uv_box);
+        try euler.kef(body, e.coedge);
+    }
+    var log: simplify.Log = .{};
+    defer log.deinit(testing.allocator);
+    try simplify.run(body, diag, &log);
+}
+
 /// A wedge `WEDGE_LENGTH` by 1, its top strips on z = 0 between the corners of its hinge
 /// with the bottom, which falls from there at `slope`: the ends on y = 0, and one at each of
 /// `at` of the length, `offs` intersection tolerances past that line. Sound for any offs:
@@ -1624,7 +1642,7 @@ fn foldsBack(body: *const Body, diag: *Diagnostics) !bool {
     defer index.deinit(testing.allocator);
     var folds: std.ArrayList(overlap.Fold) = .empty;
     defer folds.deinit(testing.allocator);
-    try overlap.foldsBack(testing.allocator, body, &index, .{ .tol = body.tol, .scale = check.extentOf(body) }, &folds, diag);
+    try overlap.foldsBack(testing.allocator, body, index.faces, null, .{ .tol = body.tol, .scale = check.extentOf(body) }, &folds, diag);
     try testing.expect(folds.items.len <= 1);
     return folds.items.len == 1;
 }
@@ -1649,9 +1667,7 @@ test "overlap: a wedge's one top and one bottom sharing corners off one line, wh
         defer wedge.deinit();
         try testing.expect(!try foldsBack(&wedge, &diag));
         // The strips one face, as a boolean's simplification makes them
-        var log: simplify.Log = .{};
-        defer log.deinit(testing.allocator);
-        try simplify.run(&wedge, &diag, &log);
+        try joinWhole(&wedge, &diag);
         for (test_moves.MOVES) |move| {
             errdefer std.debug.print("{s}\n", .{move.name});
             var moved = try transform.transform(testing.allocator, &wedge, &move.affine, .{}, &diag);
@@ -1783,9 +1799,7 @@ fn expectSteepWedge(at: []const f64, offs: []const f64, slope: f64, code: ?diagn
     defer diag.deinit();
     var wedge = try stripWedge(testing.allocator, tol, at, offs, slope, &diag);
     defer wedge.deinit();
-    var log: simplify.Log = .{};
-    defer log.deinit(testing.allocator);
-    try simplify.run(&wedge, &diag, &log);
+    try joinWhole(&wedge, &diag);
     try testing.expectEqual(5, wedge.counts().faces);
     for (test_moves.MOVES) |move| {
         errdefer std.debug.print("{any} off by {any}, slope {d}, {s}\n", .{ at, offs, slope, move.name });
@@ -1820,9 +1834,7 @@ test "overlap: faces folded back over each other are refused by how far off one 
         errdefer std.debug.print("{any}\n", .{offs});
         var wedge = try stripWedge(testing.allocator, tol, &WEDGE_AT, &offs, WEDGE_SLOPE, &diag);
         defer wedge.deinit();
-        var log: simplify.Log = .{};
-        defer log.deinit(testing.allocator);
-        try simplify.run(&wedge, &diag, &log);
+        try joinWhole(&wedge, &diag);
         const refused = try refusalOf(&wedge) orelse return error.TestNotRefused;
         try testing.expectEqual(.below_feature_size, refused.code);
         try testing.expectApproxEqRel(offs[1] * tol.xsect, refused.measured, 1e-6);
@@ -1839,9 +1851,7 @@ test "overlap: two faces whose angle and a chord of whose shared corners are bot
         const off = CHORD_OFF * case.chord;
         var wedge = try stripWedge(testing.allocator, tol, &WEDGE_AT, &.{ off, -off }, case.slope, &diag);
         defer wedge.deinit();
-        var log: simplify.Log = .{};
-        defer log.deinit(testing.allocator);
-        try simplify.run(&wedge, &diag, &log);
+        try joinWhole(&wedge, &diag);
         for (test_moves.MOVES) |move| {
             errdefer std.debug.print("{s}\n", .{move.name});
             var moved = try transform.transform(testing.allocator, &wedge, &move.affine, .{}, &diag);
@@ -1936,9 +1946,7 @@ test "overlap: of several pairs of faces folded back, one on each other and one 
     try addStripWedge(testing.allocator, tol, &WEDGE_AT, &.{ 0.8, -0.8 }, WEDGE_SLOPE, 4 * WEDGE_LENGTH, &points, &triangles);
     var solids = try primitives.polyhedron(testing.allocator, tol, points.items, triangles.items, &diag);
     defer solids.deinit();
-    var log: simplify.Log = .{};
-    defer log.deinit(testing.allocator);
-    try simplify.run(&solids, &diag, &log);
+    try joinWhole(&solids, &diag);
     for (0..8) |seed| {
         errdefer std.debug.print("seed {d}\n", .{seed});
         var renumbered = try test_renumber.renumbered(testing.allocator, &solids, seed);
@@ -1960,9 +1968,7 @@ test "overlap: a polyhedron's triangles passing through others away from any nea
         try addStripWedge(testing.allocator, tol, &WEDGE_AT, &case.offs, WEDGE_SLOPE, 0, &points, &triangles);
         var body = try primitives.polyhedron(testing.allocator, tol, points.items, triangles.items, &diag);
         defer body.deinit();
-        var log: simplify.Log = .{};
-        defer log.deinit(testing.allocator);
-        try simplify.run(&body, &diag, &log);
+        try joinWhole(&body, &diag);
         try testing.expectEqual(case.folds, try foldsBack(&body, &diag));
         try testing.expectEqual(null, try refusalOf(&body));
         const first: u32 = @intCast(points.items.len);

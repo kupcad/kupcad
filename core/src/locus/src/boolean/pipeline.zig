@@ -2217,9 +2217,14 @@ const Provenance = struct {
 
     /// The line between tied common block `index`'s two edges' `lines`: through the middle
     /// of their points at each of the block's ends (each end's foot on either line), so
-    /// the same line whichever operand or end comes first, and drawn through points found,
-    /// known between them alone (`curves.Line.centred`, as `simplify`'s line through a
-    /// run's ends). Its direction is the lines' own, as a middle plane's is its planes'
+    /// the same line whichever operand or end comes first. Between two given lines it is as
+    /// known as they are, everywhere: its direction the middle of theirs, one rounding off.
+    /// Where one of them was itself drawn through points found, it is drawn through those
+    /// middles and known between them alone (`curves.Line.centred`, as `simplify`'s line
+    /// through a run's ends). So drawn between given lines too, a block 6e-5 long on two boxes'
+    /// edges 1.4e-5 apart had a line known 3.7e5 out to 4e-3 at the edges' far ends 24 away, and
+    /// the union, made in place on that line, was refused `at_tolerance` there (find ve). Its
+    /// direction is the lines' own, as a middle plane's is its planes'
     /// (`middleOf`), not the chord between the block's ends: an end the paves put on the
     /// other edge keeps its own operand's point, the other operand's line its gap away, and
     /// a block whose ends are a corner of each lies across the lines between them. Two
@@ -2236,7 +2241,11 @@ const Provenance = struct {
             const end = self.paves.point(v);
             middle.* = vec.scale(vec.add(lines[0].eval(lines[0].project(end)), lines[1].eval(lines[1].project(end))), 0.5);
         }
-        return curves.Line.centred(middles[0], middles[1]) orelse diag.fail(error.Degenerate, .{ .code = .edge_too_short, .entity = .of(.vertex, block.vertices[0]), .label = "a common block whose two edges' lines lie as near the planes its faces take, of no length along them" });
+        const drawn = curves.Line.centred(middles[0], middles[1]) orelse return diag.fail(error.Degenerate, .{ .code = .edge_too_short, .entity = .of(.vertex, block.vertices[0]), .label = "a common block whose two edges' lines lie as near the planes its faces take, of no length along them" });
+        if (lines[0].known != null or lines[1].known != null) return drawn;
+        var way = vec.ZERO3;
+        for (lines) |line| way = vec.add(way, if (vec.dot(line.d, drawn.d) < 0) vec.neg(line.d) else line.d);
+        return .{ .o = drawn.o, .d = vec.normalized(way) orelse drawn.d };
     }
 
     /// The line `made` at a tie (`made_lines`: between a tied common block's two edges'
