@@ -342,7 +342,8 @@ pub fn pairOrdered(allocator: std.mem.Allocator, own: []Side, split: usize, out:
     try merge.pairs(&others);
     std.mem.sort([2]u32, out.items, {}, vec.pairBefore);
     std.mem.sort([2]u32, others.items, {}, vec.pairBefore);
-    return if (std.mem.eql([2]u32, out.items, others.items)) .paired else .tied;
+    // By their numbers: a fuzz build's `eql` has no `!=` for a pair
+    return if (std.mem.eql(u32, @ptrCast(out.items), @ptrCast(others.items))) .paired else .tied;
 }
 
 /// Cuts the cycle about the piece at the widest turn between two neighbours of `own`, the angles
