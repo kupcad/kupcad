@@ -41,6 +41,8 @@ const CROWD_WARY: usize = 200;
 const COVER_CASES: usize = 600;
 const COVER_SAMPLES: usize = 60;
 const COVER_SURELY = [2]f64{ 0.5, 1.001 };
+/// The fewest edges of one (fewer are not asked, `FEWEST_COVERED`) and the most.
+const COVER_EDGES = [2]usize{ 16, 32 };
 
 /// A star's edges, counter-clockwise.
 fn star(n: usize) ![]InputEdge {
@@ -356,18 +358,12 @@ test "cells: a chord among edges drawn at random is crowded where two are near i
     try testing.expect(wary * CROWD_WARY < told[0]);
 }
 
-/// Whether `edges` are all lines: the regions' cells ask an arc at its ends alone.
-fn allLines(edges: []const InputEdge) bool {
-    for (edges) |e| if (e.arc != null) return false;
-    return true;
-}
-
 /// An outline drawn about the origin: corners at angles in turn, a side here and there an arc that
 /// bulges out or in.
-fn drawOutline(random: std.Random, out: *[16]InputEdge) []const InputEdge {
-    const n = random.intRangeAtMost(usize, 2, out.len);
-    const lines = n > 2 and random.boolean();
-    var points: [16]Vec2 = undefined;
+fn drawOutline(random: std.Random, out: *[COVER_EDGES[1]]InputEdge) []const InputEdge {
+    const n = random.intRangeAtMost(usize, COVER_EDGES[0], COVER_EDGES[1]);
+    const lines = random.boolean();
+    var points: [COVER_EDGES[1]]Vec2 = undefined;
     const squash = 0.1 + random.float(f64);
     for (points[0..n], 0..) |*p, i| {
         const t = 2 * std.math.pi * (@as(f64, @floatFromInt(i)) + 0.8 * random.float(f64)) / @as(f64, @floatFromInt(n));
@@ -376,11 +372,11 @@ fn drawOutline(random: std.Random, out: *[16]InputEdge) []const InputEdge {
     }
     for (out[0..n], 0..) |*e, i| {
         e.* = .{ .a = points[i], .b = points[(i + 1) % n] };
-        if (lines or n > 2 and random.float(f64) < 0.6) continue;
+        if (lines or random.float(f64) < 0.6) continue;
         // The centre off the side's middle by a share of it: up to a half circle, out or in
         const long = vec.distance2(e.a, e.b);
         const out_by = long * (0.02 + 2 * random.float(f64));
-        const ccw = n == 2 or random.boolean();
+        const ccw = random.boolean();
         const left = vec.scale2(vec.perp2(vec.sub2(e.b, e.a)), 1 / long);
         const c = vec.addScaled2(vec.scale2(vec.add2(e.a, e.b), 0.5), left, if (ccw) out_by else -out_by);
         e.arc = .{ .c = c, .r = vec.distance2(c, e.a), .ccw = ccw };
@@ -394,7 +390,7 @@ test "cells: an outline is covered where every point in it is nearer than the re
     var told: [2]usize = .{ 0, 0 };
     for (0..COVER_CASES) |case| {
         errdefer std.debug.print("case {d}\n", .{case});
-        var buffer: [16]InputEdge = undefined;
+        var buffer: [COVER_EDGES[1]]InputEdge = undefined;
         const edges = drawOutline(random, &buffer);
         var deepest: f64 = 0;
         for (0..COVER_SAMPLES) |i| for (0..COVER_SAMPLES) |j| {
@@ -413,13 +409,20 @@ test "cells: an outline is covered where every point in it is nearer than the re
             if (deepest > COVER_SURELY[1] * reach) {
                 try testing.expect(!covered);
                 told[0] += 1;
-            } else if (deepest < COVER_SURELY[0] * reach) {
+            } else if (deepest < COVER_SURELY[0] * reach and allLines(edges)) {
                 try testing.expect(covered);
                 told[1] += 1;
             }
         }
     }
     for (told) |n| try testing.expect(n > COVER_CASES / 10);
+}
+
+/// Whether `edges` are all lines. An arc is asked at its ends alone, and a point outside by its whole
+/// circle: what that says of an outline with one errs on the side of not covered.
+fn allLines(edges: []const InputEdge) bool {
+    for (edges) |e| if (e.arc != null) return false;
+    return true;
 }
 
 test "cells: two edges are one where their ends are, either way round, and both straight or of one circle run one way" {

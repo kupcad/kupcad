@@ -5302,7 +5302,7 @@ fn arcSpan(a: Vec2, b: Vec2, arc: Arc) Span {
 /// answer for a point a little off the circle (a welded vertex within the zone of it) is
 /// the same whichever piece of the arc asks, which a test against the chord is not. A
 /// point on an end's own radius is that end, or the rounding of one.
-pub fn onArcStrictly(a: Vec2, b: Vec2, arc: Arc, p: Vec2) bool {
+fn onArcStrictly(a: Vec2, b: Vec2, arc: Arc, p: Vec2) bool {
     return strictlyOnArc(a, b, arc, .{ .point = p });
 }
 

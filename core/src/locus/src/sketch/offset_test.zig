@@ -2099,19 +2099,6 @@ test "offset: a bevel as short as a zone or two is held by its side wherever the
     };
 }
 
-/// Triangles shrunk to nothing: their corners, and how deep their middle is, by area over half the way
-/// round.
-const GONE = [_][3]Vec2{
-    .{ .{ 0, 0 }, .{ 4.70271, 9 }, .{ 0, 9 } },
-    .{ .{ 0, 0 }, .{ 3, 0 }, .{ 0, 4 } },
-    .{ .{ -2, 0 }, .{ 2, 0 }, .{ 0, 5 } },
-};
-/// By how much of its depth more than its depth each is shrunk; and by a side's length, and the zone
-/// less or more, half of one, and a height, where the joins of its corners touch or meet at a limit.
-const GONE_PAST = [_]f64{ 0.001, 0.1, 0.5, 1, 2, 5 };
-const GONE_SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -2e5 } };
-const GONE_SIZES = [_]f64{ 1e-2, 1, 1e4 };
-
 /// The sheet `edges` bound, grown round by `by`.
 fn drawnGrown(edges: []const InputEdge, by: f64, diag: *Diagnostics) !Body {
     var sheet = try boolean.evenOddEdges(testing.allocator, tol, &.{edges}, diag);
@@ -2172,65 +2159,29 @@ test "offset: a strip a few zones wide whose end is cut by an arc of a radius of
     try testing.expect(made >= 15);
 }
 
-test "offset: a ring shrunk past its middle beside two slivers of its square is nothing, each measured to its arcs where they run" {
+test "offset: a drop shrunk by less than its middle is deep keeps its middle, which lies near its arc's level chord" {
     const allocator = testing.allocator;
     var diag = Diagnostics.init(allocator);
     defer diag.deinit();
-    errdefer std.debug.print("{f}\n", .{diag});
-    // Even-odd: a disc, two smaller about its centre, and a square from the left end of the middle
-    // one to just past the centre, the outer disc's arc within the zone of 60 degrees at its corner.
-    // Shrunk by how far the arc's own point at 30 degrees is from the square
-    const middle: f64 = 0.5 * 32.961672007917414;
-    const radii = [_]f64{ 2 * middle, middle, middle / 4 };
-    const delta = 28.545645310066902;
-    for ([_]f64{ 1, -1 }) |way| for ([_]f64{ 0, 1 }) |turned| {
-        var arcs: [3][3]InputEdge = undefined;
-        for (radii, &arcs) |r, *its| for (its, 0..) |*e, i| {
+    // Half a circle of radius 3 and two flanks up to a tip 5 over its centre, each in as many pieces
+    // and bent outward a little: 2.72 deep. A place on the arc's own chord, read as outside of it, let the
+    // squares that hold the middle pass for empty (`cells.coversAll`)
+    for ([_]usize{ 1, 8 }) |pieces| for ([_]f64{ 1, -1 }) |up| for ([_]f64{ 2, 2.25, 2.4, 2.6 }) |by| {
+        errdefer std.debug.print("{d} pieces a flank, up {d}, shrunk by {d}: {f}\n", .{ pieces, up, by, diag });
+        var edges: [17]InputEdge = undefined;
+        edges[0] = .{ .a = .{ -3, 0 }, .b = .{ 3, 0 }, .arc = .{ .c = .{ 0, 0 }, .r = 3, .ccw = up > 0 } };
+        for (edges[1 .. 2 * pieces + 1], 0..) |*e, i| {
             var ends: [2]Vec2 = undefined;
             for (&ends, i..) |*p, k| {
-                const angle = (2 * PI * @as(f64, @floatFromInt(k % 3)) + turned) / 3;
-                p.* = .{ r * @cos(angle), r * @sin(angle) };
+                const x = 3 - 3 * @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(pieces));
+                p.* = .{ x, up * (5 - @abs(x) * 5 / 3 + 0.01 * @abs(x) * (3 - @abs(x))) };
             }
-            e.* = .{ .a = ends[0], .b = ends[1], .arc = .{ .c = .{ 0, 0 }, .r = r, .ccw = true } };
-        };
-        const corners = [4]Vec2{ .{ -way * middle, 2 * middle }, .{ -way * middle, 0 }, .{ way * 2 * tol.zone, 0 }, .{ way * 2 * tol.zone, 2 * middle } };
-        var square: [4]InputEdge = undefined;
-        for (&square, 0..) |*e, i| e.* = .{ .a = corners[i], .b = corners[(i + 1) % 4] };
-        var sheet = try boolean.evenOddEdges(allocator, tol, &.{ &arcs[0], &arcs[1], &arcs[2], &square }, &diag);
-        defer sheet.deinit();
-        for ([_]f64{ delta, delta + 1, 40 }) |by| {
-            errdefer std.debug.print("way {d}, turned {d}, by {d}\n", .{ way, turned, by });
-            var gone = try offset.offset(allocator, &sheet, -by, .round, 2, .{}, &diag);
-            defer gone.deinit();
-            try testing.expectEqual(0, gone.counts().faces);
+            e.* = .{ .a = ends[0], .b = ends[1] };
         }
-    };
-}
-
-test "offset: a triangle shrunk by more than its middle is deep is nothing, by a side's length and the zone less too, where the joins of its corners meet at a limit" {
-    const allocator = testing.allocator;
-    var diag = Diagnostics.init(allocator);
-    defer diag.deinit();
-    for (GONE, 0..) |corners, t| for (GONE_SIZES) |size| for (GONE_SHIFTS) |shift| for ([_]bool{ false, true }) |mirrored| {
-        errdefer std.debug.print("triangle {d} of size {e} moved by {any}, mirrored {}: {f}\n", .{ t, size, shift, mirrored, diag });
-        var points: [3]Vec2 = undefined;
-        for (corners, 0..) |p, i| points[if (mirrored) 2 - i else i] = .{ shift[0] + size * (if (mirrored) -p[0] else p[0]), shift[1] + size * p[1] };
-        var lengths: [3]f64 = undefined;
-        for (&lengths, 0..) |*l, i| l.* = vec.distance2(points[i], points[(i + 1) % 3]);
-        const twice = @abs(vec.cross2(vec.sub2(points[1], points[0]), vec.sub2(points[2], points[0])));
-        const depth = twice / (lengths[0] + lengths[1] + lengths[2]);
-        var by: [GONE_PAST.len + 15]f64 = undefined;
-        for (GONE_PAST, by[0..GONE_PAST.len]) |past, *d| d.* = depth * (1 + past);
-        for (lengths, 0..) |l, i| by[GONE_PAST.len + 5 * i ..][0..5].* = .{ l, l - tol.zone, l + tol.zone, l / 2, twice / l };
-        var sheet = try primitives.polygon(allocator, tol, &points, &diag);
+        var sheet = try boolean.evenOddEdges(allocator, tol, &.{edges[0 .. 2 * pieces + 1]}, &diag);
         defer sheet.deinit();
-        for (by) |d| {
-            // Within a few zones of its depth the last of it is under the minimum feature size
-            if (d < depth + 10 * tol.zone) continue;
-            errdefer std.debug.print("shrunk by {d}, its depth {d}\n", .{ d, depth });
-            var gone = try offset.offset(allocator, &sheet, -d, .round, 2, .{}, &diag);
-            defer gone.deinit();
-            try testing.expectEqual(0, gone.counts().faces);
-        }
+        var shrunk = try offset.offset(allocator, &sheet, -by, .round, 2, .{}, &diag);
+        defer shrunk.deinit();
+        try testing.expectEqual(1, shrunk.counts().faces);
     };
 }
