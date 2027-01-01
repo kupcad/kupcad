@@ -1237,10 +1237,10 @@ const Section = struct {
     /// `dir` or back, that they balance. A generator crosses the plane only where the
     /// cylinder is tilted within the zone, one end of it on the plane and one over it, and
     /// beside the crown neither side of it is told from its normal: the line from there ends
-    /// where the end arc comes down on either side. Only where the crown there is on the plane too: one
-    /// past the zone over it parts the two lines, and a generator 1.6 zones down the side of it, given
-    /// to the other's line, had the slice of a leaning roof empty (the conditions' audit of
-    /// 2027-01-01). A plane's one line is balanced as it is.
+    /// where the end arc comes down on either side. Only where the crown there is on the plane
+    /// too: one past the zone over it parts the two lines, and a generator 1.6 zones down the side
+    /// of it, given to the other's line, had the slice of a leaning roof empty (the conditions'
+    /// audit of 2027-01-01). A plane's one line is balanced as it is.
     fn settleRulings(self: *Section, dir: Vec3, axis: Axis, radius: f64) void {
         var open: i32 = 0;
         for (self.marks.items) |m| {

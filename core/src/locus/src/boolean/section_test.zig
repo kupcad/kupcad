@@ -4688,6 +4688,53 @@ test "slice: a part of a ring leaning within the zone, its crown past the zone o
     };
 }
 
+/// A block with a scoop along its top: where its two lips are, across it and in height in zones; how far
+/// over them the scoop's axis is; the slope beside them, up to its ridge; how long it is, how far it
+/// rises along its length, in zones, and how far from the plane its lips are.
+const SCOOP_LIPS = [2]Vec2{ .{ 1.06, 0.228 }, .{ 1.8, 0.49 } };
+const SCOOP_OVER: f64 = 1.2;
+const SCOOP_RIDGE = Vec2{ 0.4, 0.05 };
+const SCOOP_FOOT = [2]f64{ -2.4, 2.4 };
+const SCOOP_DEEP: f64 = 2;
+const SCOOP_LONG = [_]f64{ 0.17, 1 };
+const SCOOP_RISES = [_]f64{ 0, 0.32, -0.32, 0.61, -0.61 };
+const SCOOP_UNDER = [_]f64{ -0.37, 0.13, 0.25 };
+
+test "slice: a block with a scoop whose two lips are on the plane, leaning within the zone, is cut up to the scoop, in every frame" {
+    // Both ends of the scoop's end arcs are on the plane, and each of its two edges there lies in it or
+    // not by where its ends are: a run taken with the other end of an arc had the slice refused
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const a = Vec2{ SCOOP_LIPS[0][0], SCOOP_LIPS[0][1] * tol.zone };
+    const b = Vec2{ SCOOP_LIPS[1][0], SCOOP_LIPS[1][1] * tol.zone };
+    const c = Vec2{ (a[0] + b[0]) / 2 - SCOOP_OVER * (b[1] - a[1]) / (b[0] - a[0]), (a[1] + b[1]) / 2 + SCOOP_OVER };
+    const low = [2]Vec2{ .{ SCOOP_FOOT[0], -SCOOP_DEEP }, .{ SCOOP_FOOT[1], -SCOOP_DEEP } };
+    const outline = [_]primitives.OutlineEdge{
+        .{ .a = b, .b = a, .arc = .{ .c = c, .r = std.math.hypot(a[0] - c[0], a[1] - c[1]), .ccw = false } },
+        .{ .a = a, .b = SCOOP_RIDGE },
+        .{ .a = SCOOP_RIDGE, .b = low[0] },
+        .{ .a = low[0], .b = low[1] },
+        .{ .a = low[1], .b = b },
+    };
+    var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&outline}, &diag);
+    defer sheet.deinit();
+    // Where the far side of the ridge is as high as the lips
+    const left = SCOOP_RIDGE[0] - (SCOOP_RIDGE[0] - low[0][0]) * SCOOP_RIDGE[1] / (SCOOP_RIDGE[1] + SCOOP_DEEP);
+    for (SCOOP_LONG) |long| {
+        var block = try sweep.extrude(talloc.allocator(), &sheet, .{ 0, 0, long }, .{}, &diag);
+        defer block.deinit();
+        for (SCOOP_RISES) |rise| for (SCOOP_UNDER) |under| {
+            errdefer std.debug.print("{d} long, rising {d} zones, {d} zones under its lips\n", .{ long, rise, under });
+            const stand = Affine.rotate(vec.X3, PI / 2.0 - rise * tol.zone / long);
+            // A zone in height is this much along the gentlest slope there, from the lip to the ridge
+            const slope = SCOOP_RIDGE[1] / (a[0] - SCOOP_RIDGE[0]);
+            try nearFrames(&block, stand, -under * tol.zone, (a[0] - left) * long, 4 * tol.zone / slope * (long + 1));
+        };
+    }
+}
+
 /// A roof's upper outline from left to right, `r` the radius of its domes: straight between two
 /// points, or bent up by an arc whose centre is under `c`.
 const RoofEdge = struct { a: Vec2, b: Vec2, c: ?Vec2 = null };
