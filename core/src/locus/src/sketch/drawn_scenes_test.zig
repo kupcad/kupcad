@@ -563,7 +563,7 @@ const SCENES = [_]Scene{
             line(.{ 7.4401, 3.08137 }, .{ 0, 0 }),
         },
     } },
-    .{ .name = "a run of pieces keeps the turn of its arc", .ask = .arrangement, .made = .{ .vertices = 4, .edges = 5, .faces = 2 }, .inputs = &.{
+    .{ .name = "a run of pieces stands where its first and last one stood", .ask = .arrangement, .made = .{ .vertices = 4, .edges = 5, .faces = 2 }, .inputs = &.{
         &.{
             arc(.{ 0.000047, 0 }, .{ 0.00006, -0.000005 }, .{ 0.000047, -0.000005 }, 0.000009, false),
             arc(.{ 0.00006, -0.000005 }, .{ 0.000047, -0.00001 }, .{ 0.000047, -0.000005 }, 0.000009, false),
