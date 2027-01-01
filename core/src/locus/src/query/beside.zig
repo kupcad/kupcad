@@ -348,10 +348,8 @@ fn crossings(out: *Breaks, circle: curves.Circle, plane: curve_surface.Plane) vo
 
 /// Where `circle` turns toward `other` or away.
 fn circleRound(out: *Breaks, circle: curves.Circle, other: curves.Circle) void {
-    for ([_]f64{ 0, std.math.pi }) |middle| {
-        const at = distance.Stationary.ofCircle(other, circle, middle).params(-1, 1);
-        for (at.slice()) |u| out.add(middle + 2 * trig.atan(u));
-    }
+    const at = distance.Stationary.round(other, circle);
+    for (at.slice()) |t| out.add(t);
     // Of two level ones on the line of their centres alone
     bothWays(out, circle.project(other.c));
 }
@@ -389,6 +387,8 @@ fn axisAlong(out: *Breaks, circle: curves.Circle, axis: Axis, half_angle: ?f64) 
             break :cone octics.changes(&lean, Lean.value, squared, -1, 1);
         } else octics.zeros(slope, -1, 1);
         for (at.slice()) |u| out.add(middle + 2 * trig.atan(u));
+        // Where the halves meet, as `distance.Stationary.round`'s
+        out.add(middle + std.math.pi / 2.0);
     }
 }
 
