@@ -1628,16 +1628,15 @@ const Parted = struct {
 
     /// Whether edge `a`, `d` from `b` where it is nearest, and `b` come nearer each other farther on than at
     /// `joint`, the ends of the edge that joins them: bent, one of them an arc, towards the other, with the
-    /// other in its plane or a face. A sweep's side leaning over an arc from the corner's tip is nearer it
-    /// farther on too, at a corner that opens.
+    /// other in its plane. A flat face an arc bends to is asked of by its edges. A sweep's side leaning over
+    /// an arc from the corner's tip is nearer it farther on too, at a corner that opens.
     fn bendsNearer(self: *const Parted, a: Item, b: Feature, joint: [2]types.VertexIndex, d: f64) bool {
         const body = self.body;
         const apart = @min(b.from(body, body.point(joint[0])), (Feature{ .edge = a }).from(body, body.point(joint[1])));
         if (self.decide.within(d, apart) != .same) return false;
         const arc, const other = switch (b) {
             .edge => |e| if (a.arc) |arc| .{ arc, e } else .{ e.arc orelse return false, a },
-            .face => return a.arc != null,
-            .vertex => return false,
+            .vertex, .face => return false,
         };
         const n = arc.circle.normal();
         const off = beside.farthest(other.run(body), .{ .plane = .{ .n = n, .d = vec.dot(n, arc.circle.c) } }).?;
@@ -1763,9 +1762,8 @@ const Parted = struct {
         return false;
     }
 
-    /// `endsSide` of an arc whose ends' larger gap is `gap`.
+    /// `endsSide` of an arc whose ends' larger gap is `gap`; an end on `f` is refused as that corner.
     fn endsRoundSide(self: *Parted, item: Item, f: types.FaceIndex, gap: f64) Error!bool {
-        if (self.liesOn(item.ends[0], f)) return false;
         try self.prepare();
         return self.joinedBySide(item, f, incidence.reach(self.decide.tol, gap));
     }
