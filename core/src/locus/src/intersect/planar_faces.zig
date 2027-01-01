@@ -765,28 +765,145 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
 }
 
 /// A planar face two hold points in common with (`acrossPlaces`): how its boundary is read, and its
-/// edges in trees where the caller keeps them.
+/// edges in trees where the caller keeps them. Or several faces on one plane as the one they would
+/// be joined (`joined`), the edges between them no boundary: whether they may be is asked before
+/// they are (`liesOver`).
 pub const Side = struct {
     body: *const Body,
     f: types.FaceIndex,
     read: in_face.Boundary = .own,
     index: ?*const face_edges.FaceEdges = null,
+    joined: ?Joined = null,
+
+    /// The faces read as one, `f` among them, on its plane's record: listed, and the set of them.
+    pub const Joined = struct { faces: []const types.FaceIndex, set: *const std.DynamicBitSetUnmanaged };
+
+    /// What a face's boundary is made of: an edge, by a coedge of it, or a loop's lone vertex.
+    const Part = union(enum) { coedge: types.CoedgeIndex, vertex: types.VertexIndex };
+
+    /// The parts of the boundary, a joined face's without the edges between its own.
+    const Parts = struct {
+        side: *const Side,
+        next_face: usize = 0,
+        loops: ?traverse.Loops = null,
+        coedges: ?traverse.Coedges = null,
+
+        fn next(self: *Parts, diag: *Diagnostics) Error!?Part {
+            const body = self.side.body;
+            while (true) {
+                if (self.coedges) |*it| {
+                    while (it.next() catch return corrupt(diag)) |c| if (!self.side.isWithin(c)) return .{ .coedge = c };
+                    self.coedges = null;
+                }
+                if (self.loops) |*loops| {
+                    if (loops.next() catch return corrupt(diag)) |l| {
+                        self.coedges = traverse.Coedges.init(body, l);
+                        if (body.loop(l).vertex != .none) return .{ .vertex = body.loop(l).vertex };
+                        continue;
+                    }
+                }
+                const faces = if (self.side.joined) |j| j.faces else (&self.side.f)[0..1];
+                if (self.next_face == faces.len) return null;
+                self.loops = traverse.Loops.init(body, faces[self.next_face]);
+                self.next_face += 1;
+            }
+        }
+    };
+
+    fn parts(self: *const Side) Parts {
+        return .{ .side = self };
+    }
+
+    /// Whether coedge `c`'s edge is between two of the faces read as one.
+    fn isWithin(self: *const Side, c: types.CoedgeIndex) bool {
+        return if (self.joined) |j| face_edges.FaceEdges.isBetween(self.body, c, j.set) else false;
+    }
 
     /// Where `p`, no vertex, lies in the face by the loops alone.
-    fn byLoops(self: Side, p: Vec3, diag: *Diagnostics) Error!in_face.Place {
-        return in_face.byLoops(self.body, self.f, p, self.index, diag);
+    fn byLoops(self: *const Side, p: Vec3, diag: *Diagnostics) Error!in_face.Place {
+        const j = self.joined orelse return in_face.byLoops(self.body, self.f, p, self.index, diag);
+        if (self.index) |i| if (i.flat != null) return in_face.byLoops(self.body, self.f, p, i, diag);
+        const body = self.body;
+        const frame = frameOf(body, self.f) orelse return notPlanar(diag, self.f);
+        const at = frame.toLocal(p);
+        // One count of them all: a point on an edge between two is on the boundary of either
+        var count: in_face.Crossings = .{ .at = .{ at[0], at[1] }, .read_on = .exact };
+        var it = self.parts();
+        while (try it.next(diag)) |part| switch (part) {
+            .vertex => {},
+            .coedge => |c| {
+                // A curve the count does not take leaves each face to its winding
+                count.add(in_face.pieceOf(body, frame, c) orelse {
+                    for (j.faces) |f| if (try in_face.byLoops(body, f, p, null, diag) != .outside) return .inside;
+                    return .outside;
+                });
+                if (count.on) return .boundary;
+            },
+        };
+        return if (count.holds()) .inside else .outside;
+    }
+
+    /// Where `p`, reaching `gap`, lies in the face (`in_face.placeWithin`).
+    fn placeWithin(self: *const Side, decide: incidence.Decider, p: Vec3, gap: f64, diag: *Diagnostics) Error!in_face.Placed {
+        if (self.joined == null) return in_face.placeWithin(decide, self.read, self.body, self.f, p, gap, self.index, diag);
+        var on: canonical.Verdict = .apart;
+        if (self.index) |i| on = i.boundaryVerdict(decide, self.read, self.body, p, gap) else {
+            var it = self.parts();
+            while (try it.next(diag)) |part| on = in_face.onEither(on, switch (part) {
+                .coedge => |c| self.read.onEdge(decide, self.body, self.body.coedge(c).edge, p, gap),
+                .vertex => |v| decide.onCurve(vec.distance(self.read.point(self.body, v), p), gap),
+            });
+        }
+        return switch (on) {
+            .same => .boundary,
+            .at_tolerance => |c| .{ .at_tolerance = c },
+            .apart => if (try self.byLoops(p, diag) == .outside) .outside else .inside,
+        };
+    }
+
+    /// The distance from `p` to the face's boundary (`in_face.boundaryDistance`).
+    fn fromBoundary(self: *const Side, p: Vec3, diag: *Diagnostics) Error!f64 {
+        if (self.joined == null) return in_face.boundaryDistance(self.body, self.f, p, diag);
+        var nearest = std.math.inf(f64);
+        var it = self.parts();
+        while (try it.next(diag)) |part| nearest = @min(nearest, switch (part) {
+            .coedge => |c| in_face.boundaryEdgeDistance(self.body, self.body.coedge(c).edge, p),
+            .vertex => |v| vec.distance(self.body.point(v), p),
+        });
+        return nearest;
+    }
+
+    /// The size a distance from the face's boundary is rounded at (`in_face.boundarySize`).
+    fn boundarySize(self: *const Side, diag: *Diagnostics) Error!f64 {
+        const j = self.joined orelse return in_face.boundarySize(self.body, self.f, diag);
+        var size: f64 = 0;
+        for (j.faces) |f| size = @max(size, try in_face.boundarySize(self.body, f, diag));
+        return size;
+    }
+
+    /// The largest gap of the vertices on the face's boundary.
+    fn largestGap(self: *const Side, diag: *Diagnostics) Error!f64 {
+        var gap: f64 = 0;
+        var it = self.parts();
+        while (try it.next(diag)) |part| gap = @max(gap, self.body.vertex(switch (part) {
+            .coedge => |c| self.body.coedgeStart(c),
+            .vertex => |v| v,
+        }).gap);
+        return gap;
     }
 
     /// Whether the face's boundary comes within `within` of `p`.
-    fn comesWithin(self: Side, p: Vec3, within: f64, diag: *Diagnostics) Error!bool {
-        return if (self.index) |i| i.comesWithin(self.body, p, within) else in_face.nearEdge(self.body, self.f, p, within, diag);
+    fn comesWithin(self: *const Side, p: Vec3, within: f64, diag: *Diagnostics) Error!bool {
+        if (self.index) |i| return i.comesWithin(self.body, p, within);
+        return if (self.joined != null) try self.fromBoundary(p, diag) <= within else in_face.nearEdge(self.body, self.f, p, within, diag);
     }
 };
 
 /// What a segment between two shared points is asked for: to cut the faces along it (`cut`, the
 /// paves), which another shared point near it leaves no room for, or whether they lie on each other
-/// (`shared`, the overlap rules).
-pub const Room = enum { cut, shared };
+/// (`shared`, the overlap rules), or whether they do anywhere (`any`, `liesOver`: one found clear of
+/// every limit ends the search).
+pub const Room = enum { cut, shared, any };
 
 /// A segment two faces lie on each other along, between two of the points they share: which two,
 /// and what it hangs on where that is at its limit to rounding.
@@ -829,15 +946,6 @@ pub fn acrossPlaces(allocator: std.mem.Allocator, sides: [2]Side, line: Vec3, po
         planeOf(frameOf(sides[0].body, sides[0].f) orelse return notPlanar(diag, sides[0].f)),
         planeOf(frameOf(sides[1].body, sides[1].f) orelse return notPlanar(diag, sides[1].f)),
     };
-    // Many gaps are asked of the faces' edges in trees
-    var gaps = sides;
-    var trees: [2]?face_edges.FaceEdges = .{ null, null };
-    defer for (&trees) |*tree| if (tree.*) |*t| t.deinit(allocator);
-    if (held.items.len >= face_edges.INDEXED_AT_LEAST and !scan.scanning()) for (&gaps, &trees) |*side, *tree| {
-        if (side.index != null) continue;
-        tree.* = try face_edges.FaceEdges.build(allocator, side.body, side.f, tol.xsect, diag);
-        side.index = &tree.*.?;
-    };
     // What they lie in square to the line
     var box: geometry.Box3 = .empty;
     var gap: f64 = 0;
@@ -845,12 +953,22 @@ pub fn acrossPlaces(allocator: std.mem.Allocator, sides: [2]Side, line: Vec3, po
         box.grow(vec.addScaled(points[h.point].p, line, -h.at));
         gap = @max(gap, points[h.point].gap);
     }
+    // Many gaps and segments are asked of the faces' edges in trees
+    var asked = sides;
+    var trees: [2]?face_edges.FaceEdges = .{ null, null };
+    defer for (&trees) |*tree| if (tree.*) |*t| t.deinit(allocator);
+    if (held.items.len >= face_edges.INDEXED_AT_LEAST and !scan.scanning()) for (&asked, &trees) |*side, *tree| {
+        if (side.index != null) continue;
+        const reach = incidence.reach(tol, gap) + try side.largestGap(diag) + tol.zone + canonical.widestBand(tol);
+        tree.* = if (side.joined) |j| try .buildJoined(allocator, side.body, j.faces, j.set, reach, diag) else try .build(allocator, side.body, side.f, reach, diag);
+        side.index = &tree.*.?;
+    };
     var from: usize = 0;
     for (1..held.items.len + 1) |k| {
         if (k < held.items.len) {
             const x = held.items[k - 1];
             const y = held.items[k];
-            if (x.place == y.place or scan.scanning() or !try closedBetween(gaps, line, .{ x.at, y.at }, box, incidence.reach(tol, gap) + tol.zone, diag)) continue;
+            if (x.place == y.place or scan.scanning() or !try closedBetween(asked, line, .{ x.at, y.at }, box, incidence.reach(tol, gap) + tol.zone, diag)) continue;
         }
         const run = held.items[from..k];
         from = k;
@@ -866,25 +984,72 @@ pub fn acrossPlaces(allocator: std.mem.Allocator, sides: [2]Side, line: Vec3, po
                 const y = run[j];
                 if (y.place < x.place + 2 or y.place <= past or (reached != null and y.place < reached.?)) break;
                 work.add(.shared_pairs, 1);
-                const lies = try liesInBoth(allocator, sides, points[x.point], points[y.point], tol, diag) orelse continue;
-                const at = lies.at orelse switch (passesNear(planes, points, run, x.point, y.point, tol)) {
-                    .same => switch (if (room == .cut) canonical.Verdict.same else try narrow(sides, points[x.point], points[y.point], tol, diag)) {
-                        .same => continue,
-                        .apart => null,
-                        .at_tolerance => |c| Band.Met{ .face = sides[0].f, .comparison = c },
-                    },
+                // To cut along, one near another is none, and most of a saw's: asked first
+                const near = passesNear(planes, points, run, i, j, tol);
+                if (near == .same and room == .cut) continue;
+                const lies = try liesInBoth(allocator, asked, points[x.point], points[y.point], tol, diag) orelse continue;
+                const at = lies.at orelse switch (if (near == .same) try narrow(asked, points[x.point], points[y.point], tol, diag) else near) {
+                    .same => continue,
                     .apart => null,
                     .at_tolerance => |c| Band.Met{ .face = sides[0].f, .comparison = c },
                 };
                 try found.append(allocator, .{ .ends = .{ x.point, y.point }, .at = at });
                 // One at its limit hides none shorter
                 if (at == null) reached = y.place;
+                if (at == null and room == .any) return;
             }
             farthest = @max(farthest, reached orelse 0);
             // Another of its own place may reach as far
             if (i + 1 == run.len or run[i + 1].place != x.place) past = farthest;
         }
     }
+}
+
+/// Whether the two faces of `sides`, facing opposite ways, lie on each other somewhere between
+/// `points`, corners both have: along the segment between two next to each other along the faces'
+/// line, or past others where the corners bend (`acrossPlaces`), clear of both boundaries
+/// (`liesInBoth`). What `meet` finds of the two once they are faces of a body, asked before some are
+/// joined into one (`Side.joined`) of what each joining makes, and of nothing else: two faces that
+/// lie on each other neither joined are found by the rules. Between two next to each other by the
+/// middle alone, as `meet` reads a gap (`gapInBoth`): asked of the whole segment too, one from a corner
+/// beside a face's cut-out left the face joined, and the rules refused it. `points` are put in order.
+///
+/// In every order (`Along.places`), planes parallel within the angular tolerance having no line. At
+/// a limit to rounding, the comparison it hangs on.
+pub fn liesOver(allocator: std.mem.Allocator, sides: [2]Side, points: []Mark, tol: Tolerance, diag: *Diagnostics) Error!canonical.Verdict {
+    if (points.len < 2) return .apart;
+    const a = (frameOf(sides[0].body, sides[0].f) orelse return notPlanar(diag, sides[0].f)).z;
+    const b = (frameOf(sides[1].body, sides[1].f) orelse return notPlanar(diag, sides[1].f)).z;
+    const parallel = parallelPlanes(a, b, tol);
+    const line = lineDirection(vec.normalized(vec.cross(a, b)) orelse vec.X3);
+    const starts = try allocator.alloc(usize, 2 * points.len + 1);
+    defer allocator.free(starts);
+    var places: usize = 1;
+    starts[0] = 0;
+    starts[1] = points.len;
+    if (parallel != .same) {
+        const order: Along = .{ .line = line, .opposite = false, .one = tol.zone };
+        switch (order.places(Mark, points, {}, markPoint, markInBoth, tol.angleSine(), starts)) {
+            .groups => |n| places = n,
+            .refused => |refusal| return .{ .at_tolerance = refusal.steep.comparison },
+        }
+    }
+    var lies: canonical.Verdict = .apart;
+    for (0..places) |k| {
+        const next_end = starts[@min(k + 2, places)];
+        for (starts[k]..starts[k + 1]) |i| for (i + 1..next_end) |j| {
+            const found = try middleInBoth(sides, points[i], points[j], tol, diag) orelse continue;
+            lies = canonical.either(lies, if (found.at) |met| .{ .at_tolerance = met.comparison } else .same);
+            if (lies == .same) return .same;
+        };
+    }
+    if (places > 2) {
+        var across: std.ArrayList(Across) = .empty;
+        defer across.deinit(allocator);
+        try acrossPlaces(allocator, sides, line, points, starts[0 .. places + 1], .any, tol, &across, diag);
+        for (across.items) |found| lies = canonical.either(lies, if (found.at) |met| .{ .at_tolerance = met.comparison } else .same);
+    }
+    return lies;
 }
 
 /// A point two faces share: its number, its place along their line, and where on it.
@@ -903,27 +1068,37 @@ fn bends(points: []const Mark, held: []const Held, tol: Tolerance) bool {
     return false;
 }
 
-/// Whether the segment between `points` `m` and `n` comes within the tolerance of another of `run`'s
-/// in either face's plane, where what the two leave between them is no wider than the tolerance and
-/// nothing of the faces lies on each other: the segments from that point to the two are asked
-/// themselves. Not so where those have others near them in turn, which the rules ask (`narrow`). In the planes, as the paves' pieces are held apart in them (`sectionsApart`): a
+/// Whether the segment between the points of `run`'s `i`-th and `j`-th comes within the tolerance of
+/// another of `run`'s in either face's plane, where what the two leave between them is no wider than
+/// the tolerance and nothing of the faces lies on each other: the segments from that point to the two
+/// are asked themselves. Not so where those have others near them in turn, which the rules ask
+/// (`narrow`). In the planes, as the paves' pieces are held apart in them (`sectionsApart`): a
 /// corner on two faces at 76° was the tolerance and a rounding off the segment past it, and a
 /// quarter of that in the plane of one.
-fn passesNear(planes: [2]Plane, points: []const Mark, run: []const Held, m: usize, n: usize, tol: Tolerance) canonical.Verdict {
+fn passesNear(planes: [2]Plane, points: []const Mark, run: []const Held, i: usize, j: usize, tol: Tolerance) canonical.Verdict {
+    const m = points[run[i].point].p;
+    const n = points[run[j].point].p;
+    // The line runs in both planes, so one near the segment is no farther along it from its ends
+    const past = if (scan.scanning()) std.math.inf(f64) else tol.xsect + tol.zone;
     var near: canonical.Verdict = .apart;
-    for (run) |h| {
-        if (h.point == m or h.point == n) continue;
+    var back = i;
+    while (back > 0 and run[back - 1].at >= run[i].at - past) back -= 1;
+    // From the first end on: a corner next to it is the one near most of a saw's segments
+    for ([2][]const Held{ run[i..], run[back..i] }) |part| for (part) |h| {
+        if (h.at > run[j].at + past) break;
+        if (h.point == run[i].point or h.point == run[j].point) continue;
+        work.add(.shared_near, 1);
         const v = points[h.point].p;
-        const decide: incidence.Decider = .{ .tol = tol, .scale = canonical.magnitude(&.{ v, points[m].p, points[n].p }) };
+        const decide: incidence.Decider = .{ .tol = tol, .scale = canonical.magnitude(&.{ v, m, n }) };
         for (planes) |plane| {
-            const a = vec.sub(points[m].p, v);
-            const b = vec.sub(points[n].p, v);
+            const a = vec.sub(m, v);
+            const b = vec.sub(n, v);
             const from = vec.addScaled(a, plane.n, -vec.dot(a, plane.n));
             const to = vec.addScaled(b, plane.n, -vec.dot(b, plane.n));
             near = canonical.either(near, decide.within(incidence.segmentDistance(from, to, vec.ZERO3), tol.xsect));
             if (near == .same) return near;
         }
-    }
+    };
     return near;
 }
 
@@ -937,20 +1112,20 @@ fn narrow(sides: [2]Side, m: Mark, n: Mark, tol: Tolerance, diag: *Diagnostics) 
     const middle = vec.lerp(m.p, n.p, 0.5);
     const limit = incidence.reach(tol, @max(m.gap, n.gap));
     var near: canonical.Verdict = .apart;
-    for (sides) |side| {
+    for (&sides) |*side| {
         const plane = planeOf(frameOf(side.body, side.f) orelse return notPlanar(diag, side.f));
-        var loops = traverse.Loops.init(side.body, side.f);
-        while (loops.next() catch return corrupt(diag)) |l| {
-            var it = traverse.Coedges.init(side.body, l);
-            while (it.next() catch return corrupt(diag)) |c| {
-                const edge = side.body.edge(side.body.coedge(c).edge);
-                if (edge.curve.kind != .line) return .same;
-                var ends = [2]Vec3{ vec.sub(side.body.point(edge.start), middle), vec.sub(side.body.point(edge.end), middle) };
-                const decide: incidence.Decider = .{ .tol = tol, .scale = canonical.magnitude(&.{ middle, side.body.point(edge.start), side.body.point(edge.end) }) };
-                for (&ends) |*e| e.* = vec.addScaled(e.*, plane.n, -vec.dot(e.*, plane.n));
-                near = canonical.either(near, decide.within(incidence.segmentDistance(ends[0], ends[1], vec.ZERO3), limit));
-                if (near == .same) return near;
-            }
+        var parts = side.parts();
+        while (try parts.next(diag)) |part| {
+            const edge = side.body.edge(side.body.coedge(switch (part) {
+                .coedge => |c| c,
+                .vertex => continue,
+            }).edge);
+            if (edge.curve.kind != .line) return .same;
+            var ends = [2]Vec3{ vec.sub(side.body.point(edge.start), middle), vec.sub(side.body.point(edge.end), middle) };
+            const decide: incidence.Decider = .{ .tol = tol, .scale = canonical.magnitude(&.{ middle, side.body.point(edge.start), side.body.point(edge.end) }) };
+            for (&ends) |*e| e.* = vec.addScaled(e.*, plane.n, -vec.dot(e.*, plane.n));
+            near = canonical.either(near, decide.within(incidence.segmentDistance(ends[0], ends[1], vec.ZERO3), limit));
+            if (near == .same) return near;
         }
     }
     return near;
@@ -964,7 +1139,7 @@ fn closedBetween(sides: [2]Side, line: Vec3, ends: [2]f64, box: geometry.Box3, r
     if ((ends[1] - ends[0]) / 2 <= reach) return false;
     const middle = vec.addScaled(vec.lerp(box.min, box.max, 0.5), line, (ends[0] + ends[1]) / 2);
     const around = vec.distance(box.min, box.max) / 2 + reach;
-    for (sides) |side| {
+    for (&sides) |*side| {
         if (try side.byLoops(middle, diag) != .outside) continue;
         if (!try side.comesWithin(middle, around, diag)) return true;
     }
@@ -1345,15 +1520,29 @@ fn gapInBoth(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.Face
     return taken_a and taken_b;
 }
 
+/// Two faces on each other along a segment; at a limit to rounding, `at` says which.
+const Lies = struct { at: ?Band.Met };
+
 /// Whether two faces lie on each other along the segment between points `m` and `n` they share, with
-/// others between them along their line: its middle, reaching the larger of its ends' gaps as a
-/// piece's does, inside both and beyond reach of their boundaries, and all of it in both
-/// (`keepsIn`). Null when they do not; at a limit to rounding, `at` says which.
-fn liesInBoth(allocator: std.mem.Allocator, sides: [2]Side, m: Mark, n: Mark, tol: Tolerance, diag: *Diagnostics) Error!?struct { at: ?Band.Met } {
+/// others between them along their line: by its middle (`middleInBoth`), and all of it in both
+/// (`keepsIn`). Null when they do not.
+fn liesInBoth(allocator: std.mem.Allocator, sides: [2]Side, m: Mark, n: Mark, tol: Tolerance, diag: *Diagnostics) Error!?Lies {
+    var lies = try middleInBoth(sides, m, n, tol, diag) orelse return null;
+    for (&sides) |*side| switch (try keepsIn(allocator, side, m, n, tol, diag)) {
+        .apart => return null,
+        .same => {},
+        .at_tolerance => |c| lies.at = lies.at orelse .{ .face = side.f, .comparison = c },
+    };
+    return lies;
+}
+
+/// Whether the middle of points `m` and `n` two faces share, reaching the larger of their gaps as a
+/// piece's does, is inside both and beyond reach of their boundaries. Null when it is not.
+fn middleInBoth(sides: [2]Side, m: Mark, n: Mark, tol: Tolerance, diag: *Diagnostics) Error!?Lies {
     const middle = vec.lerp(m.p, n.p, 0.5);
     const decide: incidence.Decider = .{ .tol = tol, .scale = canonical.magnitude(&.{middle}) };
     var at: ?Band.Met = null;
-    for (sides) |side| switch (try in_face.placeWithin(decide, side.read, side.body, side.f, middle, @max(m.gap, n.gap), side.index, diag)) {
+    for (&sides) |*side| switch (try side.placeWithin(decide, middle, @max(m.gap, n.gap), diag)) {
         .outside, .boundary => return null,
         .inside => {},
         .at_tolerance => |c| {
@@ -1361,18 +1550,13 @@ fn liesInBoth(allocator: std.mem.Allocator, sides: [2]Side, m: Mark, n: Mark, to
             at = at orelse .{ .face = side.f, .comparison = c };
         },
     };
-    for (sides) |side| switch (try keepsIn(allocator, side, m, n, tol, diag)) {
-        .apart => return null,
-        .same => {},
-        .at_tolerance => |c| at = at orelse .{ .face = side.f, .comparison = c },
-    };
     return .{ .at = at };
 }
 
 /// Whether the segment between marks `m` and `n` lies in the face of `side` all along, its boundary
 /// included: each part of it between two places where it passes over the boundary inside by the
 /// face's loops, or within reach of the boundary all along (`keepsWithin`).
-fn keepsIn(allocator: std.mem.Allocator, side: Side, m: Mark, n: Mark, tol: Tolerance, diag: *Diagnostics) Error!canonical.Verdict {
+fn keepsIn(allocator: std.mem.Allocator, side: *const Side, m: Mark, n: Mark, tol: Tolerance, diag: *Diagnostics) Error!canonical.Verdict {
     const body = side.body;
     const f = side.f;
     const plane = planeOf(frameOf(body, f) orelse return notPlanar(diag, f));
@@ -1384,34 +1568,34 @@ fn keepsIn(allocator: std.mem.Allocator, side: Side, m: Mark, n: Mark, tol: Tole
     var at: std.ArrayList(f64) = .empty;
     defer at.deinit(allocator);
     try at.append(allocator, 0);
-    var loops = traverse.Loops.init(body, f);
-    while (loops.next() catch return corrupt(diag)) |l| {
-        var it = traverse.Coedges.init(body, l);
-        while (it.next() catch return corrupt(diag)) |c| {
-            const edge = body.edge(body.coedge(c).edge);
-            if (edge.flags.degenerate) continue;
-            var crossed: [2]Vec3 = undefined;
-            var count: usize = 0;
-            if (edge.curve.kind == .line) {
-                const q0 = body.point(edge.start);
-                const q1 = body.point(edge.end);
-                const s0 = wall.height(q0);
-                const s1 = wall.height(q1);
-                if ((s0 <= 0) == (s1 <= 0)) continue;
-                crossed[0] = incidence.planeCrossing(q0, s0, q1, s1);
-                count = 1;
-            } else {
-                const curve = body.geometry.curve(edge.curve);
-                const roots = try curve_surface.curvePlane(curve, edge.t0, edge.t1, wall, 0, .{ false, false }, diag);
-                for (roots.params()) |t| {
-                    crossed[count] = curve.eval(t);
-                    count += 1;
-                }
+    var parts = side.parts();
+    while (try parts.next(diag)) |part| {
+        const edge = body.edge(body.coedge(switch (part) {
+            .coedge => |c| c,
+            .vertex => continue,
+        }).edge);
+        if (edge.flags.degenerate) continue;
+        var crossed: [2]Vec3 = undefined;
+        var count: usize = 0;
+        if (edge.curve.kind == .line) {
+            const q0 = body.point(edge.start);
+            const q1 = body.point(edge.end);
+            const s0 = wall.height(q0);
+            const s1 = wall.height(q1);
+            if ((s0 <= 0) == (s1 <= 0)) continue;
+            crossed[0] = incidence.planeCrossing(q0, s0, q1, s1);
+            count = 1;
+        } else {
+            const curve = body.geometry.curve(edge.curve);
+            const roots = try curve_surface.curvePlane(curve, edge.t0, edge.t1, wall, 0, .{ false, false }, diag);
+            for (roots.params()) |t| {
+                crossed[count] = curve.eval(t);
+                count += 1;
             }
-            for (crossed[0..count]) |q| {
-                const t = vec.dot(vec.sub(q, m.p), level) / vec.dot(level, level);
-                if (t > 0 and t < 1) try at.append(allocator, t);
-            }
+        }
+        for (crossed[0..count]) |q| {
+            const t = vec.dot(vec.sub(q, m.p), level) / vec.dot(level, level);
+            if (t > 0 and t < 1) try at.append(allocator, t);
         }
     }
     try at.append(allocator, 1);
@@ -1422,7 +1606,7 @@ fn keepsIn(allocator: std.mem.Allocator, side: Side, m: Mark, n: Mark, tol: Tole
         if (try side.byLoops(vec.lerp(m.p, n.p, (t0 + t1) / 2), diag) != .outside) continue;
         const from: Mark = if (t0 == 0) m else .{ .p = vec.lerp(m.p, n.p, t0), .gap = 0 };
         const to: Mark = if (t1 == 1) n else .{ .p = vec.lerp(m.p, n.p, t1), .gap = 0 };
-        kept = canonical.both(kept, try keepsWithin(body, f, from, to, tol, diag));
+        kept = canonical.both(kept, try keepsWithin(side, from, to, tol, diag));
         if (kept == .apart) return .apart;
     }
     return kept;
@@ -1450,14 +1634,14 @@ fn keepsIn(allocator: std.mem.Allocator, side: Side, m: Mark, n: Mark, tol: Tole
 fn gapIn(body: *const Body, f: types.FaceIndex, m: Mark, n: Mark, mid: At, placed_at: in_face.Placed, tol: Tolerance, band: *Band, diag: *Diagnostics) Error!bool {
     if (placed_at == .inside or try mid.ends[0].endsAnEdgeOf(mid.ends[1], body, f, diag)) return true;
     if (try in_face.byLoops(body, f, mid.p, null, diag) != .outside) return true;
-    return switch (try keepsWithin(body, f, m, n, tol, diag)) {
+    return switch (try keepsWithin(&.{ .body = body, .f = f }, m, n, tol, diag)) {
         .same => true,
         .apart => false,
         .at_tolerance => |c| try band.take(body, f, mid.p, .{ .at_tolerance = c }, diag) == .boundary,
     };
 }
 
-/// Whether the segment between marks `m` and `n` keeps within reach of face `f`'s boundary
+/// Whether the segment between marks `m` and `n` keeps within reach of the boundary of `side`'s face
 /// all along: every point of it within the intersection tolerance of the boundary
 /// (`in_face.boundaryDistance`, as `placed` puts a point with no gap on it) or within its
 /// reach of an end (each end on the boundary by its own decision, its gap its own). Its
@@ -1479,14 +1663,13 @@ fn gapIn(body: *const Body, f: types.FaceIndex, m: Mark, n: Mark, mid: At, place
 /// 2e3 from the origin, 1e10 parts, a hang (the locus session on e2f02498, hc). The
 /// verdict is the one that search would have reached: no point of such a part lies beyond
 /// the band, and its end lies in it.
-fn keepsWithin(body: *const Body, f: types.FaceIndex, m: Mark, n: Mark, tol: Tolerance, diag: *Diagnostics) Error!canonical.Verdict {
+fn keepsWithin(side: *const Side, m: Mark, n: Mark, tol: Tolerance, diag: *Diagnostics) Error!canonical.Verdict {
     const span: Span = .{
-        .body = body,
-        .f = f,
+        .side = side,
         .m = m,
         .n = n,
         .length = vec.distance(m.p, n.p),
-        .decide = .{ .tol = tol, .scale = @max(canonical.magnitude(&.{ m.p, n.p }), try in_face.boundarySize(body, f, diag)) },
+        .decide = .{ .tol = tol, .scale = @max(canonical.magnitude(&.{ m.p, n.p }), try side.boundarySize(diag)) },
         .reach = incidence.reach(tol, 0),
         .diag = diag,
     };
@@ -1497,8 +1680,7 @@ fn keepsWithin(body: *const Body, f: types.FaceIndex, m: Mark, n: Mark, tol: Tol
 
 /// The segment `keepsWithin` measures, from mark `m` (at 0) to mark `n` (at 1).
 const Span = struct {
-    body: *const Body,
-    f: types.FaceIndex,
+    side: *const Side,
     m: Mark,
     n: Mark,
     length: f64,
@@ -1514,7 +1696,7 @@ const Span = struct {
     /// end less that end's gap.
     fn farthest(self: Span, t: f64) Error!f64 {
         const p = self.at(t);
-        return @min(self.toEnds(p), try in_face.boundaryDistance(self.body, self.f, p, self.diag));
+        return @min(self.toEnds(p), try self.side.fromBoundary(p, self.diag));
     }
 
     fn toEnds(self: Span, p: Vec3) f64 {
@@ -1566,20 +1748,19 @@ const Span = struct {
             held = canonical.either(held, self.holds(@max(vec.distance(p0, end.p), vec.distance(p1, end.p)) - end.gap));
             if (held == .same) return held;
         }
-        var loops = traverse.Loops.init(self.body, self.f);
-        while (loops.next() catch return corrupt(self.diag)) |l| {
-            const v = self.body.loop(l).vertex;
-            if (v != .none) {
-                held = canonical.either(held, self.holds(@max(vec.distance(p0, self.body.point(v)), vec.distance(p1, self.body.point(v)))));
-                if (held == .same) return held;
-            }
-            var it = traverse.Coedges.init(self.body, l);
-            while (it.next() catch return corrupt(self.diag)) |c| {
-                const e = self.body.coedge(c).edge;
-                if (self.body.edge(e).curve.kind != .line) continue;
-                held = canonical.either(held, self.holds(@max(in_face.edgeDistance(self.body, e, p0), in_face.edgeDistance(self.body, e, p1))));
-                if (held == .same) return held;
-            }
+        const body = self.side.body;
+        var parts = self.side.parts();
+        while (try parts.next(self.diag)) |part| {
+            const farther = switch (part) {
+                .vertex => |v| @max(vec.distance(p0, body.point(v)), vec.distance(p1, body.point(v))),
+                .coedge => |c| straight: {
+                    const e = body.coedge(c).edge;
+                    if (body.edge(e).curve.kind != .line) continue;
+                    break :straight @max(in_face.edgeDistance(body, e, p0), in_face.edgeDistance(body, e, p1));
+                },
+            };
+            held = canonical.either(held, self.holds(farther));
+            if (held == .same) return held;
         }
         return held;
     }

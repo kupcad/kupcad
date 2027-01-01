@@ -65,6 +65,7 @@ const condition = @import("../topology/condition.zig");
 const Smooth = @import("../topology/smooth.zig").Smooth;
 const work = @import("../work.zig");
 const scan = @import("../spatial/scan.zig");
+const union_find = @import("../math/union_find.zig");
 const Body = body_mod.Body;
 const Piece = planar_faces.Piece;
 const Vec2 = vec.Vec2;
@@ -411,7 +412,7 @@ pub fn refuseNear(allocator: std.mem.Allocator, body: *const Body, index: *const
     }
     var folds: std.ArrayList(Fold) = .empty;
     defer folds.deinit(allocator);
-    try foldsBack(allocator, body, index, parted.decide, &folds, diag);
+    try foldsBack(allocator, body, index.faces, null, parted.decide, &folds, diag);
     if (folds.items.len > 0) try refuseFolded(allocator, body, index, folds.items, tol, options, diag);
     return null;
 }
@@ -472,11 +473,11 @@ pub fn mayRefuseMade(body: *const Body, apart: f64, options: diagnostics.Options
     return apart < nearReach(tol) + 2 * gap + 2 * nearBand(body, tol);
 }
 
-/// Two planar faces folded back over each other (`foldsBack`): their places in the index, the
+/// Two planar faces folded back over each other (`foldsBack`): their places in its list, the
 /// lesser first, and how far off the line of the two farthest apart the corners they share lie.
 pub const Fold = struct { faces: [2]u32, off: f64 };
 
-/// The pairs of planar faces of `body`, whose faces `index` holds, that may lie back over
+/// The pairs of planar faces of `body`, `faces` all of them, that may lie back over
 /// each other where they share corners, features no nearer than the minimum feature size,
 /// appended to `folds`: two faces facing opposite ways that share corners off one line,
 /// whatever the angle between them: three such corners put each in the other's plane within
@@ -508,19 +509,23 @@ pub const Fold = struct { faces: [2]u32, off: f64 };
 /// its corners alone. A pair shares three or more, so one is asked for at the corners of the
 /// first face but the two with the most faces about them: a cone's apex, about which each
 /// pair of its faces would be asked, is one of those.
-pub fn foldsBack(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, decide: incidence.Decider, folds: *std.ArrayList(Fold), diag: *Diagnostics) Error!void {
-    var corners = try Corners.init(allocator, body, index, diag);
+///
+/// `as_one`: for each face the least place of those it would be one face with, all of one plane
+/// record, a pair then two such faces by their least places; null, each its own. What a joining of
+/// faces may bring is asked so before it is made (`boolean/simplify.zig`).
+pub fn foldsBack(allocator: std.mem.Allocator, body: *const Body, faces: []const types.FaceIndex, as_one: ?[]const u32, decide: incidence.Decider, folds: *std.ArrayList(Fold), diag: *Diagnostics) Error!void {
+    var corners = try Corners.init(allocator, body, faces, as_one, diag);
     defer corners.deinit(allocator);
-    const outward = try allocator.alloc(Vec3, index.faces.len);
+    const outward = try allocator.alloc(Vec3, faces.len);
     defer allocator.free(outward);
-    for (index.faces, outward) |f, *n| n.* = if (planar_faces.frameOf(body, f) == null) vec.ZERO3 else planar_faces.outward(body, f);
+    for (faces, outward) |f, *n| n.* = if (planar_faces.frameOf(body, f) == null) vec.ZERO3 else planar_faces.outward(body, f);
     // The last face each was asked against, itself for none
-    const asked = try allocator.alloc(u32, index.faces.len);
+    const asked = try allocator.alloc(u32, faces.len);
     defer allocator.free(asked);
     for (asked, 0..) |*x, i| x.* = @intCast(i);
     var shared: std.ArrayList(Vec3) = .empty;
     defer shared.deinit(allocator);
-    for (0..index.faces.len) |i| {
+    for (0..faces.len) |i| {
         const own = corners.of(i);
         if (own.len < 3) continue;
         const left_out = corners.busiest(own);
@@ -565,7 +570,7 @@ fn offOneLine(points: []const Vec3, decide: incidence.Decider) ?f64 {
 }
 
 /// The corners of a body's planar faces and the planar faces about each vertex: a face by its
-/// place in the index, a vertex by its own.
+/// place in the list, those that would be one by their least (`foldsBack`), a vertex by its own.
 const Corners = struct {
     /// Each face's corners, in order, from `starts[i]` to `starts[i + 1]`: none for a curved one.
     corners: std.ArrayList(u32) = .empty,
@@ -574,17 +579,27 @@ const Corners = struct {
     faces: []u32 = &.{},
     faces_from: []u32 = &.{},
 
-    fn init(allocator: std.mem.Allocator, body: *const Body, index: *const index_mod.FaceIndex, diag: *Diagnostics) Error!Corners {
-        var self: Corners = .{ .starts = try allocator.alloc(u32, index.faces.len + 1) };
+    fn init(allocator: std.mem.Allocator, body: *const Body, listed: []const types.FaceIndex, as_one: ?[]const u32, diag: *Diagnostics) Error!Corners {
+        var self: Corners = .{ .starts = try allocator.alloc(u32, listed.len + 1) };
         errdefer self.deinit(allocator);
+        // Those of one face together
+        const order = try allocator.alloc(u32, listed.len);
+        defer allocator.free(order);
+        union_find.alone(order);
+        if (as_one) |one| std.sort.pdq(u32, order, one, union_find.byRoot);
+        var at: usize = 0;
         self.starts[0] = 0;
-        for (index.faces, 0..) |f, i| {
+        for (listed, 0..) |f, i| {
             const from = self.corners.items.len;
+            const first = at;
+            while (at < order.len and (if (as_one) |one| one[order[at]] else order[at]) == i) at += 1;
             if (planar_faces.frameOf(body, f) != null) {
-                var loops = traverse.Loops.init(body, f);
-                while (loops.next() catch return corrupt(diag)) |l| {
-                    var it = traverse.Coedges.init(body, l);
-                    while (it.next() catch return corrupt(diag)) |c| try self.corners.append(allocator, @backingInt(body.coedgeStart(c)));
+                for (order[first..at]) |k| {
+                    var loops = traverse.Loops.init(body, listed[k]);
+                    while (loops.next() catch return corrupt(diag)) |l| {
+                        var it = traverse.Coedges.init(body, l);
+                        while (it.next() catch return corrupt(diag)) |c| try self.corners.append(allocator, @backingInt(body.coedgeStart(c)));
+                    }
                 }
                 const own = self.corners.items[from..];
                 std.sort.pdq(u32, own, {}, std.sort.asc(u32));
@@ -606,7 +621,7 @@ const Corners = struct {
         self.faces = try allocator.alloc(u32, self.corners.items.len);
         const filled = try allocator.dupe(u32, self.faces_from);
         defer allocator.free(filled);
-        for (0..index.faces.len) |i| for (self.of(i)) |v| {
+        for (0..listed.len) |i| for (self.of(i)) |v| {
             self.faces[filled[v]] = @intCast(i);
             filled[v] += 1;
         };

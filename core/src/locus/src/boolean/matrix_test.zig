@@ -159,9 +159,16 @@ const FAST_OFFSETS = [_]f64{ 0.15, 0.3 };
 /// of the slab's top over an area away from their boundaries, refused `below_feature_size`
 /// by the overlap rules on the result since every pair of marks of parallel faces is asked
 /// (M5's item from find kp); those cases are the family "faces in one plane, a corner
-/// across"'s alone.
-/// still made: find ld (the band's contour bounds the near region; MILESTONES)
+/// across"'s alone. Past it (1.03) the plate rests on the slab's edge at x = 6 and is made,
+/// within the tolerance of the top for a strip from there, as any solid resting on an edge is
+/// (`RESTING`).
 const BA_ALONG = [_][3]f64{ .{ 1.03, 0.5, -0.5 }, .{ 1.03, 0.5, 0.15 }, .{ 1.03, 0.5, 0.3 }, .{ 1.03, 0.5, 0.5 }, .{ 1.03, 0.9, 0.15 }, .{ 1.03, 0.9, 0.3 }, .{ 1.03, 0.97, 0.15 } };
+/// A plate resting on a slab's edge, its bottom within the tolerance of the slab's top over a strip
+/// from there: its height in tolerances over the notch's inner corner, and over the edge it rests
+/// on (find ld). Under twice the tolerance over the corner the result is no operand, as it is not
+/// with a level plate so high.
+const RESTING = [_]f64{ 1.03, 1.5, 1.9, 2.2, 3, 30, 300 };
+const RESTING_ON = [_]f64{ 0, 0.5, 0.9 };
 /// Turns of a face about the line two solids touch along (find bb): along one solid's
 /// face, into each solid's wedge, across the gaps between them.
 pub const TURNS = [_]f64{ 0, 0.3, std.math.pi / 4.0, std.math.pi / 2.0 - 0.3, std.math.pi / 2.0, 2.0, 3 * std.math.pi / 4.0 };
@@ -1475,6 +1482,55 @@ test "edge matrix: faces in one plane, an edge from a corner along the other's e
         defer for (results[0..made]) |*r| r.deinit();
         errdefer std.debug.print("zone ×{d}, {d} tolerances over the inner corner, {d} over the outer, edge {d} tolerances in\n", .{ ratio, c[0], c[1], c[2] });
         try testing.expectEqual(Outcome.made, try step(&a, &b, false, REACH, std.hash.Wyhash.hash(@bitCast(ratio), std.mem.asBytes(&c)), &results, &made));
+    };
+}
+
+test "edge matrix: a plate resting on a slab's edge, near its top over a strip from there, is made at any height over the top's corner past the tolerance, and an operand past twice it, as a level plate is (find ld)" {
+    // The height of one plane over another is least over their overlap at a corner of it: where the
+    // two come within the tolerance of each other over a part and not the rest, a corner of the one
+    // or two of their edges do, and the solids touch there. So the strip is a hinge's, whose length
+    // hangs on the slope alone, and no rule tells one strip from another; how near what does not
+    // touch may be is the features' own rule
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    const x = xsectOf(1);
+    var slab = try lSlab(ZONE);
+    defer slab.deinit();
+    var beside = try tiltedBox(ZONE, .{ 20, 20, 20 }, .{ 21, 21, 21 }, vec.ZERO3, vec.Z3, 0);
+    defer beside.deinit();
+    for (RESTING) |inner| for ([_]?f64{null} ++ [_]?f64{ RESTING_ON[0], RESTING_ON[1], RESTING_ON[2] }) |on| {
+        // Level where it rests on nothing
+        var plate = try tiltedBox(ZONE, .{ -1, -3, inner * x }, .{ 7, 3, 1 }, .{ 3, 2, inner * x }, vec.Y3, if (on) |outer| (inner - outer) * x / 3 else 0);
+        defer plate.deinit();
+        const apart = try helpers.volume(&slab) + try helpers.volume(&plate);
+        for (test_moves.MOVES) |move| {
+            errdefer std.debug.print("{d} tolerances over the corner, {any} over the edge, {s}\n", .{ inner, on, move.name });
+            var a = try transform.transform(allocator, &slab, &move.affine, .{}, &diag);
+            defer a.deinit();
+            var b = try transform.transform(allocator, &plate, &move.affine, .{}, &diag);
+            defer b.deinit();
+            var c = try transform.transform(allocator, &beside, &move.affine, .{}, &diag);
+            defer c.deinit();
+            for ([2][2]*const Body{ .{ &a, &b }, .{ &b, &a } }) |operands| {
+                var united = try helpers.sound(operands[0], operands[1], .@"union");
+                defer united.deinit();
+                try testing.expectEqual(2, united.counts().shells);
+                try testing.expectApproxEqAbs(apart, try helpers.volume(&united), 100 * x);
+                diag.clear();
+                if (pipeline.boolean(allocator, &united, &c, .@"union", .{}, &diag, null)) |made| {
+                    var next = made;
+                    next.deinit();
+                    try testing.expect(inner > 2);
+                } else |err| {
+                    try testing.expectEqual(error.Degenerate, err);
+                    try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
+                    try testing.expect(inner < 2);
+                }
+            }
+        }
     };
 }
 

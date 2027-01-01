@@ -27,6 +27,7 @@ const Body = @import("topology/body.zig").Body;
 const cover = @import("topology/cover.zig");
 const grid = @import("spatial/grid.zig");
 const scan = @import("spatial/scan.zig");
+const degeneracy = @import("boolean/degeneracy_test.zig");
 const weld_set = @import("spatial/weld_set.zig");
 const intern = @import("spatial/intern.zig");
 const intern_set = @import("spatial/intern_set.zig");
@@ -592,6 +593,44 @@ test "index vs scan: booleans of boxes overlapping, touching, within the toleran
         errdefer std.debug.print("box {any} moved {any}, {t}, {s}\n", .{ c.size, c.offset, op, test_moves.MOVES[m].name });
         try expectScanAlike(case, Boxes.run);
     };
+}
+
+/// How many corners the front of the roof below bends at, past those whose faces are asked in trees,
+/// and how far out they go, in zones.
+const FRONT_CORNERS = 39;
+const FRONT_OUT: f64 = 5;
+
+/// A roof in triangles whose front's many corners bow out, with a hole through it, moved.
+const DrilledRoof = struct {
+    move: usize,
+
+    fn run(self: DrilledRoof, allocator: std.mem.Allocator, diag: *Diagnostics) anyerror!Body {
+        const place = test_moves.MOVES[self.move].affine;
+        var out: [FRONT_CORNERS]f64 = undefined;
+        for (&out, 1..) |*o, i| {
+            const t = @as(f64, @floatFromInt(i)) / (FRONT_CORNERS + 1);
+            o.* = 4 * FRONT_OUT * t * (1 - t);
+        }
+        var roof = try degeneracy.frontRoof(&out, degeneracy.ROOF_SLOPE);
+        defer roof.deinit();
+        const ends = degeneracy.ROOF_TOOLS[0];
+        var tool = try primitives.box(allocator, tol, ends[1][0] - ends[0][0], ends[1][1] - ends[0][1], ends[1][2] - ends[0][2], false, diag);
+        defer tool.deinit();
+        var a = try transform.transform(allocator, &roof, &place, .{}, diag);
+        defer a.deinit();
+        var b = try transform.transform(allocator, &tool, &place.compose(&mat.Affine.translate(ends[0])), .{}, diag);
+        defer b.deinit();
+        return pipeline.boolean(allocator, &a, &b, .difference, .{}, diag, null);
+    }
+};
+
+test "index vs scan: which triangles of a roof with a front of many corners become one face is the scan's, under every move (find vc2)" {
+    talloc.begin();
+    defer talloc.end();
+    for (0..test_moves.MOVES.len) |m| {
+        errdefer std.debug.print("{s}\n", .{test_moves.MOVES[m].name});
+        try expectScanAlike(DrilledRoof{ .move = m }, DrilledRoof.run);
+    }
 }
 
 /// A sketch boolean of a square and a circle moved by `offset`, both mirrored by

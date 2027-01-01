@@ -23,6 +23,7 @@ const canonical = @import("../geometry/canonical.zig");
 const incidence = @import("../geometry/incidence.zig");
 const face_edges = @import("face_edges.zig");
 const surfaces = @import("../geometry/surfaces.zig");
+const Frame = @import("../geometry/types.zig").Frame;
 const diagnostics = @import("../diagnostics.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const types = @import("../topology/types.zig");
@@ -507,31 +508,38 @@ fn windsPlanar(body: *const Body, f: types.FaceIndex, uv: Vec2, diag: *Diagnosti
     const face = body.face(f);
     if (face.surface.kind != .plane) return null;
     const frame = body.geometry.planes.items[face.surface.index].frame;
-    const up = frame.turn();
     var count: Crossings = .{ .at = uv, .read_on = .exact };
     var loops = traverse.Loops.init(body, f);
     while (loops.next() catch return corrupt(diag)) |l| {
         var it = traverse.Coedges.init(body, l);
         while (it.next() catch return corrupt(diag)) |c| {
-            const coedge = body.coedge(c);
-            const a3 = frame.toLocal(body.point(body.coedgeStart(c)));
-            const b3 = frame.toLocal(body.point(body.coedgeEnd(c)));
-            var piece: Piece = .{ .a = .{ a3[0], a3[1] }, .b = .{ b3[0], b3[1] } };
-            switch (body.geometry.curve(body.edge(coedge.edge).curve)) {
-                .line => {},
-                .circle => |circle| {
-                    const centre = frame.toLocal(circle.c);
-                    // Counter-clockwise in UV when the circle turns the plane's way and
-                    // the coedge runs the circle's way, or neither
-                    piece.arc = .{ .centre = .{ centre[0], centre[1] }, .r = circle.r, .ccw = circle.ccwAbout(up, coedge.same_sense) };
-                },
-                .ellipse, .nurbs => return null,
-            }
-            count.add(piece);
+            count.add(pieceOf(body, frame, c) orelse return null);
             if (count.on) return false;
         }
     }
     return count.holds();
+}
+
+/// Coedge `c` of a face on the plane of `frame` as `Crossings` counts it, in the frame's
+/// coordinates; null for an edge neither a line nor a circle's arc.
+pub fn pieceOf(body: *const Body, frame: Frame, c: types.CoedgeIndex) ?Piece {
+    const coedge = body.coedge(c);
+    const a = frame.toLocal(body.point(body.coedgeStart(c)));
+    const b = frame.toLocal(body.point(body.coedgeEnd(c)));
+    return .{
+        .a = .{ a[0], a[1] },
+        .b = .{ b[0], b[1] },
+        .arc = switch (body.geometry.curve(body.edge(coedge.edge).curve)) {
+            .line => null,
+            .circle => |circle| arc: {
+                const centre = frame.toLocal(circle.c);
+                // Counter-clockwise in UV when the circle turns the plane's way and the coedge runs
+                // the circle's way, or neither
+                break :arc .{ .centre = .{ centre[0], centre[1] }, .r = circle.r, .ccw = circle.ccwAbout(frame.turn(), coedge.same_sense) };
+            },
+            .ellipse, .nurbs => return null,
+        },
+    };
 }
 
 /// Whether the loops of face `f` wind about `uv`: the angle they sweep about it, a whole

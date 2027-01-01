@@ -23,8 +23,7 @@ pub const VerifierError = error{
 const SWITCH_ENTRY_SIZE: usize = 6;
 /// Bytes per op_closure upvalue descriptor: is_local flag + 2-byte index.
 const UPVALUE_DESCRIPTOR_SIZE: usize = 3;
-/// Size of a jump offset operand.
-const JUMP_OPERAND_SIZE: usize = 4;
+const JUMP_OPERAND_SIZE = chunk.JUMP_OPERAND_SIZE;
 /// Bound on verifying nested function chunks (each `def`/block nests one level).
 const MAX_NESTED_CHUNK_DEPTH: usize = 256;
 
