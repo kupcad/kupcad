@@ -19,10 +19,8 @@ pub const VerifierError = error{
     OutOfMemory,
 };
 
-/// Bytes per op_switch jump-table entry: 2-byte constant index + 4-byte jump offset.
-const SWITCH_ENTRY_SIZE: usize = 6;
-/// Bytes per op_closure upvalue descriptor: is_local flag + 2-byte index.
-const UPVALUE_DESCRIPTOR_SIZE: usize = 3;
+const SWITCH_ENTRY_SIZE = chunk.SWITCH_ENTRY_SIZE;
+const UPVALUE_DESCRIPTOR_SIZE = chunk.UPVALUE_DESCRIPTOR_SIZE;
 const JUMP_OPERAND_SIZE = chunk.JUMP_OPERAND_SIZE;
 /// Bound on verifying nested function chunks (each `def`/block nests one level).
 const MAX_NESTED_CHUNK_DEPTH: usize = 256;
@@ -45,6 +43,12 @@ const Scope = struct {
 /// A top-level chunk (a script or module) has no enclosing closure, so no upvalues.
 pub fn verifyChunk(allocator: std.mem.Allocator, c: *const chunk.Chunk) VerifierError!void {
     return verifyChunkDepth(allocator, c, .{ .local_count = c.local_count, .upvalue_count = 0 }, 0);
+}
+
+/// The chunk of a function that captures `upvalue_count` variables, verified apart from the
+/// code that makes its closure: an expression typed at a pause (debug/paused.zig).
+pub fn verifyFunctionChunk(allocator: std.mem.Allocator, c: *const chunk.Chunk, upvalue_count: usize) VerifierError!void {
+    return verifyChunkDepth(allocator, c, .{ .local_count = c.local_count, .upvalue_count = upvalue_count }, 0);
 }
 
 fn checkConstant(c: *const chunk.Chunk, idx: usize) VerifierError!void {

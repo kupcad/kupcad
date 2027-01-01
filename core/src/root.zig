@@ -219,6 +219,10 @@ test {
     _ = @import("tools/lint/rules/param_order_test.zig");
     _ = @import("tools/lint/rules/cad_rules_test.zig");
 
+    // Debugger
+    _ = @import("debug/paused_test.zig");
+    _ = @import("debug/stack_test.zig");
+
     // VFS
     _ = @import("vfs/memory_test.zig");
     _ = @import("vfs/packed_test.zig");

@@ -7,10 +7,8 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-const value = @import("../core/value.zig");
-const chunk = @import("../vm/chunk.zig");
-const Document = @import("../frontend/document.zig").Document;
-const Compiler = @import("../compiler/compiler.zig").Compiler;
+const Paused = @import("../debug/paused.zig").Paused;
+const stack = @import("../debug/stack.zig");
 const VM = @import("../vm/vm.zig").VM;
 const progress = @import("progress.zig");
 
@@ -216,24 +214,20 @@ fn readLine(vm: *VM, prompt: []const u8, history: *History) !?[]const u8 {
     }
 }
 
-fn printLocals(vm: *VM, out: *std.Io.Writer) !void {
+fn printLocals(paused: *const Paused, out: *std.Io.Writer) !void {
+    const vm = paused.vm;
     try out.writeAll("--- Locals ---\n");
-
-    if (vm.frames.items.len > 0) {
-        const frame = &vm.frames.items[vm.frames.items.len - 1];
-        if (frame.closure.function.chunk) |c_ptr| {
-            const exec_chunk: *chunk.Chunk = @ptrCast(@alignCast(c_ptr));
-            const locals = exec_chunk.local_names.items;
-            for (locals, 0..) |name, i| {
-                if (std.mem.eql(u8, name, "<anonymous>")) continue;
-                const slot = frame.base_slot + i;
-                if (slot < vm.stack_top) {
-                    try out.print("{s}: ", .{name});
-                    try vm.stack[slot].stringify(true, out);
-                    try out.writeAll("\n");
-                }
-            }
-        }
+    const frame = &vm.frames.items[vm.frames.items.len - 1];
+    for (stack.localNames(frame), 0..) |name, i| {
+        if (std.mem.eql(u8, name, stack.NO_NAME)) continue;
+        try out.print("{s}: ", .{name});
+        try vm.stack[frame.base_slot + i].stringify(true, out);
+        try out.writeAll("\n");
+    }
+    for (paused.names.items, 0..) |name, slot| {
+        try out.print("{s}: ", .{name orelse continue});
+        try paused.kept(slot).?.stringify(true, out);
+        try out.writeAll("\n");
     }
     try out.writeAll("--------------\n");
 }
@@ -266,110 +260,23 @@ fn printGlobals(vm: *VM, out: *std.Io.Writer) !void {
     try out.writeAll("--------------------\n");
 }
 
-/// `input` evaluated in the paused frame, its locals read and written back; the value, or why
-/// there is none, on `out`.
-fn evaluateContextually(vm: *VM, input: []const u8, out: *std.Io.Writer) !void {
-    var doc = Document.parse(vm.allocator, input) catch return out.writeAll("Parse error.\n");
-    defer doc.deinit();
-
-    if (doc.diagnostics.len > 0) return out.writeAll("Syntax error.\n");
-
-    var eval_chunk = chunk.Chunk.init();
-    defer eval_chunk.free(vm.allocator);
-
-    var comp = Compiler.forDocument(vm.allocator, &doc, &eval_chunk, vm);
-    defer comp.deinit();
-
-    // By index: `vm.frames` grows below (the REPL's own frame), which can move its items.
-    const caller_frame_index = vm.frames.items.len - 1;
-    const caller_frame = &vm.frames.items[caller_frame_index];
-    var caller_locals: []const []const u8 = &.{};
-    if (caller_frame.closure.function.chunk) |c_ptr| {
-        const caller_chunk: *chunk.Chunk = @ptrCast(@alignCast(c_ptr));
-        caller_locals = caller_chunk.local_names.items;
-    }
-
-    comp.seedLocals(caller_locals, 1);
-    comp.compile(doc.tree.root) catch |err| {
-        const where = comp.errorLine(vm.allocator, &doc.line_index);
-        defer if (where) |w| vm.allocator.free(w);
-        return out.print("Compile error: {s}\n", .{where orelse @errorName(err)});
-    };
-
-    const func = vm.gc.allocateFunction(vm) catch return;
-    func.chunk = &eval_chunk;
-    func.owns_chunk = false;
-    func.local_count = eval_chunk.local_count;
-
-    const target_depth = vm.frames.items.len;
-    const repl_base_slot = vm.stack_top;
-    // However it ends, the REPL's closure and locals go: an early return left them on the
-    // stack, under the paused frame's values
-    defer vm.shrinkStack(repl_base_slot);
-
-    // The closure, the caller's locals and the padding, then the frame's own depth.
-    vm.ensureStackCapacity(vm.stack_top + 1 + @max(caller_locals.len, func.local_count) + eval_chunk.max_stack_slots) catch return;
-    // Rooted while the closure is allocated (which can collect), then swapped for it.
-    vm.push(value.Value.initObj(&func.obj));
-    const closure = vm.gc.allocateClosure(vm, func) catch return;
-    vm.stack[repl_base_slot] = value.Value.initObj(&closure.obj);
-
-    const caller_base_slot = caller_frame.base_slot;
-    for (0..caller_locals.len) |i| {
-        if (caller_base_slot + i < repl_base_slot) {
-            vm.push(vm.stack[caller_base_slot + i]);
-        } else {
-            vm.push(value.Value.initNil());
-        }
-    }
-
-    const copied_slots = caller_locals.len + 1;
-    if (func.local_count > copied_slots) {
-        const padding = func.local_count - copied_slots;
-        vm.ensureStackCapacity(vm.stack_top + padding) catch {
-            func.chunk = null;
-            return;
-        };
-        for (0..padding) |_| vm.push(value.Value.initNil());
-    }
-
-    vm.frames.append(vm.allocator, .{
-        .closure = closure,
-        .ip = 0,
-        .base_slot = repl_base_slot,
-    }) catch {
-        func.chunk = null;
-        return;
-    };
-
-    const saved_step = vm.hooks.step;
-    vm.hooks.setStep(false);
-    // The paused script's rescues are none of what is typed here: an error would have unwound
-    // into them, the paused frame jumping to its rescue
-    const paused_rescues = vm.rescue_frames;
-    vm.rescue_frames = .empty;
-    const res = vm.runUntil(target_depth);
-    vm.rescue_frames.deinit(vm.allocator);
-    vm.rescue_frames = paused_rescues;
-    // A lambda typed here holds this closure as its `self` and may outlive eval_chunk (see
-    // VM.interpret); detached before anything allocates
-    func.chunk = null;
-    vm.hooks.setStep(saved_step);
-
-    if (res == .ok) {
-        const result_val = vm.pop();
-
-        for (0..caller_locals.len) |i| {
-            if (caller_base_slot + i < repl_base_slot) {
-                vm.stack[caller_base_slot + i] = vm.stack[repl_base_slot + 1 + i];
-            }
-        }
-
-        try result_val.stringify(true, out);
-        try out.writeAll("\n");
-    } else {
-        defer vm.abandonNestedRun(target_depth, repl_base_slot);
-        try out.print("Evaluation failed: {s}\n", .{vm.last_error orelse @tagName(res)});
+/// `input` evaluated in the paused frame; the value, or why there is none, on `out`. It may
+/// take as long as the run was given, its time again from now.
+fn evaluate(paused: *Paused, input: []const u8, limit_ms: ?u64, out: *std.Io.Writer) !void {
+    const vm = paused.vm;
+    const result = try paused.evaluate(vm.frames.items.len - 1, input, limit_ms);
+    defer result.deinit(vm.allocator);
+    switch (result) {
+        .value => |slot| {
+            defer paused.forgetFrom(slot);
+            try paused.kept(slot).?.stringify(true, out);
+            try out.writeAll("\n");
+        },
+        .failed => |failure| switch (failure.kind) {
+            .syntax => try out.writeAll("Syntax error.\n"),
+            .compile => try out.print("Compile error: {s}\n", .{failure.message}),
+            .run => try out.print("Evaluation failed: {s}\n", .{failure.message}),
+        },
     }
 }
 
@@ -410,6 +317,11 @@ pub fn session(vm: *VM, lines: anytype, out: *std.Io.Writer) void {
     out.writeAll("\n===   KupCAD Debugger ===\nCommands: .step, .continue, .locals, .stack, .globals, .help\n") catch return;
     if (vm.currentPosition()) |at| out.print("Break at line {d}, col {d}\n", .{ at.line, at.column }) catch return;
 
+    var paused: Paused = .init(vm);
+    defer paused.deinit();
+    // The pause takes the run's limit off the clock (PauseClock), and leaves how long it is
+    const limit_ms: ?u64 = if (vm.hooks.time_limit_ms > 0) vm.hooks.time_limit_ms else null;
+
     while (true) {
         const input = lines.next(vm) catch |err| {
             if (err == error.Interrupted) {
@@ -436,7 +348,7 @@ pub fn session(vm: *VM, lines: anytype, out: *std.Io.Writer) void {
             break;
         }
         const answered = if (isCommand(trimmed, ".l", ".locals"))
-            printLocals(vm, out)
+            printLocals(&paused, out)
         else if (isCommand(trimmed, ".st", ".stack"))
             printStack(vm, out)
         else if (isCommand(trimmed, ".g", ".globals"))
@@ -444,7 +356,7 @@ pub fn session(vm: *VM, lines: anytype, out: *std.Io.Writer) void {
         else if (isCommand(trimmed, ".h", ".help"))
             out.writeAll(HELP)
         else
-            evaluateContextually(vm, trimmed, out);
+            evaluate(&paused, trimmed, limit_ms, out);
         answered catch return;
     }
 }

@@ -26,6 +26,7 @@ const profiler_mod = @import("profiler.zig");
 const kernel = @import("../kernel/kernel.zig");
 const kernel_interrupt = @import("../kernel/interrupt.zig");
 const RunWatch = @import("run_watch.zig").RunWatch;
+const PauseClock = @import("pause_clock.zig").PauseClock;
 const Vfs = @import("../vfs/vfs.zig").Vfs;
 const LineIndex = @import("../core/line_index.zig").LineIndex;
 const EngineConfig = @import("../core/engine_config.zig").EngineConfig;
@@ -2241,7 +2242,7 @@ pub const VM = struct {
 
     /// Where `name` lives for code running in `frame` (see lookupGlobal); the slot stays
     /// put until the global tables' layout changes (`global_generation`).
-    fn globalSlot(self: *VM, frame: *const CallFrame, name: []const u8) ?*value.Value {
+    pub fn globalSlot(self: *VM, frame: *const CallFrame, name: []const u8) ?*value.Value {
         const ns = frame.closure.function.namespace orelse return self.globals.getPtr(name);
         return ns.globals.getPtr(name) orelse self.builtinSlot(name);
     }
@@ -2349,14 +2350,12 @@ pub const VM = struct {
         return error.Canceled;
     }
 
-    /// Opens `handler`, the host's debugger, with the run's time limit stopped: the time a
-    /// person spends at its prompt isn't the run's.
+    /// Opens `handler`, the host's debugger, with the run's time limit stopped (PauseClock):
+    /// the time a person spends at its prompt isn't the run's.
     pub fn openDebugger(self: *VM, handler: *const fn (vm: *VM) void) void {
-        const opened = std.Io.Clock.now(.awake, self.io);
+        const clock: PauseClock = .stop(self);
+        defer clock.start(self);
         handler(self);
-        const deadline = self.hooks.deadline orelse return;
-        const paused = opened.durationTo(std.Io.Clock.now(.awake, self.io));
-        self.hooks.setDeadline(deadline.addDuration(paused), self.hooks.time_limit_ms);
     }
 
     /// The limits of a run someone waits on (an editor's preview and hovers, the browser's,
@@ -2370,18 +2369,6 @@ pub const VM = struct {
     pub fn resetStack(self: *VM) void {
         self.shrinkStack(0);
         self.clearUnwindState();
-    }
-
-    /// Ends a nested run that failed, so the run it is nested in goes on (the debugger's
-    /// evaluation at a pause): its frames past `frame_count` dropped, the upvalues it opened
-    /// closed, the stack back to `base_slot` and its error forgotten. A failed run left its
-    /// frame on the stack, which the paused script then resumed into.
-    pub fn abandonNestedRun(self: *VM, frame_count: usize, base_slot: usize) void {
-        self.closeUpvalues(&self.stack[base_slot]);
-        self.frames.shrinkRetainingCapacity(frame_count);
-        self.shrinkStack(base_slot);
-        self.clearUnwindState();
-        self.clearLastError();
     }
 
     /// Forgets what a run left: the ghosts it put on display (display_list owns its
@@ -2585,12 +2572,8 @@ pub const VM = struct {
     pub fn runningPlace(self: *const VM) struct { position: ?LinePosition, module: ?[]const u8 } {
         if (self.frames.items.len > 0) {
             const frame = &self.frames.items[self.frames.items.len - 1];
-            if (frame.closure.function.namespace) |ns| if (ns.line_index) |*li| {
-                const position: ?LinePosition = if (frame.sourceOffset()) |offset| at: {
-                    const at = li.humanPosition(offset);
-                    break :at .{ .line = at.line, .column = at.column };
-                } else null;
-                return .{ .position = position, .module = ns.path };
+            if (frame.closure.function.namespace) |ns| if (ns.line_index != null) {
+                return .{ .position = self.positionOf(frame), .module = ns.path };
             };
         }
         return .{ .position = self.currentPosition(), .module = null };
@@ -2630,6 +2613,15 @@ pub const VM = struct {
         const stepped_to = self.paused_at_step and frame == &self.frames.items[self.frames.items.len - 1];
         const offset = (if (stepped_to) frame.nextOffset() else frame.sourceOffset()) orelse return null;
         const at = li.humanPosition(offset);
+        return .{ .line = at.line, .column = at.column };
+    }
+
+    /// Where `frame` is in its own file, an imported module's or the script's; null where that
+    /// file's lines aren't known.
+    pub fn positionOf(self: *const VM, frame: *const CallFrame) ?LinePosition {
+        const own = if (frame.closure.function.namespace) |ns| (if (ns.line_index) |*li| li else null) else self.line_index;
+        const li = own orelse return null;
+        const at = li.humanPosition(frame.sourceOffset() orelse return null);
         return .{ .line = at.line, .column = at.column };
     }
 
@@ -2705,7 +2697,7 @@ pub const VM = struct {
         return self.fail(.GeometryError, "this host builds shapes but doesn't evaluate them", .{});
     }
 
-    fn captureUpvalue(self: *VM, local_ptr: *value.Value) !*value.ObjUpvalue {
+    pub fn captureUpvalue(self: *VM, local_ptr: *value.Value) !*value.ObjUpvalue {
         // Ensure the pointer is strictly within the VM's active stack memory
         std.debug.assert(@intFromPtr(local_ptr) >= @intFromPtr(self.stack.ptr));
         std.debug.assert(@intFromPtr(local_ptr) < @intFromPtr(self.stack.ptr + self.stack.len));
@@ -2737,7 +2729,7 @@ pub const VM = struct {
     }
 
     // Add the Scope Closing algorithm
-    fn closeUpvalues(self: *VM, last_stack_slot: *value.Value) void {
+    pub fn closeUpvalues(self: *VM, last_stack_slot: *value.Value) void {
         while (self.open_upvalues != null and @intFromPtr(self.open_upvalues.?.location) >= @intFromPtr(last_stack_slot)) {
             var upvalue = self.open_upvalues.?;
             // Ensure the location we are closing actually belongs to the VM stack!
@@ -4752,7 +4744,7 @@ pub const VM = struct {
 
     /// The method a frame's code is part of: the frame's own closure in a method, the
     /// method a block or lambda was written in, null for top-level code.
-    fn homeMethod(frame: *const CallFrame) ?*value.ObjClosure {
+    pub fn homeMethod(frame: *const CallFrame) ?*value.ObjClosure {
         const closure = frame.closure;
         if (closure.function.is_method) return closure;
         if (closure.function.is_lambda) return closure.home;
@@ -4760,13 +4752,13 @@ pub const VM = struct {
     }
 
     /// `self` as the code in `frame` sees it: a method's receiver, also from a block in it.
-    fn frameSelf(self: *const VM, frame: *const CallFrame) value.Value {
+    pub fn frameSelf(self: *const VM, frame: *const CallFrame) value.Value {
         if (frame.closure.function.is_lambda) return frame.closure.home_self;
         return self.stack[frame.base_slot];
     }
 
     /// The block a `yield` in `frame` calls: the method's own, also from a block in it.
-    fn frameBlock(self: *const VM, frame: *const CallFrame) value.Value {
+    pub fn frameBlock(self: *const VM, frame: *const CallFrame) value.Value {
         const closure = frame.closure;
         if (closure.function.is_method) return self.stack[frame.base_slot + closure.function.arity + 1];
         if (closure.function.is_lambda) return closure.home_block;
