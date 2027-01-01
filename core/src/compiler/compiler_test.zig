@@ -889,7 +889,7 @@ test "Compiler: compiles compound property assignment (obj.x += 10)" {
     var comp = Compiler.init(testing.allocator, &b.tree, symbols.items, &[_]u32{}, &out_chunk, &vm);
     defer comp.deinit();
 
-    try comp.script_globals.put(testing.allocator, "obj", {});
+    try comp.script_globals.put(testing.allocator, "obj", 0);
     try comp.compile(prop_assign);
 
     try expectOps(&out_chunk, &.{ .op_get_global, .op_dup, .op_get_property, .op_constant, .op_add, .op_set_property, .op_return });
@@ -919,7 +919,7 @@ test "Compiler: compiles compound index assignment (arr[1] *= 2)" {
     var comp = Compiler.init(testing.allocator, &b.tree, symbols.items, &[_]u32{}, &out_chunk, &vm);
     defer comp.deinit();
 
-    try comp.script_globals.put(testing.allocator, "arr", {});
+    try comp.script_globals.put(testing.allocator, "arr", 0);
 
     try comp.compile(idx_assign);
 

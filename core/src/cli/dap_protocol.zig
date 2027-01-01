@@ -15,6 +15,13 @@ pub const Received = union(enum) {
     message: []u8,
     /// One that wasn't read, and why.
     refused: []const u8,
+
+    pub fn deinit(self: Received, allocator: std.mem.Allocator) void {
+        switch (self) {
+            .message => |json| allocator.free(json),
+            .refused => {},
+        }
+    }
 };
 
 /// The next message; error.EndOfStream once the other side is gone. `reader`'s buffer is the

@@ -85,7 +85,7 @@ pub const Repl = struct {
         // the `total` of an input before
         var earlier: EarlierNames = .{};
         defer earlier.deinit(allocator);
-        try vm.nameTopLevel(null, allocator, &earlier);
+        try vm.nameTopLevel(null, null, allocator, &earlier);
         var doc = Document.parseAfter(allocator, source, &earlier) catch |err| switch (err) {
             error.SourceTooLarge => return .{ .refused = try allocator.dupe(u8, TOO_LONG) },
             else => return err,

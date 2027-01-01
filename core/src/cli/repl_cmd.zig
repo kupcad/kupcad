@@ -17,6 +17,8 @@ const repl_mod = @import("../session/repl.zig");
 const Repl = repl_mod.Repl;
 const NativeVfs = @import("../vfs/native.zig").NativeVfs;
 const debugger = @import("debugger.zig");
+const variables = @import("../debug/variables.zig");
+const VM = @import("../vm/vm.zig").VM;
 const LineEditor = @import("line_editor.zig").LineEditor;
 const HardStop = @import("hard_stop.zig").HardStop;
 const Args = @import("args.zig").Args;
@@ -27,7 +29,7 @@ const progress = @import("progress.zig");
 const stop_key = @import("stop_key.zig");
 
 /// What is typed to the session itself and not run, at the start of an input.
-const Command = enum { @".exit", @".help" };
+const Command = enum { @".exit", @".help", @".reset", @".vars" };
 const PROMPT = "> ";
 /// For the rest of an input that isn't finished.
 const CONTINUED_PROMPT = ".. ";
@@ -51,6 +53,8 @@ pub const USAGE =
 
 const HELP =
     \\Type KupCAD code to run it and see its value. What you define stays for the next lines.
+    \\  .vars   Show what has a name: variables with their values, functions, classes, modules
+    \\  .reset  Start again: what was typed is gone, and the script is read and run anew
     \\  .help   Show this
     \\  .exit   End the session (Ctrl+D too)
     \\  Ctrl+C  Stop what runs, or drop what is typed. If it doesn't stop, again after two
@@ -84,18 +88,44 @@ pub fn run(allocator: std.mem.Allocator, args: anytype, environ: *const std.proc
     if (!scripted) options.input_path = NO_SCRIPT;
     var root = try ScriptRoot.open(reporter.io, allocator, options.input_path, reporter) orelse return .failure;
     defer root.deinit(reporter.io, allocator);
+    var start: Start = .first;
+    while (true) switch (try runSession(allocator, &options, &root, scripted, start, lines, reporter)) {
+        .exit => return .success,
+        .failed => return .failure,
+        .reset => start = .again,
+    };
+}
+
+const Start = enum { first, again };
+/// How a session ended: `.exit` or the end of the lines, `.reset`, or its script failing at
+/// the first start.
+pub const Ended = enum { exit, reset, failed };
+
+/// A session from its start to its end: the script run, when there is one, and the lines
+/// answered. Started again, one whose script fails goes on all the same, for the next
+/// `.reset` after it is fixed.
+fn runSession(allocator: std.mem.Allocator, options: *ScriptOptions, root: *const ScriptRoot, scripted: bool, start: Start, lines: anytype, reporter: Reporter) !Ended {
     var disk = NativeVfs.init(reporter.io, root.dir);
     var session = try ScriptSession.init(allocator, reporter.io, disk.vfs());
     defer session.deinit();
+    // The session takes the parameters, unless the script can't be read, and the next one
+    // needs them
+    defer if (session.params.map.count() > 0) std.mem.swap(@TypeOf(options.params), &options.params, &session.params);
     reporter.takeScriptOutput(&session.vm);
 
-    const source = if (scripted)
-        try build_cmd.setUp(allocator, &session, &root, &options, null, null, reporter) orelse return .failure
-    else source: {
-        if (!try build_cmd.applySettings(allocator, &session, &root, &options, null, reporter)) return .failure;
+    const source = source: {
+        if (scripted) {
+            if (try build_cmd.setUp(allocator, &session, root, options, null, null, reporter)) |read| break :source read;
+        } else if (try build_cmd.applySettings(allocator, &session, root, options, null, reporter)) {
+            break :source try allocator.dupe(u8, "");
+        }
+        if (start == .first) return .failed;
         break :source try allocator.dupe(u8, "");
     };
     defer allocator.free(source);
+    // The first run ends with the process, as any command's does; the session is there by now
+    if (start == .again and lines.interactive) stop_key.stops(&session);
+    defer stop_key.stops(null);
     session.vm.debugger_handler = debugger.terminalDebugger(reporter.io);
     {
         progress.start(reporter, "Running {s}", .{std.fs.path.basename(options.input_path)});
@@ -107,22 +137,24 @@ pub fn run(allocator: std.mem.Allocator, args: anytype, environ: *const std.proc
         var hard_stop: HardStop = .{ .reporter = reporter, .input = options.input_path };
         hard_stop.arm(&session.vm, options.timeout_ms);
         defer session.vm.run_watch.overrun = null;
-        if (!try build_cmd.evaluate(allocator, &session, &root, source, reporter)) return .failure;
+        stop_key.nothingAsked();
+        if (!try build_cmd.evaluate(allocator, &session, root, source, reporter) and start == .first) return .failed;
     }
 
     var repl = try Repl.init(&session, root.path, source);
     defer repl.deinit();
     if (lines.interactive) {
         stop_key.stops(&session);
-        reporter.err("KupCAD session. .help shows the commands, .exit ends it.\n", .{});
+        switch (start) {
+            .first => reporter.err("KupCAD session. .help shows the commands, .exit ends it.\n", .{}),
+            .again => reporter.err("Started again.\n", .{}),
+        }
     }
-    defer stop_key.stops(null);
-    try converse(allocator, &repl, lines, reporter);
-    return .success;
+    return converse(allocator, &repl, lines, reporter);
 }
 
-/// Answers each input of `lines` until they end, or one is `.exit`.
-fn converse(allocator: std.mem.Allocator, repl: *Repl, lines: anytype, reporter: Reporter) !void {
+/// Answers each input of `lines` until they end, or one is `.exit` or `.reset`.
+pub fn converse(allocator: std.mem.Allocator, repl: *Repl, lines: anytype, reporter: Reporter) !Ended {
     // The input typed so far, of several lines when the first ones don't finish it
     var input: std.ArrayList(u8) = .empty;
     defer input.deinit(allocator);
@@ -144,13 +176,15 @@ fn converse(allocator: std.mem.Allocator, repl: *Repl, lines: anytype, reporter:
         unfinished = null;
         if (input.items.len == 0) {
             if (trimmed(line).len == 0) continue;
-            if (commandOf(line)) |command| switch (command) {
-                .@".exit" => return,
-                .@".help" => {
-                    reporter.err(HELP, .{});
-                    continue;
-                },
-            };
+            if (commandOf(line)) |command| {
+                switch (command) {
+                    .@".exit" => return .exit,
+                    .@".reset" => return .reset,
+                    .@".help" => reporter.err(HELP, .{}),
+                    .@".vars" => try printNames(allocator, &repl.session.vm, reporter),
+                }
+                continue;
+            }
         }
         try input.appendSlice(allocator, line);
         if (try lines.peek()) |following| if (commandOf(following) == null and repl_mod.goesOn(following)) {
@@ -170,13 +204,37 @@ fn converse(allocator: std.mem.Allocator, repl: *Repl, lines: anytype, reporter:
         }
         input.clearRetainingCapacity();
     }
-    if (input.items.len == 0) return;
+    if (input.items.len == 0) return .exit;
     // Held for a line that never came, it hasn't run
     if (unfinished == null) switch (try answer(allocator, repl, input.items, reporter)) {
         .unfinished => |why| unfinished = why,
         else => {},
     };
     if (unfinished) |why| reporter.err("Error: {s}\n", .{why});
+    return .exit;
+}
+
+/// Prints what has a name at the top level, a line each. Nothing of the script's runs for it.
+fn printNames(allocator: std.mem.Allocator, vm: *const VM, reporter: Reporter) !void {
+    const names = try variables.topLevel(vm, null, allocator);
+    defer allocator.free(names);
+    if (names.len == 0) return reporter.err("Nothing has a name yet.\n", .{});
+    var shown: std.Io.Writer.Allocating = .init(allocator);
+    defer shown.deinit();
+    const w = &shown.writer;
+    for (names) |global| {
+        switch (global.kind()) {
+            .variable => {
+                try w.print("{s} = ", .{global.name});
+                try variables.writeShown(global.held, w);
+            },
+            .function => try w.print("def {s}", .{global.name}),
+            .class => try w.print("class {s}", .{global.name}),
+            .module => try w.print("module {s}", .{global.name}),
+        }
+        try w.writeByte('\n');
+    }
+    reporter.out("{s}", .{shown.written()});
 }
 
 /// Runs `input` and prints what it came to; why it is unfinished is the caller's.
@@ -233,7 +291,7 @@ const Terminal = struct {
 };
 
 /// The lines piped in.
-const Piped = struct {
+pub const Piped = struct {
     reader: *std.Io.Reader,
     interactive: bool = false,
 
@@ -255,7 +313,7 @@ const Piped = struct {
 
     /// Waits for it, so a script piped in runs the same however fast it comes.
     pub fn peek(self: *Piped) !?[]const u8 {
-        return self.reader.peekDelimiterInclusive('\n') catch |err| switch (err) {
+        return self.reader.peekDelimiterExclusive('\n') catch |err| switch (err) {
             // Longer than the buffer, or the last
             error.StreamTooLong, error.EndOfStream => if (self.reader.bufferedLen() > 0) self.reader.buffered() else null,
             error.ReadFailed => return err,

@@ -7,7 +7,13 @@
 const std = @import("std");
 
 pub const EarlierNames = struct {
-    pub const Kind = enum { variable, function };
+    pub const Kind = enum {
+        /// Assigned: read, and written by a block.
+        variable,
+        /// A `def`'s, or imported, when a source can't tell what it is: called, or read when
+        /// it holds no function.
+        function,
+    };
 
     pub const none: EarlierNames = .{};
 

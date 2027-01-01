@@ -149,9 +149,11 @@ pub fn named(paused: *Paused, allocator: std.mem.Allocator, frame_index: usize, 
     const vm = paused.vm;
     if (frame_index >= vm.frames.items.len) return null;
     const frame = &vm.frames.items[frame_index];
-    if (std.mem.eql(u8, name, "self")) return .{ .value = vm.frameSelf(frame), .scope = .self, .at = null };
+    if (std.mem.eql(u8, name, "self")) return .{ .value = stack.receiverOf(vm, frame_index).value() orelse return null, .scope = .self, .at = null };
     if (std.mem.startsWith(u8, name, "@")) return findIn(paused, allocator, .{ .scope = .self, .frame = frame_index }, name);
     for ([_]Scope{ .locals, .captured, .kept, .globals }) |scope| {
+        // A variable around the block that it doesn't use: none of the others of its name
+        if (scope == .kept) if (stack.infoOf(frame)) |info| if (info.isOuter(name)) return null;
         if (try findIn(paused, allocator, .{ .scope = scope, .frame = frame_index }, name)) |found| return found;
     }
     const global = vm.globalSlot(frame, name) orelse return null;
@@ -261,7 +263,7 @@ fn scopeChildren(paused: *Paused, place: Place, list: *Lister) error{OutOfMemory
     const frame = &vm.frames.items[place.frame];
     switch (place.scope) {
         .locals => for (stack.localNames(frame), 0..) |name, slot| {
-            if (hidden(name)) continue;
+            if (hidden(name) or !stack.declares(frame, slot)) continue;
             try list.addValue(slot, .{ .text = name }, vm.stack[frame.base_slot + slot]);
         },
         .captured => for (stack.capturedNames(frame), 0..) |name, index| {
@@ -270,7 +272,7 @@ fn scopeChildren(paused: *Paused, place: Place, list: *Lister) error{OutOfMemory
             try list.addValue(index, .{ .text = name }, upvalue.location.*);
         },
         .self => {
-            const self = vm.frameSelf(frame);
+            const self = stack.receiverOf(vm, place.frame).value() orelse return;
             if (self.isInstance()) try valueChildren(self, list);
         },
         // A result has no name, and is there for who asks for its slot
@@ -286,35 +288,49 @@ fn hidden(name: []const u8) bool {
     return std.mem.eql(u8, name, chunk.NO_NAME);
 }
 
-/// A file's top-level variables in order of name, as their table has none; the step to each is
-/// its name's, which one made while paused doesn't move (Paused.stepOf).
+/// A file's top-level variables; the step to each is its name's, which one made while paused
+/// doesn't move (Paused.stepOf).
 fn globalChildren(paused: *Paused, frame: *const stack.CallFrame, list: *Lister) error{OutOfMemory}!void {
-    const vm = paused.vm;
-    const globals = if (frame.closure.function.namespace) |namespace| &namespace.globals else &vm.globals;
-    const Global = struct {
-        name: []const u8,
-        held: Value,
-
-        fn before(_: void, a: @This(), b: @This()) bool {
-            return std.mem.order(u8, a.name, b.name) == .lt;
-        }
-    };
-    var found: std.ArrayList(Global) = .empty;
-    defer found.deinit(list.allocator);
-    var it = globals.iterator();
-    while (it.next()) |entry| {
-        // A module's table has its own names alone, the script's the library's too
-        const own = frame.closure.function.namespace != null or vm.script_defined_globals.contains(entry.key_ptr.*);
-        if (own and isVariable(entry.value_ptr.*)) try found.append(list.allocator, .{ .name = entry.key_ptr.*, .held = entry.value_ptr.* });
+    const all = try topLevel(paused.vm, frame.closure.function.namespace, list.allocator);
+    defer list.allocator.free(all);
+    for (all) |global| {
+        if (global.kind() == .variable) try list.addValue(try paused.stepOf(global.name), .{ .text = global.name }, global.held);
     }
-    std.mem.sort(Global, found.items, {}, Global.before);
-    for (found.items) |global| try list.addValue(try paused.stepOf(global.name), .{ .text = global.name }, global.held);
 }
 
-/// Whether a top-level name that holds `held` is a variable: no function, class or module.
-fn isVariable(held: Value) bool {
-    if (held.isNative() or held.isClass() or held.isModule()) return false;
-    return !held.isClosure() or held.asClosure().function.is_lambda;
+/// What a file has given a name to at its top level.
+pub const Global = struct {
+    /// Borrowed from the run, as `held`.
+    name: []const u8,
+    held: Value,
+
+    pub const Kind = enum { variable, function, class, module };
+
+    pub fn kind(self: Global) Kind {
+        if (self.held.isClass()) return .class;
+        if (self.held.isModule()) return .module;
+        return if (self.held.isNative() or self.held.isDef()) .function else .variable;
+    }
+
+    fn before(_: void, a: Global, b: Global) bool {
+        return std.mem.order(u8, a.name, b.name) == .lt;
+    }
+};
+
+/// The top-level names of the module `namespace` (null for the script) in their order, as
+/// their table has none; the caller's to free.
+pub fn topLevel(vm: *const VM, namespace: ?*const value.Namespace, allocator: std.mem.Allocator) error{OutOfMemory}![]Global {
+    var found: std.ArrayList(Global) = .empty;
+    errdefer found.deinit(allocator);
+    const names = if (namespace) |module| &module.globals else &vm.globals;
+    var it = names.iterator();
+    while (it.next()) |entry| {
+        // A module's table has its own names alone, the script's the library's too
+        if (namespace == null and !vm.script_defined_globals.contains(entry.key_ptr.*)) continue;
+        try found.append(allocator, .{ .name = entry.key_ptr.*, .held = entry.value_ptr.* });
+    }
+    std.mem.sort(Global, found.items, {}, Global.before);
+    return found.toOwnedSlice(allocator);
 }
 
 /// What a value holds, in order.

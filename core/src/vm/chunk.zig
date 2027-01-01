@@ -34,7 +34,11 @@ pub const CallFlags = packed struct(u8) {
     /// The last argument before the block is the call's keyword Map (`f(x, key: 1)`).
     /// Without it a trailing Map is an ordinary argument, never mistaken for keywords.
     has_kwargs: bool = false,
-    _: u5 = 0,
+    /// The name alone (`size`), where the compiler can't tell what it holds: an imported one,
+    /// or one a function reads that is set further down. A function is called, and anything
+    /// else is its value.
+    bare: bool = false,
+    _: u4 = 0,
 };
 
 /// The Virtual Machine Instruction Set
@@ -572,7 +576,7 @@ pub const Chunk = struct {
         self.debug_spans.deinit(allocator);
         self.constants.deinit(allocator);
         self.keywords.deinit(allocator);
-        if (self.debug) |info| info.destroy(allocator);
+        if (self.debug) |info| info.release();
         for (self.local_names.items) |name| allocator.free(name);
         self.local_names.deinit(allocator);
         self.* = init();

@@ -16,14 +16,20 @@ const ESCAPE_FOLLOW_MS = 50;
 /// How long after a line the next one of a paste may come: no one types one so soon.
 const PASTE_FOLLOW_MS = 10;
 
+const CTRL_A = 1;
 const CTRL_C = 3;
 const CTRL_D = 4;
+const CTRL_E = 5;
 const BACKSPACE = 8;
 const TAB = 9;
+const CTRL_U = 21;
+const CTRL_W = 23;
 const ESCAPE = 27;
 const DELETE = 127;
 /// The first byte that is no control character.
 const FIRST_PRINTED = ' ';
+/// What is between words.
+const WORD_GAPS = " \t";
 /// The most read of a line ahead: enough to see how it starts.
 const MAX_AHEAD_BYTES = 256;
 /// The bytes an escape sequence (`ESC [ ...`) may end with; those before are its parameters.
@@ -284,18 +290,25 @@ pub fn edit(allocator: std.mem.Allocator, keys: anytype, out: *std.Io.Writer, pr
             },
             BACKSPACE, DELETE => line.deleteBefore(),
             TAB => try line.insert(allocator, "\t"),
-            ESCAPE => switch (arrowOf(keys, &broke_in)) {
-                'A' => if (recalled > 0) {
+            CTRL_A => line.cursor = 0,
+            CTRL_E => line.cursor = line.text.items.len,
+            CTRL_U => line.deleteFrom(0),
+            CTRL_W => line.deleteFrom(line.wordBefore()),
+            ESCAPE => switch (keyOf(keys, &broke_in)) {
+                .up => if (recalled > 0) {
                     recalled -= 1;
                     try line.replace(allocator, history.get(recalled));
                 },
-                'B' => if (recalled < history.count()) {
+                .down => if (recalled < history.count()) {
                     recalled += 1;
                     try line.replace(allocator, if (recalled < history.count()) history.get(recalled) else "");
                 },
-                'C' => line.cursor = line.after(),
-                'D' => line.cursor = line.before(),
-                else => {},
+                .right => line.cursor = line.after(),
+                .left => line.cursor = line.before(),
+                .home => line.cursor = 0,
+                .end => line.cursor = line.text.items.len,
+                .delete => line.deleteAt(),
+                .other => {},
             },
             else => {
                 var character: [4]u8 = .{ key, 0, 0, 0 };
@@ -320,29 +333,65 @@ fn isControl(character: []const u8) bool {
     return character.len == 2 and character[0] == 0xc2 and character[1] < 0xa0;
 }
 
-/// The byte that ends the sequence after an Esc, which says what key it was; 0 for an Esc
-/// alone. Read to its end, whatever the key: a Delete's `~` was typed into the line. A control
-/// character ends it too, and is given in `broke_in`: Enter and Ctrl+C are always heard.
-fn arrowOf(keys: anytype, broke_in: *?u8) u8 {
-    if (!keys.follows()) return 0;
+/// A key a terminal gives as a sequence; `other` for one the line has no use for, an Esc
+/// alone among them.
+const Key = enum {
+    up,
+    down,
+    right,
+    left,
+    home,
+    end,
+    delete,
+    other,
+
+    /// The key whose sequence ends with `final`, after the first parameter `number`.
+    fn of(final: u8, number: u32) Key {
+        return switch (final) {
+            'A' => .up,
+            'B' => .down,
+            'C' => .right,
+            'D' => .left,
+            'H' => .home,
+            'F' => .end,
+            // The same keys by number, as the Linux console, tmux and rxvt give them
+            '~' => switch (number) {
+                1, 7 => .home,
+                4, 8 => .end,
+                3 => .delete,
+                else => .other,
+            },
+            else => .other,
+        };
+    }
+};
+
+/// The key whose sequence comes after an Esc. Read to its end, whatever the key: a Delete's
+/// `~` was typed into the line. A control character ends it too, and is given in `broke_in`:
+/// Enter and Ctrl+C are always heard.
+fn keyOf(keys: anytype, broke_in: *?u8) Key {
+    if (!keys.follows()) return .other;
+    var number: u32 = 0;
+    var in_number = true;
     var first = true;
     var in_sequence = false;
     while (keys.next()) |byte| {
         if (byte < FIRST_PRINTED) {
             broke_in.* = byte;
-            return 0;
+            return .other;
         }
         if (first) {
             first = false;
             in_sequence = byte == '[';
             // `ESC O A`: the arrows in a terminal's application mode
             if (in_sequence or byte == 'O') continue;
-            return 0;
+            return .other;
         }
-        if (!in_sequence) return byte;
-        if (byte >= FIRST_FINAL_BYTE and byte <= LAST_FINAL_BYTE) return byte;
+        if (!in_sequence or (byte >= FIRST_FINAL_BYTE and byte <= LAST_FINAL_BYTE)) return .of(byte, number);
+        in_number = in_number and std.ascii.isDigit(byte);
+        if (in_number) number = number *| 10 +| (byte - '0');
     }
-    return 0;
+    return .other;
 }
 
 /// The line being typed, in UTF-8.
@@ -363,7 +412,11 @@ const Line = struct {
     }
 
     fn deleteBefore(self: *Line) void {
-        const start = self.before();
+        self.deleteFrom(self.before());
+    }
+
+    /// Deletes from `start` up to the cursor.
+    fn deleteFrom(self: *Line, start: usize) void {
         self.text.replaceRangeAssumeCapacity(start, self.cursor - start, "");
         self.cursor = start;
     }
@@ -380,6 +433,13 @@ const Line = struct {
             if (!isContinuation(self.text.items[at])) break;
         }
         return at;
+    }
+
+    /// Where the word before the cursor starts, the space after it passed over.
+    fn wordBefore(self: *const Line) usize {
+        const text = self.text.items[0..self.cursor];
+        const word = std.mem.trimEnd(u8, text, WORD_GAPS);
+        return if (std.mem.findLastAny(u8, word, WORD_GAPS)) |gap| gap + 1 else 0;
     }
 
     /// Where the character at the cursor ends.

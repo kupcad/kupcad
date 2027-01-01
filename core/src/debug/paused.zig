@@ -131,8 +131,14 @@ pub const Paused = struct {
         try self.nameVariables(&scope, frame_index);
         var earlier: EarlierNames = .{};
         defer earlier.deinit(vm.allocator);
-        try vm.nameTopLevel(vm.frames.items[frame_index].closure.function.namespace, vm.allocator, &earlier);
+        const frame = &vm.frames.items[frame_index];
+        try vm.nameTopLevel(frame.closure.function.namespace, frame.sourceOffset(), vm.allocator, &earlier);
         for (scope.names.items) |name| try earlier.put(vm.allocator, name, .variable);
+        if (scope.info) |info| {
+            // Variables too, those out of reach: what names one says so
+            var outer = info.outerVariables();
+            while (outer.next()) |name| try earlier.put(vm.allocator, name, .variable);
+        }
 
         var doc = Document.parseAfter(vm.allocator, source, &earlier) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -162,7 +168,8 @@ pub const Paused = struct {
                 return .{ .failed = failure };
             },
         };
-        const receiver = vm.frameSelf(&vm.frames.items[frame_index]);
+        // Lost, nothing that compiled reads it
+        const receiver = stack.receiverOf(vm, frame_index).value() orelse Value.initNil();
         const result = vm.callMethodSync(receiver, closure, &.{}) catch |err| {
             const kind = kindOf(vm, err);
             const message = vm.last_error orelse @errorName(err);
@@ -189,9 +196,22 @@ pub const Paused = struct {
 
     fn nameVariables(self: *Paused, scope: *PausedScope, frame_index: usize) error{OutOfMemory}!void {
         const frame = &self.vm.frames.items[frame_index];
-        try scope.names.appendSlice(scope.allocator, stack.localNames(frame));
+        for (stack.localNames(frame), 0..) |name, slot| {
+            try scope.names.append(scope.allocator, if (stack.declares(frame, slot)) name else chunk.NO_NAME);
+        }
         try scope.names.appendSlice(scope.allocator, stack.capturedNames(frame));
-        for (self.names.items) |name| try scope.names.append(scope.allocator, name orelse chunk.NO_NAME);
+        scope.info = stack.infoOf(frame);
+        if (scope.info) |info| scope.namespace = info.namespaceAt(frame.ip);
+        scope.receiver = switch (stack.receiverOf(self.vm, frame_index)) {
+            .frames => .frames,
+            .body => .body,
+            .lost => .lost,
+        };
+        // One made in another frame of the pause is not the variable around this block
+        for (self.names.items) |kept_name| {
+            const name = kept_name orelse chunk.NO_NAME;
+            try scope.names.append(scope.allocator, if (scope.isLost(name)) chunk.NO_NAME else name);
+        }
         scope.given();
     }
 

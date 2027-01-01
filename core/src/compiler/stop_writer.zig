@@ -1,7 +1,7 @@
 //! `StopWriter`: what a debug run's compile adds to a file's code, for the debugger alone: an
 //! op_stop before each statement and at each turn of a loop, with its place in the file's
-//! stop table (vm/stops.zig); the names of what each block captures; which throws are the
-//! compiler's own. The file's compiler holds one, and each of its functions' the same.
+//! stop table (vm/stops.zig); the names in reach at each place, and what is captured of them;
+//! which throws are the compiler's own. The file's compiler holds one, and each of its functions' the same.
 
 const std = @import("std");
 const ast = @import("../core/ast.zig");
@@ -11,6 +11,7 @@ const stops = @import("../vm/stops.zig");
 const compiler_mod = @import("compiler.zig");
 const Compiler = compiler_mod.Compiler;
 const CompileError = compiler_mod.CompileError;
+const NAMESPACE_SEPARATOR = compiler_mod.NAMESPACE_SEPARATOR;
 
 pub const StopWriter = struct {
     allocator: std.mem.Allocator,
@@ -47,6 +48,48 @@ pub const StopWriter = struct {
         for (std.mem.toBytes(std.mem.nativeToBig(u32, index))) |byte| try compiler.emitByte(byte);
     }
 
+    /// `function`, a `def` or not, is about to be compiled, written where `outer` is.
+    pub fn opens(self: *StopWriter, function: *Compiler, outer: *Compiler) CompileError!void {
+        const around = try self.infoOf(outer);
+        const info = try self.infoOf(function);
+        info.namespace = try std.mem.join(info.allocator, NAMESPACE_SEPARATOR, outer.namespace_stack.items);
+        info.is_method = function.is_method;
+        info.around = .{ .info = around.retain(), .at = codeLength(outer) };
+    }
+
+    /// The function being compiled has a variable in `slot` from here on, `name` empty for
+    /// one of the compiler's own.
+    pub fn declares(self: *StopWriter, compiler: *Compiler, slot: u16, name: []const u8) CompileError!void {
+        const info = try self.infoOf(compiler);
+        while (info.variables.items.len <= slot) try info.variables.append(info.allocator, .{ .name = "", .from = 0 });
+        const owned = try info.allocator.dupe(u8, name);
+        info.allocator.free(info.variables.items[slot].name);
+        info.variables.items[slot] = .{ .name = owned, .from = codeLength(compiler) };
+    }
+
+    /// A class or module body starts, its `self` in `slot`.
+    pub fn enters(self: *StopWriter, compiler: *Compiler, slot: u16) CompileError!void {
+        const info = try self.infoOf(compiler);
+        try info.bodies.ensureUnusedCapacity(info.allocator, 1);
+        info.bodies.appendAssumeCapacity(.{
+            .from = codeLength(compiler),
+            .namespace = try std.mem.join(info.allocator, NAMESPACE_SEPARATOR, compiler.namespace_stack.items),
+            .self_slot = slot,
+        });
+    }
+
+    /// The innermost body entered and not left yet ends.
+    pub fn leaves(_: *StopWriter, compiler: *Compiler) void {
+        const bodies = compiler.current_chunk.debug.?.bodies.items;
+        var i = bodies.len;
+        while (i > 0) {
+            i -= 1;
+            if (bodies[i].to != std.math.maxInt(u32)) continue;
+            bodies[i].to = codeLength(compiler);
+            return;
+        }
+    }
+
     /// The function being compiled captures another variable of those around it.
     pub fn captures(self: *StopWriter, compiler: *Compiler, name: []const u8) CompileError!void {
         const names = &(try self.infoOf(compiler)).captured_names;
@@ -57,7 +100,11 @@ pub const StopWriter = struct {
     /// The op_throw just written throws on an error the script raised.
     pub fn throwsOn(self: *StopWriter, compiler: *Compiler) CompileError!void {
         const info = try self.infoOf(compiler);
-        try info.rethrows.append(compiler.allocator, @intCast(compiler.current_chunk.code.items.len));
+        try info.rethrows.append(compiler.allocator, codeLength(compiler));
+    }
+
+    fn codeLength(compiler: *const Compiler) u32 {
+        return @intCast(compiler.current_chunk.code.items.len);
     }
 
     fn infoOf(self: *StopWriter, compiler: *Compiler) error{OutOfMemory}!*stops.DebugInfo {

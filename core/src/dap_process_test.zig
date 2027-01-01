@@ -14,6 +14,8 @@ const Sandbox = process.Sandbox;
 /// How long the process may take to end once its client is gone: it gives the run half a
 /// second. Above that for a loaded machine, and far below what the runs here would take.
 const END_DEADLINE: std.Io.Duration = .fromSeconds(10);
+/// More than any system's pipe holds unread.
+const UNREAD_BYTES = 1024 * 1024;
 
 fn projectIn(sb: *Sandbox) !void {
     for (transcripts.FILES) |file| try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = file.path, .data = file.text });
@@ -84,6 +86,48 @@ test "kupcad dap: it ends with its client, whatever the script is at" {
         const took = began.durationTo(std.Io.Clock.now(.awake, testing.io));
         errdefer std.debug.print("took {d} ms for:\n{s}\n", .{ took.toMilliseconds(), script });
         try testing.expect(took.nanoseconds < END_DEADLINE.nanoseconds);
+    }
+}
+
+/// How many files and folders are in `folder`.
+fn filesIn(folder: []const u8) !usize {
+    var dir = try std.Io.Dir.openDirAbsolute(testing.io, folder, .{ .iterate = true });
+    defer dir.close(testing.io);
+    var entries = dir.iterate();
+    var count: usize = 0;
+    while (try entries.next(testing.io)) |_| count += 1;
+    return count;
+}
+
+test "kupcad dap: it ends with a client that stopped reading it, and leaves nothing behind" {
+    var sb = try Sandbox.init();
+    defer sb.deinit();
+    try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "busy.kup", .data = "puts(1)\nwhile true\n  puts(\"x\" * 1000)\nend\n" });
+    const files = try filesIn(sb.path);
+    // An answer that names it back, longer than what a pipe holds
+    const unknown = "{\"seq\":3,\"type\":\"request\",\"command\":\"" ++ @as([UNREAD_BYTES]u8, @splat('x')) ++ "\"}";
+    for ([_]enum { disconnects, closes }{ .disconnects, .closes }) |how| {
+        errdefer std.debug.print("a client that {t}\n", .{how});
+        var adapter: Conversation = undefined;
+        try adapter.start(sb.path, &.{"dap"});
+        errdefer if (adapter.child.id != null) adapter.child.kill(testing.io);
+        try replay(&adapter,
+            \\> {"seq":1,"type":"request","command":"launch","arguments":{"program":"$DIR/busy.kup"}}
+            \\< "event":"initialized"
+            \\> {"seq":2,"type":"request","command":"configurationDone"}
+            \\< "output":"1\n
+        , sb.path);
+        // Nothing is read from here on
+        try adapter.sendJson(unknown);
+        switch (how) {
+            .disconnects => try adapter.sendJson("{\"seq\":4,\"type\":\"request\",\"command\":\"disconnect\"}"),
+            .closes => {
+                adapter.child.stdin.?.close(testing.io);
+                adapter.child.stdin = null;
+            },
+        }
+        try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try adapter.endWithin(END_DEADLINE));
+        try testing.expectEqual(files, try filesIn(sb.path));
     }
 }
 

@@ -124,7 +124,7 @@ pub const TestClient = struct {
         const asks = @typeInfo(@TypeOf(arguments)).@"struct".field_names.len > 0;
         const json = try std.json.Stringify.valueAlloc(testing.allocator, .{ .seq = self.seq, .type = "request", .command = command, .arguments = if (asks) @as(?@TypeOf(arguments), arguments) else null }, .{ .emit_null_optional_fields = false });
         defer testing.allocator.free(json);
-        _ = self.adapter.receive(json);
+        self.adapter.receive(json);
         return self.seq;
     }
 

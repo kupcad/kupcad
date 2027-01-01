@@ -343,6 +343,26 @@ test "Language: a module sees builtins, never the importing script's variables" 
     try expectImported(&.{.{ "lib.kup", "def read\n  plate\nend\nexport read" }}, comptime ("def plate\n  1\nend\nimport { read } from \"./lib.kup\"\n" ++ rescued("read")), .{ .str = "NameError: Undefined variable 'plate'" });
 }
 
+test "Language: an imported name alone is its value, or a call of the function it holds" {
+    // A lambda was "called with .call(...), not like a function", so none could be imported,
+    // and a class under a name of its own was constructed
+    const lib = [_][2][]const u8{.{ "lib.kup", "add = ->(a) { a + 1 }\nsize = 10\ndef six = 6\nclass Foo\nend\nkind = Foo\nheld = [3].method(:first)\nexport { add, size, six, kind, held }" }};
+    const import = "import { add, size, six, kind, held } from \"./lib.kup\"\n";
+    try expectImported(&lib, import ++ "r = add.call(2)", .{ .num = 3 });
+    try expectImported(&lib, import ++ "r = [1].map(&add)[0] + [size, six].sum", .{ .num = 18 });
+    try expectImported(&lib, import ++ "r = \"#{kind}\"", .{ .str = "Foo" });
+    try expectImported(&lib, import ++ "r = held.call", .{ .num = 3 });
+    try expectImported(&lib, import ++ "def f\n  [1].map { |i| add.call(i) + six }\nend\nr = f[0]", .{ .num = 8 });
+    // Written as a call, it is one
+    try expectImported(&lib, comptime (import ++ rescued("add(2)")), .{ .str = "TypeError: a lambda is called with .call(...), not like a function" });
+    try expectImported(&lib, comptime (import ++ rescued("add()")), .{ .str = "TypeError: a lambda is called with .call(...), not like a function" });
+    // So is a name a function reads that is set further down
+    try expectScripts(&.{
+        .{ .src = "def f = later\nlater = ->(a) { a * 2 }\nr = f.call(4)", .expected = .{ .num = 8 } },
+        .{ .src = "def f = later\ndef later = 5\nr = f", .expected = .{ .num = 5 } },
+    });
+}
+
 test "Language: a module whose value is nil can be imported again" {
     // A nil in the module cache marked an import in progress, so the second import of a
     // module ending in an assignment of nil, a def or a puts was a circular dependency.

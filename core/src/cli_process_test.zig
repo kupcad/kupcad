@@ -1135,6 +1135,16 @@ pub const Conversation = struct {
         return self.child.wait(testing.io);
     }
 
+    /// Waits for it to end, nothing it says read meanwhile: error.Timeout past `limit`, when
+    /// it is killed.
+    pub fn endWithin(self: *Conversation, limit: std.Io.Duration) !std.process.Child.Term {
+        var dog: Watchdog = undefined;
+        try dog.arm(&self.child, limit);
+        const term = self.child.wait(testing.io);
+        try dog.disarm();
+        return term;
+    }
+
     // The preview worker's frames (cli/lsp_worker.zig): kind, u32 length, payload.
 
     fn sendFrame(self: *Conversation, kind: u8, parts: []const []const u8) !void {

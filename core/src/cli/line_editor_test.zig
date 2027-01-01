@@ -76,8 +76,26 @@ test "line editor: keys edit the line" {
         .{ "ab", "ab\x1b\n" },
         .{ "ab", "ab\xe9\n" },
         .{ "abc", "ab\xe9c\n" },
-        // Keys it has no use for leave nothing: Delete, F5, Ctrl+Right, a control character
-        .{ "ab", "a\x1b[3~\x1b[15~\x1b[1;5P\x01b\n" },
+        // Keys it has no use for leave nothing: F5, a function key with Ctrl, a control character
+        .{ "ab", "a\x1b[15~\x1b[1;5P\x02b\n" },
+        .{ "ab", "a\x1b[99999999999999~\x1b[31~b\n" },
+        // To the line's start and its end: Ctrl+A, Ctrl+E and each terminal's Home and End
+        .{ "Xé—bY", "é—b\x01X\x05Y\n" },
+        .{ "XabY", "ab\x1b[HX\x1b[FY\n" },
+        .{ "XabY", "ab\x1bOHX\x1bOFY\n" },
+        .{ "XabY", "ab\x1b[1~X\x1b[4~Y\n" },
+        .{ "XabY", "ab\x1b[7~X\x1b[8~Y\n" },
+        .{ "XabY", "ab\x1b[1;5~X\x1b[4;5~Y\n" },
+        // Delete takes the character at the cursor
+        .{ "ac", "a—c" ++ LEFT ++ LEFT ++ "\x1b[3~\n" },
+        .{ "ab", "ab\x1b[3~\n" },
+        // Ctrl+U takes what is before the cursor, Ctrl+W the word there
+        .{ "", "abc\x15\n" },
+        .{ "c", "abc" ++ LEFT ++ "\x15\n" },
+        .{ "a = ", "a = bé—\x17\n" },
+        .{ "a ", "a b  \x17\n" },
+        .{ "a d", "a\tbc  d" ++ LEFT ++ "\x17\x17e \x17\x01a \x05\n" },
+        .{ "", "ab \x17\x17\n" },
     }) |case| try expectTyped(case[0], case[1], &none);
 }
 
