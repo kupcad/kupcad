@@ -21,6 +21,7 @@ const Tolerance = @import("../tolerance.zig").Tolerance;
 const sew = @import("../construct/sew.zig");
 const primitives = @import("../construct/primitives.zig");
 const overlay_mod = @import("overlay.zig");
+const overlap = @import("overlap.zig");
 const canonical = @import("../geometry/canonical.zig");
 const incidence = @import("../geometry/incidence.zig");
 const chain_runs = @import("../geometry/runs.zig");
@@ -369,31 +370,40 @@ pub fn build(allocator: std.mem.Allocator, tol: Tolerance, o: *const Overlay, ke
         fi += 1;
     }
     const sheet = try b.finish(face_specs, .sheet);
-    try refuseStrip(&sheet, o, halves.items, vertex_of, diag);
+    try refuseStrip(allocator, &sheet, o, halves.items, vertex_of, diag);
     return sheet;
 }
 
-/// Refuses `sheet`, built of `o`'s boundary `halves`, where two pieces of its boundary were merged
-/// onto one line or circle the opposite ways and sewn as one edge: the two sides of a strip of
-/// the region, or of a gap in it, narrower than the zone (`below_feature_size`). The overlay keeps the
-/// region on one side of each of its edges, so no other edge of a sheet has two coedges. Such a
-/// sheet passed its own rules, and every sweep of it was refused for a builder's fault, an edge of
-/// more than two faces (`edge_coedge_count`, find qd). `vertex_of`: the vertices made, none for a
-/// point a merged piece passes; how wide the strip is, the farthest of those within reach of the edge.
-fn refuseStrip(sheet: *const Body, o: *const Overlay, halves: []const u32, vertex_of: []const types.VertexIndex, diag: *Diagnostics) Error!void {
-    for (sheet.edges.items, 0..) |e, i| {
-        if (e.flags.tombstone or e.coedge == .none or sheet.coedge(e.coedge).partner == .none) continue;
-        const limit = check.shortest(sheet.tol);
-        const edge: types.EdgeIndex = .of(i);
-        var width: f64 = 0;
-        for (halves) |h| {
-            if (vertex_of[o.origin(h)] != .none) continue;
-            const p = o.point(o.origin(h));
-            const off = in_face.edgeDistance(sheet, edge, .{ p[0], p[1], 0 });
-            if (off < limit) width = @max(width, off);
-        }
-        return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.edge, i), .label = "the two sides of a strip of the sheet, or of a gap in it, merged onto one edge,", .measured = width, .threshold = limit });
+/// Refuses `sheet`, built of `o`'s boundary `halves`, where its boundary runs a stretch of one line or
+/// circle twice (`overlap.runTwice`), the two sides of a strip of the region, or of a gap in it, drawn
+/// as one (`below_feature_size`; a stretch the zone long to rounding `at_tolerance`). The overlay keeps
+/// the region on one side of each of its edges, and two come to run along one place where pieces are
+/// merged onto one line from either side, one edge with two coedges then, or where an arc ends at a
+/// vertex off its circle: beside another arc of it the two leave a region in the map that the circle
+/// has no room for. A sheet with an edge of two coedges passed its own rules, and every sweep of it was
+/// refused for a builder's fault, an edge of more than two faces (`edge_coedge_count`, find qd); one
+/// with two edges there was swept into a solid whose faces lie on each other (find strip6111).
+/// `vertex_of`: the vertices made, none for a point a merged piece passes. How wide the strip is: the
+/// farthest of those off an edge it runs along, within reach of it, and of the two edges' own ends.
+fn refuseStrip(allocator: std.mem.Allocator, sheet: *const Body, o: *const Overlay, halves: []const u32, vertex_of: []const types.VertexIndex, diag: *Diagnostics) Error!void {
+    const twice = try overlap.runTwice(allocator, sheet) orelse return;
+    const edge = twice.edges[0];
+    const entity: diagnostics.EntityRef = .of(.edge, @backingInt(edge));
+    if (canonical.verdict(&.{twice.long}) != .apart) return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = entity, .label = "the stretch of a line or a circle a sheet's boundary runs twice, the zone long to rounding,", .measured = twice.long.measured, .threshold = twice.long.limit });
+    const limit = check.shortest(sheet.tol);
+    var width: f64 = 0;
+    for (halves) |h| {
+        if (vertex_of[o.origin(h)] != .none) continue;
+        const p = o.point(o.origin(h));
+        const off = in_face.edgeDistance(sheet, edge, .{ p[0], p[1], 0 });
+        if (off < limit) width = @max(width, off);
     }
+    const curve = sheet.geometry.curve(sheet.edge(edge).curve);
+    for (twice.edges) |e| for ([2]types.VertexIndex{ sheet.edge(e).start, sheet.edge(e).end }) |v| {
+        const p = sheet.point(v);
+        width = @max(width, vec.distance(p, curve.eval(curve.project(p, sheet.tol.approx, in_face.NEWTON_STEPS))));
+    };
+    return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = entity, .label = "the two sides of a strip of the sheet, or of a gap in it, merged onto one edge,", .measured = width, .threshold = limit });
 }
 
 /// A piece of a cycle's boundary, what consecutive half-edges on one curve merge into: a
@@ -1124,7 +1134,7 @@ fn arcSpecs(b: *Builder, pts: *const Points, piece: Piece, start: types.VertexIn
     }
     // A whole circle from a vertex another passage of the boundary also uses, on the seam:
     // two halves, as `wholeCircle` makes them
-    if (piece.a == piece.b and from <= slack) return twoHalves(arc, ref, from, start, try b.vertex(.{ arc.c[0] - arc.r, arc.c[1], 0 }), out);
+    if (piece.a == piece.b and from <= slack) return twoHalves(arc, ref, from, start, try b.seamVertex(.{ arc.c[0] - arc.r, arc.c[1], 0 }), out);
     if (to <= geometry.TWO_PI + slack) {
         out[0] = .{ .start = start, .end = end, .curve = ref, .t0 = from, .t1 = to, .forward = arc.ccw };
         return 1;
@@ -1173,10 +1183,12 @@ fn seamOf(b: *Builder, arc: overlay_mod.Arc, ref: geometry.CurveRef, seams: *std
 /// directions, and the merge kept whichever two its walk ended at, a quarter turn apart or
 /// one a hair from the seam, its short arc refused `edge_too_short` at one turn about z and
 /// made at another (a 45° cone sliced 1.1e-5 under its apex; one of radius 1 turned 3e-5
-/// rad and sliced through its middle; the audit of 2026-12-06, batch 4's open item).
+/// rad and sliced through its middle; the audit of 2026-12-06, batch 4's open item). The point
+/// opposite is no more a feature than the seam: welded onto another circle's, half a zone off its
+/// own line, it left the sheet invalid (`vertex_off_curve`).
 fn wholeCircle(b: *Builder, arc: overlay_mod.Arc, circles: *Circles, seams: *std.AutoHashMapUnmanaged(u32, types.VertexIndex), out: *[2]sew.EdgeSpec) Error!usize {
     const ref = try circleRecord(b, arc, circles);
-    return twoHalves(arc, ref, 0, try seamOf(b, arc, ref, seams), try b.vertex(.{ arc.c[0] - arc.r, arc.c[1], 0 }), out);
+    return twoHalves(arc, ref, 0, try seamOf(b, arc, ref, seams), try b.seamVertex(.{ arc.c[0] - arc.r, arc.c[1], 0 }), out);
 }
 
 /// The two halves of circle record `ref` from `seam`, its vertex at parameter `from`, at the

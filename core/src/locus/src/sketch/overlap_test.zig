@@ -30,6 +30,13 @@ const TOUCHED_AT = [_]f64{ 0, 0.7, 2, 4.4 };
 /// west points, where it is cut with no vertex of the sheet there, and between them.
 const TOUCH_TURNS: usize = 16;
 
+/// The two faces either side of a circle (`test_bodies.eitherSide`): where the outer starts past the
+/// inner's first angle, where both end, and how much of the circle they share, in zones.
+const SIDES_FROM: f64 = 0.3;
+const SIDES_TO = [2]f64{ 1.1, 2 };
+const SIDES_SHARED = [_]f64{ 1.5, 3, 1e4 };
+const SIDES_TURNS = 8;
+
 fn expectSound(sheet: *const Body) !void {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
@@ -278,4 +285,32 @@ test "sheet overlap: a touch away from the sheet's vertices is counted all round
         defer discs.deinit();
         try expectSound(&discs);
     }
+}
+
+test "sheet overlap: two faces either side of one stretch of a circle fail it, and end to end along the circle they pass, wherever the circle starts" {
+    // The region between them is none, and the sheet drawn again winds once about either: every rule
+    // passed them, and what was swept from them
+    for (0..SIDES_TURNS) |k| for ([_]Vec2{ .{ 0, 0 }, .{ 3e3, -2e3 } }) |c| for ([_]bool{ false, true }) |mirrored| {
+        const by = std.math.tau * @as(f64, @floatFromInt(k)) / SIDES_TURNS;
+        for ([_]f64{0} ++ SIDES_SHARED) |shared| {
+            var diag = Diagnostics.init(testing.allocator);
+            defer diag.deinit();
+            errdefer std.debug.print("turned {d} of {d} about {any}, mirrored {}, {d} zones shared: {f}\n", .{ k, SIDES_TURNS, c, mirrored, shared, &diag });
+            const r = 2;
+            const end = by + SIDES_TO[0];
+            var plain = try test_bodies.eitherSide(testing.allocator, tol, c, r, .{ by + SIDES_FROM, end }, .{ end - shared * tol.zone / r, by + SIDES_TO[1] }, &diag);
+            defer plain.deinit();
+            var sheet = try transform.transform(testing.allocator, &plain, &(if (mirrored) mat.Affine.mirror(vec.X3) else mat.Affine.identity), .{}, &diag);
+            defer sheet.deinit();
+            if (shared == 0) {
+                try expectSound(&sheet);
+                continue;
+            }
+            try testing.expectError(error.NotValid, overlap.check(testing.allocator, &sheet, &diag));
+            const finding = diag.first().?;
+            try testing.expectEqual(.not_simple, finding.code);
+            try testing.expectEqual(.edge, finding.entity.kind);
+            try testing.expectApproxEqAbs(shared * tol.zone, finding.measured, 1e-3 * tol.zone);
+        }
+    };
 }

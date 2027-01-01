@@ -1575,7 +1575,10 @@ end vertex (2026-11-12: from an extreme a rounding below the vertex, the edges l
 vertex crossed the ray a rounding to either side, and a component's outer boundary was
 nested in its own face; since 2026-12-29 the ray passes every segment of the boundary's own
 component by, `Component`: all of it lies east of the leftmost point, whatever a rounding
-says), and so is a piece's end at such an extreme for the segments the
+says; and since 2027-01-01 two circles about one centre to the zone, which meet nowhere by the
+cuts however near their rims come, are nested by their radii, `roundOrder`: where they touched to
+rounding at the west the larger's point there tied with the smaller's or lay a rounding east of it,
+and four maps of ten had the smaller beside the larger), and so is a piece's end at such an extreme for the segments the
 ray crosses, by its point and its place in the order about the vertex (`weldedEnd`,
 2026-11-22, the overlay target's nightly, da, dc: two circles internally tangent at their
 lowest points, welded 4.4e-16 off the smaller's, which was stored a rounding below the
@@ -2400,7 +2403,8 @@ each of its halves is long, whatever pieces it is in (each measured alone, a dis
 1.1e-5 rad in its plane, its seam that far from its torus's, was refused `edge_too_short`
 at every part turn); the vertices kept apart ask none
 (`topology/smooth.zig`); and the seam's point is no point another is welded onto or refused
-against (`Interner.seam`, `Builder.seamVertex`), in the sheet and in the solid swept from it
+against (`Interner.seam`, `Builder.seamVertex`), nor is the point a whole circle's halves meet at opposite
+it, in the sheet and in the solid swept from it
 alike, nor the line it is extruded along or the circle it is turned along (`sweptVertex`,
 `Builder.seamLines`, `Place.latitude`). The seam stays where D7 puts it. By each
 edge's own length, a disc united with a triangle whose tip lay 1.01e-5 above the seam, the
@@ -3719,7 +3723,11 @@ regular fine polygon, no pairing of whose ways is shorter than another, is refus
 sense its half-edges give it, outer (positive area) or hole, as the overlay reads its own
 cycles (an outer cycle the merge would leave of no area, or a hole it would leave of
 positive area, keeps its half-edges; a hole merged to no area, a slit, is a hole still, and
-a sheet whose boundary runs one edge both ways so is refused, `refuseStrip`, find qd: a flat
+a sheet whose boundary runs one stretch of a line or a circle twice, as one edge or as two,
+is refused, `refuseStrip` by `sketch/overlap.zig`'s `runTwice`, the curves' records and the
+edges' ranges on them: two arcs of one circle, the one ended 1.1 zones off it and the other on
+it, were two edges with a region between them in the map that the circle has no room for, and
+the sheet and its extrusion passed, find strip6111, 2027-01-01; find qd: a flat
 tetrahedron's section, a strip 1.02e-5 to 1.04e-5 across with its ends cut 1.3e-4 rad off
 its sides, merged into two edges between one pair of vertices, a hole in no face, where
 kept it is a face narrower than the zone, refused `sliver_face`; find hd, 2026-12-04); the
@@ -4701,7 +4709,10 @@ ordered vertex ≥ edge ≥ face.
 *Global* (slow, level 2): faces of a shell do not intersect except along shared edges
 (the intersector run over face pairs; for a sheet, since 2026-11-12, `sketch/overlap.zig`:
 the sheet overlaid with itself winds once about every region of it, and makes no point
-past the sheet's own vertices, its edges meeting only there (a touch at a point the overlay
+past the sheet's own vertices, its edges meeting only there, and no two of its edges, nor an
+edge's two coedges, run along one stretch of a line or a circle longer than the zone
+(`overlap.runTwice`, asked of the records since the map may hold a region between two such,
+find strip6111) (a touch at a point the overlay
 cuts a whole circle at is one it made, `Overlay.pointsMade`; `not_simple`, since
 2026-11-16: OCCT's `BOPAlgo_CheckerSI` in 2D, the overlay's own decisions asked of one
 sheet, never a second nearness test, which would take the √(2·r·zone) a tangent arc
@@ -4719,7 +4730,8 @@ join's arc turned at the angular tolerance had its seam on it the zone from a li
 6.3e-16, the region the same and in place no seam there, an at-band frame difference,
 M5's, find ig, 2026-12-07; since the operands' seams decide nothing in the overlay, §7.3,
 find ig's sheet is made and passes the rule in every frame, 2026-12-09); for solids with planar faces, since 2026-11-12,
-`query/overlap.zig`: two faces meet only on both their boundaries (what they share, by
+`query/overlap.zig` (of curved faces only two on one surface record that both hold the middle of
+what their boxes of its parameters share, `coverTogether`, since 2027-01-01): two faces meet only on both their boundaries (what they share, by
 `intersect/planar_faces.zig`, within `xsect` of an edge of each, a piece a gap between
 crossings in both faces, a gap outside a face by its loops in it only where it keeps within
 `xsect` of the face's boundary all along, not where its middle does (`planar_faces.keepsWithin`:

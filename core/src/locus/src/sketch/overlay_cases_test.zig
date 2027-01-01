@@ -52,6 +52,17 @@ const PAST_WEST_RADII = [_]f64{ 1, 1e3, 1e5 };
 const PAST_WEST = [_]f64{ 0.7, 1.03, 1.04, 1.5, 2.1, 2.7 };
 const PAST_WEST_AT = [_]Vec2{ .{ 0, 0 }, .{ 0.14, 0.55 }, .{ -0.84, -0.86 }, .{ 1.2, 0.5 }, .{ 0.03, -1.3 } };
 
+/// Circles about one centre to the zone, one round the other, their rims touching to rounding: the
+/// smaller's radius, how far apart the centres lie in zones, how much more than that the radii
+/// differ by, where the smaller's centre lies, and how many places round it the touch is asked at.
+const ROUND_RADII = [_]f64{ 0.02, 3.4353482027125364, 250 };
+const ROUND_APART = [_]f64{ 0.55, 0.99 };
+const ROUND_MORE = [_]f64{ 0, 1e-15, 1e-11 };
+const ROUND_AT = [_]Vec2{ .{ 0, 0 }, .{ -4.166387143189617, 0 }, .{ 3e5, -2e5 } };
+const ROUND_TURNS = 16;
+/// Discs beside them, enough that a hole's ray is searched and not scanned (`SCAN_MOST`).
+const ROUND_BESIDE = 20;
+
 /// Audit W2's family: a unit square's corner (1, 1), the corner of a tab these many zones
 /// off it (0.67 zones, the probe's, and 0.54 the other way), the tab's next corner 4.6
 /// zones right of (1, 1) and 0.7 up; the offset the union is grown by with bevels.
@@ -1160,5 +1171,90 @@ test "overlay: a bar with an arc of half a turn and a zone or two more at its en
         try o.run();
         try testing.expectEqual(1, o.faces.items.len);
         try testing.expectEqual(@as(i32, if (mirrored) -1 else 1), o.windingOf(0, 0));
+    };
+}
+
+/// A whole circle counter-clockwise about `c`, two arcs from the angle `from`.
+fn circleArcs(c: Vec2, r: f64, from: f64) [2]overlay.InputEdge {
+    const p: Vec2 = .{ c[0] + r * @cos(from), c[1] + r * @sin(from) };
+    const q: Vec2 = .{ c[0] - r * @cos(from), c[1] - r * @sin(from) };
+    const arc: overlay.Arc = .{ .c = c, .r = r, .ccw = true };
+    return .{ .{ .a = p, .b = q, .arc = arc }, .{ .a = q, .b = p, .arc = arc } };
+}
+
+/// The smaller circle and the larger of `ROUND_RADII`' cases, touching in the direction `angle`.
+fn touchingRound(r: f64, at: Vec2, angle: f64, apart: f64, more: f64) [2][2]overlay.InputEdge {
+    const d = apart * tol.zone;
+    return .{ circleArcs(at, r, 0.4), circleArcs(.{ at[0] - d * @cos(angle), at[1] - d * @sin(angle) }, r + d + more, 1.9) };
+}
+
+test "overlay: of two circles about one centre to the zone the larger is round the smaller wherever their rims touch to rounding, whichever comes first, alone and among many" {
+    // The map has no vertex where such rims touch (`arcArc`), and a hole was nested by its ray's
+    // crossings there, two rounded points: where the touch was west of the centres, the smaller
+    // circle lay beside the larger in four cases of ten, the region between them wound the wrong
+    // way. A fill's two faces lay over each other, and a difference was refused
+    // `hole_outside_outer` in the frames with the touch in the west
+    for (ROUND_RADII) |r| for (ROUND_AT) |at| for (ROUND_APART) |apart| for (ROUND_MORE) |more| for (0..ROUND_TURNS) |k| {
+        const angle = 2 * PI * @as(f64, @floatFromInt(k)) / ROUND_TURNS;
+        errdefer std.debug.print("radius {d} at {any}, {d} zones apart and {e}, touching at {d} of {d}\n", .{ r, at, apart, more, k, ROUND_TURNS });
+        const two = touchingRound(r, at, angle, apart, more);
+        for ([_]bool{ false, true }) |larger_first| for ([_]usize{ 0, ROUND_BESIDE }) |beside| {
+            var o = overlay.Overlay.init(talloc.allocator(), tol);
+            defer o.deinit();
+            _ = try o.addInput();
+            for (two[@intFromBool(larger_first)] ++ two[@intFromBool(!larger_first)]) |e| try o.addEdge(e);
+            for (0..beside) |i| {
+                const row = @as(f64, @floatFromInt(i)) - ROUND_BESIDE / 2.0;
+                for ([_]f64{ -3 * r, 3 * r }) |x| for (circleArcs(.{ at[0] + x, at[1] + row * r / 8 }, r / 20, 0)) |e| try o.addEdge(e);
+            }
+            try o.run();
+            try testing.expectEqual(2 + 2 * beside, o.faces.items.len);
+            var inside: usize = 0;
+            for (0..o.faces.items.len) |f| inside += @intFromBool(o.windingOf(@intCast(f), 0) == 2);
+            try testing.expectEqual(@as(usize, 1), inside);
+        };
+    };
+}
+
+test "sketch booleans: a disc round a hole it touches to rounding, about one centre to the zone, is refused alike wherever they touch" {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    for (ROUND_AT) |at| for (0..ROUND_TURNS) |k| {
+        errdefer std.debug.print("at {any}, touching at {d} of {d}: {f}\n", .{ at, k, ROUND_TURNS, &diag });
+        const r = ROUND_RADII[1];
+        const two = touchingRound(r, at, 2 * PI * @as(f64, @floatFromInt(k)) / ROUND_TURNS, 0.99, 0);
+        const round = circleArcs(at, 3 * r, 0);
+        var ring = try boolean.evenOddEdges(talloc.allocator(), tol, &.{ &round, &two[0] }, &diag);
+        defer ring.deinit();
+        var larger = try boolean.evenOddEdges(talloc.allocator(), tol, &.{&two[1]}, &diag);
+        defer larger.deinit();
+        for (std.enums.values(boolean.Op)) |op| {
+            var of = Diagnostics.init(talloc.allocator());
+            defer of.deinit();
+            try testing.expectError(error.Degenerate, boolean.boolean(talloc.allocator(), &.{ &ring, &larger }, op, .{}, &of));
+            try testing.expectEqual(.below_feature_size, of.first().?.code);
+        }
+    };
+}
+
+test "even-odd fill: two circles about one centre whose points a circle is split at lie within the zone of each other are each split at their own" {
+    // The point opposite a whole circle's seam was welded as a corner is: the second circle took
+    // the first's, half a zone off its own line, and the fill was no valid sheet
+    // (`vertex_off_curve`) where the touch lay aslant, and made elsewhere
+    const r = ROUND_RADII[1];
+    const s = 3 * r;
+    for (ROUND_AT) |at| for (0..ROUND_TURNS) |k| for ([_]bool{ false, true }) |larger_first| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("at {any}, touching at {d} of {d}, the larger first {}: {f}\n", .{ at, k, ROUND_TURNS, larger_first, &diag });
+        const two = touchingRound(r, at, 2 * PI * @as(f64, @floatFromInt(k)) / ROUND_TURNS, 0.55, 0);
+        const corners = [4]Vec2{ .{ at[0] - s, at[1] - s }, .{ at[0] + s, at[1] - s }, .{ at[0] + s, at[1] + s }, .{ at[0] - s, at[1] + s } };
+        var plate: [4]overlay.InputEdge = undefined;
+        for (&plate, corners, 0..) |*e, p, i| e.* = .{ .a = p, .b = corners[(i + 1) % 4] };
+        var made = try boolean.evenOddEdges(talloc.allocator(), tol, &.{ &plate, &two[@intFromBool(larger_first)], &two[@intFromBool(!larger_first)] }, &diag);
+        defer made.deinit();
+        try testing.expectEqual(@as(usize, 2), made.counts().faces);
+        try testing.expectApproxEqAbs(4 * s * s, try areaOf(&made), 2 * 2 * PI * r * tol.zone);
+        try overlap.check(talloc.allocator(), &made, &diag);
     };
 }
