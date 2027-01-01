@@ -14,6 +14,10 @@ const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const talloc = @import("../test_alloc.zig");
 const work = @import("../work.zig");
 const test_bodies = @import("../construct/test_bodies.zig");
+const test_moves = @import("../test_moves.zig");
+const primitives = @import("../construct/primitives.zig");
+const transform = @import("../construct/transform.zig");
+const planar_faces = @import("../intersect/planar_faces.zig");
 const beside = @import("beside.zig");
 const Vec3 = vec.Vec3;
 
@@ -113,6 +117,164 @@ test "beside: the farthest a run gets from a feature is no nearer than any place
         for (0..PLACES + 1) |k| told = @max(told, feature.from(run.at(place(run, k))));
         try testing.expect(far >= told - ROUNDING * wide);
         try testing.expect(far <= told + STEP * lengthOf(run));
+    };
+}
+
+test "beside: a run that leaves a feature comes back to it or does not as its places say, from either end" {
+    talloc.begin();
+    defer talloc.end();
+    var prng: std.Random.DefaultPrng = .init(0xc0175e);
+    const draw: Draw = .{ .random = prng.random() };
+    var seen: [4]usize = @splat(0);
+    for (std.enums.values(RunKind)) |by| for (std.enums.values(FeatureKind)) |to| for (0..4 * DRAWS) |i| for ([_]bool{ false, true }) |last| {
+        if (to == .extrusion) continue;
+        const wide = draw.size();
+        const run = draw.run(by, wide);
+        const features = [_]beside.Feature{draw.feature(to, wide)};
+        errdefer std.debug.print("{t} {t} draw {d}: {any}\n{any}\n", .{ by, to, i, run, features });
+        seen[@backingInt(try expectCourse(draw, run, last, beside.Few{ .items = &features }, wide) orelse continue)] += 1;
+    };
+    for (seen) |n| try testing.expect(n > 100);
+}
+
+/// `beside.course` of `run` at a limit its end is near by, against its places; what it is, null where the
+/// places do not say.
+fn expectCourse(draw: Draw, run: beside.Run, last: bool, features: anytype, wide: f64) !?beside.Course {
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const near = try features.from(run.at(place(run, if (last) PLACES else 0)), &diag);
+    const limit = near * draw.between(1, 1.6) + 1e-3 * wide * draw.between(0.01, 1);
+    errdefer std.debug.print("from the {s} end, within {d}\n", .{ if (last) "last" else "first", limit });
+    const decide: incidence.Decider = .{ .tol = .fromZone(wide * 1e-6), .scale = wide };
+    const said = (try beside.course(talloc.allocator(), decide, run, last, features, limit, &diag)).?;
+    const slack = STEP * lengthOf(run);
+    // Narrower than a step, a crossing falls between two places
+    if (limit < 2 * slack) return null;
+    var stretches: usize = 1;
+    var is_near = true;
+    var told: [2]f64 = @splat(near);
+    for (0..PLACES + 1) |k| {
+        const t = place(run, if (last) PLACES - k else k);
+        const d = try features.from(run.at(t), &diag);
+        // Nothing is said of a run that only just leaves or comes back, turning there, or at the corner
+        // where the nearest of two features changes
+        if (@abs(d - limit) < slack and (@abs(try slope(run, features, t, &diag)) < 0.2 or (told[0] < told[1]) != (told[1] < d))) return null;
+        told = .{ told[1], d };
+        const now = d <= limit;
+        if (now and !is_near) stretches += 1;
+        is_near = now;
+    }
+    const want: beside.Course = if (stretches == 1) (if (is_near) .keeps else .leaves) else if (stretches == 2 and is_near) .closes else .returns;
+    errdefer std.debug.print("told {t}, said {t}\n", .{ want, said });
+    try testing.expect(want == said);
+    return said;
+}
+
+test "beside: a run over a face is as near as the face goes, not its plane" {
+    // A plate with a round bite out of one side and a round hole, runs over it, past it and along its edges
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const arc = struct {
+        fn of(a: [2]f64, b: [2]f64, c: [2]f64, ccw: bool) primitives.OutlineEdge {
+            return .{ .a = a, .b = b, .arc = .{ .c = c, .r = std.math.hypot(a[0] - c[0], a[1] - c[1]), .ccw = ccw } };
+        }
+    }.of;
+    const plate = [_]primitives.OutlineEdge{
+        .{ .a = .{ 0, 0 }, .b = .{ 4, 0 } }, .{ .a = .{ 4, 0 }, .b = .{ 4, 3 } },
+        .{ .a = .{ 4, 3 }, .b = .{ 3, 3 } }, arc(.{ 3, 3 }, .{ 1, 3 }, .{ 2, 3 }, false),
+        .{ .a = .{ 1, 3 }, .b = .{ 0, 3 } }, .{ .a = .{ 0, 3 }, .b = .{ 0, 0 } },
+    };
+    const hole = [_]primitives.OutlineEdge{ arc(.{ 1.4, 1 }, .{ 0.6, 1 }, .{ 1, 1 }, true), arc(.{ 0.6, 1 }, .{ 1.4, 1 }, .{ 1, 1 }, true) };
+    var prng: std.Random.DefaultPrng = .init(0x4e910);
+    const draw: Draw = .{ .random = prng.random() };
+    var kept: [2]usize = @splat(0);
+    var seen: [4]usize = @splat(0);
+    for (test_moves.movesAt(.{ 30, -20, 10 })) |placed| {
+        var drawn = try primitives.outlines(talloc.allocator(), .fromZone(1e-5), &.{ &plate, &hole }, &diag);
+        defer drawn.deinit();
+        var sheet = try transform.transform(talloc.allocator(), &drawn, &placed.affine, .{}, &diag);
+        defer sheet.deinit();
+        const region: beside.Region = .{ .allocator = talloc.allocator(), .body = &sheet, .f = .of(0), .plane = planar_faces.planeOf(planar_faces.frameOf(&sheet, .of(0)).?) };
+        for (0..6 * DRAWS) |i| {
+            // A few parallel to the face, a few along the line of an edge
+            var ends = [2]Vec3{ aboutPlate(draw), aboutPlate(draw) };
+            if (i % 3 == 0) ends[1][2] = ends[0][2];
+            if (i % 5 == 0) for (&ends) |*p| {
+                p[1] = 0;
+            };
+            const circle: curves.Circle = .inPlane(placed.affine.point(ends[0]), if (i % 2 == 0) region.plane.n else draw.way(), draw.between(0.3, 3));
+            const from = draw.between(0, TURN);
+            const run: beside.Run = if (i % 4 < 2) .{ .segment = .{ placed.affine.point(ends[0]), placed.affine.point(ends[1]) } } else .{ .arc = .{ .circle = circle, .from = from, .to = from + draw.between(0.1, TURN) } };
+            errdefer std.debug.print("draw {d}, {d} parts: {any}\n", .{ i, work.read(.beside_parts), run });
+            var told: f64 = 0;
+            for (0..PLACES / 4 + 1) |k| told = @max(told, try region.from(run.at(place(run, 4 * k)), &diag));
+            const decide: incidence.Decider = .{ .tol = .fromZone(1e-5), .scale = 40 };
+            work.reset();
+            if (i % 8 < 4) {
+                try testing.expect(try beside.keeps(decide, run, region, told + 4 * STEP * lengthOf(run), &diag) == .same);
+                kept[0] += 1;
+            } else if (told > 1e-3) {
+                try testing.expect(try beside.keeps(decide, run, region, told * 0.999, &diag) == .apart);
+                kept[1] += 1;
+            }
+            try testing.expect(work.read(.beside_parts) < 1000);
+            seen[@backingInt(try expectCourse(draw, run, i % 2 == 0, region, 1) orelse continue)] += 1;
+        }
+    }
+    for (kept) |n| try testing.expect(n > 500);
+    for (seen) |n| try testing.expect(n > 20);
+}
+
+fn aboutPlate(draw: Draw) Vec3 {
+    return .{ draw.between(-1, 5), draw.between(-1, 4), draw.between(-0.2, 1) };
+}
+
+/// How fast the distance changes along `run` at `t`, a part of how fast the place moves.
+fn slope(run: beside.Run, features: anytype, t: f64, diag: *Diagnostics) !f64 {
+    const ends = run.range();
+    const h = (ends[1] - ends[0]) * 1e-5;
+    const a = run.at(t - h);
+    const b = run.at(t + h);
+    return (try features.from(b, diag) - try features.from(a, diag)) / vec.distance(a, b);
+}
+
+test "beside: a run a little inside a face's edge, nearer the face than the limit and the edge farther, is asked in a few parts" {
+    // Over a disc and over a square, along the rim: halved down to how far beside the edge it runs, 1e5
+    // parts and more
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const tol = Tolerance.fromZone(1e-5);
+    const circle = struct {
+        fn of(a: [2]f64, b: [2]f64) primitives.OutlineEdge {
+            return .{ .a = a, .b = b, .arc = .{ .c = .{ 0, 0 }, .r = 1, .ccw = true } };
+        }
+    }.of;
+    const disc = [_]primitives.OutlineEdge{ circle(.{ 1, 0 }, .{ -1, 0 }), circle(.{ -1, 0 }, .{ 1, 0 }) };
+    const square = [_]primitives.OutlineEdge{ .{ .a = .{ -1, -1 }, .b = .{ 1, -1 } }, .{ .a = .{ 1, -1 }, .b = .{ 1, 1 } }, .{ .a = .{ 1, 1 }, .b = .{ -1, 1 } }, .{ .a = .{ -1, 1 }, .b = .{ -1, -1 } } };
+    for ([_][]const primitives.OutlineEdge{ &disc, &square }, 0..) |outline, k| for (test_moves.movesAt(.{ 1e3, -2e3, 5e2 })) |placed| {
+        var drawn = try primitives.outlines(talloc.allocator(), tol, &.{outline}, &diag);
+        defer drawn.deinit();
+        var sheet = try transform.transform(talloc.allocator(), &drawn, &placed.affine, .{}, &diag);
+        defer sheet.deinit();
+        const region: beside.Region = .{ .allocator = talloc.allocator(), .body = &sheet, .f = .of(0), .plane = planar_faces.planeOf(planar_faces.frameOf(&sheet, .of(0)).?) };
+        for ([_]f64{ 1e-3, 1e-1, 0.7, -0.7, -1e-3 }) |in| for ([_]f64{ 0.01, 1, 1.9, 1.999999, 2, 2.1 }) |over| {
+            const high = over * tol.zone;
+            const r = 1 - in * tol.zone;
+            const run: beside.Run = if (k == 0)
+                .{ .arc = .{ .circle = .inPlane(placed.affine.point(.{ 0, 0, high }), placed.affine.vector(vec.Z3), r), .from = 0.3, .to = 4 } }
+            else
+                .{ .segment = .{ placed.affine.point(.{ r, -0.9, high }), placed.affine.point(.{ r, 0.8, high }) } };
+            errdefer std.debug.print("{s} {d} zones in, {d} over, {d} parts\n", .{ placed.name, in, over, work.read(.beside_parts) });
+            work.reset();
+            const said = try beside.keeps(.{ .tol = tol, .scale = 3e3 }, run, region, 2 * tol.zone, &diag);
+            const far = if (in >= 0) over else std.math.hypot(over, in);
+            if (@abs(far - 2) > 1e-3) try testing.expect((said == .same) == (far < 2));
+            try testing.expect(work.read(.beside_parts) < 200);
+        };
     };
 }
 

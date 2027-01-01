@@ -1,11 +1,14 @@
 //! How near a run, a straight piece or a circle's arc, keeps to a feature all along it: the one
-//! owner of the question, asked of the segments two planar faces share (`intersect/planar_faces.zig`).
+//! owner of the question for the overlap rules (`query/overlap.zig`) and for the segments two planar
+//! faces share (`intersect/planar_faces.zig`).
 //!
 //! The distance from a run's point to a point, a line, a circle, a plane, a cylinder, a cone, a
 //! sphere or a torus turns at places with a closed form, or at the roots of a polynomial of degree 8
 //! at most (`breaks`), and is monotone between them. So they say all there is to say of it: how far
-//! it gets (`farthest`) and whether it keeps within a limit (`keeps`). No place is taken for the
-//! others because it is an end, the middle or a crest.
+//! it gets (`farthest`), whether it keeps within a limit (`keeps`), and whether, once past it, it
+//! comes back (`course`). No place is taken for the others because it is an end, the middle or a
+//! crest: read so, one slit was a wall or a corner by the frame it lay in, and a neck between two of
+//! the places was none at all.
 //!
 //! Of several features at once, one holding one stretch and another the next, a run is halved until
 //! one alone holds each part (`keeps`): only the parts with a place where the holder changes are
@@ -23,10 +26,12 @@ const incidence = @import("../geometry/incidence.zig");
 const curve_surface = @import("../intersect/curve_surface.zig");
 const types = @import("../topology/types.zig");
 const Body = @import("../topology/body.zig").Body;
+const traverse = @import("../topology/traverse.zig");
 const diagnostics = @import("../diagnostics.zig");
 const distance = @import("distance.zig");
 const in_face = @import("in_face.zig");
 const work = @import("../work.zig");
+const beside = @This();
 const Vec3 = vec.Vec3;
 const Decider = incidence.Decider;
 const Verdict = canonical.Verdict;
@@ -58,6 +63,65 @@ pub const Run = union(enum) {
             .segment => |s| vec.lerp(s[0], s[1], t),
             .arc => |a| a.circle.eval(t),
         };
+    }
+
+    /// The run from `t0` to `t1`.
+    fn part(self: Run, t0: f64, t1: f64) Run {
+        return switch (self) {
+            .segment => .{ .segment = .{ self.at(t0), self.at(t1) } },
+            .arc => |a| .{ .arc = .{ .circle = a.circle, .from = t0, .to = t1 } },
+        };
+    }
+
+    /// Adds to `cuts` where the run crosses `plane`.
+    fn crossed(self: Run, allocator: std.mem.Allocator, plane: curve_surface.Plane, cuts: *std.ArrayList(f64)) Error!void {
+        switch (self) {
+            .segment => |s| {
+                const at0 = plane.height(s[0]);
+                const at1 = plane.height(s[1]);
+                if ((at0 < 0) != (at1 < 0)) try cuts.append(allocator, at0 / (at0 - at1));
+            },
+            .arc => |a| {
+                var out: Breaks = .{ .lo = a.from, .hi = a.to, .turns = true };
+                crossings(&out, a.circle, plane);
+                try cuts.appendSlice(allocator, out.slice());
+            },
+        }
+    }
+
+    /// Adds to `cuts` where the run passes over `ellipse`, seen along its normal, and a few more places.
+    fn crossedRound(self: Run, allocator: std.mem.Allocator, ellipse: curves.Ellipse, cuts: *std.ArrayList(f64)) Error!void {
+        const ways = [2]Vec3{ vec.scale(ellipse.x, 1 / ellipse.a), vec.scale(ellipse.y, 1 / ellipse.b) };
+        switch (self) {
+            .segment => |s| {
+                const from = vec.sub(s[0], ellipse.c);
+                const d = vec.sub(s[1], s[0]);
+                var sum: octics.Polynomial = .of(&.{-1});
+                for (ways) |way| {
+                    const x: octics.Polynomial = .of(&.{ vec.dot(from, way), vec.dot(d, way) });
+                    sum = sum.add(x.mul(x));
+                }
+                const zeros = octics.zeros(sum, 0, 1);
+                try cuts.appendSlice(allocator, zeros.slice());
+            },
+            .arc => |a| {
+                var out: Breaks = .{ .lo = a.from, .hi = a.to, .turns = true };
+                const centre = vec.sub(a.circle.c, ellipse.c);
+                for ([_]f64{ 0, std.math.pi }) |middle| {
+                    const on, const way = turnedTo(a.circle, middle);
+                    const weight: octics.Polynomial = .of(&.{ 1, 0, 1 });
+                    var sum = weight.mul(weight).scale(-1);
+                    for (ways) |along| {
+                        const x = Wave.of(centre, on, way, along).poly();
+                        sum = sum.add(x.mul(x));
+                    }
+                    const zeros = octics.zeros(sum, -1, 1);
+                    for (zeros.slice()) |u| out.add(middle + 2 * trig.atan(u));
+                    out.add(middle + std.math.pi / 2.0);
+                }
+                try cuts.appendSlice(allocator, out.slice());
+            },
+        }
     }
 
     /// How long the run is between `t0` and `t1`.
@@ -361,10 +425,7 @@ fn axisAlong(out: *Breaks, circle: curves.Circle, axis: Axis, half_angle: ?f64) 
     const f = vec.cross(axis.z, e);
     const centre = vec.sub(circle.c, axis.o);
     for ([_]f64{ 0, std.math.pi }) |middle| {
-        const c = @cos(middle);
-        const s = @sin(middle);
-        const on = vec.scale(vec.add(vec.scale(circle.x, c), vec.scale(circle.y, s)), circle.r);
-        const way = vec.scale(vec.sub(vec.scale(circle.y, c), vec.scale(circle.x, s)), circle.r);
+        const on, const way = turnedTo(circle, middle);
         const x: Wave = .of(centre, on, way, e);
         const y: Wave = .of(centre, on, way, f);
         const z: Wave = .of(centre, on, way, axis.z);
@@ -390,6 +451,16 @@ fn axisAlong(out: *Breaks, circle: curves.Circle, axis: Axis, half_angle: ?f64) 
         // Where the halves meet, as `distance.Stationary.round`'s
         out.add(middle + std.math.pi / 2.0);
     }
+}
+
+/// From `circle`'s centre to its place at the angle `middle`, and to the one a quarter on.
+fn turnedTo(circle: curves.Circle, middle: f64) [2]Vec3 {
+    const c = @cos(middle);
+    const s = @sin(middle);
+    return .{
+        vec.scale(vec.add(vec.scale(circle.x, c), vec.scale(circle.y, s)), circle.r),
+        vec.scale(vec.sub(vec.scale(circle.y, c), vec.scale(circle.x, s)), circle.r),
+    };
 }
 
 /// `c + cos·cos θ + sin·sin θ`, a circle's point along some way.
@@ -434,6 +505,86 @@ pub fn farthest(run: Run, feature: Feature) ?f64 {
     return farthestIn(run, ends[0], ends[1], feature);
 }
 
+/// What a run does beside a feature that an end of it is near.
+pub const Course = enum {
+    /// It keeps within the limit.
+    keeps,
+    /// It leaves, and comes back no more.
+    leaves,
+    /// It leaves, and is near again about its other end alone.
+    closes,
+    /// It leaves and comes back in between: a neck.
+    returns,
+};
+
+/// What `run` does beside `features` (`Few`, `Region`) from its first end on (`last` false) or from its
+/// last, that end taken to be near; at the limit to rounding is near (D27: the caller asks the
+/// distances it refuses by). Null where a feature has no closed form.
+///
+/// Wherever it comes nearest, the distance from one of the features turns or a surface is crossed
+/// (`Turnings`), so no stretch near them is missed between two of those places; and between two of
+/// them that are both near, whether it stays so is asked (`keeps`), so a place where the feature that
+/// turns there is past the limit says nothing and is left out: a face has thousands of edges, a few near.
+pub fn course(allocator: std.mem.Allocator, decide: Decider, run: Run, last: bool, features: anytype, limit: f64, diag: *Diagnostics) Error!?Course {
+    const ends = run.range();
+    var turnings: Turnings = .{ .allocator = allocator };
+    defer turnings.deinit();
+    var each = features.each();
+    while (try each.next(diag)) |feature| if (!try turnings.of(run, feature, decide, limit)) return null;
+    try turnings.t.append(allocator, if (last) ends[0] else ends[1]);
+    std.mem.sort(f64, turnings.t.items, {}, std.sort.asc(f64));
+    const places = turnings.t.items;
+    var stretches: usize = 1;
+    var near = true;
+    var before = if (last) ends[1] else ends[0];
+    for (0..places.len) |k| {
+        const t = places[if (last) places.len - 1 - k else k];
+        if (t == before) continue;
+        const now = decide.within(try features.from(run.at(t), diag), limit) != .apart;
+        if (now and !(near and try keeps(decide, run.part(@min(before, t), @max(before, t)), features, limit, diag) != .apart)) stretches += 1;
+        near = now;
+        before = t;
+    }
+    // Near at the end, its last stretch is that end's own
+    if (stretches == 1) return if (near) .keeps else .leaves;
+    return if (stretches == 2 and near) .closes else .returns;
+}
+
+/// Where the distances of a run from some features turn, and where it crosses them.
+const Turnings = struct {
+    allocator: std.mem.Allocator,
+    t: std.ArrayList(f64) = .empty,
+
+    fn deinit(self: *Turnings) void {
+        self.t.deinit(self.allocator);
+    }
+
+    /// Adds those beside `feature` and within `limit` of it; false where it has no closed form.
+    fn of(self: *Turnings, run: Run, feature: Feature, decide: Decider, limit: f64) Error!bool {
+        const ends = run.range();
+        const turning = breaks(run, ends[0], ends[1], feature) orelse return false;
+        const places = turning.slice();
+        for (places) |t| {
+            if (decide.within(feature.from(run.at(t)), limit) != .apart) try self.t.append(self.allocator, t);
+        }
+        if (feature != .plane and feature != .surface) return true;
+        for (places[0 .. places.len - 1], places[1..]) |lo, hi| {
+            if ((feature.signed(run.at(lo)) < 0) == (feature.signed(run.at(hi)) < 0)) continue;
+            // Monotone between the two: halved to the last bit
+            var in = lo;
+            var out = hi;
+            const below = feature.signed(run.at(lo)) < 0;
+            while (true) {
+                const t = in + (out - in) / 2;
+                if (t <= in or t >= out) break;
+                if ((feature.signed(run.at(t)) < 0) == below) in = t else out = t;
+            }
+            try self.t.append(self.allocator, in);
+        }
+        return true;
+    }
+};
+
 /// A few features at once, for `keeps`.
 pub const Few = struct {
     items: []const Feature,
@@ -460,8 +611,142 @@ pub const Few = struct {
     };
 };
 
+/// Planar face `f`, its region, whose plane goes on past it, and `with`, others beside it.
+pub const Region = struct {
+    allocator: std.mem.Allocator,
+    body: *const Body,
+    f: types.FaceIndex,
+    plane: curve_surface.Plane,
+    with: []const Feature = &.{},
+
+    pub fn from(self: Region, p: Vec3, diag: *Diagnostics) Error!f64 {
+        return (Over{ .region = self, .where = .either }).from(p, diag);
+    }
+
+    /// Its plane, the parts of its boundary and what is beside it.
+    pub fn each(self: Region) Over.Each {
+        return (Over{ .region = self, .where = .either }).each();
+    }
+
+    /// Whether what lies over `p`'s foot lies over the face.
+    fn holds(self: Region, p: Vec3, diag: *Diagnostics) Error!bool {
+        const on = vec.addScaled(p, self.plane.n, -self.plane.height(p));
+        return try in_face.classify(self.body, self.f, on, in_face.uvOf(self.body, self.f, on), 0, diag) != .outside;
+    }
+
+    /// `beside.keeps` of it: `run` is cut where it passes over the boundary (`over`), and each piece, over
+    /// the face all along or past it all along, asked of the plane alone or of the boundary alone. Read
+    /// whole, a run beside an edge, nearer the face than the limit and the edge farther than it, was halved
+    /// down to how far beside it ran.
+    fn keeps(self: Region, decide: Decider, run: Run, limit: f64, diag: *Diagnostics) Error!Verdict {
+        const ends = run.range();
+        var cuts: std.ArrayList(f64) = .empty;
+        defer cuts.deinit(self.allocator);
+        const closed = try self.over(run, &cuts, diag);
+        try cuts.append(self.allocator, ends[1]);
+        std.mem.sort(f64, cuts.items, {}, std.sort.asc(f64));
+        var verdict: Verdict = .same;
+        var t0 = ends[0];
+        for (cuts.items) |t1| {
+            if (!(t1 > t0)) continue;
+            const where: Over.Where = if (!closed) .either else if (try self.holds(run.at((t0 + t1) / 2), diag)) .face else .past;
+            verdict = canonical.both(verdict, try beside.keeps(decide, run.part(t0, t1), Over{ .region = self, .where = where }, limit, diag));
+            if (verdict == .apart) return .apart;
+            t0 = t1;
+        }
+        return verdict;
+    }
+
+    /// Adds to `cuts` the places `run` passes over the face's boundary at, over the whole of each edge's
+    /// curve; false where an edge has no closed form.
+    fn over(self: Region, run: Run, cuts: *std.ArrayList(f64), diag: *Diagnostics) Error!bool {
+        const body = self.body;
+        var closed = true;
+        var it = (Over{ .region = self, .where = .past }).each();
+        while (try it.next(diag)) |feature| {
+            if (feature != .edge) continue;
+            const edge = body.edge(feature.edge.e);
+            // How far a place is from the curve's middle along two ways of the plane, each as a part of the
+            // curve's own reach there: on it where the squares add to 1
+            const ellipse: curves.Ellipse = switch (body.geometry.curve(edge.curve)) {
+                .line => |line| {
+                    const n = vec.normalized(vec.cross(self.plane.n, line.d)) orelse continue;
+                    try run.crossed(self.allocator, .{ .n = n, .d = vec.dot(n, line.o) }, cuts);
+                    continue;
+                },
+                .circle => |c| .{ .c = c.c, .x = c.x, .y = c.y, .a = c.r, .b = c.r },
+                .ellipse => |x| x,
+                .nurbs => {
+                    closed = false;
+                    continue;
+                },
+            };
+            try run.crossedRound(self.allocator, ellipse, cuts);
+        }
+        return closed;
+    }
+};
+
+/// A face as a stretch of a run is measured from it: over the face all along, past it, or not known.
+const Over = struct {
+    region: Region,
+    where: Where,
+
+    const Where = enum { face, past, either };
+
+    pub fn from(self: Over, p: Vec3, diag: *Diagnostics) Error!f64 {
+        const region = self.region;
+        const d = if (self.where == .face or self.where == .either and try region.holds(p, diag))
+            @abs(region.plane.height(p))
+        else
+            try in_face.boundaryDistance(region.body, region.f, p, diag);
+        return @min(d, try (Few{ .items = region.with }).from(p, diag));
+    }
+
+    pub fn each(self: Over) Each {
+        return .{ .over = self, .loops = .init(self.region.body, self.region.f), .with = (Few{ .items = self.region.with }).each(), .plane = self.where != .past };
+    }
+
+    /// Whether the plane holds what of a run lies within `around` of `p`: over the face all along, or so
+    /// far from every edge with no closed form, the run cut at the others.
+    fn planeHolds(self: Over, p: Vec3, around: f64, diag: *Diagnostics) Error!bool {
+        if (self.where == .face) return true;
+        const region = self.region;
+        if (!try region.holds(p, diag)) return false;
+        const on = vec.addScaled(p, region.plane.n, -region.plane.height(p));
+        return try in_face.boundaryDistance(region.body, region.f, on, diag) >= around;
+    }
+
+    const Each = struct {
+        over: Over,
+        loops: traverse.Loops,
+        coedges: ?traverse.Coedges = null,
+        with: Few.Each,
+        plane: bool,
+
+        pub fn next(self: *Each, diag: *Diagnostics) Error!?Feature {
+            if (self.plane) {
+                self.plane = false;
+                return .{ .plane = self.over.region.plane };
+            }
+            if (try self.with.next(diag)) |other| return other;
+            if (self.over.where == .face) return null;
+            const body = self.over.region.body;
+            while (true) {
+                if (self.coedges) |*it| {
+                    if (it.next() catch return corrupt(diag)) |c| return .{ .edge = .{ .body = body, .e = body.coedge(c).edge } };
+                    self.coedges = null;
+                }
+                const l = (self.loops.next() catch return corrupt(diag)) orelse return null;
+                self.coedges = .init(body, l);
+                if (body.loop(l).vertex != .none) return .{ .point = .{ .p = body.point(body.loop(l).vertex) } };
+            }
+        }
+    };
+};
+
 /// Whether every point of `run` lies within `limit` of one of `features`, at it to rounding D27's:
-/// `Few`, or any other that says how far a point is from the nearest (`from`) and goes through them
+/// `Few`, `Region`, or any other that says how far a point is from the nearest (`from`) and goes through them
 /// (`each`).
 ///
 /// The run is halved until each part is settled: within the limit where one feature holds all of it
@@ -477,6 +762,7 @@ pub const Few = struct {
 /// A feature with no closed form holds a part by more than how far the part gets from it, which comes
 /// down to that as the part does (`held`): a crest at the limit is halved near it alone too.
 pub fn keeps(decide: Decider, run: Run, features: anytype, limit: f64, diag: *Diagnostics) Error!Verdict {
+    if (@TypeOf(features) == Region) return features.keeps(decide, run, limit, diag);
     const ends = run.range();
     const asked: Keeping(@TypeOf(features)) = .{ .decide = decide, .run = run, .features = features, .limit = limit, .diag = diag };
     var at: ?canonical.Comparison = null;
@@ -540,6 +826,8 @@ fn Keeping(comptime Features: type) type {
             while (try each.next(self.diag)) |feature| {
                 const ends = @max(feature.from(self.run.at(t0)), feature.from(self.run.at(t1)));
                 if (self.decide.within(ends, self.limit) == .apart) continue;
+                // Of a face its plane holds what lies over the face alone
+                if (Features == Over and feature == .plane and !try self.features.planeHolds(self.run.at((t0 + t1) / 2), self.run.length(t0, t1) / 2, self.diag)) continue;
                 const d = farthestIn(self.run, t0, t1, feature) orelse self.atMost(t0, t1, feature);
                 best = canonical.either(best, self.decide.within(d, self.limit));
                 if (best == .same) return best;
@@ -568,4 +856,8 @@ fn Keeping(comptime Features: type) type {
             return @min(by_middle, farthestIn(self.run, t0, t1, .{ .segment = .{ a.point, b.point } }).? + bow);
         }
     };
+}
+
+fn corrupt(diag: *Diagnostics) Error {
+    return diagnostics.corrupt(diag, "the body");
 }

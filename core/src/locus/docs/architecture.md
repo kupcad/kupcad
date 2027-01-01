@@ -1911,9 +1911,14 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   corner and an edge, two edges, and a round wall whose rims alone the pairs hold were made half
   a zone apart by every maker, while the boolean refused the same shapes (find nu, the audit of
   thin features, 2026-12-27). Not of two solids, which may touch at a point or along their
-  edges; not of two features one edge joins that are near each other where it joins them and not
-  at their other ends, the sides of a sharp corner, nor of one across the tip the other starts
-  from, a cone's rim about its axis (`Parted.isTip`). A corner is let off only where it opens
+  edges; not of two features one edge joins that are near each other where it joins them and part
+  from there, the sides of a sharp corner, nor of one across the tip the other starts
+  from, a cone's rim about its axis (`Parted.isTip`). Whether they part is asked all along each
+  (`Parted.parts`, by `beside.course`, in closed form): a side that leaves the other and comes back
+  before its end has a neck there, and one near it again at its end is let off where an edge joins the
+  two there too, a corner of its own. Read at its ends, its middle and its crest, a slit was a corner
+  or a wall by the frame its caps lay in, one whose crest or end is under the limit was refused, and a
+  neck between those places was made (the audit of 2027-01-01). A corner is let off only where it opens
   past that distance, however far from its tip: one that closes again at the other side's far
   end is a slit, a wall where the solid is as thin going down from there (`Parted.isStrip`,
   `isWall`), refused by every maker; a hull's narrow facet and a flat's thin triangle, beside
@@ -1923,8 +1928,11 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   the corner extruded, or turned with its long side square to the axis, was refused at any length
   and made turned any other way (find ue). It is nowhere thinner than the plain corner of its angle,
   which is made; not so where the next side is an arc that bends back nearer to the long one, a wall
-  (`arcsBend`). The side is one face, with every other at its end leaving (`oneSide`; of an arc,
-  `joinedBySide`), and its end past the zone: nearer it lies on the face, a fin of no thickness. Two edges with the same two ends are a lens, as wide as at their
+  (`bendsNearer`). The side is one face, with every other at its end leaving (`oneSide`; of an arc,
+  `joinedBySide`), and its end off the long side by more than rounding: on it lies a fin of no
+  thickness. An end nearer than the zone was one too, over a flat side alone, so a corner was refused
+  upright and made turned with the same side round. Of two faces in each other's planes one that is such
+  a side is enough: the narrower lies in the wider's plane, whichever of the two that is. Two edges with the same two ends are a lens, as wide as at their
   middles (`lensWidth`). And with no gap, which widens what is read as touching and makes no
   body thinner. Two round sides whose edges do not say how near they are have a reading of their
   own there, `nearest`'s like every other, so a boolean's operand and every maker read it alike.
@@ -1933,7 +1941,8 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   are asked, whose place says nothing, since every half plane says the same (D7), the pieces a
   latitude splits one into as one (`uniteTurned`). The stretch of the axis between two tips is a side
   of the profile too, a part turn's edge and no edge of a full turn: the two are asked of each
-  other, and a tip, where seams alone end, is of its seams' solid (`Parted.seams`). Arcs swept leaning are,
+  other, and a tip, where seams alone end, is of its seams' solid (`Parted.seams`). So are its flat sides, which have no seam
+  (`radials`): a needle of four corners, flat below, was made turned whole and refused turned in part. Arcs swept leaning are,
   seen along the sweep, ellipses of one shape, parallel at one angle or half a turn apart, so the distance of two, or of a round bar's two
   sides, is a point's from such an ellipse (`overlap.leaningNear`). A round solid or hole is
   its diameter wide, which its whole circles (`overlap.roundWidths`) or, where none lies, its
