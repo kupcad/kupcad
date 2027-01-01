@@ -18,12 +18,14 @@ const transform = @import("../construct/transform.zig");
 const canonical = @import("../geometry/canonical.zig");
 const helpers = @import("../boolean/pipeline_test.zig");
 const primitives = @import("../construct/primitives.zig");
+const sweep = @import("../construct/sweep.zig");
 const geometry = @import("../geometry/types.zig");
 const incidence = @import("../geometry/incidence.zig");
 const overlay_mod = @import("../sketch/overlay.zig");
 const overlap = @import("../query/overlap.zig");
 const test_moves = @import("../test_moves.zig");
-const Diagnostics = @import("../diagnostics.zig").Diagnostics;
+const diagnostics = @import("../diagnostics.zig");
+const Diagnostics = diagnostics.Diagnostics;
 const face_edges = @import("../query/face_edges.zig");
 const in_face = @import("../query/in_face.zig");
 const planar_faces = @import("planar_faces.zig");
@@ -36,6 +38,8 @@ const tol = tolerance.Tolerance.fromZone(1e-5);
 /// face crosses its plane, in the edge's bands.
 const LONG_EDGE: f64 = 1e5;
 const GAP_SHARES = [_]f64{ -0.5, 0, 0.5 };
+/// The teeth of the combs and gears whose boundaries are read in trees.
+const TEETH = 12;
 /// How far, in zones, a circle drawn in a plane it leans to may be from what it is seen as there.
 const SEEN_WITHIN: f64 = 0.01;
 /// How many places of each piece of it are looked at.
@@ -120,7 +124,7 @@ fn pieces(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceInd
     var out: std.ArrayList(planar_faces.Piece) = .empty;
     errdefer out.deinit(talloc.allocator());
     var band: planar_faces.Band = .{};
-    try testing.expectEqual(planar_faces.Relation.crossing, try planar_faces.meet(talloc.allocator(), a, &smooth_a, fa, b, &smooth_b, fb, tol, &band, &out, diag));
+    try testing.expectEqual(planar_faces.Relation.crossing, try planar_faces.meet(talloc.allocator(), a, &smooth_a, fa, b, &smooth_b, fb, .{ null, null }, tol, &band, &out, diag));
     return out;
 }
 
@@ -541,4 +545,81 @@ test "planar faces: a segment past a bend of two faces' front, over a shallow ro
         try testing.expectEqual(@as(usize, if (over < 1) 1 else 0), found.items.len);
         if (over < 1) try testing.expectEqual([2]usize{ 0, 2 }, found.items[0].ends);
     };
+}
+
+/// A comb's or a gear's outline of `TEETH` teeth, each `part` of its pitch wide, every third a little
+/// off the others.
+fn toothed(round: bool, part: f64, off: f64, out: *[4 * TEETH + 2]primitives.OutlineEdge) []const primitives.OutlineEdge {
+    const pitch = 2 * std.math.pi / @as(f64, TEETH);
+    var at: [4 * TEETH + 2]Vec2 = undefined;
+    for (0..TEETH) |i| {
+        const from = pitch * @as(f64, @floatFromInt(i));
+        for (at[4 * i ..][0..4], [4]f64{ 0, part, part, 1 }, [4]f64{ 2, 2, 1, 1 }) |*p, along, height| {
+            const h = height + if (!round and i % 3 == 1) off else 0;
+            p.* = if (round) .{ h * @cos(from + along * pitch), h * @sin(from + along * pitch) } else .{ -from - along * pitch, h };
+        }
+    }
+    const n: usize = if (round) 4 * TEETH else corners: {
+        at[4 * TEETH ..].* = .{ .{ -2 * std.math.pi, 0 }, .{ 0, 0 } };
+        break :corners at.len;
+    };
+    for (out[0..n], 0..) |*e, k| {
+        const arc = round and k % 2 == 0;
+        e.* = .{ .a = at[k], .b = at[(k + 1) % n], .arc = if (arc) .{ .c = .{ 0, 0 }, .r = if (k % 4 == 0) 2 else 1, .ccw = true } else null };
+    }
+    return out[0..n];
+}
+
+test "planar faces: a face's boundary in trees gives every pair of faces what scans of its edges do" {
+    // Combs and gears made at a fine tolerance, their teeth and their height about the limits of the
+    // one they are asked at: faces clear of each other, along each other's edges, in one plane and at
+    // the tolerance to rounding, in every world of `Band`
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    const fine = tolerance.Tolerance.fromZone(1e-7);
+    const Seen = struct { relation: ?planar_faces.Relation, code: ?diagnostics.Code, pieces: []const planar_faces.Piece, band: planar_faces.Band };
+    var seen: [4]usize = @splat(0);
+    for ([_]bool{ false, true }) |round| for ([_]f64{ 0.5, 1.5e-5, 2e-5, 3e-5 }, [_]f64{ 0, 1e-5, 2e-5, 0.1 }) |wide, off| for ([_]f64{ 1, 1e-5, 2e-5 }) |high| {
+        var diag = Diagnostics.init(allocator);
+        defer diag.deinit();
+        var held: [4 * TEETH + 2]primitives.OutlineEdge = undefined;
+        const part = if (wide == 0.5) wide else wide / (2 * std.math.pi / @as(f64, TEETH));
+        var sheet = try primitives.outlines(allocator, fine, &.{toothed(round, part, off, &held)}, &diag);
+        defer sheet.deinit();
+        var body = try sweep.extrude(allocator, &sheet, .{ 0.1 * high, 0, high }, .{}, &diag);
+        defer body.deinit();
+        var smooth = try Smooth.init(allocator, &body);
+        defer smooth.deinit(allocator);
+        for (0..body.faces.items.len) |i| {
+            if (planar_faces.frameOf(&body, .of(i)) == null) continue;
+            var known = try planar_faces.Known.of(allocator, &body, &smooth, .of(i), planar_faces.Known.largestGap(&body), tol, &diag) orelse continue;
+            defer known.deinit(allocator);
+            for (0..body.faces.items.len) |j| {
+                if (i == j or planar_faces.frameOf(&body, .of(j)) == null) continue;
+                for ([_]planar_faces.Band{ .{}, .{ .points = .loops }, .{ .angle = .apart } }) |world| for ([2]bool{ false, true }) |second| {
+                    const faces = if (second) [2]types.FaceIndex{ .of(j), .of(i) } else [2]types.FaceIndex{ .of(i), .of(j) };
+                    var got: [2]Seen = undefined;
+                    var lists: [2]std.ArrayList(planar_faces.Piece) = .{ .empty, .empty };
+                    defer for (&lists) |*list| list.deinit(allocator);
+                    for (&got, &lists, [2]?*const planar_faces.Known{ null, &known }) |*g, *list, k| {
+                        var of_pair = Diagnostics.init(allocator);
+                        defer of_pair.deinit();
+                        var band = world;
+                        const both: [2]?*const planar_faces.Known = if (second) .{ null, k } else .{ k, null };
+                        const relation: ?planar_faces.Relation = planar_faces.meet(allocator, &body, &smooth, faces[0], &body, &smooth, faces[1], both, tol, &band, list, &of_pair) catch |err| switch (err) {
+                            error.OutOfMemory => return err,
+                            else => null,
+                        };
+                        g.* = .{ .relation = relation, .code = if (of_pair.first()) |f| f.code else null, .pieces = list.items, .band = band };
+                    }
+                    seen[if (got[0].relation) |r| @backingInt(@as(std.meta.Tag(planar_faces.Relation), r)) else 3] += 1;
+                    try testing.expect(std.meta.eql(got[0].relation, got[1].relation) and got[0].code == got[1].code and std.meta.eql(got[0].band, got[1].band));
+                    try testing.expectEqual(got[0].pieces.len, got[1].pieces.len);
+                    for (got[0].pieces, got[1].pieces) |x, y| try testing.expect(std.meta.eql(x, y));
+                };
+            }
+        }
+    };
+    for (seen) |n| try testing.expect(n > 0);
 }

@@ -3159,7 +3159,8 @@ pub fn agreed(reader: anytype, diag: *Diagnostics) Error!Finding {
 /// the faces' met so far.
 fn pairIn(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g: types.FaceIndex, solids: *const Solids, smooth: *const Smooth, parted: *Parted, near: bool, tol: Tolerance, band: *planar_faces.Band, pieces: *std.ArrayList(Piece), outlines: *Outlines, diag: *Diagnostics) Error!Finding {
     pieces.clearRetainingCapacity();
-    const relation = try planar_faces.meet(allocator, body, smooth, f, body, smooth, g, tol, band, pieces, diag);
+    const known = try outlines.boundaries(allocator, body, smooth, .{ f, g }, tol, diag);
+    const relation = try planar_faces.meet(allocator, body, smooth, f, body, smooth, g, known, tol, band, pieces, diag);
     const shell_f = body.face(f).shell;
     const shell_g = body.face(g).shell;
     switch (relation) {
@@ -3175,8 +3176,8 @@ fn pairIn(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, g
             // on a face's boundary, inside the other) a pinch
             var touches = false;
             for (pieces.items) |piece| {
-                if (try onBoundaries(body, f, g, piece, apart, tol, band, diag)) continue;
-                if (!apart and try touching(body, f, g, piece, tol, band, diag)) {
+                if (try onBoundaries(body, f, g, known, piece, apart, tol, band, diag)) continue;
+                if (!apart and try touching(body, f, g, known, piece, tol, band, diag)) {
                     // Where a side of a corner ends beside its other side and turns away
                     if (try parted.sideEnds(piece, f, g) or try parted.sideEnds(piece, g, f)) continue;
                     touches = true;
@@ -3223,11 +3224,11 @@ fn backToBack(body: *const Body, f: types.FaceIndex, g: types.FaceIndex, solids:
 /// only one's boundary: solids touching at a point (a corner on a face) split no face, so no
 /// edge or vertex of the face records it (a vertex loop could, once the mesher and the STEP
 /// writer take one); within one shell it would be a pinch.
-fn onBoundaries(body: *const Body, f: types.FaceIndex, g: types.FaceIndex, piece: Piece, apart: bool, tol: Tolerance, band: *planar_faces.Band, diag: *Diagnostics) Error!bool {
-    if (piece.isPoint() and apart) return try onBoundary(body, f, pointsOf(piece).items[0], tol, band, diag) or try onBoundary(body, g, pointsOf(piece).items[0], tol, band, diag);
+fn onBoundaries(body: *const Body, f: types.FaceIndex, g: types.FaceIndex, known: [2]?*const planar_faces.Known, piece: Piece, apart: bool, tol: Tolerance, band: *planar_faces.Band, diag: *Diagnostics) Error!bool {
+    if (piece.isPoint() and apart) return try onBoundary(body, f, known[0], pointsOf(piece).items[0], tol, band, diag) or try onBoundary(body, g, known[1], pointsOf(piece).items[0], tol, band, diag);
     const points = pointsOf(piece);
     for (points.items[0..points.count]) |at| {
-        if (!try onBoundary(body, f, at, tol, band, diag) or !try onBoundary(body, g, at, tol, band, diag)) return false;
+        if (!try onBoundary(body, f, known[0], at, tol, band, diag) or !try onBoundary(body, g, known[1], at, tol, band, diag)) return false;
     }
     return true;
 }
@@ -3239,10 +3240,10 @@ fn pinchFinding(s: types.ShellIndex, g: types.FaceIndex) diagnostics.Finding {
 
 /// Whether every point of `piece` (its ends and middle) lies on face `f`'s boundary or on
 /// `g`'s: the two faces touch there, neither passing through the other.
-fn touching(body: *const Body, f: types.FaceIndex, g: types.FaceIndex, piece: Piece, tol: Tolerance, band: *planar_faces.Band, diag: *Diagnostics) Error!bool {
+fn touching(body: *const Body, f: types.FaceIndex, g: types.FaceIndex, known: [2]?*const planar_faces.Known, piece: Piece, tol: Tolerance, band: *planar_faces.Band, diag: *Diagnostics) Error!bool {
     const points = pointsOf(piece);
     for (points.items[0..points.count]) |at| {
-        if (!try onBoundary(body, f, at, tol, band, diag) and !try onBoundary(body, g, at, tol, band, diag)) return false;
+        if (!try onBoundary(body, f, known[0], at, tol, band, diag) and !try onBoundary(body, g, known[1], at, tol, band, diag)) return false;
     }
     return true;
 }
@@ -3273,8 +3274,8 @@ fn pointsOf(piece: Piece) Points {
 /// one of its straight edges (`VertexOf.endsAnEdgeOf`; es), as `meet` places its gaps
 /// (`planar_faces.placeAt`, the one decision; fw). At the boundary to rounding, taken in
 /// `band`'s world (`pairFinding`).
-fn onBoundary(body: *const Body, f: types.FaceIndex, at: At, tol: Tolerance, band: *planar_faces.Band, diag: *Diagnostics) Error!bool {
-    return try planar_faces.placeAt(body, f, at, tol, band, diag) == .boundary;
+fn onBoundary(body: *const Body, f: types.FaceIndex, known: ?*const planar_faces.Known, at: At, tol: Tolerance, band: *planar_faces.Band, diag: *Diagnostics) Error!bool {
+    return try planar_faces.placeAt(body, f, known, at, tol, band, diag) == .boundary;
 }
 
 /// Whether faces `f` and `g`, one lying in the other's plane, cover a region together: the
@@ -3323,11 +3324,15 @@ fn overlapIn(allocator: std.mem.Allocator, body: *const Body, faces: [2]types.Fa
     return false;
 }
 
-/// The loops of the planar faces a set of pairs asks of, each face's in a tree by their boxes, found
-/// once: a plate with an inlay in each of its 200 pockets, in another material, overlaid its whole
+/// The loops of the planar faces a set of pairs asks of, each face's in a tree by their boxes, and
+/// the edges of those of many (`planar_faces.Known`), found once: a plate with an inlay in each of its 200 pockets, in another material, overlaid its whole
 /// top with each inlay's, 5.6 s of a union's 5.7.
 const Outlines = struct {
     of: std.AutoHashMapUnmanaged(types.FaceIndex, Outline) = .empty,
+    /// The boundaries of those of many edges in trees; null for the others.
+    known: std.AutoHashMapUnmanaged(types.FaceIndex, ?*planar_faces.Known) = .empty,
+    /// The largest gap of the body (`planar_faces.Known.largestGap`), once asked for.
+    largest_gap: ?f64 = null,
 
     const Outline = struct {
         loops: []types.LoopIndex,
@@ -3345,6 +3350,34 @@ const Outlines = struct {
             outline.tree.deinit(allocator);
         }
         self.of.deinit(allocator);
+        var kept = self.known.valueIterator();
+        while (kept.next()) |known| if (known.*) |k| {
+            k.deinit(allocator);
+            allocator.destroy(k);
+        };
+        self.known.deinit(allocator);
+    }
+
+    /// The boundaries of planar faces `faces` in trees, each found when first asked.
+    fn boundaries(self: *Outlines, allocator: std.mem.Allocator, body: *const Body, smooth: *const Smooth, faces: [2]types.FaceIndex, tol: Tolerance, diag: *Diagnostics) Error![2]?*const planar_faces.Known {
+        const gap = self.largest_gap orelse planar_faces.Known.largestGap(body);
+        self.largest_gap = gap;
+        var out: [2]?*const planar_faces.Known = undefined;
+        for (faces, &out) |f, *known| {
+            const entry = try self.known.getOrPut(allocator, f);
+            if (!entry.found_existing) {
+                entry.value_ptr.* = null;
+                if (try planar_faces.Known.of(allocator, body, smooth, f, gap, tol, diag)) |found| {
+                    var k = found;
+                    errdefer k.deinit(allocator);
+                    const held = try allocator.create(planar_faces.Known);
+                    held.* = k;
+                    entry.value_ptr.* = held;
+                }
+            }
+            known.* = entry.value_ptr.*;
+        }
+        return out;
     }
 
     /// The loops of face `f` whose boxes come within reach of face `other`'s, in `out` in `f`'s order,
