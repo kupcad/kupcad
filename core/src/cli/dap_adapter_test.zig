@@ -1,6 +1,8 @@
 //! The debug adapter's sessions: what it answers a client, and what it tells it unasked.
 
 const std = @import("std");
+const repeat = @import("../test_support.zig").repeat;
+const variables = @import("../debug/variables.zig");
 const testing = std.testing;
 const debug_client = @import("dap_test_client.zig");
 const TestClient = debug_client.TestClient;
@@ -464,4 +466,17 @@ test "adapter: the errors to stop at may be set before the launch" {
     _ = try client.ask("setExceptionBreakpoints", .{ .filters = .{"uncaught"} });
     try client.launch();
     try expectText("exception", try client.runToPause(), "reason");
+}
+
+test "adapter: what an evaluation prints is sent before its answer, and a long message is cut between characters" {
+    var client: TestClient = undefined;
+    try client.start(&.{.{ .path = "main.kup", .text = "def loud(n)\n  puts(\"ran\")\n  n\nend\nraise \"" ++ comptime ("x" ++ repeat("é", variables.MAX_SHOWN_BYTES)) ++ "\"\n" }});
+    defer client.deinit();
+    try client.launch();
+    _ = try client.ask("setExceptionBreakpoints", .{ .filters = .{"uncaught"} });
+    const text = (try client.runToPause()).get("text").?.string;
+    try testing.expect(std.mem.endsWith(u8, text, "é"));
+    try testing.expectEqualStrings("2", try client.evaluate("loud(2)", "repl"));
+    try testing.expectEqualStrings("ran\n", (try client.output("stdout")).text);
+    try testing.expectEqual(@as(i64, 1), try client.runToEnd());
 }

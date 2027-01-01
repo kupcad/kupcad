@@ -9,6 +9,7 @@ const Watcher = watcher_mod.Watcher;
 const ScriptSession = @import("../session/session.zig").ScriptSession;
 const Reporter = @import("reporter.zig").Reporter;
 const build_cmd = @import("build_cmd.zig");
+const debugger = @import("debugger.zig");
 const limits = @import("../core/limits.zig");
 const Outcome = @import("outcome.zig").Outcome;
 const NativeVfs = @import("../vfs/native.zig").NativeVfs;
@@ -40,6 +41,7 @@ pub fn run(allocator: std.mem.Allocator, options: *ScriptOptions, exports: ?*con
     // error instead of the machine. --timeout holds each run, which evaluateWorkspace
     // starts it again for.
     const source = try build_cmd.setUp(allocator, session, &root, options, exports, limits.INTERACTIVE_MEMORY_LIMIT, reporter) orelse return .failure;
+    session.vm.debugger_handler = debugger.terminalDebugger(reporter.io);
     defer allocator.free(source);
 
     _ = try session.workspace.addModule(root.path, source);

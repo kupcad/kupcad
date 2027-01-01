@@ -66,7 +66,6 @@ pub const Launched = struct {
         defer if (!opened) self.session.deinit();
         self.source = try build_cmd.setUp(allocator, &self.session, &self.root, &self.options, null, null, reporter) orelse return false;
         const vm = &self.session.vm;
-        vm.debugger_handler = null; // the terminal's, which this process has none of
         vm.mute_errors = true; // the client is told them, not the log
         vm.host.print_handler = printed;
         vm.host.note_handler = said;

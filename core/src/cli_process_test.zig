@@ -1298,13 +1298,18 @@ const Typing = struct {
     extern "c" fn ptsname(fd: c_int) ?[*:0]const u8;
 
     fn open() !Typing {
-        const flags: std.posix.O = .{ .ACCMODE = .RDWR, .NOCTTY = true };
+        const flags: std.posix.O = .{ .ACCMODE = .RDWR, .NOCTTY = true, .CLOEXEC = true };
         const keys: std.Io.File = .{ .handle = posix_openpt(@bitCast(flags)), .flags = .{ .nonblocking = false } };
         if (keys.handle < 0) return error.NoTerminal;
         errdefer keys.close(testing.io);
         if (grantpt(keys.handle) != 0 or unlockpt(keys.handle) != 0) return error.NoTerminal;
         const name = ptsname(keys.handle) orelse return error.NoTerminal;
         return .{ .keys = keys, .screen = try std.Io.Dir.cwd().openFile(testing.io, std.mem.span(name), .{ .mode = .read_write }) };
+    }
+
+    /// Whether the terminal gives whole lines, as it does when no one has made it raw.
+    fn isCooked(self: Typing) !bool {
+        return (try std.posix.tcgetattr(self.keys.handle)).lflag.ICANON;
     }
 
     fn deinit(self: Typing) void {
@@ -1341,9 +1346,9 @@ test "kupcad: Ctrl+C stops what a repl on a terminal runs, a loop or a kernel op
         "(sphere(3, segments: 64) - cube(3)).minkowski(sphere(1, segments: 32) - cube(1)).volume",
     }) |endless| {
         // All typed at once, as pasted: what follows the first line is kept for the next ones
-        try typing.keys.writeStreamingAll(testing.io, "x = 7\nputs \"on\"; ");
-        try typing.keys.writeStreamingAll(testing.io, endless);
-        try typing.keys.writeStreamingAll(testing.io, "\n");
+        const pasted = try testing.allocator.print("x = 7\nputs \"on\"; {s}\nputs \"after what was stopped\"\n", .{endless});
+        defer testing.allocator.free(pasted);
+        try typing.keys.writeStreamingAll(testing.io, pasted);
         try testing.expectEqualStrings("7\n", try said.interface.takeDelimiterInclusive('\n'));
         try testing.expectEqualStrings("on\n", try said.interface.takeDelimiterInclusive('\n'));
         // Well into the operation
@@ -1355,10 +1360,39 @@ test "kupcad: Ctrl+C stops what a repl on a terminal runs, a loop or a kernel op
         try testing.expectEqualStrings("8\n", try said.interface.takeDelimiterInclusive('\n'));
         try testing.expect(began.durationTo(std.Io.Clock.now(.awake, testing.io)).nanoseconds < STOP_DEADLINE.nanoseconds);
     }
+    // A debugger that opens takes the lines after it: `x + 1` is its, and answered on stderr
+    try typing.keys.writeStreamingAll(testing.io, "debugger\nx + 1\n.c\nputs \"last\"\n");
+    try testing.expectEqualStrings("nil\n", try said.interface.takeDelimiterInclusive('\n'));
+    try testing.expectEqualStrings("last\n", try said.interface.takeDelimiterInclusive('\n'));
+    try testing.expectEqualStrings("nil\n", try said.interface.takeDelimiterInclusive('\n'));
     try typing.keys.writeStreamingAll(testing.io, ".exit\n");
     const term = try child.wait(testing.io);
     try dog.disarm();
     try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, term);
+}
+
+test "kupcad: a repl ended by a signal as a line is typed gives the terminal its mode back" {
+    const builtin = @import("builtin");
+    if (builtin.target.os.tag != .linux and !builtin.target.os.tag.isDarwin()) return error.SkipZigTest;
+    var sb = try Sandbox.init();
+    defer sb.deinit();
+    const exe = try kupcadPath();
+    defer testing.allocator.free(exe);
+    var env = try testing.environ.createMap(testing.allocator);
+    defer env.deinit();
+    stripKupcadEnv(&env);
+    const typing: Typing = try .open();
+    defer typing.deinit();
+    try testing.expect(try typing.isCooked());
+    var child = try std.process.spawn(testing.io, .{ .argv = &.{ exe, "repl" }, .cwd = .{ .path = sb.path }, .environ_map = &env, .stdin = .{ .file = typing.screen }, .stdout = .ignore, .stderr = .ignore });
+    var dog: Watchdog = undefined;
+    try dog.arm(&child, READ_DEADLINE);
+    while (try typing.isCooked()) try testing.io.sleep(.fromMilliseconds(5), .awake);
+    try std.posix.kill(child.id.?, .TERM);
+    const term = try child.wait(testing.io);
+    try dog.disarm();
+    try testing.expectEqual(std.process.Child.Term{ .exited = 143 }, term);
+    try testing.expect(try typing.isCooked());
 }
 
 test "kupcad: Ctrl+C ends a repl whose lines are piped in" {

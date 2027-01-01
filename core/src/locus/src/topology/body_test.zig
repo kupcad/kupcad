@@ -207,3 +207,14 @@ test "Tags: a table whose merges reuse earlier rows is walked once a row, in tim
     try testing.expect(!try table.descendsFrom(testing.allocator, newer, .untagged));
     try testing.expect(try table.descendsFrom(testing.allocator, newer, newer));
 }
+
+test "Body: a point made on an edge is computed at what its curve is, a circle's reach, and on a line at what its ends were" {
+    var b = try triangle(testing.allocator);
+    defer b.deinit();
+    b.vertices.items[1].computed_at = 70;
+    try testing.expectEqual(70, b.computedOn(.of(0)));
+    try testing.expectEqual(0, b.computedOn(.of(2)));
+    const e = b.edge(.of(0));
+    e.curve = try b.geometry.addCircle(testing.allocator, .{ .c = .{ 0.5, -4000, 0 }, .x = vec.X3, .y = vec.Y3, .r = @sqrt(4000.0 * 4000.0 + 0.25) });
+    try testing.expect(b.computedOn(.of(0)) >= 4000);
+}

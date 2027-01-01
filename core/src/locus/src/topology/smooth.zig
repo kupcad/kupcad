@@ -35,7 +35,8 @@ pub const Error = error{OutOfMemory};
 /// flag was set on a part turn's cap edges past a half turn (find mz), and not on a smooth
 /// vertex's latitude (find mg) nor on any edge of the torus primitive.
 pub fn isSeam(b: *const Body, e: *const types.Edge) bool {
-    if (e.flags.tombstone or e.flags.degenerate or e.coedge == .none) return false;
+    if (e.flags.tombstone or e.coedge == .none) return false;
+    // None on a sheet's boundary, nor of a degenerate edge, which belongs to one face
     const partner = b.coedge(e.coedge).partner;
     if (partner == .none) return false;
     const f = b.face(b.loop(b.coedge(e.coedge).loop).face);
@@ -93,7 +94,7 @@ pub const Smooth = struct {
         // 2026-12-10)
         for (b.edges.items, 0..) |e, i| {
             const seam = readAsSeam(b, seams, i);
-            if ((seam and !e.flags.tombstone) or isArc(e, seam)) break;
+            if (!e.flags.tombstone and (seam or isArc(e))) break;
         } else return .{ .arriving = &.{}, .leaving = &.{}, .on_seams = &.{} };
         work.add(.smooth_steps, b.edges.items.len);
         const n = b.vertices.items.len;
@@ -119,7 +120,7 @@ pub const Smooth = struct {
             }
             count[@backingInt(e.start)] += 1;
             count[@backingInt(e.end)] += 1;
-            if (!isArc(e, seam)) continue;
+            if (!isArc(e)) continue;
             arriving[@backingInt(e.end)] = @intCast(i);
             leaving[@backingInt(e.start)] = @intCast(i);
         }
@@ -169,10 +170,10 @@ pub const Smooth = struct {
         return if (self.leaving.len == 0) NONE else self.leaving[@backingInt(v)];
     }
 
-    /// Whether edge `e` is an arc between two vertices that may join another at a smooth
-    /// vertex: a live edge on a circle or an ellipse, not a seam, a point or a whole one.
-    fn isArc(e: types.Edge, seam: bool) bool {
-        return !e.flags.tombstone and !seam and !e.flags.degenerate and (e.curve.kind == .circle or e.curve.kind == .ellipse) and e.start != e.end;
+    /// Whether edge `e`, on a circle or an ellipse, may join another at a smooth vertex. A pole's or
+    /// an apex's may not, and does not: it arrives where it leaves.
+    fn isArc(e: types.Edge) bool {
+        return e.curve.kind == .circle or e.curve.kind == .ellipse;
     }
 
     /// Whether edge `i` is taken for none: by `seams`, or by its flag.

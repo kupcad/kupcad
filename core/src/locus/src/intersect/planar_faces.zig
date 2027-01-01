@@ -35,6 +35,8 @@ const curves = @import("../geometry/curves.zig");
 const Smooth = @import("../topology/smooth.zig").Smooth;
 const work = @import("../work.zig");
 const scan = @import("../spatial/scan.zig");
+const bvh_mod = @import("../spatial/bvh.zig");
+const collect = @import("../spatial/collect.zig");
 const bbox = @import("../topology/bbox.zig");
 const Body = body_mod.Body;
 const Frame = geometry.Frame;
@@ -122,8 +124,8 @@ pub const Vertices = struct {
     }
 
     /// Whether one of them is a vertex of face `f` of `body` (`VertexOf.bounds`).
-    pub fn bounds(self: Vertices, body: *const Body, f: types.FaceIndex, diag: *Diagnostics) Error!bool {
-        for (self.of) |slot| if (slot.read()) |v| if (try v.bounds(body, f, diag)) return true;
+    pub fn bounds(self: Vertices, body: *const Body, f: types.FaceIndex, known: ?*const Known, diag: *Diagnostics) Error!bool {
+        for (self.of) |slot| if (slot.read()) |v| if (try v.boundsIn(body, f, known, diag)) return true;
         return false;
     }
 
@@ -135,11 +137,11 @@ pub const Vertices = struct {
 
     /// Whether one of these and one of `other` are the two ends of one straight edge of
     /// face `f` of `body` (`VertexOf.endsAnEdgeOf`).
-    pub fn endsAnEdgeOf(self: Vertices, other: Vertices, body: *const Body, f: types.FaceIndex, diag: *Diagnostics) Error!bool {
+    pub fn endsAnEdgeOf(self: Vertices, other: Vertices, body: *const Body, f: types.FaceIndex, known: ?*const Known, diag: *Diagnostics) Error!bool {
         for (self.of) |xs| for (other.of) |ys| {
             const x = xs.read() orelse continue;
             const y = ys.read() orelse continue;
-            if (try x.endsAnEdgeOf(y, body, f, diag)) return true;
+            if (try x.endsAnEdgeOf(y, body, f, known, diag)) return true;
         };
         return false;
     }
@@ -165,9 +167,18 @@ pub const VertexOf = struct {
         while (loops.next() catch return corrupt(diag)) |l| {
             if (body.loop(l).vertex == self.v) return true;
             var it = traverse.Coedges.init(body, l);
-            while (it.next() catch return corrupt(diag)) |c| if (body.coedgeStart(c) == self.v) return true;
+            while (it.next() catch return corrupt(diag)) |c| {
+                work.add(.boundary_edges, 1);
+                if (body.coedgeStart(c) == self.v) return true;
+            }
         }
         return false;
+    }
+
+    /// `bounds`, by the face's corners when the caller keeps them (`known`).
+    fn boundsIn(self: VertexOf, body: *const Body, f: types.FaceIndex, known: ?*const Known, diag: *Diagnostics) Error!bool {
+        const k = known orelse return self.bounds(body, f, diag);
+        return self.body == body and self.v != .none and k.corners.contains(self.v);
     }
 
     /// Whether this and `other` are the two ends of one straight edge of face `f` of
@@ -179,20 +190,26 @@ pub const VertexOf = struct {
     /// as its ends do, the tolerance and their gaps less a band by construction, and the
     /// overlap rules refused it at the tolerance to rounding (the locus session's find es on
     /// 621b9ee0, the chain moved whole).
-    pub fn endsAnEdgeOf(self: VertexOf, other: VertexOf, body: *const Body, f: types.FaceIndex, diag: *Diagnostics) Error!bool {
+    fn endsAnEdgeOf(self: VertexOf, other: VertexOf, body: *const Body, f: types.FaceIndex, known: ?*const Known, diag: *Diagnostics) Error!bool {
         if (self.body != body or other.body != body or self.v == .none or other.v == .none) return false;
+        if (known) |k| return k.joins(body, self.v, other.v);
         var loops = traverse.Loops.init(body, f);
         while (loops.next() catch return corrupt(diag)) |l| {
             var it = traverse.Coedges.init(body, l);
             while (it.next() catch return corrupt(diag)) |c| {
-                const edge = body.edge(body.coedge(c).edge);
-                if (edge.curve.kind != .line) continue;
-                if ((edge.start == self.v and edge.end == other.v) or (edge.start == other.v and edge.end == self.v)) return true;
+                work.add(.boundary_edges, 1);
+                if (straightBetween(body, body.coedge(c).edge, self.v, other.v)) return true;
             }
         }
         return false;
     }
 };
+
+/// Whether edge `e` is straight, from one of `u` and `v` to the other.
+fn straightBetween(body: *const Body, e: types.EdgeIndex, u: types.VertexIndex, v: types.VertexIndex) bool {
+    const edge = body.edge(e);
+    return edge.curve.kind == .line and ((edge.start == u and edge.end == v) or (edge.start == v and edge.end == u));
+}
 
 /// A point placed in a face by record where one holds (`placeAt`): `p`, reaching `gap`
 /// beyond the tolerance; the vertex it is, when it is one; for the middle of a segment, the
@@ -594,21 +611,21 @@ pub const Along = struct {
 
 /// What planar faces `fa` of `a` and `fb` of `b` share, the pieces appended to `pieces`
 /// in order along the line, a point at a face's boundary to rounding, and the faces' angle at
-/// the angular tolerance to rounding, taken in `band`'s worlds; `smooth_a` and `smooth_b` the bodies' smooth vertices (`crossings`). Both faces
-/// must be planar.
-pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smooth, fa: types.FaceIndex, b: *const Body, smooth_b: *const Smooth, fb: types.FaceIndex, tol: Tolerance, band: *Band, pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!Relation {
+/// the angular tolerance to rounding, taken in `band`'s worlds; `smooth_a` and `smooth_b` the bodies' smooth vertices (`crossings`); `known` the faces'
+/// boundaries in trees, where the caller keeps them. Both faces must be planar.
+pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smooth, fa: types.FaceIndex, b: *const Body, smooth_b: *const Smooth, fb: types.FaceIndex, known: [2]?*const Known, tol: Tolerance, band: *Band, pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!Relation {
     const frame_a = frameOf(a, fa) orelse return notPlanar(diag, fa);
     const frame_b = frameOf(b, fb) orelse return notPlanar(diag, fb);
     var marks: std.ArrayList(Mark) = .empty;
     defer marks.deinit(allocator);
     // Each face's boundary on the other's plane
-    const in_b = try crossings(allocator, a, smooth_a, fa, 0, b, fb, frame_b, tol, &marks, diag);
-    const in_a = try crossings(allocator, b, smooth_b, fb, 1, a, fa, frame_a, tol, &marks, diag);
+    const in_b = try crossings(allocator, a, smooth_a, fa, 0, b, fb, frame_b, known, tol, &marks, diag);
+    const in_a = try crossings(allocator, b, smooth_b, fb, 1, a, fa, frame_a, .{ known[1], known[0] }, tol, &marks, diag);
     if (in_b or in_a) return .{ .coplanar = .{ .first = in_a, .second = in_b } };
     if (marks.items.len == 0) return .apart;
     // And where an edge of each, lying over the other within reach, passes over its boundary
-    try passings(allocator, a, fa, 0, b, fb, frame_b, tol, &marks, diag);
-    try passings(allocator, b, fb, 1, a, fa, frame_a, tol, &marks, diag);
+    try passings(allocator, a, fa, 0, b, fb, frame_b, known, tol, &marks, diag);
+    try passings(allocator, b, fb, 1, a, fa, frame_a, .{ known[1], known[0] }, tol, &marks, diag);
     const along = lineDirection(vec.normalized(vec.cross(frame_a.z, frame_b.z)) orelse return .apart);
 
     // In the exact order along the line, a mark within the zone of the one before it being
@@ -634,7 +651,7 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
     // Each in both faces or not, which only a piece's ends need and no place changes. One off either
     // face's box is not, and is not asked of the face's every edge: a comb's top crosses each tip's
     // plane at all the tips (find nf)
-    const boxes: ?[2]geometry.Box3 = if (points.len > FEW_MARKS and !scan.scanning()) .{ try boxOf(a, fa, tol, diag), try boxOf(b, fb, tol, diag) } else null;
+    const boxes: ?[2]geometry.Box3 = if (points.len > FEW_MARKS and !scan.scanning()) .{ if (known[0]) |k| k.box else try boxOf(a, fa, tol, diag), if (known[1]) |k| k.box else try boxOf(b, fb, tol, diag) } else null;
     for (points) |*m| {
         if (boxes) |both| {
             const about = (geometry.Box3{ .min = m.p, .max = m.p }).inflated(m.gap);
@@ -644,7 +661,7 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
             }
         }
         work.add(.face_marks, 1);
-        m.in_both = try inBoth(a, fa, b, fb, .{ .p = m.p, .gap = m.gap, .vertex = m.vertex }, tol, band, diag);
+        m.in_both = try inBoth(a, fa, b, fb, known, .{ .p = m.p, .gap = m.gap, .vertex = m.vertex }, tol, band, diag);
     }
 
     // The places along the line, as the paves cut the merged vertices both faces hold
@@ -739,7 +756,7 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
                 if (!points[j].in_both) continue;
                 const m = points[i];
                 const n = points[j];
-                if (!try gapInBoth(a, fa, b, fb, m, n, tol, band, diag)) continue;
+                if (!try gapInBoth(a, fa, b, fb, known, m, n, tol, band, diag)) continue;
                 try pieces.append(allocator, .{ .a = m.p, .b = n.p, .gap_a = m.gap, .gap_b = n.gap, .vertex_a = m.vertex, .vertex_b = n.vertex });
                 joined[i] = true;
                 joined[j] = true;
@@ -750,7 +767,7 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
     if (places > 2) {
         var across: std.ArrayList(Across) = .empty;
         defer across.deinit(allocator);
-        try acrossPlaces(allocator, .{ .{ .body = a, .f = fa }, .{ .body = b, .f = fb } }, along, points, starts.items[0 .. places + 1], .shared, tol, &across, diag);
+        try acrossPlaces(allocator, .{ .{ .body = a, .f = fa, .index = edgesOf(known[0]) }, .{ .body = b, .f = fb, .index = edgesOf(known[1]) } }, along, points, starts.items[0 .. places + 1], .shared, tol, &across, diag);
         for (across.items) |found| {
             if (found.at) |met| if (!band.onlyByLoops(met)) continue;
             const m = points[found.ends[0]];
@@ -764,6 +781,213 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
     }
     return if (pieces.items.len > first) .crossing else .apart;
 }
+
+/// The boundary of a planar face of many edges in trees, for the pairs of faces of one body a caller
+/// asks (`meet`, `placeAt`): the answers of the scans of every edge, from those near the plane, the
+/// box or the point asked about. A gear's end, its 4 edges a tooth gone over several times for each
+/// of its 4 sides a tooth, took 5.3 s of a check of 6,402 faces.
+pub const Known = struct {
+    edges: face_edges.FaceEdges,
+    /// The coedges `edgeCrossings` answers for, in the face's order, and a tree of what each is asked
+    /// for, a run of arcs as one.
+    runs: []types.CoedgeIndex,
+    tree: bvh_mod.Bvh,
+    corners: std.AutoHashMapUnmanaged(types.VertexIndex, void),
+    /// `boxOf` the face.
+    box: geometry.Box3,
+    /// Whether every edge is a line.
+    straight: bool,
+
+    /// Face `f`'s, `gap` the largest of the body's (`largestGap`), or null where a scan of its edges is as quick (`face_edges.INDEXED_AT_LEAST`), or
+    /// it has a free-form edge, or is none of a plane.
+    pub fn of(allocator: std.mem.Allocator, body: *const Body, smooth: *const Smooth, f: types.FaceIndex, gap: f64, tol: Tolerance, diag: *Diagnostics) Error!?Known {
+        if (scan.scanning() or frameOf(body, f) == null or !try hasMany(body, f, diag)) return null;
+        var runs: std.ArrayList(types.CoedgeIndex) = .empty;
+        defer runs.deinit(allocator);
+        var boxes: std.ArrayList(geometry.Box3) = .empty;
+        defer boxes.deinit(allocator);
+        var corners: std.AutoHashMapUnmanaged(types.VertexIndex, void) = .empty;
+        errdefer corners.deinit(allocator);
+        // A vertex of the body on a face lies off its plane by what the checker lets an edge's end
+        // off its curve and the edge off the plane, the tolerance and the gaps each, and a little
+        // more at the edge's ends (`bbox.Held`); what is read as on a boundary is no farther off it
+        const reach = 4 * (tol.xsect + gap);
+        var straight = true;
+        var loops = traverse.Loops.init(body, f);
+        while (loops.next() catch return corrupt(diag)) |l| {
+            if (body.loop(l).vertex != .none) try corners.put(allocator, body.loop(l).vertex, {});
+            var it = traverse.Coedges.init(body, l);
+            while (it.next() catch return corrupt(diag)) |c| {
+                const index = body.coedge(c).edge;
+                const edge = body.edge(index);
+                const curve = body.geometry.curve(edge.curve);
+                if (curve == .nurbs) {
+                    corners.deinit(allocator);
+                    return null;
+                }
+                straight = straight and curve == .line;
+                try corners.put(allocator, body.coedgeStart(c), {});
+                if (edge.flags.degenerate) continue;
+                var box = bbox.edgeBounds(body, index);
+                if (runOn(body, smooth, f, @backingInt(index))) |run| switch (run) {
+                    .open => |span| {
+                        if (span.start != edge.start) continue;
+                        box = curve.bounds(span.from, span.to);
+                        box.grow(body.point(span.start));
+                        box.grow(body.point(span.end));
+                    },
+                    .whole => |whole| {
+                        if (whole.first != @backingInt(index)) continue;
+                        box = curve.bounds(whole.from, whole.to);
+                    },
+                };
+                try runs.append(allocator, c);
+                try boxes.append(allocator, box.inflated(reach));
+            }
+        }
+        var edges = try face_edges.FaceEdges.build(allocator, body, f, reach, diag);
+        errdefer edges.deinit(allocator);
+        var tree = try bvh_mod.Bvh.build(allocator, boxes.items);
+        errdefer tree.deinit(allocator);
+        const box = try boxOf(body, f, tol, diag);
+        return .{ .edges = edges, .runs = try runs.toOwnedSlice(allocator), .tree = tree, .corners = corners, .box = box, .straight = straight };
+    }
+
+    pub fn deinit(self: *Known, allocator: std.mem.Allocator) void {
+        self.edges.deinit(allocator);
+        allocator.free(self.runs);
+        self.tree.deinit(allocator);
+        self.corners.deinit(allocator);
+        self.* = undefined;
+    }
+
+    /// Whether a face's trees are worth it.
+    fn hasMany(body: *const Body, f: types.FaceIndex, diag: *Diagnostics) Error!bool {
+        var count: usize = 0;
+        var loops = traverse.Loops.init(body, f);
+        while (loops.next() catch return corrupt(diag)) |l| {
+            var it = traverse.Coedges.init(body, l);
+            while (it.next() catch return corrupt(diag)) |_| {
+                count += 1;
+                if (count == face_edges.INDEXED_AT_LEAST) return true;
+            }
+        }
+        return false;
+    }
+
+    /// The largest gap of a vertex or an edge of `body`.
+    pub fn largestGap(body: *const Body) f64 {
+        var gap: f64 = 0;
+        for (body.vertices.items) |v| {
+            if (!v.tombstone) gap = @max(gap, v.gap);
+        }
+        for (body.edges.items) |e| {
+            if (!e.flags.tombstone) gap = @max(gap, e.gap);
+        }
+        return gap;
+    }
+
+    /// Which of `runs` come within reach of the plane of `frame`, in order, in `out`.
+    fn runsNearPlane(self: *const Known, allocator: std.mem.Allocator, frame: Frame, out: *std.ArrayList(u32)) Error!void {
+        return nearPlane(&self.tree, allocator, frame, out);
+    }
+
+    /// Which of the face's coedges do.
+    fn edgesNearPlane(self: *const Known, allocator: std.mem.Allocator, frame: Frame, out: *std.ArrayList(u32)) Error!void {
+        return nearPlane(&self.edges.near, allocator, frame, out);
+    }
+
+    fn nearPlane(tree: *const bvh_mod.Bvh, allocator: std.mem.Allocator, frame: Frame, out: *std.ArrayList(u32)) Error!void {
+        const all = struct {
+            fn past(_: *collect.Items, _: u32) bool {
+                return false;
+            }
+        };
+        var gathered: collect.Items = .{ .allocator = allocator, .out = out };
+        tree.queryPlanePast(frame.origin, frame.z, 0, &gathered, collect.Items.visit, all.past);
+        try gathered.done();
+        std.sort.pdq(u32, out.items, {}, std.sort.asc(u32));
+    }
+
+    /// Which of the face's coedges come within reach of `box`, in order, in `out`.
+    fn edgesNearBox(self: *const Known, allocator: std.mem.Allocator, box: geometry.Box3, out: *std.ArrayList(u32)) Error!void {
+        var gathered: collect.Items = .{ .allocator = allocator, .out = out };
+        self.edges.near.query(box, &gathered, collect.Items.visit);
+        try gathered.done();
+        std.sort.pdq(u32, out.items, {}, std.sort.asc(u32));
+    }
+
+    /// Whether `u` and `v` are the two ends of one straight edge of the face
+    /// (`VertexOf.endsAnEdgeOf`): one whose box holds `u`.
+    fn joins(self: *const Known, body: *const Body, u: types.VertexIndex, v: types.VertexIndex) bool {
+        if (!self.corners.contains(u) or !self.corners.contains(v)) return false;
+        const Search = struct {
+            known: *const Known,
+            body: *const Body,
+            ends: [2]types.VertexIndex,
+            found: bool = false,
+            fn visit(s: *@This(), item: u32) bool {
+                work.add(.boundary_edges, 1);
+                s.found = straightBetween(s.body, s.known.edges.edges[item], s.ends[0], s.ends[1]);
+                return !s.found;
+            }
+        };
+        var search: Search = .{ .known = self, .body = body, .ends = .{ u, v } };
+        self.edges.near.query(geometry.Box3.ofPoint(body.point(u)), &search, Search.visit);
+        return search.found;
+    }
+
+    /// `in_face.onLoopsToRounding`'s answer for `p`.
+    fn onLoopsToRounding(self: *const Known, p: Vec3, tol: Tolerance) bool {
+        if (!self.straight) return false;
+        const drawn = self.edges.flat orelse return false;
+        const at = drawn.frame.toLocal(p);
+        const Search = struct {
+            segments: []const in_face.Piece,
+            tol: Tolerance,
+            at: Vec2,
+            tied: bool = false,
+            fn visit(s: *@This(), item: u32) bool {
+                const piece = s.segments[item];
+                s.tied = canonical.tieToRounding(s.tol, incidence.segmentDistance2(piece.a, piece.b, s.at), 0);
+                return !s.tied;
+            }
+        };
+        var search: Search = .{ .segments = drawn.segments, .tol = tol, .at = .{ at[0], at[1] } };
+        drawn.tree.query(geometry.Box3.ofPoint(.{ at[0], at[1], 0 }).inflated(tol.zone), &search, Search.visit);
+        return search.tied;
+    }
+};
+
+/// A face's edges in trees, of what the caller keeps.
+fn edgesOf(known: ?*const Known) ?*const face_edges.FaceEdges {
+    return if (known) |k| &k.edges else null;
+}
+
+/// The coedges of a face a question goes over: all, or of those in a list the ones a tree found.
+const Asked = struct {
+    body: *const Body,
+    loops: traverse.Loops,
+    coedges: ?traverse.Coedges = null,
+    of: ?struct { coedges: []const types.CoedgeIndex, near: []const u32 },
+    k: usize = 0,
+
+    fn next(self: *Asked, diag: *Diagnostics) Error!?types.CoedgeIndex {
+        if (self.of) |found| {
+            if (self.k == found.near.len) return null;
+            work.add(.boundary_edges, 1);
+            self.k += 1;
+            return found.coedges[found.near[self.k - 1]];
+        }
+        while (true) {
+            if (self.coedges) |*it| if (it.next() catch return corrupt(diag)) |c| {
+                work.add(.boundary_edges, 1);
+                return c;
+            };
+            self.coedges = .init(self.body, (self.loops.next() catch return corrupt(diag)) orelse return null);
+        }
+    }
+};
 
 /// A planar face two hold points in common with (`acrossPlaces`): how its boundary is read, and its
 /// edges in trees where the caller keeps them. Or several faces on one plane as the one they would
@@ -1194,90 +1418,96 @@ pub fn outward(body: *const Body, f: types.FaceIndex) Vec3 {
 /// along it on a side's plane and the arc leaving that plane square there, was the
 /// tolerance off the plane to rounding and refused `at_tolerance`, which the arc turned to
 /// put its seam elsewhere was not (find kk).
-fn crossings(allocator: std.mem.Allocator, body: *const Body, smooth: *const Smooth, f: types.FaceIndex, side: u1, other: *const Body, g: types.FaceIndex, frame: Frame, tol: Tolerance, marks: *std.ArrayList(Mark), diag: *Diagnostics) Error!bool {
-    const plane = planeOf(frame);
+fn crossings(allocator: std.mem.Allocator, body: *const Body, smooth: *const Smooth, f: types.FaceIndex, side: u1, other: *const Body, g: types.FaceIndex, frame: Frame, known: [2]?*const Known, tol: Tolerance, marks: *std.ArrayList(Mark), diag: *Diagnostics) Error!bool {
+    var near: std.ArrayList(u32) = .empty;
+    defer near.deinit(allocator);
+    // Of a boundary in trees those the plane comes near: any other is clear of it, with no mark
+    if (known[0]) |k| try k.runsNearPlane(allocator, frame, &near);
     var every_in = true;
     var any = false;
-    var loops = traverse.Loops.init(body, f);
-    while (loops.next() catch return corrupt(diag)) |l| {
-        var it = traverse.Coedges.init(body, l);
-        while (it.next() catch return corrupt(diag)) |c| {
-            const index = body.coedge(c).edge;
-            const own = body.edge(index);
-            if (own.flags.degenerate) continue;
-            any = true;
-            const span: Smooth.Span = if (runOn(body, smooth, f, @backingInt(index))) |run| switch (run) {
-                // The run this edge is a piece of, asked once, from its first edge
-                .open => |span| span,
-                // A whole circle is one closed curve with no real end, asked once, from its
-                // least piece
-                .whole => |whole| {
-                    if (whole.first != @backingInt(index)) continue;
-                    if (try closedCrossings(allocator, body, own.curve, whole, plane, tol, marks, diag)) continue;
-                    every_in = false;
-                    continue;
-                },
-            } else .{ .from = own.t0, .to = own.t1, .start = own.start, .end = own.end };
-            if (span.start != own.start) continue;
-            const edge: types.Edge = run: {
-                var whole = own.*;
-                whole.t0 = span.from;
-                whole.t1 = span.to;
-                whole.end = span.end;
-                break :run whole;
-            };
-            const curve = body.geometry.curve(edge.curve);
-            // Its ends on the plane by their own reach, as the paves put a vertex on a face:
-            // the edge's reach is its larger end gap's, measured at its curve's ends, which
-            // lie off the vertices by their gaps. A section along a wall 1.25 tolerances
-            // thick, its other end merged with a gap, put its end with none on the wall's
-            // far side 2.5e-5 off (the 10K fuzz session, 2026-11-14: a union's outer shell
-            // touching its void); a hull's edge ending 3.1e-5 over a slot's bottom, its
-            // curve 2.4e-5, at a vertex with a gap of 6.8e-6, touched it (the nightly,
-            // 2026-11-15: the slot's bottom and the hull's top "touching", pinched)
-            var on: [2]bool = undefined;
-            for ([_]types.VertexIndex{ edge.start, edge.end }, &on) |v, *end_on| {
-                const p = body.point(v);
-                const vertex: VertexOf = .{ .body = body, .v = v };
-                end_on.* = try vertex.bounds(other, g, diag) or try onPlaneOf(other, g, frame, p, body.vertex(v).gap, tol, diag);
-                if (end_on.*) try marks.append(allocator, .{ .p = p, .gap = body.vertex(v).gap, .vertex = .one(side, vertex) });
-            }
-            // The edge lies in the plane when both its ends do, as a section takes a line
-            // to (`boolean/section.zig`), a curved one's curve between them within its
-            // reach too. By the edge's reach at both ends, a needle's end with no gap
-            // 2.6e-5 off its other face's plane lay in it by its far end's gap of 7.4e-6,
-            // and its two faces lay in one plane (the nightly, 2026-11-15: a hull's
-            // ridge and a flat tetrahedron's intersection "lying on" its own face)
-            if (curve == .line) {
-                if (on[0] and on[1]) continue;
-                every_in = false;
-                // An end on the plane is where the line meets it (once); else its crossing
-                if (on[0] or on[1]) continue;
-            }
-            // A curve with an end on the plane meets it there and may meet it again inside
-            // its range (a circle twice): its crossings by its reach, a root within the
-            // reach's step of an end on the plane that end's (`curvePlane`); with none on,
-            // its exact roots. An end on the plane said once, by its vertex. Left at the end,
-            // an arc over a half turn starting on a side's plane and crossing it again
-            // inside the side was read as meeting it at its start alone, and the seam the
-            // run is read across no longer split it there (the review of find kk)
-            const any_on = on[0] or on[1];
-            const crossed = try curve_surface.curvePlane(curve, edge.t0, edge.t1, plane, if (any_on) edgeReach(body, &edge, tol) else 0, on, diag);
-            if (crossed.lies_in and on[0] and on[1]) continue;
-            every_in = false;
-            if (crossed.lies_in) continue;
-            for (crossed.params()) |t| {
-                if ((on[0] and t == edge.t0) or (on[1] and t == edge.t1)) continue;
-                // A crossing within the zone of an end is that vertex, exactly
-                var mark: Mark = .{ .p = curve.eval(t), .gap = 0 };
-                for ([_]types.VertexIndex{ edge.start, edge.end }) |v| {
-                    if (tol.samePoint(mark.p, body.point(v))) mark = .{ .p = body.point(v), .gap = body.vertex(v).gap, .vertex = .one(side, .{ .body = body, .v = v }) };
-                }
-                try marks.append(allocator, mark);
-            }
-        }
+    var it: Asked = .{ .body = body, .loops = .init(body, f), .of = if (known[0]) |k| .{ .coedges = k.runs, .near = near.items } else null };
+    while (try it.next(diag)) |c| {
+        const lies = try edgeCrossings(allocator, body, smooth, f, side, c, other, g, frame, known[1], tol, marks, diag) orelse continue;
+        any = true;
+        every_in = every_in and lies;
     }
+    if (known[0]) |k| if (near.items.len < k.runs.len) return false;
     return any and every_in;
+}
+
+/// `crossings` of coedge `c`'s edge, the plane face `g`'s, whose boundary `known` has where the caller
+/// keeps it: whether the edge lies in the plane; null for one that is not asked, a point or a piece of
+/// a run that its first edge is asked for.
+fn edgeCrossings(allocator: std.mem.Allocator, body: *const Body, smooth: *const Smooth, f: types.FaceIndex, side: u1, c: types.CoedgeIndex, other: *const Body, g: types.FaceIndex, frame: Frame, known: ?*const Known, tol: Tolerance, marks: *std.ArrayList(Mark), diag: *Diagnostics) Error!?bool {
+    const plane = planeOf(frame);
+    const index = body.coedge(c).edge;
+    const own = body.edge(index);
+    if (own.flags.degenerate) return null;
+    const span: Smooth.Span = if (runOn(body, smooth, f, @backingInt(index))) |run| switch (run) {
+        // The run this edge is a piece of, asked once, from its first edge
+        .open => |span| span,
+        // A whole circle is one closed curve with no real end, asked once, from its
+        // least piece
+        .whole => |whole| {
+            if (whole.first != @backingInt(index)) return null;
+            return try closedCrossings(allocator, body, own.curve, whole, plane, tol, marks, diag);
+        },
+    } else .{ .from = own.t0, .to = own.t1, .start = own.start, .end = own.end };
+    if (span.start != own.start) return null;
+    const edge: types.Edge = run: {
+        var whole = own.*;
+        whole.t0 = span.from;
+        whole.t1 = span.to;
+        whole.end = span.end;
+        break :run whole;
+    };
+    const curve = body.geometry.curve(edge.curve);
+    // Its ends on the plane by their own reach, as the paves put a vertex on a face:
+    // the edge's reach is its larger end gap's, measured at its curve's ends, which
+    // lie off the vertices by their gaps. A section along a wall 1.25 tolerances
+    // thick, its other end merged with a gap, put its end with none on the wall's
+    // far side 2.5e-5 off (the 10K fuzz session, 2026-11-14: a union's outer shell
+    // touching its void); a hull's edge ending 3.1e-5 over a slot's bottom, its
+    // curve 2.4e-5, at a vertex with a gap of 6.8e-6, touched it (the nightly,
+    // 2026-11-15: the slot's bottom and the hull's top "touching", pinched)
+    var on: [2]bool = undefined;
+    for ([_]types.VertexIndex{ edge.start, edge.end }, &on) |v, *end_on| {
+        const p = body.point(v);
+        const vertex: VertexOf = .{ .body = body, .v = v };
+        end_on.* = try vertex.boundsIn(other, g, known, diag) or try onPlaneOf(other, g, frame, p, body.vertex(v).gap, tol, diag);
+        if (end_on.*) try marks.append(allocator, .{ .p = p, .gap = body.vertex(v).gap, .vertex = .one(side, vertex) });
+    }
+    // The edge lies in the plane when both its ends do, as a section takes a line
+    // to (`boolean/section.zig`), a curved one's curve between them within its
+    // reach too. By the edge's reach at both ends, a needle's end with no gap
+    // 2.6e-5 off its other face's plane lay in it by its far end's gap of 7.4e-6,
+    // and its two faces lay in one plane (the nightly, 2026-11-15: a hull's
+    // ridge and a flat tetrahedron's intersection "lying on" its own face)
+    if (curve == .line) {
+        if (on[0] and on[1]) return true;
+        // An end on the plane is where the line meets it (once); else its crossing
+        if (on[0] or on[1]) return false;
+    }
+    // A curve with an end on the plane meets it there and may meet it again inside
+    // its range (a circle twice): its crossings by its reach, a root within the
+    // reach's step of an end on the plane that end's (`curvePlane`); with none on,
+    // its exact roots. An end on the plane said once, by its vertex. Left at the end,
+    // an arc over a half turn starting on a side's plane and crossing it again
+    // inside the side was read as meeting it at its start alone, and the seam the
+    // run is read across no longer split it there (the review of find kk)
+    const any_on = on[0] or on[1];
+    const crossed = try curve_surface.curvePlane(curve, edge.t0, edge.t1, plane, if (any_on) edgeReach(body, &edge, tol) else 0, on, diag);
+    if (crossed.lies_in) return on[0] and on[1];
+    for (crossed.params()) |t| {
+        if ((on[0] and t == edge.t0) or (on[1] and t == edge.t1)) continue;
+        // A crossing within the zone of an end is that vertex, exactly
+        var mark: Mark = .{ .p = curve.eval(t), .gap = 0 };
+        for ([_]types.VertexIndex{ edge.start, edge.end }) |v| {
+            if (tol.samePoint(mark.p, body.point(v))) mark = .{ .p = body.point(v), .gap = body.vertex(v).gap, .vertex = .one(side, .{ .body = body, .v = v }) };
+        }
+        try marks.append(allocator, mark);
+    }
+    return false;
 }
 
 /// Appends to `marks` where face `f`'s straight edges, lying over face `g` of `other` (whose
@@ -1292,83 +1522,82 @@ fn crossings(allocator: std.mem.Allocator, body: *const Body, smooth: *const Smo
 /// corner's own narrowing, and the faces of two solids of a union that touch at a corner or along
 /// an edge a hair open were refused for it. `g`'s edges are read by the wall
 /// the edge stands in, square to `g`; only those whose boxes the lying edges' box meets.
-fn passings(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, side: u1, other: *const Body, g: types.FaceIndex, frame: Frame, tol: Tolerance, marks: *std.ArrayList(Mark), diag: *Diagnostics) Error!void {
+fn passings(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex, side: u1, other: *const Body, g: types.FaceIndex, frame: Frame, known: [2]?*const Known, tol: Tolerance, marks: *std.ArrayList(Mark), diag: *Diagnostics) Error!void {
     const plane = planeOf(frame);
     var over: std.ArrayList(types.EdgeIndex) = .empty;
     defer over.deinit(allocator);
     var box: geometry.Box3 = .empty;
-    var loops = traverse.Loops.init(body, f);
-    while (loops.next() catch return corrupt(diag)) |l| {
-        var it = traverse.Coedges.init(body, l);
-        while (it.next() catch return corrupt(diag)) |c| {
-            const index = body.coedge(c).edge;
-            const edge = body.edge(index);
-            if (edge.flags.degenerate or edge.curve.kind != .line or (body == other and edgeBounds(body, edge, g))) continue;
-            const p0 = body.point(edge.start);
-            const p1 = body.point(edge.end);
-            const h0 = plane.height(p0);
-            const h1 = plane.height(p1);
-            // Its nearest place to the plane: past reach by twice the limit, no place of it is asked
-            const low = if ((h0 < 0) != (h1 < 0)) 0 else @min(@abs(h0), @abs(h1));
-            if (low > 2 * tol.xsect) continue;
-            if (vec.length(vec.sub(vec.sub(p1, p0), vec.scale(plane.n, h1 - h0))) <= tol.xsect) continue;
-            if (try (VertexOf{ .body = body, .v = edge.start }).bounds(other, g, diag) or try (VertexOf{ .body = body, .v = edge.end }).bounds(other, g, diag)) continue;
-            try over.append(allocator, index);
-            box.grow(p0);
-            box.grow(p1);
-        }
+    var near: std.ArrayList(u32) = .empty;
+    defer near.deinit(allocator);
+    if (known[0]) |k| try k.edgesNearPlane(allocator, frame, &near);
+    var it: Asked = .{ .body = body, .loops = .init(body, f), .of = if (known[0]) |k| .{ .coedges = k.edges.coedges, .near = near.items } else null };
+    while (try it.next(diag)) |c| {
+        const index = body.coedge(c).edge;
+        const edge = body.edge(index);
+        if (edge.flags.degenerate or edge.curve.kind != .line or (body == other and edgeBounds(body, edge, g))) continue;
+        const p0 = body.point(edge.start);
+        const p1 = body.point(edge.end);
+        const h0 = plane.height(p0);
+        const h1 = plane.height(p1);
+        // Its nearest place to the plane: past reach by twice the limit, no place of it is asked
+        const low = if ((h0 < 0) != (h1 < 0)) 0 else @min(@abs(h0), @abs(h1));
+        if (low > 2 * tol.xsect) continue;
+        if (vec.length(vec.sub(vec.sub(p1, p0), vec.scale(plane.n, h1 - h0))) <= tol.xsect) continue;
+        if (try (VertexOf{ .body = body, .v = edge.start }).boundsIn(other, g, known[1], diag) or try (VertexOf{ .body = body, .v = edge.end }).boundsIn(other, g, known[1], diag)) continue;
+        try over.append(allocator, index);
+        box.grow(p0);
+        box.grow(p1);
     }
     if (over.items.len == 0) return;
     box = box.inflated(2 * tol.xsect);
-    loops = traverse.Loops.init(other, g);
-    while (loops.next() catch return corrupt(diag)) |l| {
-        var it = traverse.Coedges.init(other, l);
-        while (it.next() catch return corrupt(diag)) |c| {
-            const index = other.coedge(c).edge;
-            const bound = other.edge(index);
-            if (bound.flags.degenerate or !bbox.edgeBounds(other, index).overlaps(box)) continue;
-            for (over.items) |e| {
-                const edge = body.edge(e);
-                const p0 = body.point(edge.start);
-                const dir = vec.sub(body.point(edge.end), p0);
-                const n = vec.normalized(vec.cross(dir, plane.n)) orelse continue;
-                const wall: Plane = .{ .n = n, .d = vec.dot(n, p0) };
-                const q0 = other.point(bound.start);
-                const q1 = other.point(bound.end);
-                var crossed: [2]Vec3 = undefined;
-                var count: usize = 0;
-                if (bound.curve.kind == .line) {
-                    const s0 = wall.height(q0);
-                    const s1 = wall.height(q1);
-                    // Straight over a corner to rounding it passes there, whichever side of the wall
-                    // each of the two edges about the corner puts it: read by the signs, over neither
-                    const at0 = canonical.tieToRounding(tol, s0, 0);
-                    const at1 = canonical.tieToRounding(tol, s1, 0);
-                    if (at0 and at1) continue;
-                    if (!at0 and !at1 and (s0 <= 0) == (s1 <= 0)) continue;
-                    crossed[0] = if (at0) q0 else if (at1) q1 else incidence.planeCrossing(q0, s0, q1, s1);
-                    count = 1;
-                } else {
-                    const curve = other.geometry.curve(bound.curve);
-                    const roots = try curve_surface.curvePlane(curve, bound.t0, bound.t1, wall, 0, .{ false, false }, diag);
-                    if (roots.lies_in) continue;
-                    for (roots.params()) |t| {
-                        crossed[count] = curve.eval(t);
-                        count += 1;
-                    }
+    near.clearRetainingCapacity();
+    if (known[1]) |k| try k.edgesNearBox(allocator, box, &near);
+    it = .{ .body = other, .loops = .init(other, g), .of = if (known[1]) |k| .{ .coedges = k.edges.coedges, .near = near.items } else null };
+    while (try it.next(diag)) |c| {
+        const index = other.coedge(c).edge;
+        const bound = other.edge(index);
+        if (bound.flags.degenerate or !bbox.edgeBounds(other, index).overlaps(box)) continue;
+        for (over.items) |e| {
+            const edge = body.edge(e);
+            const p0 = body.point(edge.start);
+            const dir = vec.sub(body.point(edge.end), p0);
+            const n = vec.normalized(vec.cross(dir, plane.n)) orelse continue;
+            const wall: Plane = .{ .n = n, .d = vec.dot(n, p0) };
+            const q0 = other.point(bound.start);
+            const q1 = other.point(bound.end);
+            var crossed: [2]Vec3 = undefined;
+            var count: usize = 0;
+            if (bound.curve.kind == .line) {
+                const s0 = wall.height(q0);
+                const s1 = wall.height(q1);
+                // Straight over a corner to rounding it passes there, whichever side of the wall
+                // each of the two edges about the corner puts it: read by the signs, over neither
+                const at0 = canonical.tieToRounding(tol, s0, 0);
+                const at1 = canonical.tieToRounding(tol, s1, 0);
+                if (at0 and at1) continue;
+                if (!at0 and !at1 and (s0 <= 0) == (s1 <= 0)) continue;
+                crossed[0] = if (at0) q0 else if (at1) q1 else incidence.planeCrossing(q0, s0, q1, s1);
+                count = 1;
+            } else {
+                const curve = other.geometry.curve(bound.curve);
+                const roots = try curve_surface.curvePlane(curve, bound.t0, bound.t1, wall, 0, .{ false, false }, diag);
+                if (roots.lies_in) continue;
+                for (roots.params()) |t| {
+                    crossed[count] = curve.eval(t);
+                    count += 1;
                 }
-                for (crossed[0..count]) |q| {
-                    // The place of the edge straight over it
-                    const level = vec.sub(dir, vec.scale(plane.n, vec.dot(dir, plane.n)));
-                    const t = vec.dot(vec.sub(q, p0), level) / vec.dot(level, level);
-                    if (!(t >= 0 and t <= 1)) continue;
-                    var mark: Mark = .{ .p = vec.lerp(p0, body.point(edge.end), t), .gap = 0 };
-                    if (!try onPlaneOf(other, g, frame, mark.p, 0, tol, diag)) continue;
-                    for ([_]types.VertexIndex{ edge.start, edge.end }) |v| {
-                        if (tol.samePoint(mark.p, body.point(v))) mark = .{ .p = body.point(v), .gap = body.vertex(v).gap, .vertex = .one(side, .{ .body = body, .v = v }) };
-                    }
-                    try marks.append(allocator, mark);
+            }
+            for (crossed[0..count]) |q| {
+                // The place of the edge straight over it
+                const level = vec.sub(dir, vec.scale(plane.n, vec.dot(dir, plane.n)));
+                const t = vec.dot(vec.sub(q, p0), level) / vec.dot(level, level);
+                if (!(t >= 0 and t <= 1)) continue;
+                var mark: Mark = .{ .p = vec.lerp(p0, body.point(edge.end), t), .gap = 0 };
+                if (!try onPlaneOf(other, g, frame, mark.p, 0, tol, diag)) continue;
+                for ([_]types.VertexIndex{ edge.start, edge.end }) |v| {
+                    if (tol.samePoint(mark.p, body.point(v))) mark = .{ .p = body.point(v), .gap = body.vertex(v).gap, .vertex = .one(side, .{ .body = body, .v = v }) };
                 }
+                try marks.append(allocator, mark);
             }
         }
     }
@@ -1432,12 +1661,12 @@ pub fn edgeReach(body: *const Body, edge: *const types.Edge, tol: Tolerance) f64
 /// it lay clearly outside the second, and the faces the other way round shared their
 /// pieces (the audit of order and frame, 2026-11-27: the overlap rules take two faces of a
 /// body in their index order, which the operands' order sets for a boolean's result).
-fn inBoth(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceIndex, at: At, tol: Tolerance, band: *Band, diag: *Diagnostics) Error!bool {
-    const in_a = try tiedInside(a, fa, at, try placedAt(a, fa, at, tol, diag), tol, diag);
-    const in_b = try tiedInside(b, fb, at, try placedAt(b, fb, at, tol, diag), tol, diag);
+fn inBoth(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceIndex, known: [2]?*const Known, at: At, tol: Tolerance, band: *Band, diag: *Diagnostics) Error!bool {
+    const in_a = try tiedInside(a, fa, known[0], at, try placedAt(a, fa, known[0], at, tol, diag), tol, diag);
+    const in_b = try tiedInside(b, fb, known[1], at, try placedAt(b, fb, known[1], at, tol, diag), tol, diag);
     if (in_a == .outside or in_b == .outside) return false;
-    if (in_a == .inside) try refuseFootAtBoundary(a, fa, at, tol, diag);
-    if (in_b == .inside) try refuseFootAtBoundary(b, fb, at, tol, diag);
+    if (in_a == .inside) try refuseFootAtBoundary(a, fa, known[0], at, tol, diag);
+    if (in_b == .inside) try refuseFootAtBoundary(b, fb, known[1], at, tol, diag);
     const taken_a = try band.take(a, fa, at.p, in_a, diag);
     const taken_b = try band.take(b, fb, at.p, in_b, diag);
     return taken_a != .outside and taken_b != .outside;
@@ -1453,9 +1682,10 @@ fn inBoth(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceInd
 /// wedge's bottom under its top, split by a box's edge 1.8 zones off it, met the top in place at
 /// two points alone, in the mirror nowhere and far out along the whole edge: `faces_intersect`
 /// there of a union made here (find qm).
-fn tiedInside(body: *const Body, f: types.FaceIndex, at: At, placed_at: in_face.Placed, tol: Tolerance, diag: *Diagnostics) Error!in_face.Placed {
+fn tiedInside(body: *const Body, f: types.FaceIndex, known: ?*const Known, at: At, placed_at: in_face.Placed, tol: Tolerance, diag: *Diagnostics) Error!in_face.Placed {
     if (placed_at != .outside) return placed_at;
-    return if (try in_face.onLoopsToRounding(tol, body, f, at.p, diag)) .inside else .outside;
+    const tied = if (known) |k| k.onLoopsToRounding(at.p, tol) else try in_face.onLoopsToRounding(tol, body, f, at.p, diag);
+    return if (tied) .inside else .outside;
 }
 
 /// A vertex `at` inside face `f` of `body` by its distance from the face's boundary
@@ -1473,11 +1703,11 @@ fn tiedInside(body: *const Body, f: types.FaceIndex, at: At, placed_at: in_face.
 /// (`faces_intersect`; the locus_solids session on b2ca647d, ie). A point that is no
 /// vertex (a crossing, a gap's middle) is no feature of the body, and a vertex outside the
 /// face is none of the face's.
-fn refuseFootAtBoundary(body: *const Body, f: types.FaceIndex, at: At, tol: Tolerance, diag: *Diagnostics) Error!void {
+fn refuseFootAtBoundary(body: *const Body, f: types.FaceIndex, known: ?*const Known, at: At, tol: Tolerance, diag: *Diagnostics) Error!void {
     if (!at.vertex.isOf(body)) return;
     const reach = incidence.reach(tol, at.gap);
     const decide: incidence.Decider = .{ .tol = tol, .scale = canonical.magnitude(&.{at.p}) };
-    switch (try footVerdict(decide, .own, body, f, at.p, at.gap, null, diag)) {
+    switch (try footVerdict(decide, .own, body, f, at.p, at.gap, edgesOf(known), diag)) {
         .apart => {},
         .same => return diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = .of(.face, @backingInt(f)), .label = "a vertex inside a face of the body, and the face's boundary by the vertex's foot on its plane,", .measured = try footDistance(body, f, at.p, null, diag), .threshold = reach }),
         .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.face, @backingInt(f)), .label = "a vertex inside a face of the body, its foot on the face's plane at the face's boundary or not", .measured = c.measured, .threshold = c.limit }),
@@ -1511,13 +1741,13 @@ pub fn footDistance(body: *const Body, f: types.FaceIndex, p: Vec3, index: ?*con
 /// Whether the gap between marks `m` and `n` lies in both faces, their boundaries
 /// included: its middle placed in both before either decides, outside either settling it
 /// (as `inBoth`), and taken in each (`gapIn`).
-fn gapInBoth(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceIndex, m: Mark, n: Mark, tol: Tolerance, band: *Band, diag: *Diagnostics) Error!bool {
+fn gapInBoth(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceIndex, known: [2]?*const Known, m: Mark, n: Mark, tol: Tolerance, band: *Band, diag: *Diagnostics) Error!bool {
     const mid: At = .{ .p = vec.lerp(m.p, n.p, 0.5), .gap = 0, .ends = .{ m.vertex, n.vertex } };
-    const in_a = try tiedInside(a, fa, mid, try placedAt(a, fa, mid, tol, diag), tol, diag);
-    const in_b = try tiedInside(b, fb, mid, try placedAt(b, fb, mid, tol, diag), tol, diag);
+    const in_a = try tiedInside(a, fa, known[0], mid, try placedAt(a, fa, known[0], mid, tol, diag), tol, diag);
+    const in_b = try tiedInside(b, fb, known[1], mid, try placedAt(b, fb, known[1], mid, tol, diag), tol, diag);
     if (in_a == .outside or in_b == .outside) return false;
-    const taken_a = try gapIn(a, fa, m, n, mid, in_a, tol, band, diag);
-    const taken_b = try gapIn(b, fb, m, n, mid, in_b, tol, band, diag);
+    const taken_a = try gapIn(a, fa, known[0], m, n, mid, in_a, tol, band, diag);
+    const taken_b = try gapIn(b, fb, known[1], m, n, mid, in_b, tol, band, diag);
     return taken_a and taken_b;
 }
 
@@ -1632,9 +1862,9 @@ fn keepsIn(allocator: std.mem.Allocator, side: *const Side, m: Mark, n: Mark, to
 /// of the other face across its whole mouth (`boolean/degeneracy_test.zig`'s spike thinner
 /// than the tolerance at its root). At the reach to rounding (D27), the whole gap's measure
 /// is taken in `band`'s world; the middle's own decides nothing more.
-fn gapIn(body: *const Body, f: types.FaceIndex, m: Mark, n: Mark, mid: At, placed_at: in_face.Placed, tol: Tolerance, band: *Band, diag: *Diagnostics) Error!bool {
-    if (placed_at == .inside or try mid.ends[0].endsAnEdgeOf(mid.ends[1], body, f, diag)) return true;
-    if (try in_face.byLoops(body, f, mid.p, null, diag) != .outside) return true;
+fn gapIn(body: *const Body, f: types.FaceIndex, known: ?*const Known, m: Mark, n: Mark, mid: At, placed_at: in_face.Placed, tol: Tolerance, band: *Band, diag: *Diagnostics) Error!bool {
+    if (placed_at == .inside or try mid.ends[0].endsAnEdgeOf(mid.ends[1], body, f, known, diag)) return true;
+    if (try in_face.byLoops(body, f, mid.p, edgesOf(known), diag) != .outside) return true;
     return switch (try keepsWithin(&.{ .body = body, .f = f }, m, n, tol, diag)) {
         .same => true,
         .apart => false,
@@ -1700,15 +1930,18 @@ const Edging = struct {
 /// `at_tolerance` where the boolean had made the result (the locus_solids session on
 /// e40838c9, fw: the gap's middle, which the pieces' rule took by record, had none). At
 /// the boundary to rounding, taken in `band`'s world.
-pub fn placeAt(body: *const Body, f: types.FaceIndex, at: At, tol: Tolerance, band: *Band, diag: *Diagnostics) Error!in_face.Place {
-    return band.take(body, f, at.p, try placedAt(body, f, at, tol, diag), diag);
+///
+/// `known`: the face's boundary in trees, where the caller keeps it.
+pub fn placeAt(body: *const Body, f: types.FaceIndex, known: ?*const Known, at: At, tol: Tolerance, band: *Band, diag: *Diagnostics) Error!in_face.Place {
+    return band.take(body, f, at.p, try placedAt(body, f, known, at, tol, diag), diag);
 }
 
 /// `placeAt`'s decision, at the boundary to rounding answered, not refused (`placed`).
-fn placedAt(body: *const Body, f: types.FaceIndex, at: At, tol: Tolerance, diag: *Diagnostics) Error!in_face.Placed {
-    if (try at.vertex.bounds(body, f, diag)) return .boundary;
-    if (try at.ends[0].endsAnEdgeOf(at.ends[1], body, f, diag)) return .boundary;
-    return placed(body, .own, f, at.p, at.gap, tol, diag);
+fn placedAt(body: *const Body, f: types.FaceIndex, known: ?*const Known, at: At, tol: Tolerance, diag: *Diagnostics) Error!in_face.Placed {
+    if (try at.vertex.bounds(body, f, known, diag)) return .boundary;
+    if (try at.ends[0].endsAnEdgeOf(at.ends[1], body, f, known, diag)) return .boundary;
+    const decide: incidence.Decider = .{ .tol = tol, .scale = canonical.magnitude(&.{at.p}) };
+    return in_face.placeWithin(decide, .own, body, f, at.p, at.gap, edgesOf(known), diag);
 }
 
 /// A place in face `f` (`placed`'s), at its boundary to rounding refused (`at_tolerance`,

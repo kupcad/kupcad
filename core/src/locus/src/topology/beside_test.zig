@@ -81,3 +81,29 @@ test "beside: solids of every surface in one, each face, tag and measure its own
     defer twice.deinit();
     try testing.expectEqual(one.faces.items.len, @as(usize, first[5]));
 }
+
+test "beside: sheets make a sheet, no bodies an empty one, and a face without a name stays without one" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = diagnostics.Diagnostics.init(allocator);
+    defer diag.deinit();
+    var none = try beside.place(allocator, &.{}, tol, &.{});
+    defer none.deinit();
+    try testing.expect(none.isEmpty());
+    var left = try primitives.polygon(allocator, tol, &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 0, 1 } }, &diag);
+    defer left.deinit();
+    var right = try primitives.polygon(allocator, tol, &.{ .{ 5, 0 }, .{ 6, 0 }, .{ 5, 1 } }, &diag);
+    defer right.deinit();
+    left.faces.items[0].tag = try left.tags.named(allocator, 1, 1);
+    right.faces.items[0].tag = .untagged;
+    var first: [2]u32 = undefined;
+    var one = try beside.place(allocator, &.{ &left, &right }, tol, &first);
+    defer one.deinit();
+    try testing.expectEqual(.sheet, one.kind);
+    try testing.expect(one.tags.row(one.faces.items[first[0]].tag) != null);
+    try testing.expectEqual(.untagged, one.faces.items[first[1]].tag);
+    var report = try check.run(allocator, &one, .global);
+    defer report.deinit(allocator);
+    try testing.expect(report.ok());
+}

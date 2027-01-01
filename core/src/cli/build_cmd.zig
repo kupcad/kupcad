@@ -95,11 +95,12 @@ pub fn run(allocator: std.mem.Allocator, args_iter: anytype, environ: *const std
 pub fn runScript(allocator: std.mem.Allocator, session: *ScriptSession, root: *const ScriptRoot, options: *ScriptOptions, exports: ?*const ExportFlags, reporter: Reporter) !bool {
     const source = try setUp(allocator, session, root, options, exports, null, reporter) orelse return false;
     defer allocator.free(source);
+    session.vm.debugger_handler = debugger.terminalDebugger(reporter.io);
     return evaluate(allocator, session, root, source, reporter);
 }
 
 /// Sets `session` up to run the script `root` names, as the command and the project ask:
-/// `options`' parameter values (which the session takes), the terminal debugger, the memory
+/// `options`' parameter values (which the session takes), the memory
 /// limit (`--memory-limit` or `KUPCAD_MEMORY_LIMIT`, else the project's `vm_memory_limit` in
 /// .kupcad.json, else `default_memory_limit`), the time limit (`--timeout` or
 /// `KUPCAD_TIMEOUT`; none without either) and the engine `exports` need (STEP's exact
@@ -129,7 +130,6 @@ pub fn applySettings(allocator: std.mem.Allocator, session: *ScriptSession, root
     const io = reporter.io;
     const input_path = root.input;
     session.setParams(&options.params);
-    session.vm.debugger_handler = debugger.terminalDebugger(io);
     var failure: ?ProjectConfig.Failure = null;
     defer if (failure) |*f| f.deinit(allocator);
     const config = ProjectConfig.forScript(io, allocator, input_path, &failure) catch |err| {

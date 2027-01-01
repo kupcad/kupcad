@@ -18,6 +18,7 @@ const owned_keys = @import("../core/owned_keys.zig");
 const chunk = @import("../vm/chunk.zig");
 const Debugging = @import("../vm/debugging.zig").Debugging;
 const debugger_calls = @import("debugger_calls.zig");
+const Document = @import("../frontend/document.zig").Document;
 const Compiler = @import("../compiler/compiler.zig").Compiler;
 const registry = @import("../stdlib/registry.zig");
 const kernel = @import("../kernel/kernel.zig");
@@ -224,6 +225,13 @@ pub const ScriptSession = struct {
         if (self.debugging == null) self.debugging = .init(self.allocator, self.vm.io);
         self.vm.debugging = &self.debugging.?;
         return &self.debugging.?;
+    }
+
+    /// A terminal's debugger steps from where the code opens it: what is compiled from `doc`,
+    /// the file at `path`, and after it is a debug run if it or a module of it does.
+    pub fn debugWhereCalled(self: *ScriptSession, path: []const u8, doc: *const Document) error{OutOfMemory}!void {
+        if (self.vm.debugger_handler == null or self.debugging != null) return;
+        if (try debugger_calls.inRun(self.allocator, self.vm.vfs, path, doc)) _ = self.debugRun();
     }
 
     fn clearFailure(self: *ScriptSession) void {
@@ -526,9 +534,7 @@ pub const ScriptSession = struct {
         }
         try api.injectParams(&self.vm, &self.params);
 
-        // A terminal's debugger steps from where the script opens it
-        if (self.vm.debugger_handler != null and self.debugging == null and
-            try debugger_calls.inRun(self.allocator, self.vm.vfs, mod.path, &doc)) _ = self.debugRun();
+        try self.debugWhereCalled(mod.path, &doc);
         var comp = Compiler.forDocument(self.allocator, &doc, &out_chunk, &self.vm);
         defer comp.deinit();
         comp.module_path = mod.path;
@@ -542,6 +548,7 @@ pub const ScriptSession = struct {
             try self.setFailure(mod_id, &.{diagnostic});
             return error.CompileError;
         };
+        try self.vm.noteAssigned(&comp.script_globals);
         self.vm.progress.done(COMPILING_STEP);
 
         self.vm.resetRunOutput();

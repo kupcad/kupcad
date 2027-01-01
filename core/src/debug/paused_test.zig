@@ -143,6 +143,28 @@ test "debug evaluate: a block's yield and a lambda typed at the pause mean what 
     ));
 }
 
+test "debug evaluate: a bare super is refused, its arguments not being the method's" {
+    var run = try PausingRun.init(struct {
+        fn look(_: *PausingRun, paused: *Paused) !void {
+            try expectFailure(paused, "super", .compile, "write super(...)");
+            try expectValue(paused, 0, "super(n)", "5");
+        }
+    }.look);
+    defer run.deinit();
+    try testing.expectEqual(.ok, try run.run(
+        \\class A
+        \\  def go(n = 1) = n + 1
+        \\end
+        \\class B < A
+        \\  def go(n)
+        \\    debugger
+        \\  end
+        \\end
+        \\B.new.go(4)
+    ));
+    try testing.expectEqual(@as(usize, 1), run.pauses);
+}
+
 test "debug evaluate: a new name is the pause's own, also at the script's top level" {
     var run = try PausingRun.init(struct {
         fn look(run: *PausingRun, paused: *Paused) !void {

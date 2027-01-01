@@ -91,7 +91,8 @@ pub const Pause = struct {
         fn shownMessage(self: Raised) []const u8 {
             const message = variables.fieldOf(self.value, "message") orelse return "";
             if (!message.isString()) return "";
-            return message.asString().chars[0..@min(message.asString().chars.len, variables.MAX_SHOWN_BYTES)];
+            const chars = message.asString().chars;
+            return if (chars.len <= variables.MAX_SHOWN_BYTES) chars else chars[0..variables.wholeCharacters(chars, variables.MAX_SHOWN_BYTES)];
         }
     };
 
@@ -340,6 +341,7 @@ pub const Pause = struct {
             .expression => |expression| self.paused.evaluate(expression[0], expression[1], limit_ms),
             .measure => |measure| self.paused.compute(measure[0], measure[1], limit_ms),
         };
+        self.adapter.output.flush(); // what it printed comes before its answer
         const result = try outcome;
         defer result.deinit(self.paused.vm.allocator);
         switch (result) {

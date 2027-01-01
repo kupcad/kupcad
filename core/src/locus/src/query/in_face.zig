@@ -29,6 +29,7 @@ const Tolerance = @import("../tolerance.zig").Tolerance;
 const types = @import("../topology/types.zig");
 const body_mod = @import("../topology/body.zig");
 const traverse = @import("../topology/traverse.zig");
+const work = @import("../work.zig");
 const winding = @import("../topology/winding.zig");
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
@@ -277,7 +278,10 @@ pub fn boundaryVerdict(decide: incidence.Decider, read: Boundary, body: *const B
     while (loops.next() catch return corrupt(diag)) |l| {
         if (body.loop(l).vertex != .none) on = onEither(on, decide.onCurve(vec.distance(read.point(body, body.loop(l).vertex), p), gap));
         var it = traverse.Coedges.init(body, l);
-        while (it.next() catch return corrupt(diag)) |c| on = onEither(on, read.onEdge(decide, body, body.coedge(c).edge, p, gap));
+        while (it.next() catch return corrupt(diag)) |c| {
+            work.add(.boundary_edges, 1);
+            on = onEither(on, read.onEdge(decide, body, body.coedge(c).edge, p, gap));
+        }
     }
     return on;
 }

@@ -2186,7 +2186,7 @@ test "degeneracy: a hull's edge across a box's floor, passing its corner within 
     for (worlds) |w| {
         var band: planar_faces.Band = .{ .points = w.points };
         pieces.clearRetainingCapacity();
-        try testing.expectEqual(planar_faces.Relation.crossing, try planar_faces.meet(talloc.allocator(), &floor, &smooth_floor, top, &b, &smooth_b, side, tol, &band, &pieces, &diag));
+        try testing.expectEqual(planar_faces.Relation.crossing, try planar_faces.meet(talloc.allocator(), &floor, &smooth_floor, top, &b, &smooth_b, side, .{ null, null }, tol, &band, &pieces, &diag));
         try testing.expect(band.met_point != null);
         try testing.expectEqual(w.starts.len, pieces.items.len);
         for (pieces.items, w.starts, 0..) |piece, start, k| {

@@ -25,6 +25,11 @@ const Keys = struct {
     pub fn follows(self: *Keys) bool {
         return self.bytes.len > 0;
     }
+
+    /// Typed one by one, each drawn.
+    pub fn waiting(_: *Keys) bool {
+        return false;
+    }
 };
 
 fn typed(bytes: []const u8, columns: usize, history: *const History, out: *std.Io.Writer) !?[]u8 {
@@ -59,8 +64,18 @@ test "line editor: keys edit the line" {
         .{ "ab", "a\x80\xffb\n" },
         // A control character of two bytes, which some terminals obey (CSI)
         .{ "a2Jb\u{a0}", "a\u{9b}2Jb\u{a0}\n" },
-        // A tab pasted keeps two words apart
-        .{ "return x", "return\tx\n" },
+        // A tab pasted stays one: it may be in a string
+        .{ "return\tx", "return\tx\n" },
+        // Ctrl+D in a line that has text deletes the character at the cursor
+        .{ "ac", "abc" ++ LEFT ++ LEFT ++ "\x04\n" },
+        .{ "ab", "ab\x04\n" },
+        // Arrows of a terminal in application mode
+        .{ "aXb", "ab\x1bODX\n" },
+        // Enter within a broken sequence or character is Enter
+        .{ "ab", "ab\x1b[\n" },
+        .{ "ab", "ab\x1b\n" },
+        .{ "ab", "ab\xe9\n" },
+        .{ "abc", "ab\xe9c\n" },
         // Keys it has no use for leave nothing: Delete, F5, Ctrl+Right, a control character
         .{ "ab", "a\x1b[3~\x1b[15~\x1b[1;5P\x01b\n" },
     }) |case| try expectTyped(case[0], case[1], &none);
@@ -76,6 +91,7 @@ test "line editor: Ctrl+C interrupts, Ctrl+D and the end of the keys end the inp
     const none: History = .{};
     var drawn: std.Io.Writer.Discarding = .init(&.{});
     try testing.expectError(error.Interrupted, typed("ab\x03", WIDE, &none, &drawn.writer));
+    try testing.expectError(error.Interrupted, typed("ab\x1b[\x03", WIDE, &none, &drawn.writer));
     for ([_][]const u8{ "\x04", "ab\x04", "ab", "ab\x1b", "ab\xc3" }) |bytes| {
         try testing.expectEqual(null, try typed(bytes, WIDE, &none, &drawn.writer));
     }
