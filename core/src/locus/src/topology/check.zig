@@ -958,7 +958,11 @@ const Checker = struct {
             // the cut, and the strip refused `edge_too_short` in one frame and
             // `at_tolerance` in another (find lb)
             if (e.flags.degenerate) {
-                const d = vec.distance(p0, p1);
+                // No place of it is farther than half its length from one of its ends, which alone
+                // say nothing of a whole circle: a cylinder with no ends, its rims so flagged, was
+                // a sound solid
+                const long = integrals.arcLength(curve, e.t0, e.t1) orelse std.math.inf(f64);
+                const d = @max(vec.distance(p0, p1), long / 2);
                 if (!(d <= tol.xsect)) try self.add(.degenerate_edge_not_point, .of(.edge, i), d, tol.xsect);
             } else if (!e.flags.seam) {
                 const len = if (smooth.run(b, @intCast(i))) |piece_of| switch (piece_of) {

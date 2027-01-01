@@ -150,3 +150,19 @@ test "check: a loop with no pcurve on a turning surface is not read where its po
         try testing.expectEqual(0, try named(&bent, .loop_winding));
     }
 }
+
+test "check: a degenerate edge is a point all along it: a cylinder with no ends, its rims whole circles flagged degenerate, is no sound solid" {
+    var body = try patch(&.{&.{ .{ 0, 0 }, .{ TURN, 0 }, .{ TURN, 2 }, .{ 0, 2 } }}, .{ .min = .{ 0, 0 }, .max = .{ TURN, 2 } });
+    defer body.deinit();
+    body.kind = .solid;
+    body.shells.items[0].kind = .outer;
+    var rims: usize = 0;
+    for (body.edges.items) |*e| {
+        if (e.curve.kind != .circle) continue;
+        try testing.expectEqual(e.start, e.end);
+        e.flags.degenerate = true;
+        rims += 1;
+    }
+    try testing.expectEqual(2, rims);
+    try testing.expectEqual(2, try named(&body, .degenerate_edge_not_point));
+}

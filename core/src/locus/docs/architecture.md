@@ -700,7 +700,9 @@ finds both halves and a tag never distinguishes an artefact of D7.
 
 Degenerate edges: a sphere's pole, a cone's apex and a revolved profile's point on the
 axis are edges whose 3D curve is a point (`start == end`, `flags.degenerate`) but whose
-pcurve is a UV segment, exactly OCCT's and SMLib's "degenerated edge". A vertex must sit
+pcurve is a UV segment, exactly OCCT's and SMLib's "degenerated edge". Its curve is a point all along, its ends within
+`xsect` of each other and half its length too: by its ends alone a whole circle was one, and a cylinder
+with no ends a solid. A vertex must sit
 at every singular point of a curve (H p.195). Kill-edge refuses to remove a degenerate or
 seam edge (S p.746).
 
