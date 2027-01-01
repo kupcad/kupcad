@@ -714,7 +714,7 @@ test "overlap: two faces' shared pieces are found alike whichever face comes fir
             var smooth: [2]Smooth = undefined;
             for (&smooth, order) |*s, sheet| s.* = try Smooth.init(testing.allocator, sheet);
             defer for (&smooth) |*s| s.deinit(testing.allocator);
-            const relation = try planar_faces.meet(testing.allocator, order[0], &smooth[0], f, order[1], &smooth[1], f, tol, &band, &pieces, &diag);
+            const relation = try planar_faces.meet(testing.allocator, order[0], &smooth[0], f, order[1], &smooth[1], f, .{ null, null }, tol, &band, &pieces, &diag);
             try testing.expect(relation == .crossing);
             count.* = pieces.items.len;
         }

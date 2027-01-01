@@ -263,3 +263,20 @@ test "extract: tags made from others, a generator no edge lies on, a vertex two 
         try testing.expectEqual(got.tags.rows.items.len, made_from);
     }
 }
+
+test "extract: no shells are the empty body" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var box = try primitives.box(testing.allocator, tol, 1, 1, 1, false, &diag);
+    defer box.deinit();
+    var extractor = try extract.Extractor.init(testing.allocator, &box);
+    defer extractor.deinit();
+    var none = try extractor.of(&.{});
+    defer none.deinit();
+    try testing.expect(none.isEmpty());
+    try testing.expectEqual(0, none.faces.items.len);
+    // And leaves nothing behind for the next
+    var all = try extractor.of(&.{.of(0)});
+    defer all.deinit();
+    try testing.expectEqual(box.counts(), all.counts());
+}

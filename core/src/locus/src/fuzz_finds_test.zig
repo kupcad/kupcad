@@ -12527,7 +12527,7 @@ fn kkShared(a: *const Body, fa: u32, b: *const Body, fb: u32, diag: *Diagnostics
     var pieces: std.ArrayList(planar_faces.Piece) = .empty;
     defer pieces.deinit(talloc.allocator());
     var band: planar_faces.Band = .{};
-    const relation = try planar_faces.meet(talloc.allocator(), a, &smooth_a, types.FaceIndex.of(fa), b, &smooth_b, types.FaceIndex.of(fb), tol, &band, &pieces, diag);
+    const relation = try planar_faces.meet(talloc.allocator(), a, &smooth_a, types.FaceIndex.of(fa), b, &smooth_b, types.FaceIndex.of(fb), .{ null, null }, tol, &band, &pieces, diag);
     if (relation != .crossing) return 0;
     var length: f64 = 0;
     for (pieces.items) |piece| length += vec.distance(piece.a, piece.b);
@@ -13416,7 +13416,7 @@ test "Fuzz solids: two faces 2e-5 apart at 1.2e-5 rad, folded on their shared ed
                 var band: planar_faces.Band = .{};
                 const f = types.FaceIndex.of(order[0]);
                 const g = types.FaceIndex.of(order[1]);
-                try testing.expect(try planar_faces.meet(talloc.allocator(), &folded.body, &smooth, f, &folded.body, &smooth, g, tol, &band, &pieces, &diag) == .crossing);
+                try testing.expect(try planar_faces.meet(talloc.allocator(), &folded.body, &smooth, f, &folded.body, &smooth, g, .{ null, null }, tol, &band, &pieces, &diag) == .crossing);
                 const across = for (pieces.items) |piece| {
                     const near = KP_SAME_POINT * @max(1, vec.length(piece.a));
                     const forward = vec.distance(piece.a, folded.ends[0]) <= near and vec.distance(piece.b, folded.ends[1]) <= near;
@@ -13444,7 +13444,7 @@ fn kpPieces(x: f64, z: f64, between: ?vec.Vec3, move: *const Affine, order: [2]u
     defer smooth.deinit(talloc.allocator());
     pieces.clearRetainingCapacity();
     var band: planar_faces.Band = .{};
-    try testing.expect(try planar_faces.meet(talloc.allocator(), &folded.body, &smooth, types.FaceIndex.of(order[0]), &folded.body, &smooth, types.FaceIndex.of(order[1]), tol, &band, pieces, diag) == .crossing);
+    try testing.expect(try planar_faces.meet(talloc.allocator(), &folded.body, &smooth, types.FaceIndex.of(order[0]), &folded.body, &smooth, types.FaceIndex.of(order[1]), .{ null, null }, tol, &band, pieces, diag) == .crossing);
     return folded.ends;
 }
 

@@ -4050,7 +4050,11 @@ short way, so a whole and a half off by the same turn agree: a disc's long arc w
 fuzzer, dg, 2026-11-22; and the acceptance that mended it, a piece and its halves all under
 a quarter radian, holds for a circle and not for an ellipse 12 to 1, whose piece's ends and
 middle lay one way from a point near its end while it went round it, the audit of
-2026-11-22). A point no halving puts outside is on the image to rounding: on the boundary.
+2026-11-22). A spline's piece, in one span, lies in the hull of its Bézier points
+(`nurbs.Curve.bezierPiece`), its ends the two the angle is measured between: left to that
+acceptance longer, one point in twenty by the tip of a thin ellipse given as a spline was on the wrong side
+(2027-01-01). Only an edge with no pcurve on a curved face, which no maker leaves, is sampled. A
+point no halving puts outside is on the image to rounding: on the boundary.
 A construction's straight edge lies on the line through its middle
 (`curves.Line.throughMiddle`: `primitives.Builder.straight`, and the interner's own record
 of a line asked by two ends), the same line, its direction negated exactly, whichever end
@@ -4841,10 +4845,11 @@ their ends too. OpenGeometry's two pcurve rules
 (research/opengeometry.md §6, 2026-11-11): every coedge's pcurve, at nine parameters from
 the edge's start to its end, lifts onto the edge's curve within `approx` (level 2; level 1
 asks it at seven between the ends) and, at level 1, lies in its face's UV box within the zone over the surface's metric there (`pcurve_outside_box`), and consecutive coedges of a loop join
-in UV within that slack, a period apart counting as joined (`pcurves_disjoint`). Where the
+in UV within that slack (`pcurves_disjoint`); a period apart is no joint, for every maker's loops
+close in UV and a piece of a seam drawn at the other end of the turn measured a cylinder at half
+its volume (2027-01-01). Where the
 face is a point, from side to side of its box within the zone (a pole, an apex: the metric
-vanishes), the slack is the zone over the metric where the face is widest, and a period
-apart is no joint (`check.Slack`): every parameter is one place in space there, so the lift
+vanishes), the slack is the zone over the metric where the face is widest (`check.slackAt`): every parameter is one place in space there, so the lift
 says nothing of a degenerate edge's pcurve, but the face is measured and meshed by it. With
 no limit there a sphere's pole moved a turn along measured half its volume, and a sphere
 without its degenerate edges nothing, both valid (find nq, 2026-12-27). Not the parametric

@@ -116,6 +116,8 @@ const TREE_BOXES = 1000;
 /// How far the star is grown and shrunk: over eight of its teeth at `POLYGON_POINTS / 2`, over
 /// thirty at four times that.
 const STAR_OFFSET: f64 = 1;
+/// The gear's teeth at the smaller size: its ends past the edges a face is worth its trees for.
+const GEAR_TEETH = 32;
 const COMB_TEETH = 100;
 /// The corners of a saw and how far either side of its line they are, in tolerances (`sawSloped`).
 const SAW_CORNERS = 48;
@@ -1060,6 +1062,34 @@ fn combRules(n: usize) !void {
     try overlap.check(allocator, &body, .{}, &diag);
 }
 
+/// A gear of `n` teeth as deep as they are wide, its tips on one circle and its floors on another,
+/// extruded and asked the overlap rules.
+fn gearRules(n: usize) !void {
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    const edges = try allocator.alloc(primitives.OutlineEdge, 4 * n);
+    defer allocator.free(edges);
+    const pitch = 2 * std.math.pi / @as(f64, @floatFromInt(n));
+    const radii = [2]f64{ 1, 1 - pitch };
+    for (0..n) |i| {
+        var at: [5]Vec2 = undefined;
+        for (&at, [5]f64{ 0, 0.5, 0.5, 1, 1 }, [5]usize{ 0, 0, 1, 1, 0 }) |*p, part, k| {
+            const turn = pitch * (@as(f64, @floatFromInt(if (part == 1 and i + 1 == n) 0 else i)) + if (part == 1 and i + 1 == n) 0 else part);
+            p.* = .{ radii[k] * @cos(turn), radii[k] * @sin(turn) };
+        }
+        for (edges[4 * i ..][0..4], 0..) |*e, k| {
+            e.* = .{ .a = at[k], .b = at[k + 1], .arc = if (k % 2 == 0) .{ .c = .{ 0, 0 }, .r = radii[k / 2], .ccw = true } else null };
+        }
+    }
+    var sheet = try primitives.outlines(allocator, tol, &.{edges}, &diag);
+    defer sheet.deinit();
+    var body = try sweep.extrude(allocator, &sheet, .{ 0, 0, 1 }, .{}, &diag);
+    defer body.deinit();
+    work.reset();
+    try overlap.check(allocator, &body, .{}, &diag);
+}
+
 /// A comb of `n` teeth sharpened to an edge along its tips, a few zones off one line, and asked the
 /// overlap rules: its top and the slant beneath share every tip.
 fn combSharpened(n: usize) !void {
@@ -1646,6 +1676,14 @@ test "Complexity: a comb's overlap rules ask its top's marks on a tip's plane be
     talloc.begin();
     defer talloc.end();
     try expectGrowth(combRules, COMB_TEETH / 4, COMB_TEETH, &.{}, &.{.face_marks});
+}
+
+test "Complexity: a gear's overlap rules ask its ends of each side's plane by the edges near it" {
+    // Each side's pair with an end went over the end's every edge, several times: 1,600 teeth took
+    // 5.3 s, of which 0.1 is left
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(gearRules, GEAR_TEETH, 4 * GEAR_TEETH, &.{ .boundary_edges, .pair_rules, .walk_steps }, &.{});
 }
 
 test "Complexity: a comb sharpened along its uneven tips takes no two of the points its top and its slant share across a gap between teeth (find vc)" {

@@ -1380,11 +1380,13 @@ const Checker = struct {
     /// The first half of OpenGeometry's pcurve rules (research/opengeometry.md §6): every
     /// coedge's pcurve, at `PCURVE_SAMPLES` parameters from the edge's start to its end, lies
     /// in its face's UV box within the zone over the surface's metric there; and consecutive
-    /// coedges of a loop join in UV within that slack, a period apart counting as joined.
+    /// coedges of a loop join in UV within that slack. A period apart is no joint: the surface is one
+    /// place there, and the face, measured and meshed over its loops in UV, is not. Counted as one, a
+    /// tenth of a cylinder's seam drawn at the surface's other end of its turn passed, the volume
+    /// measured half; no maker draws a face so, for its loops close in UV (D7).
     /// Where the face is a point (a pole, an apex) that metric is none and the lift says
     /// nothing of where a pcurve runs, by which the face is measured and meshed all the same:
-    /// there the slack is the zone where the face is widest, and a period apart is no joint
-    /// (`Slack`): a sphere's pole a turn along measured half its volume with no finding, and
+    /// there the slack is the zone where the face is widest (`slackAt`): a sphere's pole a turn along measured half its volume with no finding, and
     /// with its degenerate edges left out none (find nq). A degenerate edge, and a joint
     /// with one, is such a point by its flag, however far off it the metric is read. A coedge without a pcurve (on a
     /// plane) takes no part. A level-1 rule, which every solid
@@ -1397,7 +1399,6 @@ const Checker = struct {
         for (b.faces.items, 0..) |face, fi| {
             if (face.flags.tombstone) continue;
             const surface = b.geometry.surface(face.surface);
-            const periods: [2]?f64 = .{ if (surface.domainU().periodic) surface.domainU().span() else null, if (surface.domainV().periodic) surface.domainV().span() else null };
             var loops = traverse.Loops.init(b, FaceIndex.of(fi));
             while (loops.next() catch return) |l| {
                 var previous_end: ?Vec2 = null;
@@ -1421,30 +1422,29 @@ const Checker = struct {
                         const uv = if (k == 0) start_uv else if (k == PCURVE_SAMPLES - 1) end_uv else pc.eval(pcurveSample(from, to, k));
                         // The metric is asked only of a point outside
                         if (face.uv_box.contains(uv)) continue;
-                        const out = outsideBox(face.uv_box, uv, Slack.at(surface, face.uv_box, uv, tol.zone, e.flags.degenerate).by);
+                        const out = outsideBox(face.uv_box, uv, slackAt(surface, face.uv_box, uv, tol.zone, e.flags.degenerate));
                         if (!(out <= 1)) {
                             try self.add(.pcurve_outside_box, .of(.coedge, @backingInt(c)), out * tol.zone, tol.zone);
                             break;
                         }
                     }
-                    if (previous_end) |prev| try self.joined(surface, face.uv_box, prev, start_uv, periods, c);
+                    if (previous_end) |prev| try self.joined(surface, face.uv_box, prev, start_uv, c);
                     if (c == start_of_loop) first = .{ .coedge = c, .uv = start_uv };
                     previous_end = end_uv;
                 }
                 // Round the loop: the last pcurve's end to the first's start
-                if (previous_end) |prev| if (first) |f| try self.joined(surface, face.uv_box, prev, f.uv, periods, f.coedge);
+                if (previous_end) |prev| if (first) |f| try self.joined(surface, face.uv_box, prev, f.uv, f.coedge);
             }
         }
     }
 
     /// Whether coedge `c`'s pcurve starts, at `start`, where the one before it ends, at `end`,
     /// on a face over `box`: at a point of the surface where either is degenerate.
-    fn joined(self: *Checker, surface: anytype, box: geometry.Box2, end: Vec2, start: Vec2, periods: [2]?f64, c: CoedgeIndex) Error!void {
+    fn joined(self: *Checker, surface: anytype, box: geometry.Box2, end: Vec2, start: Vec2, c: CoedgeIndex) Error!void {
         if (end[0] == start[0] and end[1] == start[1]) return;
         const b = self.body;
         const pole = b.edge(b.coedge(c).edge).flags.degenerate or b.edge(b.coedge(b.coedge(c).prev).edge).flags.degenerate;
-        const slack = Slack.at(surface, box, start, b.tol.zone, pole);
-        const gap = uvGap(end, start, slack.by, .{ if (slack.point[0]) null else periods[0], if (slack.point[1]) null else periods[1] });
+        const gap = uvGap(end, start, slackAt(surface, box, start, b.tol.zone, pole));
         if (!(gap <= 1)) try self.add(.pcurves_disjoint, .of(.coedge, @backingInt(c)), gap * b.tol.zone, b.tol.zone);
     }
 
@@ -1519,9 +1519,9 @@ const Checker = struct {
     /// ones that follow within the zone, those a grid finds within the zone of it (in the
     /// order along x: the same findings in the same order as a sweep over every one
     /// following within the zone along x, which asked `k²` pairs of a column of `k`
-    /// vertices, `n^1.5` on a grid of holes; the complexity guards, 2026-12-07). A body
-    /// whose coordinates the grid cannot place (not finite, or past the scale guard) is
-    /// swept.
+    /// vertices, `n^1.5` on a grid of holes; the complexity guards, 2026-12-07). Nothing is asked of
+    /// a body whose coordinates the grid cannot place: not finite, or so far past the scale guard
+    /// that it was named for it, its vertices no nearer than their rounding anyway.
     fn verticesApart(self: *Checker, smooth: *const Smooth, extent: f64) Error!void {
         const b = self.body;
         const reach = b.tol.zone + canonical.Comparison.distance(0, b.tol.zone, extent).band;
@@ -1543,13 +1543,12 @@ const Checker = struct {
         // The grid's items are the vertices in that order
         var cells = grid.Grid.init(2 * reach);
         defer cells.deinit(self.allocator);
-        const placed = for (order.items, 0..) |i, k| {
+        for (order.items, 0..) |i, k| {
             cells.insert(self.allocator, @intCast(k), b.point(VertexIndex.of(i))) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
-                error.OutOfRange => break false,
+                error.OutOfRange => return,
             };
-        } else true;
-        if (!placed) return self.verticesSwept(order.items, extent, reach);
+        }
         const Near = struct {
             allocator: std.mem.Allocator,
             after: u32,
@@ -1596,21 +1595,6 @@ const Checker = struct {
             .same => try self.add(.vertices_too_close, .of(.vertex, j), d, self.body.tol.zone),
             .at_tolerance => |c| try self.tied(.of(.vertex, j), VERTEX_DISTANCE, c),
             .apart => {},
-        }
-    }
-
-    /// `verticesApart` by the sweep along x: each vertex of `order` against every one
-    /// following it within the zone along x.
-    fn verticesSwept(self: *Checker, order: []const u32, extent: f64, reach: f64) Error!void {
-        const b = self.body;
-        for (order, 0..) |i, k| {
-            const p = b.point(VertexIndex.of(i));
-            for (order[k + 1 ..]) |j| {
-                work.add(.check_pairs, 1);
-                const q = b.point(VertexIndex.of(j));
-                if (q[0] - p[0] > reach) break;
-                try self.apart(p, q, j, extent);
-            }
         }
     }
 
@@ -1696,46 +1680,37 @@ fn sampleAt(e: *const types.Edge, same_sense: bool, k: usize) f64 {
     return e.t0 + (e.t1 - e.t0) * @as(f64, @floatFromInt(j)) / LOOP_SAMPLES;
 }
 
-/// How far a pcurve may lie from its place in each direction of UV (`pcurvesInBoxes`).
-const Slack = struct {
-    by: Vec2,
-    /// Whether the face is a point in this direction: from side to side of its box within
-    /// the distance (a pole, an apex).
-    point: [2]bool = .{ false, false },
-
-    /// The slack `distance` gives at `uv` on a face of `surface` over `box`: the parameter it
-    /// is worth there (`uvSlack`). Where that is the box's whole width the face is a point
-    /// there, every parameter one place, and its neighbours tell which it is: the parameter
-    /// `distance` is worth where the face is widest, in closed form (`Surface.widest`), or on a
-    /// surface without one over `PCURVE_SAMPLES` places across the box. Not the parametric
-    /// tolerance, taken as radians: 1e-5 on a radius of 1000 is 1000 zones.
-    ///
-    /// On a degenerate edge (`pole`) the face is a point in `u`, the angle about its axis,
-    /// whatever the metric says: its vertex is on the axis within the zone and so up to the
-    /// zone off the surface's own pole, and there the box's width is worth up to its angle in
-    /// zones. Read by the metric alone a lens's pole 1/π of the zone off the axis or more was
-    /// no point of a face half a turn wide, and its pcurve, held to a whole radian there,
-    /// passed 0.95 along, the volume 5.5 % off (find nw).
-    fn at(surface: Surface, box: geometry.Box2, uv: Vec2, distance: f64, pole: bool) Slack {
-        var slack: Slack = .{ .by = uvSlack(surface, uv, distance) };
-        if (box.isEmpty()) return slack;
-        for (0..2) |k| {
-            if (!(slack.by[k] >= box.max[k] - box.min[k]) and !(pole and k == 0)) continue;
-            slack.point[k] = true;
-            if (k == 0) if (surface.widest(box.min[1], box.max[1])) |radius| {
-                slack.by[0] = @min(slack.by[0], distance / radius);
-                continue;
-            };
-            var place: Vec2 = undefined;
-            place[k] = (box.min[k] + box.max[k]) / 2;
-            for (0..PCURVE_SAMPLES) |j| {
-                place[1 - k] = pcurveSample(box.min[1 - k], box.max[1 - k], j);
-                slack.by[k] = @min(slack.by[k], uvSlack(surface, place, distance)[k]);
-            }
+/// How far a pcurve may lie from its place in each direction of UV (`pcurvesInBoxes`): the
+/// parameter `distance` is worth at `uv` on a face of `surface` over `box` (`uvSlack`). Where that
+/// is the box's whole width the face is a point there, every parameter one place, and its
+/// neighbours tell which it is: the parameter `distance` is worth where the face is widest, in
+/// closed form (`Surface.widest`), or on a surface without one over `PCURVE_SAMPLES` places across
+/// the box. Not the parametric tolerance, taken as radians: 1e-5 on a radius of 1000 is 1000 zones.
+///
+/// On a degenerate edge (`pole`) the face is a point in `u`, the angle about its axis,
+/// whatever the metric says: its vertex is on the axis within the zone and so up to the
+/// zone off the surface's own pole, and there the box's width is worth up to its angle in
+/// zones. Read by the metric alone a lens's pole 1/π of the zone off the axis or more was
+/// no point of a face half a turn wide, and its pcurve, held to a whole radian there,
+/// passed 0.95 along, the volume 5.5 % off (find nw).
+fn slackAt(surface: Surface, box: geometry.Box2, uv: Vec2, distance: f64, pole: bool) Vec2 {
+    var slack = uvSlack(surface, uv, distance);
+    if (box.isEmpty()) return slack;
+    for (0..2) |k| {
+        if (!(slack[k] >= box.max[k] - box.min[k]) and !(pole and k == 0)) continue;
+        if (k == 0) if (surface.widest(box.min[1], box.max[1])) |radius| {
+            slack[0] = @min(slack[0], distance / radius);
+            continue;
+        };
+        var place: Vec2 = undefined;
+        place[k] = (box.min[k] + box.max[k]) / 2;
+        for (0..PCURVE_SAMPLES) |j| {
+            place[1 - k] = pcurveSample(box.min[1 - k], box.max[1 - k], j);
+            slack[k] = @min(slack[k], uvSlack(surface, place, distance)[k]);
         }
-        return slack;
     }
-};
+    return slack;
+}
 
 /// The parameter a move of `distance` is worth in each direction of `surface` at `uv`:
 /// the distance over the surface's metric there (the derivative's length); unbounded
@@ -1779,19 +1754,9 @@ fn outsideBox(box: geometry.Box2, uv: Vec2, slack: Vec2) f64 {
     return worst;
 }
 
-/// The gap between two UV points as a share of `slack` in the worse direction, a period
-/// apart counting as together in a periodic direction.
-fn uvGap(a: Vec2, b: Vec2, slack: Vec2, periods: [2]?f64) f64 {
-    var worst: f64 = 0;
-    for (0..2) |k| {
-        var d = @abs(a[k] - b[k]);
-        if (periods[k]) |period| {
-            d = @mod(d, period);
-            d = @min(d, period - d);
-        }
-        worst = @max(worst, d / slack[k]);
-    }
-    return worst;
+/// The gap between two UV points as a share of `slack` in the worse direction.
+fn uvGap(a: Vec2, b: Vec2, slack: Vec2) f64 {
+    return @max(@abs(a[0] - b[0]) / slack[0], @abs(a[1] - b[1]) / slack[1]);
 }
 
 /// The signed area of a polygon in UV, positive counter-clockwise, and its products' size

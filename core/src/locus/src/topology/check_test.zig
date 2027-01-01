@@ -1254,6 +1254,65 @@ test "geometric rules: a pole's pcurve run round the other way to its neighbour'
     try testing.expectEqual(2, named);
 }
 
+test "geometric rules: a piece of a seam drawn at the surface's other end of its turn is named, the face's box the whole turn (nq's rule away from a pole: a cylinder so drawn passed and measured 3.14 for 6.28)" {
+    // Half a cylinder or a quarter of a torus, its box widened to the whole turn, one edge at the
+    // seam split and a piece of it drawn a turn on: on its edge, in its box, a period from its
+    // neighbours, and too short to turn the loop over
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const primitives = @import("../construct/primitives.zig");
+    const transform = @import("../construct/transform.zig");
+    const turn = 2 * std.math.pi;
+    var cylinder = try primitives.cylinder(testing.allocator, tol, 1, 2, false, &diag);
+    defer cylinder.deinit();
+    var torus = try primitives.torus(testing.allocator, tol, 5, 1, &diag);
+    defer torus.deinit();
+    var named: usize = 0;
+    for ([_]*const Body{ &cylinder, &torus }) |body| for (body.faces.items, 0..) |face, fi| for (0..2) |k| for ([_]f64{ 0.1, 0.9 }) |share| {
+        const surface = body.geometry.surface(face.surface);
+        if (!(if (k == 0) surface.domainU() else surface.domainV()).periodic) continue;
+        for (0..body.coedges.items.len) |at| {
+            const c = body.coedges.items[at];
+            if (body.loop(c.loop).face != types.FaceIndex.of(fi)) continue;
+            const line = body.geometry.lines2.items[c.pcurve.index];
+            // Along the other direction, at 0 or a turn
+            const shift: f64 = if (line.d[k] != 0) continue else if (line.o[k] == 0) turn else if (line.o[k] == turn) -turn else continue;
+            errdefer std.debug.print("face {d} of {d}, direction {d}, coedge {d}, share {d}: {f}\n", .{ fi, body.faces.items.len, k, at, share, diag });
+            var astray = try body.clone(testing.allocator);
+            defer astray.deinit();
+            const e = astray.edge(c.edge).*;
+            const t = e.t0 + share * (e.t1 - e.t0);
+            const point = try astray.geometry.addPoint(testing.allocator, astray.geometry.curve(e.curve).eval(t));
+            _ = try euler.mevSplitEdge(&astray, .of(at), t, point);
+            const box = &astray.faces.items[fi].uv_box;
+            box.min[k] = 0;
+            box.max[k] = turn;
+            {
+                var sound = try check.run(testing.allocator, &astray, .global);
+                defer sound.deinit(testing.allocator);
+                try testing.expect(sound.ok());
+            }
+            // The shorter of the two pieces
+            const piece = for (astray.coedges.items) |*other| {
+                if (other.pcurve.isNone() or !std.meta.eql(other.pcurve, c.pcurve) or other.loop != c.loop) continue;
+                const part = astray.edge(other.edge);
+                if (part.t1 - part.t0 < 0.5 * (e.t1 - e.t0)) break other;
+            } else return error.TestNoPiece;
+            var moved = line;
+            moved.o[k] += shift;
+            piece.pcurve = try astray.geometry.addLine2(testing.allocator, moved);
+            var report = try check.run(testing.allocator, &astray, .geometric);
+            defer report.deinit(testing.allocator);
+            try testing.expectEqual(check.Rule.pcurves_disjoint, (report.first() orelse return error.TestNothingNamed).code);
+            diag.clear();
+            try testing.expectError(error.NotValid, transform.transform(testing.allocator, &astray, &Affine.translate(.{ 1, 2, 3 }), .{}, &diag));
+            named += 1;
+        }
+    };
+    // Each side of the cylinder has one edge at the seam, each of the torus's four one a direction
+    try testing.expectEqual(@as(usize, 2 * (2 + 4 * 2)), named);
+}
+
 test "geometric rules: a pole or an apex holds its pcurve to its neighbours', drawn off the axis or its face's own apex beside it, by part of the zone, though the zone is a radian or more there (find nw: from 1/π of the zone on, a pcurve moved or shortened by most of a radian passed)" {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
@@ -2086,5 +2145,321 @@ test "check: a loop with a spline side winds the way its whole curve does, where
         const face = b.face(types.FaceIndex.of(0));
         if (flipped) face.same_sense = !face.same_sense;
         try testing.expectEqual(@as(usize, @intFromBool(flipped)), try windingsOf(&b, face.first_loop));
+    };
+}
+
+test "check: how far an arc lies off a plane is where it bulges, not at its ends" {
+    // A disc's cap leaned about the line through its two vertices: its arcs leave the plane by up
+    // to the radius times the angle, their ends by nothing
+    var b = try @import("../construct/primitives.zig").cylinder(testing.allocator, tol, 2, 1, false, @constCast(&Diagnostics.init(testing.allocator)));
+    defer b.deinit();
+    const lean = 1e-7;
+    var measured: usize = 0;
+    for (b.coedges.items, 0..) |c, i| {
+        const face = b.face(b.loop(c.loop).face);
+        if (face.surface.kind != .plane) continue;
+        const frame = &b.geometry.planes.items[face.surface.index].frame;
+        const up = frame.z[2];
+        frame.* = geometry.Frame.init(frame.origin, vec.X3, .{ 0, up * @sin(lean), up * @cos(lean) });
+        try testing.expectApproxEqAbs(2 * lean, check.offFace(&b, .of(i)), 1e-3 * lean);
+        measured += 1;
+    }
+    try testing.expectEqual(4, measured);
+}
+
+test "check: a strip of no length has no width" {
+    try testing.expectEqual(0, check.stripWidth(0, 0));
+    try testing.expectEqual(0.5, check.stripWidth(1, 4));
+}
+
+test "check: a loop with a side no rule can measure has no area, not one of nothing" {
+    // A weight whose square is no number
+    var b = try plate();
+    defer b.deinit();
+    const l = b.faces.items[0].first_loop;
+    const e = b.edge(b.coedge(b.loop(l).first).edge);
+    const points = [3]vec.Vec4{ vec.weighted(b.point(e.start), 1), .{ 1e200, 1e200, 0, 1e200 }, vec.weighted(b.point(e.end), 1) };
+    try testing.expectApproxEqAbs(100, @abs(check.loopArea(&b, l, vec.Z3).?), 1e-9);
+    e.curve = try b.geometry.addNurbsCurve(b.allocator, .{ .degree = 2, .knots = &.{ 0, 0, 0, 1, 1, 1 }, .points = &points });
+    e.t0 = 0;
+    e.t1 = 1;
+    try testing.expectEqual(null, check.loopArea(&b, l, vec.Z3));
+}
+
+test "checker: a number of an edge or of its curve that is none is named, each of them" {
+    for (0..4) |which| for ([_]f64{ std.math.nan(f64), std.math.inf(f64) }) |bad| {
+        // A range that ends nowhere is the wrong way round too, and named so, at level 0
+        if (which == 0 and std.math.isNan(bad)) continue;
+        errdefer std.debug.print("number {d}, {d}\n", .{ which, bad });
+        var b = try tetrahedron(testing.allocator);
+        defer b.deinit();
+        const e = &b.edges.items[0];
+        switch (which) {
+            0 => e.t1 = bad,
+            1 => e.gap = bad,
+            2 => e.off_face = bad,
+            else => b.geometry.lines.items[e.curve.index].o[1] = bad,
+        }
+        try expectRule(&b, .geometric, .not_finite);
+    };
+}
+
+test "checker: a loop of a vertex alone is no hole to place, at every level" {
+    // A face mid-construction: the operators leave such a loop until an edge grows from it
+    var b = try plate();
+    defer b.deinit();
+    const v = try b.addVertex(.{ .point = try b.geometry.addPoint(b.allocator, .{ 7, 7, 0 }) });
+    const hole = b.loop(b.faces.items[0].first_loop).next_in_face;
+    b.loop(hole).next_in_face = try b.addLoop(.{ .face = .of(0), .vertex = v });
+    var report = try check.run(testing.allocator, &b, .global);
+    defer report.deinit(testing.allocator);
+    try testing.expect(report.ok());
+}
+
+test "checker: a UV box past a whole turn is named in either direction that turns, and not in one that has ends" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const primitives = @import("../construct/primitives.zig");
+    const turn = 2 * std.math.pi;
+    var torus = try primitives.torus(testing.allocator, tol, 5, 2, &diag);
+    defer torus.deinit();
+    var sphere = try primitives.sphere(testing.allocator, tol, 2, &diag);
+    defer sphere.deinit();
+    var spline = try @import("../construct/test_bodies.zig").curveSheet(testing.allocator, tol, .{ .degree = 3, .knots = &.{ 0, 0, 0, 0, 1, 1, 1, 1 }, .points = &.{ .{ 4, 0, 0, 1 }, .{ 3.5, 1, 0, 1 }, .{ 0.5, 1, 0, 1 }, .{ 0, 0, 0, 1 } } }, &diag);
+    defer spline.deinit();
+    // Each end of the box past the domain's by `past` of the zone: within an end at a seam's
+    // limit, twice it, and together past a turn by more than the zone or not
+    for ([_]struct { f64, bool }{ .{ 0.4, false }, .{ 1.5, true } }) |case| {
+        const past, const wraps = case;
+        for (0..2) |k| {
+            var b = try torus.clone(testing.allocator);
+            defer b.deinit();
+            const box = &b.faces.items[0].uv_box;
+            // The circles at the box's middle, half a turn round the tube: 3 across, and 2 round it
+            const radius: f64 = if (k == 0) 3 else 2;
+            if (k == 0) {
+                box.min[1] = 0;
+                box.max[1] = turn;
+            }
+            box.min[k] = -past * tol.zone / radius;
+            box.max[k] = turn + past * tol.zone / radius;
+            try testing.expectEqual(@intFromBool(wraps), try countRule(&b, .uv_box_wraps));
+            try testing.expectEqual(0, try countRule(&b, .uv_box_outside_domain));
+        }
+        // Along a spline is none either, nor round it: an extrusion's side ends where its spline does
+        var wall = try @import("../construct/sweep.zig").extrude(testing.allocator, &spline, .{ 0, 0, 1 }, .{}, &diag);
+        defer wall.deinit();
+        const side = for (wall.faces.items) |*f| {
+            if (f.surface.kind == .extrusion) break f;
+        } else unreachable;
+        const surface = wall.geometry.surface(side.surface);
+        const half = (side.uv_box.min[0] + side.uv_box.max[0]) / 2;
+        const ends = [2]f64{ side.uv_box.min[0], side.uv_box.max[0] };
+        side.uv_box.min[0] = ends[0] - past * tol.zone / vec.length(surface.sample(ends[0], 0).du);
+        side.uv_box.max[0] = ends[1] + past * tol.zone / vec.length(surface.sample(ends[1], 0).du);
+        // As fast at its ends as in its middle, or the zone is worth another width there
+        try testing.expect(vec.length(surface.sample(half, 0).du) >= vec.length(surface.sample(ends[0], 0).du));
+        try testing.expectEqual(0, try countRule(&wall, .uv_box_wraps));
+        // From pole to pole is no turn
+        var b = try sphere.clone(testing.allocator);
+        defer b.deinit();
+        const box = &b.faces.items[0].uv_box;
+        box.min[1] = -std.math.pi / 2.0 - past * tol.zone / 2;
+        box.max[1] = std.math.pi / 2.0 + past * tol.zone / 2;
+        var report = try check.run(testing.allocator, &b, .global);
+        defer report.deinit(testing.allocator);
+        try testing.expect(report.ok());
+    }
+}
+
+test "global rules: a pcurve off its edge by more than the tolerance at an end alone is named, and a coedge gone is not read" {
+    // A seam's pcurve leaned about its middle: at the edge's end a twentieth past the tolerance, at
+    // level 1's last sample, a seventh of half the edge in, a tenth within it
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for ([_]struct { f64, bool }{ .{ 1.05, true }, .{ 0.95, false } }) |case| for ([_]bool{ false, true }) |gone| {
+        const off, const wrong = case;
+        errdefer std.debug.print("{d} of the tolerance off, the coedge gone {}\n", .{ off, gone });
+        var b = try @import("../construct/primitives.zig").cylinder(testing.allocator, tol, 1, 2, false, &diag);
+        defer b.deinit();
+        const at = for (b.coedges.items, 0..) |c, i| {
+            if (!c.pcurve.isNone() and b.geometry.lines2.items[c.pcurve.index].d[0] == 0) break i;
+        } else unreachable;
+        const c = b.coedges.items[at];
+        const line = b.geometry.lines2.items[c.pcurve.index];
+        const leaned = try b.geometry.addLine2(b.allocator, .{ .o = .{ line.o[0] - off * tol.approx, line.o[1] }, .d = .{ off * tol.approx, 1 } });
+        if (gone) {
+            var other = c;
+            other.pcurve = leaned;
+            other.tombstone = true;
+            try b.coedges.append(b.allocator, other);
+        } else {
+            b.coedges.items[at].pcurve = leaned;
+        }
+        var first = try check.run(testing.allocator, &b, .geometric);
+        defer first.deinit(testing.allocator);
+        try testing.expect(first.ok());
+        var report = try check.run(testing.allocator, &b, .global);
+        defer report.deinit(testing.allocator);
+        try testing.expectEqual(if (wrong and !gone) @as(?check.Rule, .pcurve_off_edge) else null, if (report.first()) |f| f.code else null);
+    };
+}
+
+test "geometric rules: a pcurve that leaves its face's box between its ends is named, its ends in it" {
+    // A rim's pcurve bowed below the box, as far as the edge's own gap lets it lift off the rim
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    for ([_]struct { f64, bool }{ .{ 1.2, true }, .{ 0.8, false } }) |case| {
+        const bow, const wrong = case;
+        var b = try @import("../construct/primitives.zig").cylinder(testing.allocator, tol, 1, 2, false, &diag);
+        defer b.deinit();
+        for (b.edges.items) |*e| e.gap = tol.zone;
+        for (b.vertices.items) |*v| v.gap = tol.zone;
+        const c = &b.coedges.items[0];
+        const e = b.edge(c.edge);
+        const line = b.geometry.lines2.items[c.pcurve.index];
+        try testing.expectEqual(0, line.d[1]);
+        // A parabola as deep as half its middle point
+        const points = [3]Vec3{ .{ line.eval(e.t0)[0], 0, 1 }, .{ line.eval((e.t0 + e.t1) / 2)[0], -2 * bow * tol.zone, 1 }, .{ line.eval(e.t1)[0], 0, 1 } };
+        c.pcurve = try b.geometry.addNurbs2(b.allocator, .{ .degree = 2, .knots = &.{ e.t0, e.t0, e.t0, e.t1, e.t1, e.t1 }, .points = &points });
+        var report = try check.run(testing.allocator, &b, .geometric);
+        defer report.deinit(testing.allocator);
+        try testing.expectEqual(if (wrong) @as(?check.Rule, .pcurve_outside_box) else null, if (report.first()) |f| f.code else null);
+    }
+}
+
+test "geometric rules: near an apex, but at no point of the surface, two pcurves join within the tolerance along the surface there" {
+    // A cone cut a hundredth of its radius across: its edges record a gap of half the zone, and the
+    // top rim's pcurve starts half the zone round it from the side's, fifty zones of the wide end
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const r = 0.01;
+    for ([_]struct { f64, bool }{ .{ 0.5, false }, .{ 1.1, true } }) |case| {
+        const zones, const wrong = case;
+        var b = try @import("../construct/primitives.zig").cone(testing.allocator, tol, 1, r, 1, false, &diag);
+        defer b.deinit();
+        for (b.edges.items) |*e| e.gap = tol.zone;
+        for (b.vertices.items) |*v| v.gap = tol.zone;
+        // The pcurve of each side's rim up there
+        for (b.coedges.items) |*c| {
+            if (c.pcurve.isNone()) continue;
+            const line = b.geometry.lines2.items[c.pcurve.index];
+            if (line.d[1] != 0 or line.o[1] == 0) continue;
+            const e = b.edge(c.edge);
+            // Turned in from either end, inside the face's box
+            const in = zones * tol.zone / r;
+            const half = (e.t1 - e.t0) / 2;
+            const middle = line.eval(e.t0 + half)[0];
+            const d = line.d[0] * (half - in) / half;
+            c.pcurve = try b.geometry.addLine2(b.allocator, .{ .o = .{ middle - d * (e.t0 + half), line.o[1] }, .d = .{ d, 0 } });
+        }
+        var report = try check.run(testing.allocator, &b, .geometric);
+        defer report.deinit(testing.allocator);
+        try testing.expectEqual(if (wrong) @as(?check.Rule, .pcurves_disjoint) else null, if (report.first()) |f| f.code else null);
+    }
+}
+
+test "check: a hole its curves say bounds nothing is not named at its limit, whatever its corners measure" {
+    // A strip a hair over the zone wide, its long sides' lines both along its middle: by its curves
+    // it runs neither way, its area of their rounding, and by its corners it is as wide as the
+    // rule passes, the right way round
+    const w = tol.zone / (1 - tol.zone);
+    var drawn: usize = 0;
+    for (0..12) |k| {
+        var b = try stripHole(w);
+        defer b.deinit();
+        const l = b.loop(b.faces.items[0].first_loop).next_in_face;
+        const middle = w / 2;
+        for (b.geometry.lines.items) |*line| {
+            if (@abs(line.d[0]) > 0.5 and @abs(line.o[1]) < 1e-3) line.o[1] = if (line.o[1] < middle) middle else middle + (@as(f64, @floatFromInt(k)) - 6) * 2e-21;
+        }
+        const area = check.loopArea(&b, l, vec.Z3).?;
+        if (!(area > 0)) continue;
+        drawn += 1;
+        errdefer std.debug.print("area {e}\n", .{area});
+        var report = try check.run(testing.allocator, &b, .geometric);
+        defer report.deinit(testing.allocator);
+        for (report.findings.items) |f| if (f.code == .at_tolerance or f.code == .loop_winding) try testing.expect(f.entity.kind == .edge);
+    }
+    try testing.expect(drawn > 0);
+}
+
+/// A sheet 8 across with a hole from (0, 0) to (1, `w`), built at a finer tolerance.
+fn stripHole(w: f64) !Body {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const hole = [_]vec.Vec2{ .{ 0, 0 }, .{ 0, w }, .{ 1, w }, .{ 1, 0 } };
+    var b = try @import("../construct/primitives.zig").polygonsEvenOdd(testing.allocator, Tolerance.fromZone(GS_BUILD_ZONE), &.{ &HOLED_OUTER, &hole }, &diag);
+    b.tol = tol;
+    return b;
+}
+
+test "check: the numbers a body's features are computed from are its live curves' and surfaces', none of an entity gone or of a point's" {
+    const far = 3e6;
+    var box = try tetrahedron(testing.allocator);
+    defer box.deinit();
+    const own = check.computedAt(&box);
+    try testing.expect(own < 100);
+    // A line through a point far along it, and a plane by one far over it: where they are, and no
+    // vertex is
+    for ([_]enum { line, line_gone, line_point, plane, plane_gone }{ .line, .line_gone, .line_point, .plane, .plane_gone }) |case| {
+        errdefer std.debug.print("{t}\n", .{case});
+        var b = try box.clone(testing.allocator);
+        defer b.deinit();
+        switch (case) {
+            .line, .line_gone, .line_point => {
+                const line = try b.geometry.addLine(b.allocator, .{ .o = .{ far, 0, 0 }, .d = vec.X3 });
+                var e = b.edges.items[0];
+                e.curve = line;
+                e.flags.tombstone = case == .line_gone;
+                e.flags.degenerate = case == .line_point;
+                _ = try b.addEdge(e);
+            },
+            .plane, .plane_gone => {
+                const plane = try b.geometry.addPlane(b.allocator, .{ .frame = geometry.Frame.init(.{ far, 0, 0 }, vec.X3, vec.Z3) });
+                var f = b.faces.items[0];
+                f.surface = plane;
+                f.flags.tombstone = case == .plane_gone;
+                _ = try b.addFace(f);
+            },
+        }
+        const size = check.computedAt(&b);
+        if (case == .line or case == .plane) try testing.expect(size >= far) else try testing.expectEqual(own, size);
+    }
+}
+
+test "geometric rules: an edge that runs the other arc of its circle, its ends where they were, is named, its faces' boxes the whole turn" {
+    // On its curve, on its faces and in their boxes all the way; where it starts on the side, its
+    // pcurve is a turn from its neighbours': a period apart, so nothing named it, and a cylinder
+    // measured half its volume
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const primitives = @import("../construct/primitives.zig");
+    const turn = 2 * std.math.pi;
+    var cylinder = try primitives.cylinder(testing.allocator, tol, 1, 2, false, &diag);
+    defer cylinder.deinit();
+    var cone = try primitives.cone(testing.allocator, tol, 2, 1, 3, false, &diag);
+    defer cone.deinit();
+    var apex = try primitives.cone(testing.allocator, tol, 2, 0, 3, false, &diag);
+    defer apex.deinit();
+    for ([_]*const Body{ &cylinder, &cone, &apex }) |body| for (body.edges.items, 0..) |was, i| {
+        if (was.curve.kind != .circle or was.flags.degenerate) continue;
+        var b = try body.clone(testing.allocator);
+        defer b.deinit();
+        for (b.faces.items) |*f| if (f.surface.kind != .plane) {
+            f.uv_box.min[0] = 0;
+            f.uv_box.max[0] = turn;
+        };
+        var sound = try check.run(testing.allocator, &b, .global);
+        defer sound.deinit(testing.allocator);
+        try testing.expect(sound.ok());
+        const e = b.edge(.of(i));
+        e.* = .{ .curve = was.curve, .t0 = was.t1, .t1 = was.t0 + turn, .start = was.end, .end = was.start, .coedge = was.coedge, .flags = was.flags, .regularity = was.regularity, .tag = was.tag };
+        for (b.coedges.items) |*c| if (c.edge == types.EdgeIndex.of(i)) {
+            c.same_sense = !c.same_sense;
+        };
+        var report = try check.run(testing.allocator, &b, .geometric);
+        defer report.deinit(testing.allocator);
+        try testing.expect(!report.ok());
     };
 }

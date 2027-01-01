@@ -876,7 +876,7 @@ test "index vs scan: what a comb's top shares with another comb's faces across i
                 scan.reference = scanned == 1;
                 defer scan.reference = false;
                 var band: planar_faces.Band = .{};
-                s.relation = planar_faces.meet(allocator, &a, &smooth, .of(f), &b, &smooth, .of(g), tol, &band, &s.pieces, &diag) catch |err| refused: {
+                s.relation = planar_faces.meet(allocator, &a, &smooth, .of(f), &b, &smooth, .of(g), .{ null, null }, tol, &band, &s.pieces, &diag) catch |err| refused: {
                     if (err == error.OutOfMemory) return err;
                     s.refused = diag.first().?.code;
                     break :refused null;
