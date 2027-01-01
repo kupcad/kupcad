@@ -900,6 +900,39 @@ pub const VM = struct {
         return null;
     }
 
+    /// How far runUntil may go on from one instruction to the next (`continue :dispatch`)
+    /// before it comes back to its checks: without end with no hook on, not at all with a
+    /// hook that acts before every instruction (zealous GC, stepping), and with a budget or
+    /// a deadline up to the instruction that would pass the budget or that looks at the
+    /// clock, each one counted as beforeInstruction counts it.
+    const Onward = struct {
+        /// No hook is on: nothing to count.
+        free: bool,
+        /// The instructions counted so far, and the count at which the checks are due.
+        count: usize,
+        due: usize,
+
+        fn of(vm: *const VM) Onward {
+            const hooks = &vm.hooks;
+            const count = vm.instruction_count;
+            if (!hooks.active) return .{ .free = true, .count = count, .due = count };
+            if (hooks.zealous_gc or hooks.step) return .{ .free = false, .count = count, .due = count };
+            var left: usize = std.math.maxInt(usize) - count;
+            if (hooks.limit > 0) left = hooks.limit -| count;
+            if (hooks.deadline != null) left = @min(left, TIME_CHECK_INTERVAL - 1 - count % TIME_CHECK_INTERVAL);
+            return .{ .free = false, .count = count, .due = count + left };
+        }
+
+        /// Whether the next instruction may be taken straight away; it is counted if so.
+        inline fn take(self: *Onward, vm: *VM) bool {
+            if (self.free) return true;
+            if (self.count == self.due) return false;
+            self.count += 1;
+            vm.instruction_count = self.count;
+            return true;
+        }
+    };
+
     pub fn runUntil(self: *VM, target_depth: usize) InterpretResult {
         // A run nested in a native's call (a block it calls through callClosureSync, an
         // import) has a scratch arena of its own: the native's is set aside as it is, the
@@ -951,11 +984,12 @@ pub const VM = struct {
             // A var: a `continue :dispatch` sets it to the next instruction, which the arms read
             var op: chunk.OpCode = @fromBackingInt(instruction);
 
-            // Without hooks, an instruction that can't fail, call or leave the frame goes on
-            // to the next one straight away (`continue :dispatch`), past the checks above:
-            // the frame and chunk are the same, and op_loop, a call and a return come back
-            // through them, so the cancel flag is still read once a loop iteration and a call.
-            const plain = !self.hooks.active;
+            // An instruction that can't fail, call or leave the frame goes on to the next one
+            // straight away (`continue :dispatch`), past the checks above, as far as the
+            // hooks allow (Onward): the frame and chunk are the same, and op_loop, a call and
+            // a return come back through them, so the cancel flag is still read once a loop
+            // iteration and a call.
+            var onward: Onward = .of(self);
 
             // The short, frequent instructions are written out here; the others are
             // `execute*` functions, whose .ok means the run goes on (an error they raised was
@@ -963,28 +997,28 @@ pub const VM = struct {
             dispatch: switch (op) {
                 .op_nil => {
                     self.pushAt(&stack, &top, value.Value.initNil());
-                    if (plain) {
+                    if (onward.take(self)) {
                         op = nextOp(frame, code, &ip);
                         continue :dispatch op;
                     }
                 },
                 .op_true => {
                     self.pushAt(&stack, &top, value.Value.initBool(true));
-                    if (plain) {
+                    if (onward.take(self)) {
                         op = nextOp(frame, code, &ip);
                         continue :dispatch op;
                     }
                 },
                 .op_false => {
                     self.pushAt(&stack, &top, value.Value.initBool(false));
-                    if (plain) {
+                    if (onward.take(self)) {
                         op = nextOp(frame, code, &ip);
                         continue :dispatch op;
                     }
                 },
                 .op_pop => {
                     _ = self.popAt(stack, &top);
-                    if (plain) {
+                    if (onward.take(self)) {
                         op = nextOp(frame, code, &ip);
                         continue :dispatch op;
                     }
@@ -994,7 +1028,7 @@ pub const VM = struct {
                     ip += 1;
                     frame.ip = ip;
                     self.pushAt(&stack, &top, exec_chunk.constants.items[const_idx]);
-                    if (plain) {
+                    if (onward.take(self)) {
                         op = nextOp(frame, code, &ip);
                         continue :dispatch op;
                     }
@@ -1008,7 +1042,7 @@ pub const VM = struct {
                     frame.ip = ip;
                     std.debug.assert(frame.base_slot + slot < top);
                     self.pushAt(&stack, &top, stack[frame.base_slot + slot]);
-                    if (plain) {
+                    if (onward.take(self)) {
                         op = nextOp(frame, code, &ip);
                         continue :dispatch op;
                     }
@@ -1022,7 +1056,7 @@ pub const VM = struct {
                     frame.ip = ip;
                     std.debug.assert(frame.base_slot + slot < top);
                     stack[frame.base_slot + slot] = stack[top - 1];
-                    if (plain) {
+                    if (onward.take(self)) {
                         op = nextOp(frame, code, &ip);
                         continue :dispatch op;
                     }
@@ -1031,7 +1065,7 @@ pub const VM = struct {
                     self.setLocal(frame, self.readOperand(exec_chunk, frame, true), self.stack[self.stack_top - 1]);
                 },
                 .op_add_local, .op_subtract_local, .op_multiply_local => switch (self.executeStepLocal(frame, exec_chunk, op)) {
-                    .stepped => if (plain) {
+                    .stepped => if (onward.take(self)) {
                         ip = frame.ip;
                         top = self.stack_top;
                         stack = self.stack;
@@ -1041,25 +1075,27 @@ pub const VM = struct {
                     .ran => |res| if (ended(res)) |out| return out,
                 },
                 .op_add, .op_subtract => {
-                    if (plain and self.numberStep(op, stack, &top)) {
-                        op = nextOp(frame, code, &ip);
-                        continue :dispatch op;
-                    }
-                    if (ended(self.executeBinaryArithmetic(op))) |res| return res;
+                    if (self.numberStep(op, stack, &top)) {
+                        if (onward.take(self)) {
+                            op = nextOp(frame, code, &ip);
+                            continue :dispatch op;
+                        }
+                    } else if (ended(self.executeBinaryArithmetic(op))) |res| return res;
                 },
                 .op_bitwise_and, .op_bitwise_or, .op_bitwise_xor, .op_shift_left, .op_shift_right => if (ended(self.executeBinaryArithmetic(op))) |res| return res,
                 .op_multiply, .op_less, .op_greater, .op_less_equal, .op_greater_equal => {
-                    if (plain and self.numberStep(op, stack, &top)) {
-                        op = nextOp(frame, code, &ip);
-                        continue :dispatch op;
-                    }
-                    if (ended(self.executeNumericBinary(op))) |res| return res;
+                    if (self.numberStep(op, stack, &top)) {
+                        if (onward.take(self)) {
+                            op = nextOp(frame, code, &ip);
+                            continue :dispatch op;
+                        }
+                    } else if (ended(self.executeNumericBinary(op))) |res| return res;
                 },
                 .op_divide, .op_modulo, .op_exponent => if (ended(self.executeNumericBinary(op))) |res| return res,
                 .op_negate, .op_positive, .op_bitwise_not => if (ended(self.executeUnary(op))) |res| return res,
                 .op_not => {
                     stack[top - 1] = value.Value.initBool(stack[top - 1].isFalsey());
-                    if (plain) {
+                    if (onward.take(self)) {
                         op = nextOp(frame, code, &ip);
                         continue :dispatch op;
                     }
@@ -1079,12 +1115,15 @@ pub const VM = struct {
                     // A warm cache needs no name: the slot is read and the run goes on
                     const cached_at = ip + @as(usize, if (op == .op_get_global_wide) 2 else 1);
                     const warm = &exec_chunk.global_caches.items[chunk.readU16(code, cached_at)];
-                    if (plain and warm.generation == self.global_generation) {
+                    if (warm.generation == self.global_generation) {
                         ip = cached_at + 2;
                         frame.ip = ip;
                         self.pushAt(&stack, &top, warm.slot.*);
-                        op = nextOp(frame, code, &ip);
-                        continue :dispatch op;
+                        if (onward.take(self)) {
+                            op = nextOp(frame, code, &ip);
+                            continue :dispatch op;
+                        }
+                        continue;
                     }
                     const name_str = self.readStringOperand(exec_chunk, frame, op == .op_get_global_wide);
                     const cache = readGlobalCache(exec_chunk, frame);
@@ -1101,12 +1140,15 @@ pub const VM = struct {
                     // A warm cache and no class to name: the slot is written and the run goes on
                     const cached_at = ip + @as(usize, if (op == .op_define_global_wide) 2 else 1);
                     const warm = &exec_chunk.global_caches.items[chunk.readU16(code, cached_at)];
-                    if (plain and warm.generation == self.global_generation and !stack[top - 1].isClass()) {
+                    if (warm.generation == self.global_generation and !stack[top - 1].isClass()) {
                         ip = cached_at + 2;
                         frame.ip = ip;
                         warm.slot.* = self.popAt(stack, &top);
-                        op = nextOp(frame, code, &ip);
-                        continue :dispatch op;
+                        if (onward.take(self)) {
+                            op = nextOp(frame, code, &ip);
+                            continue :dispatch op;
+                        }
+                        continue;
                     }
                     const name_str = self.readStringOperand(exec_chunk, frame, op == .op_define_global_wide);
                     const cache = readGlobalCache(exec_chunk, frame);
@@ -1202,7 +1244,7 @@ pub const VM = struct {
                 .op_jump => {
                     ip += chunk.JUMP_OPERAND_SIZE + chunk.readU32(code, ip);
                     frame.ip = ip;
-                    if (plain) {
+                    if (onward.take(self)) {
                         op = nextOp(frame, code, &ip);
                         continue :dispatch op;
                     }
@@ -1212,7 +1254,7 @@ pub const VM = struct {
                     ip += chunk.JUMP_OPERAND_SIZE;
                     if (stack[top - 1].isFalsey()) ip += offset;
                     frame.ip = ip;
-                    if (plain) {
+                    if (onward.take(self)) {
                         op = nextOp(frame, code, &ip);
                         continue :dispatch op;
                     }
@@ -1239,7 +1281,7 @@ pub const VM = struct {
                 .op_for_next => if (ended(self.executeForNext(frame, exec_chunk))) |res| return res,
                 .op_dup => {
                     self.pushAt(&stack, &top, stack[top - 1]);
-                    if (plain) {
+                    if (onward.take(self)) {
                         op = nextOp(frame, code, &ip);
                         continue :dispatch op;
                     }

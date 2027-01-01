@@ -2,7 +2,9 @@
 //! it, each off unless a host or a test turns it on: count it against a budget, check the
 //! time against a deadline, collect garbage (to expose unrooted values), or stop at a new
 //! line for the debugger. `active` says whether any is on, so the loop tests one flag;
-//! checking each on every instruction cost a quarter of a tight loop's time.
+//! checking each on every instruction cost a quarter of a tight loop's time. A budget and a
+//! deadline don't need the loop back before every instruction: it counts as it goes on and
+//! comes back when one is due (`VM.Onward`).
 
 const std = @import("std");
 

@@ -1306,3 +1306,35 @@ test "VM: the scratch arena stays bounded across a loop that rescues errors" {
     // Each block's run has an arena of its own, freed as the block returns
     try testing.expect(vm.globals.get("after_blocks").?.asNumber() <= vm.globals.get("in_loop").?.asNumber());
 }
+
+test "VM: a budget counts the same instructions whether or not the run goes straight on" {
+    // Under a budget alone the dispatch loop goes from one instruction to the next without
+    // its checks and counts as it goes (Onward); with a hook that acts before every
+    // instruction it comes back each time. Both must count alike and stop at the same one.
+    const support = @import("../test_support.zig");
+    const src = "def work(n)\n  i = 0\n  s = 0\n  while i < n\n    s += i if i != 7\n    i += 1\n  end\n  s\nend\ng = 0\nk = 0\nwhile k < 50\n  g = g + work(20)\n  k += 1\nend\nr = g";
+    const ample = 10_000_000;
+    var counts: [2]usize = undefined;
+    for (&counts, [_]bool{ false, true }) |*count, every_instruction| {
+        var vm = try support.initVm();
+        defer vm.deinit();
+        vm.hooks.setLimit(ample);
+        vm.hooks.setZealousGc(every_instruction);
+        try testing.expectEqual(InterpretResult.ok, try support.runOn(&vm, src));
+        count.* = vm.instruction_count;
+    }
+    try testing.expectEqual(counts[1], counts[0]);
+    // The budget is exact: the count is enough, one less is not
+    for ([_]usize{ counts[0], counts[0] - 1 }, [_]InterpretResult{ .ok, .execution_limit_exceeded }) |limit, expected| {
+        var vm = try support.initVm();
+        defer vm.deinit();
+        vm.hooks.setLimit(limit);
+        try testing.expectEqual(expected, try support.runOn(&vm, src));
+    }
+    // And a deadline alone counts too, which is how it knows when to look at the clock
+    var timed = try support.initVm();
+    defer timed.deinit();
+    timed.setTimeLimit(60_000);
+    try testing.expectEqual(InterpretResult.ok, try support.runOn(&timed, src));
+    try testing.expectEqual(counts[0], timed.instruction_count);
+}
