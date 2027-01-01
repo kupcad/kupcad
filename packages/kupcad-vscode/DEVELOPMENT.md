@@ -50,6 +50,10 @@ Changing `kupcad.serverPath`, `kupcad.viewport.port` or `kupcad.memoryLimit` sta
   refused.
 * A script holds no more memory than `kupcad.memoryLimit` allows, so a model someone else wrote
   can't take the machine down by allocating without end.
+* A debug launch (`src/extension/debug.js`) takes a script and its values and refuses any other
+  attribute but those VS Code reads of every launch, `debugServer` among the refused: the kupcad,
+  its options and its folder are the extension's. The manifest turns the extension off in an
+  untrusted workspace.
 * The viewport socket only listens on `127.0.0.1` and only accepts connections whose `Origin` is a
   VS Code webview. The viewer's page runs under a strict Content Security Policy: no script but
   its own (nonced), no inline style, and no network but that socket.
@@ -73,7 +77,9 @@ Two programs, built separately by Vite:
   `@kupcad/protocol`'s `characterAt`), `presets-file.js` reads (the file's format is `@kupcad/protocol`'s),
   writes and watches it (the panel lists, applies and saves them), `commands.js` exports (over
   `export.js`: `kupcad build`'s arguments, why a build failed; the formats are
-  `@kupcad/protocol`'s `EXPORT_FORMATS`), `@kupcad/protocol`'s `ScriptValues` keeps the values
+  `@kupcad/protocol`'s `EXPORT_FORMATS`), `debug.js` has VS Code debug a script over `kupcad dap`
+  (the launch checked, its values filled in, and why an adapter ended written in the `KupCAD`
+  output), `@kupcad/protocol`'s `ScriptValues` keeps the values
   each script was given, which the server runs it with and an export builds it with, and
   `webview-html.js` writes its page's Content Security Policy. Built into `dist/extension.cjs`,
   the language client in it.
@@ -110,7 +116,7 @@ While you work on it:
 ```sh
 pnpm --filter kupcad-vscode watch     # the host and the page, rebuilt as they change
 pnpm --filter kupcad-vscode test      # the host's tests in Node, the page's under jsdom
-pnpm --filter kupcad-vscode test:integration  # built, in a real VS Code, on core's kupcad
+pnpm --filter kupcad-vscode test:integration  # built, on core's kupcad: its debug adapter, then a real VS Code
 pnpm --filter kupcad-vscode check     # svelte-check over both
 pnpm --filter kupcad-vscode build     # dist/extension.cjs and dist-webview/, once
 ```
@@ -123,9 +129,11 @@ are `Developer: Open Webview Developer Tools`; the host logs to the `KupCAD` out
 
 The host's tests run against a stand-in for VS Code's API (`src/extension/testing/vscode.js`,
 which Vitest gives the code as `vscode`); the page's, its bridge to the host, under jsdom.
-`test:integration` runs the built extension in a real VS Code, the newest stable (downloaded into
+`test:integration` first speaks to `kupcad dap` with VS Code's own test client of debug adapters
+(`test/debug-adapter.js`), then runs the built extension in a real VS Code, the newest stable (downloaded into
 `.vscode-test/` the first time), on the `kupcad` in `core/zig-out` (or the one `KUPCAD` names;
 build it with `zig build` in `core/`): `test/run.js` starts VS Code on a copy of
 `test/workspace/`, which runs `test/suite.cjs` in its extension host. It checks a script's
-diagnostics, formatting and hover, and that the viewer opens; on Linux it needs a display
+diagnostics, formatting and hover, that the viewer opens, and a debug session: a breakpoint, a
+step, the end; on Linux it needs a display
 (`xvfb-run -a`, as CI runs it).

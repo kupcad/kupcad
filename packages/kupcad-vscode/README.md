@@ -74,6 +74,16 @@ format and a place, and the model is built with the values you set in the viewer
 | GLB, glTF, OBJ | 3D viewers and the web |
 | SVG, DXF | laser cutting and 2D drawings |
 
+### Debugger
+
+Click beside a line number to set a breakpoint, and press F5: the script stops there. See its
+variables, go on line by line (F10 over a call, F11 into it), and evaluate what you type in the
+Debug Console. It also stops at an error nothing rescues.
+
+F5 debugs the script in the editor with the values set in the viewer. A `launch.json` can name
+another script and its values (`program` and `params`); the
+[documentation](https://docs.kupcad.org/reference/tooling/debugger/) has them.
+
 ### Tests
 
 KupCAD scripts can have `test("name") do ... end` blocks. A **Run test** button appears above
@@ -98,6 +108,9 @@ These are machine settings: a project you open can't change them for you.
 ## Safe to open others' scripts
 
 - Opening a script never writes files: the preview runs with no access to your disk for writing.
+- A script you debug runs as `kupcad run` runs it, and may write files: it starts only when you
+  start it, and never in a folder you haven't trusted. A project's `launch.json` can name a
+  script and its values, not a program to run.
 - A script can't use more memory than `kupcad.memoryLimit`.
 - The `kupcad` the extension downloads is checked against the release's checksums and its signed
   build provenance before it is installed.

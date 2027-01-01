@@ -118,6 +118,59 @@ const TESTS = [
       );
     },
   ],
+  [
+    'the debugger stops at a breakpoint, steps, and ends with the script',
+    async () => {
+      const document = await open('stepped.kup');
+      const breakpoint = new vscode.SourceBreakpoint(
+        new vscode.Location(document.uri, new vscode.Position(1, 0)),
+      );
+      vscode.debug.addBreakpoints([breakpoint]);
+      let ended = false;
+      const ending = vscode.debug.onDidTerminateDebugSession(() => (ended = true));
+      /** The line of the frame VS Code shows, once it is `line`. @param {number} line */
+      const at = (line) =>
+        eventually(async () => {
+          const item = vscode.debug.activeStackItem;
+          if (!(item instanceof vscode.DebugStackFrame)) return null;
+          const { stackFrames } = await item.session.customRequest('stackTrace', { threadId: 1 });
+          return stackFrames[0].line === line ? item : null;
+        }, `a stop at line ${line}`);
+      try {
+        const launch = {
+          type: 'kupcad',
+          request: 'launch',
+          name: 'Test',
+          program: document.fileName,
+        };
+        assert.ok(await vscode.debug.startDebugging(undefined, launch));
+        const { session, frameId } = /** @type {vscode.DebugStackFrame} */ (await at(2));
+        const hovered = { expression: 'n', frameId, context: 'hover' };
+        assert.equal((await session.customRequest('evaluate', hovered)).result, '10');
+        await vscode.commands.executeCommand('workbench.action.debug.stepOver');
+        await at(3);
+        await vscode.commands.executeCommand('workbench.action.debug.continue');
+        await eventually(() => ended, 'the script to end');
+      } finally {
+        ending.dispose();
+        vscode.debug.removeBreakpoints([breakpoint]);
+      }
+    },
+  ],
+  [
+    'a launch that names a program to run is refused',
+    async () => {
+      const program = path.join(WORKSPACE, 'stepped.kup');
+      const launch = {
+        type: 'kupcad',
+        request: 'launch',
+        name: 'Test',
+        program,
+        runtimeExecutable: '/bin/sh',
+      };
+      assert.equal(await vscode.debug.startDebugging(undefined, launch), false);
+    },
+  ],
 ];
 
 exports.run = async function run() {

@@ -100,6 +100,20 @@ export class RelativePattern {
   }
 }
 
+/** The program a debug session's adapter is. */
+export class DebugAdapterExecutable {
+  /**
+   * @param {string} command
+   * @param {string[]} args
+   * @param {{ cwd?: string }} options
+   */
+  constructor(command, args, options) {
+    this.command = command;
+    this.args = args;
+    this.options = options;
+  }
+}
+
 export const ViewColumn = { One: 1, Two: 2, Beside: -2 };
 
 export class Position {
@@ -353,6 +367,8 @@ export const fake = {
   shownDocuments: [],
   /** @type {ReturnType<typeof logChannel>[]} */
   logs: [],
+  /** What the extension registered of a debugger, by what it is. @type {Record<string, any>} */
+  debuggers: {},
 
   /**
    * The editor shows `document`, or none has the focus (a panel has it, say).
@@ -388,6 +404,7 @@ export function resetFake() {
   fake.visibleEditors = [];
   fake.shownDocuments = [];
   fake.logs = [];
+  fake.debuggers = {};
   fake.terminals = [];
 }
 
@@ -515,6 +532,9 @@ export const workspace = {
   /** @param {Uri} uri */
   openTextDocument: async (uri) =>
     fake.documents.get(uri.toString()) ?? documentAt(uri.path, 'kupcad', uri.scheme),
+  get textDocuments() {
+    return [...fake.documents.values()];
+  },
   get workspaceFolders() {
     return [{ uri: Uri.file('/work') }];
   },
@@ -552,6 +572,21 @@ export const workspace = {
       dispose: () => (fake.watchers = fake.watchers.filter((w) => w !== watcher)),
     };
   },
+};
+
+/**
+ * Keeps what a debugger of `type` is registered with, as `kind`.
+ * @param {string} kind
+ */
+const debuggerPart = (kind) => (/** @type {string} */ type, /** @type {any} */ part) => {
+  fake.debuggers[`${type} ${kind}`] = part;
+  return { dispose: () => delete fake.debuggers[`${type} ${kind}`] };
+};
+
+export const debug = {
+  registerDebugConfigurationProvider: debuggerPart('configuration'),
+  registerDebugAdapterDescriptorFactory: debuggerPart('adapter'),
+  registerDebugAdapterTrackerFactory: debuggerPart('tracker'),
 };
 
 export const commands = {
