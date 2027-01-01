@@ -29,12 +29,10 @@ const CONIC_PIECE: f64 = std.math.pi / 2.0;
 /// of it at all, for the weights may have the curve turn within a trillionth of the span.
 const MAX_FREE_DEPTH: u8 = 64;
 /// The swept angle of the image of an edge with no pcurve on a curved face is taken from its chord
-/// when it and both its halves subtend below this (radians) and the halves' angles sum to the
-/// chord's within `AGREE` (`sweptAngle`): sampled, not certified. No maker leaves a pcurve out there.
+/// when it and both its halves subtend below this (radians; `sweptAngle`): sampled, not certified.
+/// The halves' then sum to the chord's, for they do but for whole turns. No maker leaves a pcurve out
+/// there.
 const PIECE_ANGLE: f64 = 0.25;
-/// How near, in radians, a sampled piece's halves' swept angles must sum to its chord's
-/// for the chord's to stand (`PIECE_ANGLE`, `sweptAngle`): an angle's rounding.
-const AGREE: f64 = 1e-9;
 /// The Newton bound of the free-form kinds' projections.
 pub const NEWTON_STEPS: u32 = geometry.PROJECT_STEPS;
 
@@ -248,8 +246,7 @@ fn sweptAngle(image: Image, shape: Shape, ta: f64, tb: f64, a: Vec2, b: Vec2, de
         .sampled => {
             const left = angleBetween(a, m);
             const right = angleBetween(m, b);
-            const small = @abs(whole) <= PIECE_ANGLE and @abs(left) <= PIECE_ANGLE and @abs(right) <= PIECE_ANGLE;
-            if (small and @abs(left + right - whole) <= AGREE) return whole;
+            if (@abs(whole) <= PIECE_ANGLE and @abs(left) <= PIECE_ANGLE and @abs(right) <= PIECE_ANGLE) return whole;
         },
     }
     if (depth >= @as(u8, if (shape == .free) MAX_FREE_DEPTH else MAX_DEPTH)) return null;

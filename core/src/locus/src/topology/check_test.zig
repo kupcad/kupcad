@@ -2583,3 +2583,54 @@ test "geometric rules: a curved face turned inside out is named with a pcurve of
         }
     }
 }
+
+test "geometric rules: a pole's edge that is no circle but a point's width of a line, its one vertex within reach of both its ends, is a point" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const primitives = @import("../construct/primitives.zig");
+    var body = try primitives.sphere(testing.allocator, tol, 2, &diag);
+    defer body.deinit();
+    // A file may hold one: a tenth of a zone long, past what an end may miss its vertex by along
+    // its curve, which a point has no way along
+    const long = 0.1 * tol.zone;
+    for (body.edges.items) |*e| {
+        if (!e.flags.degenerate) continue;
+        const p = body.point(e.start);
+        e.curve = try body.geometry.addNurbsCurve(testing.allocator, .{ .degree = 1, .knots = &.{ e.t0, e.t0, e.t1, e.t1 }, .points = &.{ .{ p[0] - long / 2, p[1], p[2], 1 }, .{ p[0] + long / 2, p[1], p[2], 1 } } });
+    }
+    var report = try check.run(testing.allocator, &body, .global);
+    defer report.deinit(testing.allocator);
+    if (report.first()) |f| std.debug.print("{t}\n", .{f.code});
+    try testing.expect(report.ok());
+}
+
+test "geometric rules: a pole's pcurve off along a spline that runs slowest there by what its edge's gap says is no finding, though as much is far where the spline runs fastest" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    var spline = try poleSheet(&diag);
+    defer spline.deinit();
+    var body = try @import("../construct/sweep.zig").revolve(testing.allocator, &spline, vec.ZERO3, vec.Y3, 2, .{}, &diag);
+    defer body.deinit();
+    const side = for (body.faces.items) |f| {
+        if (f.surface.kind == .revolution) break f;
+    } else return error.TestNoSplineFace;
+    const surface = body.geometry.surface(side.surface);
+    var poles: usize = 0;
+    for (body.coedges.items) |c| {
+        const e = body.edge(c.edge);
+        if (!e.flags.degenerate or body.face(body.loop(c.loop).face).surface.kind != .revolution) continue;
+        poles += 1;
+        const line = &body.geometry.lines2.items[c.pcurve.index];
+        // Half a zone there, over ten zones at the spline's other end
+        const slow = vec.length(surface.sample(0, line.o[1]).dv);
+        try testing.expect(slow * 20 < vec.length(surface.sample(0, side.uv_box.max[1]).dv));
+        line.o[1] += 0.5 * tol.zone / slow;
+        e.gap = tol.zone;
+        body.vertex(e.start).gap = tol.zone;
+    }
+    try testing.expectEqual(1, poles);
+    var report = try check.run(testing.allocator, &body, .global);
+    defer report.deinit(testing.allocator);
+    if (report.first()) |f| std.debug.print("{t}\n", .{f.code});
+    try testing.expect(report.ok());
+}

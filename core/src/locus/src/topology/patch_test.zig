@@ -166,3 +166,22 @@ test "check: a degenerate edge is a point all along it: a cylinder with no ends,
     try testing.expectEqual(2, rims);
     try testing.expectEqual(2, try named(&body, .degenerate_edge_not_point));
 }
+
+test "check: a hole in another hole of a face on a swept spline is named with no pcurve drawn, and one beside it is none" {
+    // The cylinder's side over two radians, as a rational arc's, which has no period: a side with
+    // no pcurve is where its curve is projected
+    const points = [_]vec.Vec4{ .{ RADIUS, 0, 0, 1 }, .{ RADIUS * @cos(1.0), RADIUS * @sin(1.0), 0, @cos(1.0) }, .{ RADIUS * @cos(2.0), RADIUS * @sin(2.0), 0, 1 } };
+    const outer = rectangle(.{ 0.1, 0.5 }, .{ 1.9, 3.5 }, false);
+    const first = rectangle(.{ 0.3, 1 }, .{ 0.9, 3 }, true);
+    for ([_]bool{ false, true }) |within| for ([_]bool{ false, true }) |swapped| {
+        errdefer std.debug.print("within {any}, swapped {any}\n", .{ within, swapped });
+        const second = if (within) rectangle(.{ 0.5, 1.5 }, .{ 0.7, 2.5 }, true) else rectangle(.{ 1.1, 1.5 }, .{ 1.7, 2.5 }, true);
+        var body = try patch(if (swapped) &.{ &outer, &second, &first } else &.{ &outer, &first, &second }, .{ .min = .{ 0, 0 }, .max = .{ 1, 4 } });
+        defer body.deinit();
+        const g = &body.geometry;
+        const arc = try g.addNurbsCurve(testing.allocator, .{ .degree = 2, .knots = &.{ 0, 0, 0, 1, 1, 1 }, .points = &points });
+        body.faces.items[0].surface = try g.addExtrusion(testing.allocator, arc, vec.Z3);
+        for (body.coedges.items) |*c| c.pcurve = .none;
+        try testing.expectEqual(@intFromBool(within), try named(&body, .hole_outside_outer));
+    };
+}
