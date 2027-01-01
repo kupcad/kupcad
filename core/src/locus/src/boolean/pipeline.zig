@@ -913,19 +913,6 @@ pub const Use = struct {
     face: u32,
 };
 
-/// Two uses of an edge across their faces' planes, parallel within the angle, by how far
-/// from parallel (`1 − |cos|`).
-const Couple = struct {
-    u: u32,
-    v: u32,
-    measure: f64,
-
-    fn lessThan(_: void, x: Couple, y: Couple) bool {
-        if (x.measure != y.measure) return x.measure < y.measure;
-        return if (x.u != y.u) x.u < y.u else x.v < y.v;
-    }
-};
-
 /// A fragment running along a piece of an edge, kept in the result or not.
 const EdgeRun = struct {
     fragment: u32,
@@ -979,18 +966,6 @@ pub const Sides = struct {
             .use = use,
             .flipped = self.keeps[i] == .flip,
         };
-    }
-
-    /// Whether line `d` lies in the plane of fragment `i`'s face within the angular tolerance, or of
-    /// its twin's.
-    fn holdsLine(self: Sides, i: u32, d: Vec3, tol: Tolerance) bool {
-        for ([2]u32{ i, self.classes[i].twin }) |j| {
-            if (j == classify.NONE) continue;
-            const fragment = self.fragments.items.items[j];
-            const n = in_face.outwardNormal(self.paves.operands[fragment.operand], types.FaceIndex.of(fragment.face), .{ 0, 0 });
-            if (canonical.verdict(&.{canonical.Comparison.lineInPlane(d, n, tol.angle)}) != .apart) return true;
-        }
-        return false;
     }
 };
 
@@ -1110,7 +1085,7 @@ fn assemble(allocator: std.mem.Allocator, paves: *const pave.Paves, fans: ?*cons
     for (vertex_of, 0..) |v, m| {
         if (v != .none) merged_of[@backingInt(v)] = @intCast(m);
     }
-    try pairTouching(allocator, &b.body, edge_specs.items, uses.items, normals.items, .{ .fans = fans, .paves = paves, .fragments = fragments, .classes = classes, .keeps = keeps, .face_fragment = face_fragment.items, .merged_of = merged_of }, diag);
+    try pairTouching(allocator, edge_specs.items, uses.items, .{ .fans = fans, .paves = paves, .fragments = fragments, .classes = classes, .keeps = keeps, .face_fragment = face_fragment.items, .merged_of = merged_of }, diag);
 
     // The loops, now that the edges no longer move; each face's box in its plane record's frame
     const loop_specs = try allocator.alloc(sew.LoopSpec, loop_ranges.items.len);
@@ -3274,29 +3249,20 @@ fn magnitudeOf(body: *const Body, diag: *Diagnostics) Error!f64 {
 }
 
 /// Each edge more than two fragments use, where two solids of the result touch along it,
-/// made one edge per solid (`EdgeSpec.copy`): its uses sorted by the angle of their faces
-/// about it, and each pair of neighbours with material between them one edge (the face
-/// side away from a face's outward normal is its material). A wedge is read only about an
-/// edge in its face's plane (within the angular tolerance, `canonical.Comparison.lineInPlane`,
-/// as `classify.wedgeSide` reads one): a face holding the edge by reach alone, across its
-/// plane, has no side of it to turn to, and its two uses, of one plane, the two sides of a
-/// slit or the face's pieces either side of the edge, are that solid's edge (a hull's edge
-/// at 28° to a box's side, a corner 1e-5 inside it and the crossing of its edge 2.5e-5 on,
-/// laid in the side as a slit: the side's material, read about the hull's edge, took in the
-/// hull's face, and the four uses did not pair; the 10K session on 600148f2, 2026-11-17).
-/// The uses across their planes are taken by plane (normals parallel within the angular
-/// tolerance; two planes holding the edge by reach lie within the tolerance of each other
-/// along it): each plane's two uses one edge, as many planes as hold it so (a wall's side
-/// in two pieces either side of a section line at 8° to it, and a hull's face at 33° to it
-/// holding it as a slit: four uses, two planes across; the nightly on 1ade5090, ce); a
-/// plane's lone use, a face bounded by the edge across its plane, no slit, is read by its
-/// bi-normal with the rest, its normal crossed with the edge's direction, which lies in its
-/// plane and across the edge's cross-section whatever the angle between them, as OCCT's
-/// `GetFaceDir` reads every face about an edge (a hull's face at 24° to a plate's corner
-/// edge 5e-5 long, held by reach: the plate's corner and a wedge of two hulls touching
-/// along it; the ReleaseSafe session on a1444371, bz; both did not pair before,
-/// 2026-11-21). A plane with more than two uses across leaves them unpaired.
-pub fn pairTouching(allocator: std.mem.Allocator, body: *const Body, specs: []sew.EdgeSpec, uses: []const Use, normals: []const Vec3, sides: Sides, diag: *Diagnostics) Error!void {
+/// made one edge per solid (`EdgeSpec.copy`): its uses by the one order of all the faces about it
+/// (`about_edge.pair`), each pair of neighbours with material between them one edge. Every fragment
+/// along it is in the order, dropped or kept, whether its face holds the edge in its plane or
+/// across it by reach alone: each is read by its bi-normal, its normal crossed with the edge's
+/// direction, which lies in its plane and across the edge's cross-section whatever the angle
+/// between them, as OCCT's `GetFaceDir` reads every face about an edge, and a slit's two sides are
+/// neighbours as a section's two are. Until the order had its classes (2027-01-01) a face across
+/// its plane was paired apart, its two uses one edge, as its turn alone told nothing: a hull's edge
+/// at 28° to a box's side laid in the side as a slit (the 10K session on 600148f2, 2026-11-17), two
+/// such planes at one edge (the nightly on 1ade5090, ce), a face 0.01414 rad off two of one plane
+/// (the locus session on 6b2acd45, hu), a hull's face at 24° to a plate's corner edge 5e-5 long (the
+/// ReleaseSafe session on a1444371, bz). So paired, the two sides of a plate through a face were one
+/// solid touching itself, `pinched`, where they are two.
+pub fn pairTouching(allocator: std.mem.Allocator, specs: []sew.EdgeSpec, uses: []const Use, sides: Sides, diag: *Diagnostics) Error!void {
     const Key = struct { lo: u32, hi: u32 };
     var groups: std.AutoArrayHashMapUnmanaged(Key, std.ArrayList(u32)) = .empty;
     defer {
@@ -3310,10 +3276,6 @@ pub fn pairTouching(allocator: std.mem.Allocator, body: *const Body, specs: []se
         if (!entry.found_existing) entry.value_ptr.* = .empty;
         try entry.value_ptr.append(allocator, @intCast(i));
     }
-    var in_plane: std.ArrayList(u32) = .empty;
-    defer in_plane.deinit(allocator);
-    var across: std.ArrayList(u32) = .empty;
-    defer across.deinit(allocator);
     // Each edge paired on its own, in the order its uses came: a set no measure orders,
     // its refusals gathered and the first by `Code.outranks` reported
     // (`diagnostics.Refusals`, architecture §4.1)
@@ -3338,112 +3300,35 @@ pub fn pairTouching(allocator: std.mem.Allocator, body: *const Body, specs: []se
         if (list.items.len <= 2) continue;
         const ends = pieceKey(sides.merged_of[key.lo], sides.merged_of[key.hi]);
         const mark = diagnostics.Refusals.mark(diag);
-        pairEdge(allocator, body, specs, uses, normals, sides, fans, ends, pieces.get(ends).?.items, list.items, &in_plane, &across, diag) catch |err| try refusals.caught(diag, mark, err);
+        pairEdge(allocator, specs, uses, sides, fans, ends, pieces.get(ends).?.items, list.items, diag) catch |err| try refusals.caught(diag, mark, err);
     }
     return refusals.settle(diag);
 }
 
-/// `pairTouching` at one edge, between merged vertices `ends` (the lesser first), its uses `list`
-/// (`in_plane` and `across` the working lists); `runs` the fragments along it, kept and dropped.
-fn pairEdge(allocator: std.mem.Allocator, body: *const Body, specs: []sew.EdgeSpec, uses: []const Use, normals: []const Vec3, sides: Sides, fans: *const about_edge.Fans, ends: [2]u32, runs: []const EdgeRun, list: []const u32, in_plane: *std.ArrayList(u32), across: *std.ArrayList(u32), diag: *Diagnostics) Error!void {
+/// `pairTouching` at one edge, between merged vertices `ends` (the lesser first), its uses `list`;
+/// `runs` the fragments along it, kept and dropped.
+fn pairEdge(allocator: std.mem.Allocator, specs: []sew.EdgeSpec, uses: []const Use, sides: Sides, fans: *const about_edge.Fans, ends: [2]u32, runs: []const EdgeRun, list: []const u32, diag: *Diagnostics) Error!void {
     if (list.len % 2 != 0) return diag.fail(error.NotValid, .{ .code = .edge_coedge_count, .label = "an edge of a boolean's result", .measured = @floatFromInt(list.len) });
-    in_plane.clearRetainingCapacity();
-    across.clearRetainingCapacity();
-    for (list) |u| {
-        // The use's own line (D28: its source edge's or its section's), not the chord
-        // between the vertices, which their gaps turn on a short edge
-        const line = switch (body.geometry.curve(specs[uses[u].spec].curve)) {
-            .line => |l| l,
-            .circle, .ellipse, .nurbs => {
-                try in_plane.append(allocator, u);
-                continue;
-            },
-        };
-        switch (canonical.verdict(&.{canonical.Comparison.lineInPlane(line.d, normals[uses[u].face], body.tol.angle)})) {
-            .same => try in_plane.append(allocator, u),
-            .apart => try across.append(allocator, u),
-            .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "an edge of a boolean's result where solids touch, in a face's plane or across it, the angle between them the angular tolerance to rounding", .measured = c.measured, .threshold = c.limit }),
-        }
-    }
-    var copy: u32 = 0;
-    // The faces holding the edge across their planes, by plane: a plane's two uses one
-    // edge (a slit's two sides, or its pieces either side), a plane's lone use a face
-    // bounded by the edge, read by its bi-normal with the rest. Paired the most
-    // parallel first (`1 − |cos|`, parallel within the angle by D27's band): taken in
-    // the order the uses came, a face 0.0141422534765 rad off two faces of one plane,
-    // parallel to both within the angle, found two partners and the union was refused
-    // `NotValid`, where the two of one plane were the pair (the locus session's find hu
-    // on 6b2acd45). Two couples sharing a use, as parallel to rounding, hang on it
-    var couples: std.ArrayList(Couple) = .empty;
-    defer couples.deinit(allocator);
-    for (across.items, 0..) |u, i| for (across.items[i + 1 ..]) |v| {
-        const measure = 1.0 - @abs(vec.dot(normals[uses[u].face], normals[uses[v].face]));
-        switch (canonical.verdict(&.{canonical.Comparison.angle(measure, body.tol.angle)})) {
-            .same => try couples.append(allocator, .{ .u = u, .v = v, .measure = measure }),
-            .apart => {},
-            .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "an edge of a boolean's result where solids touch, two faces across it parallel or not, the angle between them the angular tolerance to rounding", .measured = c.measured, .threshold = c.limit }),
-        }
-    };
-    std.mem.sort(Couple, couples.items, {}, Couple.lessThan);
-    var paired_uses: std.AutoHashMapUnmanaged(u32, void) = .empty;
-    defer paired_uses.deinit(allocator);
-    for (couples.items, 0..) |couple, i| {
-        if (paired_uses.contains(couple.u) or paired_uses.contains(couple.v)) continue;
-        // Another couple of either use as parallel to rounding, both of it still free
-        for (couples.items[i + 1 ..]) |other| {
-            if (!canonical.sameToRounding(other.measure, couple.measure, 1)) break;
-            if (paired_uses.contains(other.u) or paired_uses.contains(other.v)) continue;
-            const shares = other.u == couple.u or other.u == couple.v or other.v == couple.u or other.v == couple.v;
-            if (shares) return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "an edge of a boolean's result where solids touch, a face across it as parallel to two others to within rounding", .measured = couple.measure, .threshold = body.tol.angle });
-        }
-        try paired_uses.put(allocator, couple.u, {});
-        try paired_uses.put(allocator, couple.v, {});
-        specs[uses[couple.u].spec].copy = copy;
-        specs[uses[couple.v].spec].copy = copy;
-        copy += 1;
-    }
-    for (across.items) |u| if (!paired_uses.contains(u)) try in_plane.append(allocator, u);
-    if (in_plane.items.len == 0) return;
-    // The rest by the order of the faces about the edge, the dropped holding their places in it
     var about: std.ArrayList(about_edge.Side) = .empty;
     defer about.deinit(allocator);
-    for (in_plane.items) |u| {
+    for (list) |u| {
         const i = sides.face_fragment[uses[u].face];
         const spec = specs[uses[u].spec];
         // A fragment turned over runs the other way in the result
         const from = sides.merged_of[@backingInt(if (sides.keeps[i] == .flip) spec.end else spec.start)];
         try about.append(allocator, sides.about(i, from != ends[0], u));
     }
-    const line = body.geometry.curve(specs[uses[list[0]].spec].curve);
-    // Of the dropped across their planes those a side in the order needs: the other side of its
-    // wedge, or its twin. Half a wedge in it, the classes of the rest contradict each other (a slit
-    // of a hull's face at 24° to a plate's corner, one side kept and one dropped)
-    across.clearRetainingCapacity();
-    for (runs, 0..) |run, r| {
-        if (sides.keeps[run.fragment] != .drop) continue;
-        if (line == .line and !sides.holdsLine(run.fragment, line.line.d, body.tol)) {
-            try across.append(allocator, @intCast(r));
-        } else try about.append(allocator, sides.about(run.fragment, run.from != ends[0], null));
-    }
-    var i: usize = 0;
-    while (i < across.items.len) {
-        const run = runs[across.items[i]];
-        const side = sides.about(run.fragment, run.from != ends[0], null);
-        if (fans.needed(ends, side, about.items)) {
-            try about.append(allocator, side);
-            _ = across.swapRemove(i);
-            // One passed over may be needed by it
-            i = 0;
-        } else i += 1;
+    // The dropped hold their places in the order
+    for (runs) |run| {
+        if (sides.keeps[run.fragment] == .drop) try about.append(allocator, sides.about(run.fragment, run.from != ends[0], null));
     }
     var pairs: std.ArrayList([2]u32) = .empty;
     defer pairs.deinit(allocator);
     const paired = try about_edge.pair(allocator, fans, sides.paves, ends, about.items, &pairs);
     if (paired == .tied) return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "an edge of a boolean's result where solids touch, two orders of its faces about it as near their turns to rounding" });
-    if (paired == .none or 2 * pairs.items.len != in_plane.items.len) return diag.fail(error.NotValid, .{ .code = .edge_coedge_count, .label = "an edge of a boolean's result (its faces do not pair)", .measured = @floatFromInt(list.len) });
-    for (pairs.items) |couple| {
-        for (couple) |u| specs[uses[u].spec].copy = copy;
-        copy += 1;
+    if (paired == .none or 2 * pairs.items.len != list.len) return diag.fail(error.NotValid, .{ .code = .edge_coedge_count, .label = "an edge of a boolean's result (its faces do not pair)", .measured = @floatFromInt(list.len) });
+    for (pairs.items, 0..) |couple, copy| {
+        for (couple) |u| specs[uses[u].spec].copy = @intCast(copy);
     }
 }
 

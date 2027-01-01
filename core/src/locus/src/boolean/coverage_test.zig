@@ -506,11 +506,10 @@ fn edgeUsedThrice(cov: *Coverage) !void {
     const q = try b.vertex(.{ 0, 0, 1 });
     var specs = [_]sew.EdgeSpec{ try b.straight(p, q), try b.straight(q, p), try b.straight(p, q) };
     const uses = [_]pipeline.Use{ .{ .spec = 0, .face = 0 }, .{ .spec = 1, .face = 1 }, .{ .spec = 2, .face = 2 } };
-    const normals = [_]Vec3{ vec.X3, vec.Y3, vec.neg(vec.X3) };
     // No fragment behind them: their number alone is refused
     const none: imprint.Fragments = .{ .allocator = talloc.allocator() };
     const sides: pipeline.Sides = .{ .fans = &.{}, .paves = undefined, .fragments = &none, .classes = &.{}, .keeps = &.{}, .face_fragment = &.{}, .merged_of = &.{ 0, 1 } };
-    try testing.expectError(error.NotValid, pipeline.pairTouching(talloc.allocator(), &b.body, &specs, &uses, &normals, sides, &diag));
+    try testing.expectError(error.NotValid, pipeline.pairTouching(talloc.allocator(), &specs, &uses, sides, &diag));
     try testing.expectEqual(Code.edge_coedge_count, diag.first().?.code);
     cov.findings(&diag);
 }
