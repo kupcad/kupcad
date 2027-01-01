@@ -237,9 +237,13 @@ pub fn coversAll(allocator: std.mem.Allocator, edges: []const InputEdge, zone: f
         asked += 1;
         if (asked > MOST_SQUARES or out < margin) return false;
         work.add(.offset_cuts, 1);
-        if (isInside(edges, square.middle)) {
-            if (!isNear(edges, square.middle, reach)) return false;
-        } else if (!isNear(edges, square.middle, out)) continue;
+        // The outline passes through it and is near enough to its middle: quarters, in or out
+        const clear = !isNear(edges, square.middle, out);
+        if (clear or out > reach) {
+            if (isInside(edges, square.middle, zone)) {
+                if (!isNear(edges, square.middle, reach)) return false;
+            } else if (clear) continue;
+        }
         const half = square.half / 2;
         for ([_]Vec2{ .{ -half, -half }, .{ half, -half }, .{ -half, half }, .{ half, half } }) |to| {
             try squares.append(allocator, .{ .middle = vec.add2(square.middle, to), .half = half });
@@ -250,14 +254,19 @@ pub fn coversAll(allocator: std.mem.Allocator, edges: []const InputEdge, zone: f
 
 /// Whether a point of the closed outlines `edges` is nearer to `p` than `within`.
 fn isNear(edges: []const InputEdge, p: Vec2, within: f64) bool {
-    for (edges) |e| if (e.distance(p) < within) return true;
+    for (edges) |e| if (e.isNearer(p, within)) return true;
     return false;
 }
 
 /// Whether `p` is inside the closed outlines `edges`.
-fn isInside(edges: []const InputEdge, p: Vec2) bool {
+fn isInside(edges: []const InputEdge, p: Vec2, zone: f64) bool {
     var inside = false;
     for (edges) |e| {
+        // The ray passes the whole circle by, and the arc's ends, which lie within the zone of it
+        if (e.arc) |arc| {
+            const reach = arc.r + 2 * zone;
+            if (@abs(p[1] - arc.c[1]) > reach or p[0] - arc.c[0] > reach) continue;
+        }
         if (e.crossedFrom(p)) inside = !inside;
     }
     return inside;

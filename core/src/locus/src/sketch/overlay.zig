@@ -172,6 +172,13 @@ pub const InputEdge = struct {
         return @min(vec.distance2(p, self.a), vec.distance2(p, self.b));
     }
 
+    /// Whether the edge comes nearer to `p` than `within` (`distance`), its circle asked first: no
+    /// point of an arc is nearer than its whole circle, and the exact turn costs many times that.
+    pub fn isNearer(self: InputEdge, p: Vec2, within: f64) bool {
+        if (self.arc) |arc| if (offCircle(arc, p) >= within) return false;
+        return self.distance(p) < within;
+    }
+
     /// Whether the ray from `p` to +x crosses the edge an odd number of times: over the edges of
     /// closed loops, whether `p` is inside them (`math/ray_crossing.zig`, exact, an arc's chord no
     /// part of it).
@@ -1017,7 +1024,10 @@ pub const Overlay = struct {
             }
             const east: Vec2 = .{ arc.c[0] + arc.r, arc.c[1] };
             const first = try self.at(arc, east, NO_VERTEX);
-            return .{ first, try self.at(arc, oppositeOn(arc, o.point(first)), first) };
+            // Across from the east itself is the west: `oppositeOn` is that but for a last bit, one radius in
+            // nine, and a seam may not move by it where a corner lies the zone from it
+            const across: Vec2 = if (o.joints.items[first] == .smooth) .{ arc.c[0] - arc.r, arc.c[1] } else oppositeOn(arc, o.point(first));
+            return .{ first, try self.at(arc, across, first) };
         }
 
         /// A vertex of the circle at `q`: the plain vertex it gives way to, unless that is
