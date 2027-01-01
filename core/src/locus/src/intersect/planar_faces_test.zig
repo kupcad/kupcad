@@ -469,3 +469,31 @@ test "planar faces: a mark's vertices are of the bodies they name: one number in
     try testing.expect(of_a.isOf(&a) and !of_a.isOf(&b));
     try testing.expect(of_b.isOf(&b) and !of_b.isOf(&a));
 }
+
+test "planar faces: two faces in one plane asked along a segment the tolerance from the boundary of both to rounding: outside it they do not lie on each other, inside it is at the limit, mirrored and far (the condition sweep)" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    for (test_moves.MOVES) |move| {
+        errdefer std.debug.print("{s}\n", .{move.name});
+        var drawn = try primitives.polygon(allocator, tol, &.{ .{ 0, 0 }, .{ 2, 0 }, .{ 2, 1 }, .{ 0, 1 } }, &diag);
+        defer drawn.deinit();
+        var sheet = try transform.transform(allocator, &drawn, &move.affine, .{}, &diag);
+        defer sheet.deinit();
+        const side: planar_faces.Side = .{ .body = &sheet, .f = .of(0) };
+        // How far inside the sheet's front the segment is, in tolerances, and what is said of it
+        const cases = [_]struct { f64, std.meta.Tag(canonical.Verdict) }{ .{ -3, .apart }, .{ -1, .apart }, .{ 0, .apart }, .{ 1, .at_tolerance }, .{ 3, .same } };
+        for (cases) |case| {
+            errdefer std.debug.print("  {d}\n", .{case[0]});
+            const y = case[0] * tol.xsect;
+            var points = [2]planar_faces.Mark{
+                .{ .p = move.affine.point(.{ 0.5, y, 0 }), .gap = 0, .in_both = true },
+                .{ .p = move.affine.point(.{ 1.5, y, 0 }), .gap = 0, .in_both = true },
+            };
+            const said = try planar_faces.liesOver(allocator, .{ side, side }, &points, sheet.tol, &diag);
+            try testing.expectEqual(case[1], std.meta.activeTag(said));
+        }
+    }
+}
