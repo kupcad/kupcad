@@ -85,7 +85,7 @@ test "about edge: two fans about a line are paired as the order that holds to bo
     for (0..DRAWN) |drawn| {
         errdefer std.debug.print("drawn {d}\n", .{drawn});
         var sides: [2 * MOST]Side = undefined;
-        const counts = [2]usize{ 2 * random.intRangeAtMost(u64, 1, 2), 2 * random.intRangeAtMost(u64, 1, 2) };
+        const counts = [2]usize{ 2 * @as(usize, @intCast(random.intRangeAtMost(u64, 1, 2))), 2 * @as(usize, @intCast(random.intRangeAtMost(u64, 1, 2))) };
         const n = counts[0] + counts[1];
         for (0..2) |k| {
             const own = sides[if (k == 0) 0 else counts[0]..][0..counts[k]];
