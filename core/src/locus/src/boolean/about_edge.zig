@@ -80,7 +80,8 @@ const Axis = struct {
     }
 };
 
-/// Every piece's wedges of each operand, in their order about it. A piece is two consecutive paves
+/// The wedges of each operand about every piece that has more than one of the two's, in their order
+/// about it: nothing is asked about a piece only one edge runs along. A piece is two consecutive paves
 /// of an edge, or a section segment, by its merged vertices, the lesser first. An operand has
 /// several edges along one where solids of it touch there.
 pub const Fans = struct {
@@ -97,10 +98,10 @@ pub const Fans = struct {
         /// Whether the edge's line runs from the lesser merged vertex.
         up: bool,
 
-        /// A piece's together, its edges first.
+        /// A piece's together, each operand's, its edges first.
         fn lessThan(_: void, x: Held, y: Held) bool {
-            if (x.key.operand != y.key.operand) return x.key.operand < y.key.operand;
             if (!std.meta.eql(x.key.ends, y.key.ends)) return vec.pairBefore({}, x.key.ends, y.key.ends);
+            if (x.key.operand != y.key.operand) return x.key.operand < y.key.operand;
             if ((x.edge == .none) != (y.edge == .none)) return y.edge == .none;
             return vec.pairBefore({}, .{ @backingInt(x.faces[0]), @backingInt(x.faces[1]) }, .{ @backingInt(y.faces[0]), @backingInt(y.faces[1]) });
         }
@@ -142,6 +143,9 @@ pub const Fans = struct {
             const key = held.items[start].key;
             var end = start + 1;
             while (end < held.items.len and std.meta.eql(held.items[end].key, key)) end += 1;
+            defer start = end;
+            const shared = (start > 0 and std.meta.eql(held.items[start - 1].key.ends, key.ends)) or (end < held.items.len and std.meta.eql(held.items[end].key.ends, key.ends));
+            if (end - start == 1 and !shared) continue;
             const first = self.wedges.items.len;
             if (Axis.of(paves, key.ends)) |axis| for (held.items[start..end]) |h| {
                 // A section along an edge of its own face is that edge's piece
@@ -153,7 +157,6 @@ pub const Fans = struct {
             try partCrossed(allocator, self.wedges.items[first..], paves.tol.angle);
             std.mem.sort(Wedge, self.wedges.items[first..], {}, Wedge.lessThan);
             if (self.wedges.items.len > first) try self.pieces.put(allocator, key, .{ @intCast(first), @intCast(self.wedges.items.len - first) });
-            start = end;
         }
         return self;
     }

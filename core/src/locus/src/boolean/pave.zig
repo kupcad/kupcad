@@ -724,6 +724,8 @@ fn runThrough(allocator: std.mem.Allocator, a: *const Body, b: *const Body, canc
     }
     var filler: Filler = .{ .p = &p, .cancels = cancels, .allocator = allocator, .options = options, .diag = diag, .stage = stage };
     defer filler.deinit();
+    // An edge's ends are paves of it, on the two faces beside it
+    try filler.paved_first.ensureTotalCapacity(allocator, @intCast(2 * (a.edges.items.len + b.edges.items.len)));
     stage.* = .vertex_vertex;
     try filler.vertexVertex();
     // Every reach is fixed from here on: a later class adds merged vertices, never grows

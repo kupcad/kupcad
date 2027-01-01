@@ -509,7 +509,7 @@ fn edgeUsedThrice(cov: *Coverage) !void {
     const normals = [_]Vec3{ vec.X3, vec.Y3, vec.neg(vec.X3) };
     // No fragment behind them: their number alone is refused
     const none: imprint.Fragments = .{ .allocator = talloc.allocator() };
-    const sides: pipeline.Sides = .{ .fans = undefined, .paves = undefined, .fragments = &none, .classes = &.{}, .keeps = &.{}, .face_fragment = &.{}, .merged_of = &.{ 0, 1 } };
+    const sides: pipeline.Sides = .{ .fans = &.{}, .paves = undefined, .fragments = &none, .classes = &.{}, .keeps = &.{}, .face_fragment = &.{}, .merged_of = &.{ 0, 1 } };
     try testing.expectError(error.NotValid, pipeline.pairTouching(talloc.allocator(), &b.body, &specs, &uses, &normals, sides, &diag));
     try testing.expectEqual(Code.edge_coedge_count, diag.first().?.code);
     cov.findings(&diag);

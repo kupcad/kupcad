@@ -296,7 +296,8 @@ pub fn boolean(allocator: std.mem.Allocator, a: *const Body, b: *const Body, op:
     var fragments = if (table) try imprint.wholeFaces(allocator, &paves, diag) else try imprint.run(allocator, &paves, common, diag);
     defer fragments.deinit();
     stage = .classify;
-    var fans = try about_edge.Fans.build(allocator, &paves);
+    // Solids that meet nowhere ask nothing about an edge but where one touches itself (`pairTouching`)
+    var fans: about_edge.Fans = if (table) .{} else try .build(allocator, &paves);
     defer fans.deinit(allocator);
     var twin_of: []u32 = if (table) &.{} else try classify.twins(allocator, &fragments);
     defer allocator.free(twin_of);
@@ -330,7 +331,7 @@ pub fn boolean(allocator: std.mem.Allocator, a: *const Body, b: *const Body, op:
     try common.checkCancel();
 
     stage = .assemble;
-    var made = try assemble(allocator, &paves, &fans, &fragments, classes, keeps, tol, options.tag_op, diag);
+    var made = try assemble(allocator, &paves, if (table) null else &fans, &fragments, classes, keeps, tol, options.tag_op, diag);
     defer made.deinit(allocator);
     r.shift = made.shift;
     var result = made.body;
@@ -933,7 +934,8 @@ fn pieceKey(u: u32, v: u32) [2]u32 {
 /// Where the result's faces came from, for their order about an edge where solids touch
 /// (`about_edge.pair`): each face's fragment (`face_fragment`), and the fragments' classes and fates.
 pub const Sides = struct {
-    fans: *const about_edge.Fans,
+    /// Null where none are built yet: `pairTouching` builds them if it has an edge to ask of.
+    fans: ?*const about_edge.Fans,
     paves: *const pave.Paves,
     fragments: *const imprint.Fragments,
     classes: []const classify.Classified,
@@ -1020,7 +1022,7 @@ const Made = struct {
 /// The kept fragments as a body: see the file's comment, step 5. The body's tag table
 /// holds both operands' rows (the second's after the first's), and each face the tag of
 /// its operand's face, a `split` row of it when that face became several fragments.
-fn assemble(allocator: std.mem.Allocator, paves: *const pave.Paves, fans: *const about_edge.Fans, fragments: *const imprint.Fragments, classes: []const classify.Classified, keeps: []const select.Keep, tol: Tolerance, tag_op: u32, diag: *Diagnostics) Error!Made {
+fn assemble(allocator: std.mem.Allocator, paves: *const pave.Paves, fans: ?*const about_edge.Fans, fragments: *const imprint.Fragments, classes: []const classify.Classified, keeps: []const select.Keep, tol: Tolerance, tag_op: u32, diag: *Diagnostics) Error!Made {
     var b = try primitives.Builder.init(allocator, tol, .solid, diag);
     defer b.deinit();
     errdefer b.body.deinit();
@@ -3317,19 +3319,24 @@ pub fn pairTouching(allocator: std.mem.Allocator, body: *const Body, specs: []se
     for (groups.keys(), groups.values()) |key, list| {
         if (list.items.len > 2) try pieces.put(allocator, pieceKey(sides.merged_of[key.lo], sides.merged_of[key.hi]), .empty);
     }
-    if (pieces.count() > 0) try sides.gatherRuns(allocator, &pieces);
+    if (pieces.count() == 0) return;
+    try sides.gatherRuns(allocator, &pieces);
+    var built: about_edge.Fans = .{};
+    defer built.deinit(allocator);
+    if (sides.fans == null) built = try .build(allocator, sides.paves);
+    const fans = sides.fans orelse &built;
     for (groups.keys(), groups.values()) |key, *list| {
         if (list.items.len <= 2) continue;
         const ends = pieceKey(sides.merged_of[key.lo], sides.merged_of[key.hi]);
         const mark = diagnostics.Refusals.mark(diag);
-        pairEdge(allocator, body, specs, uses, normals, sides, ends, pieces.get(ends).?.items, list.items, &in_plane, &across, diag) catch |err| try refusals.caught(diag, mark, err);
+        pairEdge(allocator, body, specs, uses, normals, sides, fans, ends, pieces.get(ends).?.items, list.items, &in_plane, &across, diag) catch |err| try refusals.caught(diag, mark, err);
     }
     return refusals.settle(diag);
 }
 
 /// `pairTouching` at one edge, between merged vertices `ends` (the lesser first), its uses `list`
 /// (`in_plane` and `across` the working lists); `runs` the fragments along it, kept and dropped.
-fn pairEdge(allocator: std.mem.Allocator, body: *const Body, specs: []sew.EdgeSpec, uses: []const Use, normals: []const Vec3, sides: Sides, ends: [2]u32, runs: []const EdgeRun, list: []const u32, in_plane: *std.ArrayList(u32), across: *std.ArrayList(u32), diag: *Diagnostics) Error!void {
+fn pairEdge(allocator: std.mem.Allocator, body: *const Body, specs: []sew.EdgeSpec, uses: []const Use, normals: []const Vec3, sides: Sides, fans: *const about_edge.Fans, ends: [2]u32, runs: []const EdgeRun, list: []const u32, in_plane: *std.ArrayList(u32), across: *std.ArrayList(u32), diag: *Diagnostics) Error!void {
     if (list.len % 2 != 0) return diag.fail(error.NotValid, .{ .code = .edge_coedge_count, .label = "an edge of a boolean's result", .measured = @floatFromInt(list.len) });
     in_plane.clearRetainingCapacity();
     across.clearRetainingCapacity();
@@ -3406,7 +3413,7 @@ fn pairEdge(allocator: std.mem.Allocator, body: *const Body, specs: []sew.EdgeSp
     }
     var pairs: std.ArrayList([2]u32) = .empty;
     defer pairs.deinit(allocator);
-    const paired = try about_edge.pair(allocator, sides.fans, sides.paves, ends, about.items, &pairs);
+    const paired = try about_edge.pair(allocator, fans, sides.paves, ends, about.items, &pairs);
     if (paired == .tied) return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "an edge of a boolean's result where solids touch, two orders of its faces about it as near their turns to rounding" });
     if (paired == .none or 2 * pairs.items.len != in_plane.items.len) return diag.fail(error.NotValid, .{ .code = .edge_coedge_count, .label = "an edge of a boolean's result (its faces do not pair)", .measured = @floatFromInt(list.len) });
     for (pairs.items) |couple| {
