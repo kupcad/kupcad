@@ -424,7 +424,7 @@ pub const Overlay = struct {
         slot: u32,
 
         fn lessThan(_: void, x: RoundEnd, y: RoundEnd) bool {
-            return x.angle < y.angle or (x.angle == y.angle and x.slot < y.slot);
+            return x.angle < y.angle;
         }
     };
     /// A stretch of a circle and how many more ends arrive than leave before it (`joinInOrder`).
@@ -456,8 +456,7 @@ pub const Overlay = struct {
         arcs: []const ArcAt,
 
         fn lessThan(_: void, p: Yield, q: Yield) bool {
-            if (p.away != q.away) return p.away < q.away;
-            return p.v < q.v;
+            return p.away < q.away;
         }
     };
     /// An arc of the given edges a smooth vertex ends (`yieldSmooth`).
@@ -466,7 +465,7 @@ pub const Overlay = struct {
         given: u32,
 
         fn lessThan(_: void, x: ArcAt, y: ArcAt) bool {
-            return x.v < y.v or (x.v == y.v and x.given < y.given);
+            return x.v < y.v;
         }
     };
     const Added = struct { edge: InputEdge, input: u32 };
@@ -713,7 +712,7 @@ pub const Overlay = struct {
             fn visit(ask: *@This(), item: u32) bool {
                 work.add(.overlay_smooth, 1);
                 const y = ask.runs[item];
-                if (y.group != ask.x.group or !goesOver(y.stroke, ask.x.stroke.arc.?, ask.x.at(ask.end))) return true;
+                if (!goesOver(y.stroke, ask.x.at(ask.end))) return true;
                 ask.overlay.toldApart(ask.x, y, ask.end) catch |e| ask.refused.caught(e) catch unreachable;
                 return true;
             }
@@ -930,12 +929,10 @@ pub const Overlay = struct {
         return alike;
     }
 
-    /// Whether `stroke`, a run with two ends, goes over `p`, an end of a run of `arc`'s circle,
-    /// along it the same way, past any whole circles it goes round.
-    fn goesOver(stroke: Stroke, arc: Arc, p: Vec2) bool {
-        const its = stroke.arc orelse return false;
-        if (its.ccw != arc.ccw or !std.mem.eql(u64, &circleBits(its), &circleBits(arc))) return false;
-        return stroke.turn > 0 and !sameBits(stroke.a, stroke.b) and onArcStrictly(stroke.a, stroke.b, its, p);
+    /// Whether `stroke`, a run of arcs with two ends, goes over `p`, an end of a run of its
+    /// circle the same way round, past any whole circles it goes round.
+    fn goesOver(stroke: Stroke, p: Vec2) bool {
+        return stroke.turn > 0 and !sameBits(stroke.a, stroke.b) and onArcStrictly(stroke.a, stroke.b, stroke.arc.?, p);
     }
 
     /// How many vertices the cutting made: the crossings and touches at no corner given. One
@@ -1001,7 +998,7 @@ pub const Overlay = struct {
             }
             const east: Vec2 = .{ arc.c[0] + arc.r, arc.c[1] };
             const first = try self.at(arc, east, NO_VERTEX);
-            return .{ first, try self.at(arc, if (o.joints.items[first] == .smooth) .{ arc.c[0] - arc.r, arc.c[1] } else oppositeOn(arc, o.point(first)), first) };
+            return .{ first, try self.at(arc, oppositeOn(arc, o.point(first)), first) };
         }
 
         /// A vertex of the circle at `q`: the plain vertex it gives way to, unless that is
@@ -1145,7 +1142,8 @@ pub const Overlay = struct {
                 while (end < past and ends.items[end].kind == kind) end += 1;
                 defer at = end;
                 const both = @min(middle - at, end - middle);
-                if (kind != 0) for (ends.items[at..][0..both], ends.items[middle..][0..both]) |x, y| goOn(next, x.slot, y.slot, turnBetween(x.p, y.p, circles[x.slot / 2].?));
+                // At one place, a rounding apart at the most: no gap to add
+                if (kind != 0) for (ends.items[at..][0..both], ends.items[middle..][0..both]) |x, y| goOn(next, x.slot, y.slot, 0);
                 if (over == 0) continue;
                 // Written behind where it is read
                 for ([2][2]usize{ .{ at + both, middle }, .{ middle + both, end } }) |left| {
@@ -1197,15 +1195,6 @@ pub const Overlay = struct {
         return there + std.math.tau * @round((given - there) / std.math.tau);
     }
 
-    /// The turn from `p` on to `q`, near it, the way `arc` runs, negative where it is back.
-    fn turnBetween(p: Vec2, q: Vec2, arc: Arc) f64 {
-        if (sameBits(p, q)) return 0;
-        const u = vec.sub2(p, arc.c);
-        const v = vec.sub2(q, arc.c);
-        const on = trig.atan2(vec.cross2(u, v), vec.dot2(u, v));
-        return if (arc.ccw) on else -on;
-    }
-
     /// `joinArcs` of an input's ends that meet none at their own place: grouped through any two
     /// within the zone, the arcs of one circle and way round go on as each other where as many
     /// of them arrive in a group as leave (`joinInOrder`), and are corners where not, the
@@ -1223,8 +1212,7 @@ pub const Overlay = struct {
             group: []const u32,
             fn lessThan(c: @This(), x: u32, y: u32) bool {
                 if (c.group[x] != c.group[y]) return c.group[x] < c.group[y];
-                if (c.ends[x].kind != c.ends[y].kind) return c.ends[x].kind < c.ends[y].kind;
-                return x < y;
+                return c.ends[x].kind < c.ends[y].kind;
             }
         };
         std.mem.sort(u32, order_by, ByGroup{ .ends = ends, .group = group }, ByGroup.lessThan);
@@ -1292,7 +1280,6 @@ pub const Overlay = struct {
     /// Whether as many of `ends` arrive as leave in each of their groups through any two within
     /// the zone: whether the weld closes them.
     fn closes(self: *const Overlay, ends: []const EdgeEnd) Error!bool {
-        if (ends.len == 0) return true;
         const allocator = self.allocator;
         const group = try allocator.alloc(u32, ends.len);
         defer allocator.free(group);
@@ -1377,7 +1364,7 @@ pub const Overlay = struct {
             }
             var open = false;
             for (self.given.items[start..end]) |g| {
-                open = open or over[g.a] != 0 or over[g.b] != 0;
+                open = open or over[g.a] != 0;
             }
             if (open and try self.givenClosed(input)) return error.NotOnePoint;
             for (self.given.items[start..end]) |g| {
@@ -2083,7 +2070,7 @@ pub const Overlay = struct {
     /// circle between vertices that stay; an arc does not end where it starts, so a run
     /// back to the one vertex it leaves, or to one on the same ray from the centre
     /// (`runGoesRound`), keeps one smooth vertex, placed opposite that vertex through the
-    /// circle's centre, and a closed run keeps two, its least and its greatest by x, then y.
+    /// circle's centre, and a closed run keeps both of its two (`Anchors.pair`).
     /// Which stay is decided here once, for the circle and not for
     /// any input's run of it: every input's and copy's arcs of the circle end at each of
     /// its smooth vertices (`cutAt`), so all are one map. A vertex kept lies on the circle
@@ -2178,12 +2165,8 @@ pub const Overlay = struct {
             const last = run_vertices.items.len - 1;
             var kept: [2]usize = .{ last, last };
             if (closed) {
-                kept = .{ 0, 0 };
-                for (run_vertices.items[0..last], 0..) |w, k| {
-                    if (vec.pointBefore2(self.point(w), self.point(run_vertices.items[kept[0]]))) kept[0] = k;
-                    if (vec.pointBefore2(self.point(run_vertices.items[kept[1]]), self.point(w))) kept[1] = k;
-                }
-                if (kept[0] > kept[1]) std.mem.swap(usize, &kept[0], &kept[1]);
+                std.debug.assert(last == 2);
+                kept = .{ 0, 1 };
             } else if (self.runGoesRound(run_vertices.items, run_edges.items)) {
                 // The one vertex kept stands opposite the run's own, through the circle's
                 // centre: the run's first smooth vertex moved there
@@ -2193,10 +2176,8 @@ pub const Overlay = struct {
                 self.points.items[run_vertices.items[1]] = .{ opposite[0], opposite[1], 0 };
                 kept = .{ 1, 1 };
             }
-            // A closed run rotated to start at its first kept vertex
-            const stops = [3]usize{ kept[0], kept[1], if (closed) kept[0] + last else last };
-            var piece_start: usize = if (closed) kept[0] else 0;
-            for (stops) |stop| {
+            var piece_start: usize = 0;
+            for ([3]usize{ kept[0], kept[1], last }) |stop| {
                 if (stop == piece_start) continue;
                 try self.mergedPiece(run_vertices.items, run_edges.items, piece_start, stop, &merged, &merged_contributions);
                 piece_start = stop;
@@ -2275,7 +2256,7 @@ pub const Overlay = struct {
     fn runGoesRound(self: *const Overlay, vertices: []const u32, run_edges: []const u32) bool {
         const p = vertices[0];
         const q = vertices[vertices.len - 1];
-        return p == q or oneRay(self.point(p), self.point(q), self.edges.items[run_edges[0]].arc.?.c) or self.runTurnsBack(vertices, run_edges);
+        return oneRay(self.point(p), self.point(q), self.edges.items[run_edges[0]].arc.?.c) or self.runTurnsBack(vertices, run_edges);
     }
 
     /// Whether a run of edges round a circle ends past where it starts by its ends' own
@@ -2294,16 +2275,14 @@ pub const Overlay = struct {
         return turnsBack(self.placeOf(p, at_p), self.placeOf(q, at_q), self.point(p), self.point(q), along);
     }
 
-    /// The run's edges from vertex `from` to `to` (indices into `vertices`, `to` past the
-    /// end wrapping round a closed run) as one edge onto `out`, its contributions the
+    /// The run's edges from vertex `from` to `to` (indices into `vertices`) as one edge onto `out`, its contributions the
     /// first edge's, read the way the run goes.
     fn mergedPiece(self: *const Overlay, vertices: []const u32, run_edges: []const u32, from: usize, to: usize, out: *std.ArrayList(Edge), contributions: *std.ArrayList(Contribution)) Error!void {
         const allocator = self.allocator;
-        const count = run_edges.len;
-        const p = vertices[if (from > count) from - count else from];
-        const q = vertices[if (to > count) to - count else to];
-        const first = self.edges.items[run_edges[if (from >= count) from - count else from]];
-        const last = self.edges.items[run_edges[if (to - 1 >= count) to - 1 - count else to - 1]];
+        const p = vertices[from];
+        const q = vertices[to];
+        const first = self.edges.items[run_edges[from]];
+        const last = self.edges.items[run_edges[to - 1]];
         const back = first.a != p;
         const arc = first.arc.?;
         const forward = p < q;
@@ -2517,7 +2496,6 @@ pub const Overlay = struct {
             }
             for (0..its.len) |c| {
                 const v = its[if (along) c else its.len - 1 - c].vertex;
-                if (v == from.v) continue;
                 try self.piece(&merged, g, from, .{ .v = v });
                 from = .{ .v = v };
             }
@@ -3376,7 +3354,7 @@ pub const Overlay = struct {
         // line tangent to another circle crossed it, the two cuts on the ray through the
         // crossing exactly once moved, was cut again at every vertex of the circle, its
         // faces taking in the disc (the overlay's moved arrangement on 9015ab26, dz)
-        const arc: ?Arc = if (g.arc) |given_arc| (if (back or (a != b and oneRay(self.point(a), self.point(b), given_arc.c))) null else .{ .c = given_arc.c, .r = given_arc.r, .ccw = if (forward) given_arc.ccw else !given_arc.ccw }) else null;
+        const arc: ?Arc = if (g.arc) |given_arc| (if (back or oneRay(self.point(a), self.point(b), given_arc.c)) null else .{ .c = given_arc.c, .r = given_arc.r, .ccw = if (forward) given_arc.ccw else !given_arc.ccw }) else null;
         const key = EdgeKey{ .a = a, .b = b, .arc = if (arc) |piece_arc| arcKey(piece_arc) else 0 };
         try merged.ensureUnusedCapacity(self.allocator, 1);
         const entry = merged.getOrPutAssumeCapacity(key);
@@ -3565,15 +3543,6 @@ pub const Overlay = struct {
                 .at_tolerance => return error.AtTolerance,
             }
         }
-        // Every member of one welded circle: the keeper keeps its bits, so its smooth
-        // vertices still read it as theirs (`mergeableAt`, `smooth_circles`)
-        const one_circle = for (group, 0..) |y, o| {
-            if (union_find.rootOf(root, @intCast(o)) != k) continue;
-            const arc = self.edges.items[y].arc orelse break false;
-            const own = first.arc orelse break false;
-            if (!oneCircle(arc, own)) break false;
-        } else true;
-        if (one_circle) return .{ .edge = group[k] };
         var bulges: std.ArrayList(f64) = .empty;
         defer bulges.deinit(self.allocator);
         for (group, 0..) |y, o| {
@@ -3627,7 +3596,7 @@ pub const Overlay = struct {
             if (union_find.rootOf(root, @intCast(i)) != k) continue;
             for (group[i + 1 ..], i + 1..) |y, j| {
                 const other = self.edges.items[y].arc orelse continue;
-                if (arc.ccw != other.ccw and std.mem.eql(u64, &circleBits(arc), &circleBits(other)) and union_find.rootOf(root, @intCast(j)) == k) return true;
+                if (std.mem.eql(u64, &circleBits(arc), &circleBits(other)) and union_find.rootOf(root, @intCast(j)) == k) return true;
             }
         }
         return false;
