@@ -46,6 +46,15 @@ pub const Wedge = struct {
         return self.width < std.math.pi;
     }
 
+    /// The angle of the face the material starts at.
+    fn start(self: Wedge) f64 {
+        return @mod(self.middle - self.width / 2, TURN);
+    }
+
+    fn startsBefore(_: void, x: Wedge, y: Wedge) bool {
+        return x.start() < y.start();
+    }
+
     fn lessThan(_: void, x: Wedge, y: Wedge) bool {
         if (x.middle != y.middle) return x.middle < y.middle;
         return @backingInt(x.faces[0]) < @backingInt(y.faces[0]);
@@ -141,6 +150,7 @@ pub const Fans = struct {
                 } else false) continue;
                 try self.wedges.append(allocator, measured(paves, h, axis));
             };
+            try partCrossed(allocator, self.wedges.items[first..], paves.tol.angle);
             std.mem.sort(Wedge, self.wedges.items[first..], {}, Wedge.lessThan);
             if (self.wedges.items.len > first) try self.pieces.put(allocator, key, .{ @intCast(first), @intCast(self.wedges.items.len - first) });
             start = end;
@@ -172,6 +182,35 @@ pub const Fans = struct {
             .width = width,
             .middle = @mod(axis.angle(vec.cross(axis.along, n_start)) + width / 2, TURN),
         };
+    }
+
+    /// Takes two or more `wedges` of one operand that lie over one another, as the operand's edges pair
+    /// its faces, as the turns of the faces pair them: each start with the next end. Solids that share
+    /// a line have a turn about it between them, so wedges past a whole turn together (the angular
+    /// tolerance more) are of a solid that crosses itself there, its edges joined two and two across
+    /// the line: two boxes of a heap met along a strip 1e-5 high that became one line, each box's top
+    /// or bottom joined to the other's side, and every union of the two with a third was refused
+    /// `pinched` (2027-01-01). Left as they are where the turns do not alternate.
+    fn partCrossed(allocator: std.mem.Allocator, wedges: []Wedge, angle: f64) error{OutOfMemory}!void {
+        var sum: f64 = 0;
+        for (wedges) |w| sum += w.width;
+        if (wedges.len < 2 or sum <= TURN + angle) return;
+        std.mem.sort(Wedge, wedges, {}, Wedge.startsBefore);
+        const ends = try allocator.alloc(struct { face: types.FaceIndex, width: f64 }, wedges.len);
+        defer allocator.free(ends);
+        for (wedges, ends, 0..) |w, *nearest, i| {
+            nearest.* = .{ .face = w.faces[1], .width = w.width };
+            for (wedges) |other| {
+                const width = @mod(other.start() + other.width - w.start(), TURN);
+                if (width < nearest.width) nearest.* = .{ .face = other.faces[1], .width = width };
+            }
+            if (nearest.width > @mod(wedges[(i + 1) % wedges.len].start() - w.start(), TURN)) return;
+        }
+        for (wedges, ends) |*w, end| {
+            w.middle = @mod(w.start() + end.width / 2, TURN);
+            w.faces[1] = end.face;
+            w.width = end.width;
+        }
     }
 
     /// Operand `operand`'s wedges about the piece between merged vertices `x` and `y`, by their

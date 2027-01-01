@@ -3314,6 +3314,9 @@ importing only those before it, which the layering test holds):**
   was with its other side dropped, and two knives each told of the other (2027-01-01). Each was
   four coedges. OCCT orders them by a point of each face off the edge (`GetFaceOff`) and
   classifies by the same reading (`IsInternalFace`).
+  Solids of an operand that touch along a line have their edges there wedge by wedge; one whose
+  edges join its faces across the line instead, its wedges past a whole turn together, is read by
+  the turns (`Fans.partCrossed`).
 - `select.zig`: Mäntylä's table, a coincident face kept once: from `a` where the two faces
   are in one plane (one record, D28, so either copy merges alike), else the copy whose face's
   plane holds the region more closely, a tie to the rounding at the largest coordinate the

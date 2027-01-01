@@ -169,6 +169,15 @@ const TOUCHING = [_]struct { wedge: Wedge, hull: []const Vec3 }{
     },
 };
 
+/// Two boxes, the first less `HEAP_CUT`, that meet along a strip of their sides 1e-5 high and 8.8e-5
+/// long; and a third under both. By their lowest and highest corners.
+const HEAP = [2][2]Vec3{
+    .{ .{ 1.9999599, 2, 1 }, .{ 2.9999901221129646, 4.0000101, 2.00002 } },
+    .{ .{ 0.00000000008645163768410709, 0, 1.9999999999157476 }, .{ 2.000047762469824, 2, 2.9999899 } },
+};
+const HEAP_CUT = [2]Vec3{ .{ 2.00004743166424, 2, 2.0000000000209237 }, .{ 3.00004, 2.9999584582360894, 4 } };
+const HEAP_UNDER = [2]Vec3{ .{ 1, 1, 0 }, .{ 3.0000351278756265, 2.0000150466864843, 1 } };
+
 /// How far a result's volume may lie from the wedges': the tolerance over faces this size.
 const CLOSE = 1e-4;
 
@@ -355,5 +364,36 @@ test "fans: a side of one solid in the crack between two wedges of the other, it
     for (MOVED, 0..) |case, i| {
         errdefer std.debug.print("case {d}\n", .{i});
         try expectFansMoved(case.fans.first, case.fans.second, case.moved);
+    }
+}
+
+test "fans: two boxes joined across the line they meet along are made with a third under both, the volumes added" {
+    talloc.begin();
+    defer talloc.end();
+    // The strip the two share is one line of their union, each one's top or bottom joined there to the
+    // other's side: read by those edges, the material about the line went more than once round, and
+    // every union with the third was refused `pinched` (the probes of `about_edge`, 2027-01-01)
+    var whole = try helpers.box(HEAP[0][0], HEAP[0][1]);
+    defer whole.deinit();
+    var cut = try helpers.box(HEAP_CUT[0], HEAP_CUT[1]);
+    defer cut.deinit();
+    var low = try helpers.sound(&whole, &cut, .difference);
+    defer low.deinit();
+    var high = try helpers.box(HEAP[1][0], HEAP[1][1]);
+    defer high.deinit();
+    var under = try helpers.box(HEAP_UNDER[0], HEAP_UNDER[1]);
+    defer under.deinit();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var heap = pipeline.boolean(talloc.allocator(), &low, &high, .@"union", .{}, &diag, null) catch |err| {
+        std.debug.print("{f}\n", .{diag});
+        return err;
+    };
+    defer heap.deinit();
+    const sum = try helpers.volume(&low) + try helpers.volume(&high) + try helpers.volume(&under);
+    for ([2][2]*const Body{ .{ &heap, &under }, .{ &under, &heap } }) |operands| {
+        var joined = try helpers.sound(operands[0], operands[1], .@"union");
+        defer joined.deinit();
+        try testing.expectApproxEqAbs(sum, try helpers.volume(&joined), CLOSE);
     }
 }
