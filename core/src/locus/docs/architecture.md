@@ -4743,7 +4743,11 @@ there, find gz, 2026-12-03; a notch the tolerance wide, its mouth within reach o
 all along, stays a pinch; a part of the gap nearer one end, vertex or straight edge than
 anything else settled at once, not halved down to the band: a gap 1.03 long at a
 triangle's edge's reach to rounding all along, 1e3 out, was 1e10 parts, a hang, find hc,
-2026-12-04), the crossings at one place along the faces' line not ordered
+2026-12-04, and any other part by how high it rises off each part of the boundary, in closed form
+(`query/beside.zig`: `keeps`, the owner of "is this line or arc within a limit of these
+features all along it"): a gap past a round hole whose crest is the tolerance from it, flat
+there, was halved down to the band as well while a curved edge was read by its bound alone, a
+lens turned about an axis that never ended, 2027-01-01), the crossings at one place along the faces' line not ordered
 across it, every pair of a place and each of its crossings with each of the next place's
 asked, a place with none in both faces passed over where the gap lies in both all along it
 (`planar_faces.gapInBoth`), as the paves ask their merged vertices, and past the next place each

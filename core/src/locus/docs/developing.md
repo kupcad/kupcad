@@ -89,6 +89,7 @@ exactly what it takes.
 | How high is a point over the plane of three corners? Which way does it face? | `incidence.CornersPlane`; `predicates.planeNormal`, never a cross product rounded at the first corner |
 | How far apart are a point and a segment, or two segments? | `incidence.segmentDistance`, `incidence.segmentsNearest` |
 | How far apart are a circle's arc and a segment, or two arcs? | `query/distance.zig`: `segmentArc`, `arcArc` |
+| Does a line or an arc keep within a limit of a feature, or of several, all along it, and how far off does it get? | `query/beside.zig`: `keeps`, `farthest`; never its ends and its middle |
 | Where do a line and a circle, or two circles, cross? | `geometry/meeting.zig` |
 | Where does an edge end when its vertex is beside its curve's own point? | `topology/cover.zig`: `endsAtVertices`; `splineEndsAtVertices` for a spline whose control points may move |
 | How far does an edge lie off its face, and how far may it? | `topology/check.zig`: `offFace`, and `onFace` for what needs no record; `Edge.off_face`, said by its maker (`sew.EdgeSpec.off`, `sew.FaceSpec.off`, `Builder.Facing.off`) and set by `cover.coverEdge` |

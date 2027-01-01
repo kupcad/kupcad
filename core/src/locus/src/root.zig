@@ -98,6 +98,7 @@ pub const query = struct {
     pub const point_in_body = @import("query/point_in_body.zig");
     pub const raycast = @import("query/raycast.zig");
     pub const distance = @import("query/distance.zig");
+    pub const beside = @import("query/beside.zig");
     pub const faces = @import("query/faces.zig");
     pub const overlap = @import("query/overlap.zig");
 };
@@ -228,6 +229,7 @@ test {
     _ = @import("query/raycast_test.zig");
     _ = @import("query/ray_region_test.zig");
     _ = @import("query/distance_test.zig");
+    _ = @import("query/beside_test.zig");
     _ = @import("query/faces_test.zig");
     _ = @import("query/overlap_test.zig");
     _ = @import("query/overlap_pairs_test.zig");

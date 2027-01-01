@@ -502,7 +502,7 @@ pub const Arc = struct {
 /// as small as the two curves are near: from `|P|²` and `ρ²`, the radius's square larger, two
 /// equal circles of radius 1,000 about one axis, leaning by less than the few zones between
 /// them, were read as near as their rounding left them, 2.4 zones too far (find nc's review).
-const Stationary = struct {
+pub const Stationary = struct {
     const Poly = octics.Polynomial;
 
     /// The circle's radius, and the positive power of `1 + u²` the ones below are times.
@@ -522,7 +522,7 @@ const Stationary = struct {
     /// Expanded about an end 10,000 away, `ρ² − r²` beside a circle of three zones was the
     /// rounding of that distance's square, and the least was read up to six zones too far
     /// (find nz).
-    fn ofSegment(circle: curves.Circle, p: Vec3, d: Vec3) Stationary {
+    pub fn ofSegment(circle: curves.Circle, p: Vec3, d: Vec3) Stationary {
         const from = vec.sub(p, circle.c);
         const n = circle.normal();
         const x0 = vec.dot(from, circle.x);
@@ -541,7 +541,7 @@ const Stationary = struct {
     }
 
     /// `other`'s point at the angle `middle + 2 atan u`: half its turn over `[−1, 1]`.
-    fn ofCircle(circle: curves.Circle, other: curves.Circle, middle: f64) Stationary {
+    pub fn ofCircle(circle: curves.Circle, other: curves.Circle, middle: f64) Stationary {
         const c = @cos(middle);
         const s = @sin(middle);
         const n = circle.normal();
@@ -592,7 +592,7 @@ const Stationary = struct {
         return self.out.eval(u) * self.beyond.eval(u) / (rho + self.r * self.weight.eval(u)) + self.rise.eval(u) * rho;
     }
 
-    fn params(self: *const Stationary, lo: f64, hi: f64) octics.Zeros {
+    pub fn params(self: *const Stationary, lo: f64, hi: f64) octics.Zeros {
         // `(|P|²)′²·ρ² − r²·(ρ²)′²`, `ρ²` as `r²` and what it is beyond
         const squared = self.slope.mul(self.slope).mul(self.beyond).add(self.rise.mul(self.out.scale(2).add(self.rise)).scale(self.r * self.r));
         return octics.changes(self, value, squared, lo, hi);

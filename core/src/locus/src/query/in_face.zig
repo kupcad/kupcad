@@ -369,7 +369,7 @@ pub fn nearestOnEdge(body: *const Body, e: types.EdgeIndex, p: Vec3) Vec3 {
 
 /// The nearest point to `p` on edge `e`, and the end of the edge it is when `p` lies past
 /// that end (none within the edge's range).
-fn nearestAlongEdge(body: *const Body, e: types.EdgeIndex, p: Vec3) struct { point: Vec3, t: f64, end: enum { none, start, end } } {
+pub fn nearestAlongEdge(body: *const Body, e: types.EdgeIndex, p: Vec3) struct { point: Vec3, t: f64, end: enum { none, start, end } } {
     const edge = body.edge(e);
     const curve = body.geometry.curve(edge.curve);
     if (edge.flags.degenerate) return .{ .point = curve.eval(edge.t0), .t = edge.t0, .end = .start };
