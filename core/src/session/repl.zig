@@ -99,6 +99,7 @@ pub const Repl = struct {
 
         var code = chunk.Chunk.init();
         defer code.free(allocator);
+        try self.session.debugWhereCalled(self.path, &doc);
         vm.line_index = &lines;
         defer vm.line_index = null;
         var compiler = Compiler.forDocument(allocator, &doc, &code, vm);
@@ -109,6 +110,7 @@ pub const Repl = struct {
             return .{ .refused = compiler.errorLine(allocator, &lines) orelse return err };
         };
 
+        try vm.noteAssigned(&compiler.script_globals);
         ran = true;
         vm.beginRun();
         const finished = vm.interpret(&code) == .ok and try shows(vm, out);

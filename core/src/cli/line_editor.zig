@@ -22,6 +22,10 @@ const BACKSPACE = 8;
 const TAB = 9;
 const ESCAPE = 27;
 const DELETE = 127;
+/// The first byte that is no control character.
+const FIRST_PRINTED = ' ';
+/// The most read of a line ahead: enough to see how it starts.
+const MAX_AHEAD_BYTES = 256;
 /// The bytes an escape sequence (`ESC [ ...`) may end with; those before are its parameters.
 const FIRST_FINAL_BYTE = 0x40;
 const LAST_FINAL_BYTE = 0x7e;
@@ -76,14 +80,15 @@ pub const History = struct {
     }
 };
 
+/// The process's, as stdin is: a debugger that opens takes the lines from where they are.
+var ahead: Ahead = .{};
+
 /// The lines typed on the terminal, one after the other.
 pub const LineEditor = struct {
     history: History = .{},
-    ahead: Ahead = .{},
 
     pub fn deinit(self: *LineEditor, allocator: std.mem.Allocator) void {
         self.history.deinit(allocator);
-        self.ahead.bytes.deinit(allocator);
     }
 
     /// A line typed at `prompt` on the terminal, owned and kept in the history; null at the end
@@ -98,7 +103,7 @@ pub const LineEditor = struct {
         else line: {
             const raw: RawTerminal = .begin();
             defer raw.end();
-            break :line try edit(allocator, Keyboard{ .io = io, .ahead = &self.ahead }, &writer.interface, prompt, progress.columnsOf(io, stderr), &self.history);
+            break :line try edit(allocator, Keyboard{ .io = io }, &writer.interface, prompt, progress.columnsOf(io, stderr), &self.history);
         };
         if (line) |typed| self.history.push(allocator, std.mem.trim(u8, typed, " \r\n\t")) catch |err| log.warn("History push failed: {}", .{err});
         return line;
@@ -106,26 +111,48 @@ pub const LineEditor = struct {
 
     /// The start of the line after the one read, where it is there already: the next of
     /// several pasted. Null for one not typed yet. Borrowed until the next `read`.
-    pub fn peek(self: *LineEditor, allocator: std.mem.Allocator, io: std.Io) !?[]const u8 {
+    pub fn peek(_: *LineEditor, io: std.Io) ?[]const u8 {
         if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) return null;
         const raw: RawTerminal = .begin();
         defer raw.end();
-        const keyboard: Keyboard = .{ .io = io, .ahead = &self.ahead };
-        while (self.ahead.line() == null and keyboard.typedWithin(PASTE_FOLLOW_MS)) {
-            try self.ahead.bytes.append(allocator, keyboard.typed() orelse break);
+        const keyboard: Keyboard = .{ .io = io };
+        while (ahead.line() == null and ahead.room() and keyboard.typedWithin(PASTE_FOLLOW_MS)) {
+            ahead.put(keyboard.typed() orelse break);
         }
-        const pending = self.ahead.pending();
-        return self.ahead.line() orelse if (pending.len > 0) pending else null;
+        const pending = ahead.pending();
+        return ahead.line() orelse if (pending.len > 0) pending else null;
+    }
+
+    /// Drops what was read ahead: the rest of a paste whose start was stopped. The terminal
+    /// drops what it holds itself, on a Ctrl+C.
+    pub fn forget(_: *LineEditor) void {
+        ahead = .{};
     }
 };
 
 /// What `peek` read of the lines to come, which the next keys are taken from.
 const Ahead = struct {
-    bytes: std.ArrayList(u8) = .empty,
+    bytes: [MAX_AHEAD_BYTES]u8 = undefined,
+    len: usize = 0,
     taken: usize = 0,
 
     fn pending(self: *const Ahead) []const u8 {
-        return self.bytes.items[self.taken..];
+        return self.bytes[self.taken..self.len];
+    }
+
+    fn room(self: *const Ahead) bool {
+        return self.pending().len < self.bytes.len;
+    }
+
+    /// There is `room`.
+    fn put(self: *Ahead, byte: u8) void {
+        if (self.len == self.bytes.len) {
+            const kept = self.pending().len;
+            @memmove(self.bytes[0..kept], self.pending());
+            self.* = .{ .bytes = self.bytes, .len = kept };
+        }
+        self.bytes[self.len] = byte;
+        self.len += 1;
     }
 
     /// The first line of it, once its end is there.
@@ -135,13 +162,9 @@ const Ahead = struct {
     }
 
     fn take(self: *Ahead) ?u8 {
-        if (self.taken == self.bytes.items.len) {
-            self.bytes.clearRetainingCapacity();
-            self.taken = 0;
-            return null;
-        }
+        if (self.taken == self.len) return null;
         defer self.taken += 1;
-        return self.bytes.items[self.taken];
+        return self.bytes[self.taken];
     }
 };
 
@@ -161,6 +184,16 @@ fn consoleLine(allocator: std.mem.Allocator, io: std.Io, prompt: []const u8, out
     return try allocator.dupe(u8, std.mem.trimEnd(u8, line.items, "\r\n"));
 }
 
+/// The terminal's mode to go back to, while it is a raw one, for a process ended there by a
+/// signal (`restoreTerminal`).
+var cooked: std.posix.termios = undefined;
+var is_raw: std.atomic.Value(bool) = .init(false);
+
+/// Gives the terminal its mode back, from any thread, when the process is about to end.
+pub fn restoreTerminal() void {
+    if (is_raw.swap(false, .acquire)) RawTerminal.set(cooked);
+}
+
 /// The terminal giving each key as it is typed, unechoed, until `end`.
 const RawTerminal = struct {
     before: ?std.posix.termios,
@@ -172,12 +205,14 @@ const RawTerminal = struct {
         raw.lflag.ECHO = false;
         // Ctrl+C a key, not a signal: it killed the process with the terminal left raw
         raw.lflag.ISIG = false;
+        cooked = before;
+        is_raw.store(true, .release);
         set(raw);
         return .{ .before = before };
     }
 
     fn end(self: RawTerminal) void {
-        set(self.before orelse return);
+        if (self.before != null) restoreTerminal();
     }
 
     /// At once: waiting for what is drawn hung where no one read it, and dropping what is
@@ -190,16 +225,20 @@ const RawTerminal = struct {
 /// The keys typed on the terminal.
 const Keyboard = struct {
     io: std.Io,
-    ahead: *Ahead,
 
     /// The next byte typed, or null at the end of input.
     pub fn next(self: Keyboard) ?u8 {
-        return self.ahead.take() orelse self.typed();
+        return ahead.take() orelse self.typed();
     }
 
     /// Whether another byte comes soon, as the rest of a key's sequence does.
     pub fn follows(self: Keyboard) bool {
-        return self.ahead.pending().len > 0 or self.typedWithin(ESCAPE_FOLLOW_MS);
+        return ahead.pending().len > 0 or self.typedWithin(ESCAPE_FOLLOW_MS);
+    }
+
+    /// Whether another byte is there already, as in a paste.
+    pub fn waiting(self: Keyboard) bool {
+        return ahead.pending().len > 0 or self.typedWithin(0);
     }
 
     fn typed(self: Keyboard) ?u8 {
@@ -214,16 +253,22 @@ const Keyboard = struct {
     }
 };
 
-/// The line the bytes of `keys` (`next() ?u8`, `follows() bool`) type at `prompt`, drawn on
+/// The line the bytes of `keys` (`next() ?u8`, `follows() bool`, `waiting() bool`) type at `prompt`, drawn on
 /// `out`, a terminal `columns` wide, as it changes; what `LineEditor.read` answers.
 pub fn edit(allocator: std.mem.Allocator, keys: anytype, out: *std.Io.Writer, prompt: []const u8, columns: usize, history: *const History) !?[]u8 {
     var line: Line = .{};
     defer line.text.deinit(allocator);
     // The one of the history shown; past them all, the line being typed
     var recalled = history.count();
+    // One that broke another's sequence off, still to be taken
+    var broke_in: ?u8 = null;
     while (true) {
-        line.draw(out, prompt, columns);
-        const key = keys.next() orelse return null;
+        // A paste is drawn once, with its line's end
+        const ends = broke_in == null and !keys.waiting();
+        if (ends) line.draw(out, prompt, columns);
+        const key = broke_in orelse keys.next() orelse return null;
+        broke_in = null;
+        if (!ends and (key == '\n' or key == '\r')) line.draw(out, prompt, columns);
         switch (key) {
             '\n', '\r' => {
                 out.writeAll("\n") catch {};
@@ -233,14 +278,13 @@ pub fn edit(allocator: std.mem.Allocator, keys: anytype, out: *std.Io.Writer, pr
                 out.writeAll("\n") catch {};
                 return error.Interrupted;
             },
-            CTRL_D => {
+            CTRL_D => if (line.text.items.len > 0) line.deleteAt() else {
                 out.writeAll("\n") catch {};
                 return null;
             },
             BACKSPACE, DELETE => line.deleteBefore(),
-            // In what is pasted: a space, as the line is drawn a column for each character
-            TAB => try line.insert(allocator, " "),
-            ESCAPE => switch (arrowOf(keys)) {
+            TAB => try line.insert(allocator, "\t"),
+            ESCAPE => switch (arrowOf(keys, &broke_in)) {
                 'A' => if (recalled > 0) {
                     recalled -= 1;
                     try line.replace(allocator, history.get(recalled));
@@ -255,10 +299,16 @@ pub fn edit(allocator: std.mem.Allocator, keys: anytype, out: *std.Io.Writer, pr
             },
             else => {
                 var character: [4]u8 = .{ key, 0, 0, 0 };
-                if (key < ' ') continue;
+                if (key < FIRST_PRINTED) continue;
                 const len = std.unicode.utf8ByteSequenceLength(key) catch continue;
-                for (character[1..len]) |*byte| byte.* = keys.next() orelse return null;
-                if (std.unicode.utf8ValidateSlice(character[0..len]) and !isControl(character[0..len])) try line.insert(allocator, character[0..len]);
+                for (character[1..len]) |*byte| {
+                    byte.* = keys.next() orelse return null;
+                    if (!Line.isContinuation(byte.*)) {
+                        broke_in = byte.*;
+                        break;
+                    }
+                }
+                if (broke_in == null and std.unicode.utf8ValidateSlice(character[0..len]) and !isControl(character[0..len])) try line.insert(allocator, character[0..len]);
             },
         }
     }
@@ -271,11 +321,25 @@ fn isControl(character: []const u8) bool {
 }
 
 /// The byte that ends the sequence after an Esc, which says what key it was; 0 for an Esc
-/// alone. Read to its end, whatever the key: a Delete's `~` was typed into the line.
-fn arrowOf(keys: anytype) u8 {
+/// alone. Read to its end, whatever the key: a Delete's `~` was typed into the line. A control
+/// character ends it too, and is given in `broke_in`: Enter and Ctrl+C are always heard.
+fn arrowOf(keys: anytype, broke_in: *?u8) u8 {
     if (!keys.follows()) return 0;
-    if ((keys.next() orelse return 0) != '[') return 0;
+    var first = true;
+    var in_sequence = false;
     while (keys.next()) |byte| {
+        if (byte < FIRST_PRINTED) {
+            broke_in.* = byte;
+            return 0;
+        }
+        if (first) {
+            first = false;
+            in_sequence = byte == '[';
+            // `ESC O A`: the arrows in a terminal's application mode
+            if (in_sequence or byte == 'O') continue;
+            return 0;
+        }
+        if (!in_sequence) return byte;
         if (byte >= FIRST_FINAL_BYTE and byte <= LAST_FINAL_BYTE) return byte;
     }
     return 0;
@@ -302,6 +366,10 @@ const Line = struct {
         const start = self.before();
         self.text.replaceRangeAssumeCapacity(start, self.cursor - start, "");
         self.cursor = start;
+    }
+
+    fn deleteAt(self: *Line) void {
+        self.text.replaceRangeAssumeCapacity(self.cursor, self.after() - self.cursor, "");
     }
 
     /// Where the character before the cursor starts.
@@ -337,7 +405,11 @@ const Line = struct {
         const at = widthOf(text[0..self.cursor]);
         const hidden = progress.fitColumns(text, at -| width);
         const shown = progress.fitColumns(text[hidden.len..], width);
-        out.print("{s}{s}{s}", .{ progress.CLEAR, prompt, shown }) catch return;
+        out.print("{s}{s}", .{ progress.CLEAR, prompt }) catch return;
+        // A tab as a space: a column for each character
+        var parts = std.mem.splitScalar(u8, shown, '\t');
+        out.writeAll(parts.first()) catch return;
+        while (parts.next()) |part| out.print(" {s}", .{part}) catch return;
         const back = widthOf(shown) - widthOf(text[hidden.len..self.cursor]);
         if (back > 0) out.print("\x1b[{d}D", .{back}) catch return;
     }

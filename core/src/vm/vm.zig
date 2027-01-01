@@ -307,6 +307,9 @@ pub const VM = struct {
     // Everything else in `globals` was registered by the host (builtins, natives), and
     // only those are visible to imported modules.
     script_defined_globals: std.StringHashMapUnmanaged(void) = .empty,
+    /// Those the code compiled so far assigns, for what is compiled after it: a name once
+    /// assigned is a variable, whatever it holds. Keys owned.
+    assigned_globals: std.StringHashMapUnmanaged(void) = .empty,
     /// Paths of the imports in progress, each keyed by its importer's constant, which
     /// outlives the import (see op_import).
     loading_modules: std.StringHashMapUnmanaged(void) = .empty,
@@ -578,6 +581,7 @@ pub const VM = struct {
         self.allocator.free(self.stack);
         self.globals.deinit(self.allocator);
         self.script_defined_globals.deinit(self.allocator);
+        owned_keys.deinit(&self.assigned_globals, self.allocator, .borrowed);
         self.loading_modules.deinit(self.allocator);
         self.shadowed_builtins.deinit(self.allocator);
         for (self.module_namespaces.items) |ns| {
@@ -2135,10 +2139,22 @@ pub const VM = struct {
             }
         }
         self.script_defined_globals.clearRetainingCapacity();
+        owned_keys.deinit(&self.assigned_globals, self.allocator, .borrowed);
+        self.assigned_globals = .empty;
         self.shadowed_builtins.clearRetainingCapacity();
         for (self.owned_global_keys.items) |key| self.allocator.free(key);
         self.owned_global_keys.clearRetainingCapacity();
         self.globalsChanged();
+    }
+
+    /// The main script's code that assigns `names` at its top is compiled, and about to run.
+    pub fn noteAssigned(self: *VM, names: *const std.StringHashMapUnmanaged(void)) error{OutOfMemory}!void {
+        try self.assigned_globals.ensureUnusedCapacity(self.allocator, names.count());
+        var all = names.keyIterator();
+        while (all.next()) |name| {
+            if (self.assigned_globals.contains(name.*)) continue;
+            self.assigned_globals.putAssumeCapacity(try self.allocator.dupe(u8, name.*), {});
+        }
     }
 
     /// The top-level names code of `namespace` (null for the main script's) has set so far,
@@ -2151,7 +2167,8 @@ pub const VM = struct {
         }
         var set = self.script_defined_globals.keyIterator();
         while (set.next()) |name| {
-            if (self.globals.get(name.*)) |held| try names.put(allocator, name.*, kindOfGlobal(held));
+            const held = self.globals.get(name.*) orelse continue;
+            try names.put(allocator, name.*, if (self.assigned_globals.contains(name.*)) .variable else kindOfGlobal(held));
         }
     }
 
@@ -2360,6 +2377,7 @@ pub const VM = struct {
     pub fn beginRun(self: *VM) void {
         self.attention.beginRun();
         self.interrupt.reset();
+        if (self.debugging) |debugging| debugging.goOn(self, .run, .line); // a step is its run's
         self.restartTimeLimit();
     }
 

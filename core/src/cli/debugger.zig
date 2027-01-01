@@ -171,7 +171,8 @@ fn isCommand(input: []const u8, short: []const u8, long: []const u8) bool {
 }
 
 /// The debugger for a host run from a terminal (`kupcad build`, `kupcad run`, with `--watch` or not), or null
-/// when stdin is not one: then no one could answer its prompt.
+/// when stdin is not one: then no one could answer its prompt. Not for a process that reads
+/// stdin in another thread (`kupcad dap`): on Windows the question waits for that read to end.
 pub fn terminalDebugger(io: std.Io) ?*const fn (vm: *VM) void {
     const interactive = std.Io.File.stdin().isTty(io) catch false;
     return if (interactive) debuggerLoop else null;

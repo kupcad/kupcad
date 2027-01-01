@@ -214,7 +214,7 @@ pub fn writeShown(shown: Value, writer: *std.Io.Writer) std.Io.Writer.Error!void
 }
 
 /// How many of the first `most` bytes of `text` end at a character's end.
-fn wholeCharacters(text: []const u8, most: usize) usize {
+pub fn wholeCharacters(text: []const u8, most: usize) usize {
     var end = @min(most, text.len);
     // Back over the character cut: its bytes past the first, then the first
     var back: usize = 0;
