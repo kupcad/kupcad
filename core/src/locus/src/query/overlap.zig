@@ -946,7 +946,7 @@ fn turnedNear(allocator: std.mem.Allocator, body: *const Body, index: *const ind
         if (!e.flags.tombstone and e.flags.degenerate) on_axis.set(@backingInt(e.start));
     }
     for (items.items, sides.items) |item, side| {
-        const ends_there = on_axis.isSet(@backingInt(item.ends[0])) or on_axis.isSet(@backingInt(item.ends[1]));
+        const ends_there: [2]bool = .{ on_axis.isSet(@backingInt(item.ends[0])), on_axis.isSet(@backingInt(item.ends[1])) };
         if (generatorWidth(body, item, side, ends_there)) |d| try found.pairBy(.none, d, reach + 2 * item.gap(body), .{ .edge = item }, .{ .edge = item });
     }
     for (items.items) |item| {
@@ -1015,25 +1015,28 @@ fn roundWidths(body: *const Body, smooth: *const Smooth, found: *Found, reach: f
 }
 
 /// How wide a turned solid or hole is where generator `item`, in half plane `side` of its axis,
-/// says so and no edge need lie: a sphere from pole to pole, a torus's tube whole, and a torus's
-/// hole where the generator holds the tube's place nearest the axis; null for any other. Faces
-/// that go round a hole by less than a half turn end as near each other there or nearer. A
-/// torus with a hole or a tube, and a sphere, 1.01 to 1.99 zones across were made (the audit of
-/// thin features of 2026-12-27, D6). A generator with an end on the axis (`on_axis`) goes round no
-/// hole: it closes in a spike there, tangent to the axis or nearly, its circle's nearest place
-/// a rounding or the turn's own zone off it (the review of 2026-12-29).
-fn generatorWidth(body: *const Body, item: Item, side: HalfPlane, on_axis: bool) ?f64 {
+/// says so and no edge need lie; null for any other. An arc from the axis to the axis, a ball's or a
+/// thinner or a fuller one's, is as wide as at its middle, or as its ends are apart, where a fuller
+/// one's dimples come near each other. A torus's tube is as wide whole, one that touches the axis too,
+/// its generator from that place to it again, and a torus's hole where the
+/// generator holds the tube's place nearest the axis. Faces that go round a hole by less than a half
+/// turn end as near each other there or nearer. A torus with a hole or a tube, and a sphere, 1.01 to
+/// 1.99 zones across were made (the audit of thin features of 2026-12-27, D6), and till 2027-01 a
+/// lens turned about its chord, of any width. A generator with an end on the axis (`on_axis`) goes
+/// round no hole: it closes in a spike there, tangent to the axis or nearly, its circle's nearest
+/// place a rounding or the turn's own zone off it (the review of 2026-12-29).
+fn generatorWidth(body: *const Body, item: Item, side: HalfPlane, on_axis: [2]bool) ?f64 {
     const arc = item.arc orelse return null;
+    if (on_axis[0] and on_axis[1] and item.ends[0] != item.ends[1]) return @min(vec.distance(body.point(item.ends[0]), body.point(item.ends[1])), 2 * vec.dot(vec.sub(item.middle(body), side.axis.o), side.out));
     switch (body.geometry.surface(turnedSurface(body, item))) {
-        .sphere => |s| return if (canonical.tieToRounding(body.tol, vec.distance(body.point(item.ends[0]), body.point(item.ends[1])), 2 * s.r)) 2 * s.r else null,
         .torus => |t| {
             const tube: ?f64 = if (item.ends[0] == item.ends[1]) 2 * t.minor else null;
             const inner = t.major - t.minor;
-            if (on_axis or !(inner > 0 and 2 * inner < tube orelse std.math.inf(f64))) return tube;
+            if (on_axis[0] or on_axis[1] or !(inner > 0 and 2 * inner < tube orelse std.math.inf(f64))) return tube;
             const place = vec.addScaled(t.frame.origin, side.out, inner);
             return if (canonical.tieToRounding(body.tol, vec.distance(arc.nearest(place), place), 0)) 2 * inner else tube;
         },
-        .plane, .cylinder, .cone, .extrusion, .revolution, .nurbs => return null,
+        .plane, .cylinder, .cone, .sphere, .extrusion, .revolution, .nurbs => return null,
     }
 }
 

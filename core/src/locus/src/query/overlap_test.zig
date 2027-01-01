@@ -1990,6 +1990,7 @@ const Round = enum {
     hole,
     split_hole,
     turned_hole,
+    lens,
 
     fn make(self: Round, w: f64, diag: *Diagnostics) !Body {
         const allocator = talloc.allocator();
@@ -2011,11 +2012,17 @@ const Round = enum {
                 defer sheet.deinit();
                 return sweep.extrude(allocator, &sheet, .{ 0, 0, 1 }, .{}, diag);
             },
-            // Made at a finer tolerance, under which the profile stays off the axis
-            .turned_hole => {
+            // Made at a finer tolerance, under which the profile stays off the axis, and may itself be half
+            // as wide as what it is turned to: an arc from the axis to the axis
+            .turned_hole, .lens => {
                 const c: vec.Vec2 = .{ 1 + r, 0 };
                 const arc: primitives.OutlineArc = .{ .c = c, .r = 1, .ccw = true };
-                var sheet = try primitives.outlines(allocator, fine, &.{&.{ .{ .a = .{ 2 + r, 0 }, .b = .{ r, 0 }, .arc = arc }, .{ .a = .{ r, 0 }, .b = .{ 2 + r, 0 }, .arc = arc } }}, diag);
+                const bow = (0.01 + r * r) / (2 * r);
+                const profile: []const primitives.OutlineEdge = switch (self) {
+                    .lens => &.{ .{ .a = .{ 0, -0.1 }, .b = .{ 0, 0.1 }, .arc = .{ .c = .{ r - bow, 0 }, .r = bow, .ccw = true } }, .{ .a = .{ 0, 0.1 }, .b = .{ 0, -0.1 } } },
+                    else => &.{ .{ .a = .{ 2 + r, 0 }, .b = .{ r, 0 }, .arc = arc }, .{ .a = .{ r, 0 }, .b = .{ 2 + r, 0 }, .arc = arc } },
+                };
+                var sheet = try primitives.outlines(allocator, fine, &.{profile}, diag);
                 defer sheet.deinit();
                 var body = try sweep.revolve(allocator, &sheet, vec.ZERO3, vec.Y3, 2 * std.math.pi, .{}, diag);
                 errdefer body.deinit();
@@ -2027,7 +2034,7 @@ const Round = enum {
     }
 };
 
-test "overlap: a round solid and a round hole are kept the tolerance across by their diameter, a ring by its tube's and its hole's, wherever their circles are split (finds oy, td)" {
+test "overlap: a round solid and a round hole are kept the tolerance across by their diameter, a ring by its tube's and its hole's, a lens by its middle, wherever their circles are split (finds oy, td)" {
     talloc.begin();
     defer talloc.end();
     for (std.enums.values(Round)) |round| for ([_]f64{ 1.5, 1.9, 1.99, 2, 2.01, 3 }) |zones| {
@@ -2050,6 +2057,23 @@ test "overlap: a round solid and a round hole are kept the tolerance across by t
             try testing.expectEqual(if (zones == 2) diagnostics.Code.at_tolerance else .pinched, diag.first().?.code);
         }
     };
+}
+
+test "overlap: a disc that touches the axis at a point, turned in part, is as thick as it is across, its generator come round to the place it starts at" {
+    talloc.begin();
+    defer talloc.end();
+    for ([_]f64{ 1, 3, 4, 6 }) |turn| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("turned {d}: {f}\n", .{ turn, diag });
+        const arc: primitives.OutlineArc = .{ .c = .{ 1, 0 }, .r = 1, .ccw = true };
+        var sheet = try primitives.outlines(talloc.allocator(), tol, &.{&.{ .{ .a = .{ 0, 0 }, .b = .{ 2, 0 }, .arc = arc }, .{ .a = .{ 2, 0 }, .b = .{ 0, 0 }, .arc = arc } }}, &diag);
+        defer sheet.deinit();
+        var body = try sweep.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, turn, .{}, &diag);
+        defer body.deinit();
+        try overlap.check(talloc.allocator(), &body, .{}, &diag);
+        try testing.expectEqual(0, diag.warnings());
+    }
 }
 
 /// A box 2 by 2 by 1 whose top is a fan about its last point.

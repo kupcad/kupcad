@@ -1930,8 +1930,9 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   seen along the sweep, ellipses of one shape, parallel at one angle or half a turn apart, so the distance of two, or of a round bar's two
   sides, is a point's from such an ellipse (`overlap.leaningNear`). A round solid or hole is
   its diameter wide, which its whole circles (`overlap.roundWidths`) or, where none lies, its
-  generators say (`overlap.generatorWidth`: a sphere, a torus's tube and hole, unless the
-  generator ends on the axis, a spike's tip); the primitives' own rules pass one by when what
+  generators say (`overlap.generatorWidth`: a torus's tube and hole, unless the generator ends
+  on the axis, a spike's tip, and a generator from the axis to the axis, a ball, a lens or an
+  apple); the primitives' own rules pass one by when what
   they were given is wide enough (`Builder.across`). Turned ellipses and splines are M5's. The
   sign hands out its pairs of faces, and the faces' own rule, asked of those pairs alone
   (`refuseFolded`), decides, every pair asked and the refusals gathered, so no order does. It
