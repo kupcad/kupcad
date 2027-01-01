@@ -1144,23 +1144,26 @@ pub const VM = struct {
                     }
                     self.push(cache.slot.*);
                 },
-                .op_define_global, .op_define_global_wide => {
+                .op_define_global, .op_define_global_wide, .op_set_global, .op_set_global_wide => {
+                    const is_wide = op == .op_define_global_wide or op == .op_set_global_wide;
+                    // op_set_global leaves the value on the stack
+                    const pops = op == .op_define_global or op == .op_define_global_wide;
                     // A warm cache and no class to name: the slot is written and the run goes on
-                    const cached_at = ip + @as(usize, if (op == .op_define_global_wide) 2 else 1);
+                    const cached_at = ip + @as(usize, if (is_wide) 2 else 1);
                     const warm = &exec_chunk.global_caches.items[chunk.readU16(code, cached_at)];
                     if (warm.generation == self.global_generation and !stack[top - 1].isClass()) {
                         ip = cached_at + 2;
                         frame.ip = ip;
-                        warm.slot.* = self.popAt(stack, &top);
+                        warm.slot.* = if (pops) self.popAt(stack, &top) else stack[top - 1];
                         if (onward.take(self)) {
                             op = nextOp(frame, code, &ip);
                             continue :dispatch op;
                         }
                         continue;
                     }
-                    const name_str = self.readStringOperand(exec_chunk, frame, op == .op_define_global_wide);
+                    const name_str = self.readStringOperand(exec_chunk, frame, is_wide);
                     const cache = readGlobalCache(exec_chunk, frame);
-                    const val = self.pop();
+                    const val = if (pops) self.pop() else self.stack[self.stack_top - 1];
                     if (cache.generation == self.global_generation) {
                         cache.slot.* = val;
                     } else {
@@ -1260,10 +1263,11 @@ pub const VM = struct {
                         continue :dispatch op;
                     }
                 },
-                .op_jump_if_false => {
+                .op_jump_if_false, .op_pop_jump_if_false => {
                     const offset = chunk.readU32(code, ip);
                     ip += chunk.JUMP_OPERAND_SIZE;
-                    if (stack[top - 1].isFalsey()) ip += offset;
+                    const condition = if (op == .op_pop_jump_if_false) self.popAt(stack, &top) else stack[top - 1];
+                    if (condition.isFalsey()) ip += offset;
                     frame.ip = ip;
                     if (onward.take(self)) {
                         op = nextOp(frame, code, &ip);

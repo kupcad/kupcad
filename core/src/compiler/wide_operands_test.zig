@@ -27,7 +27,8 @@ const Case = struct {
 };
 
 const CASES = [_]Case{
-    .{ .ops = &.{ .op_constant_wide, .op_define_global_wide, .op_get_global_wide }, .src = "g = 7.25\nr = g + 1", .expected = 8.25 },
+    .{ .ops = &.{ .op_constant_wide, .op_set_global_wide, .op_get_global_wide }, .src = "g = 7.25\nr = g + 1", .expected = 8.25 },
+    .{ .ops = &.{.op_define_global_wide}, .src = "def dg()\n  3\nend\nr = dg()", .expected = 3 },
     .{ .ops = &.{.op_closure_wide}, .src = "add = ->(x) { x + 1 }\nr = add.call(1)", .expected = 2 },
     .{ .ops = &.{ .op_class_wide, .op_method_wide, .op_get_ivar_wide, .op_invoke_wide }, .src = "class P\n  def initialize(w)\n    @w = w\n  end\n  def twice(k)\n    _pad = {PAD}\n    @w * k\n  end\nend\nr = P.new(5).twice(2)", .expected = 10 },
     .{ .ops = &.{ .op_get_property_wide, .op_set_property_wide }, .src = "class Q\n  attr_accessor :zz\nend\nq = Q.new\nq.zz = 4\nq.zz += 2\nr = q.zz", .expected = 6 },
