@@ -6,10 +6,7 @@
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
-const trig = @import("../math/trig.zig");
-const ray_crossing = @import("../math/ray_crossing.zig");
 const curves = @import("../geometry/curves.zig");
-const incidence = @import("../geometry/incidence.zig");
 const tolerance = @import("../tolerance.zig");
 const diagnostics = @import("../diagnostics.zig");
 const body_mod = @import("../topology/body.zig");
@@ -183,9 +180,8 @@ pub fn contains(sheet: *const Body, p: Vec2, within: f64, diag: *Diagnostics) Er
             var it = traverse.Coedges.init(sheet, l);
             while (it.next() catch return corrupt(diag)) |c| {
                 const edge = try boolean.inputEdge(sheet, c, diag);
-                if (distanceTo(edge, p) <= within) return true;
-                const crosses = if (edge.arc) |arc| ray_crossing.arc(edge.a, edge.b, arc.c, arc.r, arc.ccw, p) else ray_crossing.line(edge.a, edge.b, p);
-                if (crosses) inside = !inside;
+                if (edge.distance(p) <= within) return true;
+                if (edge.crossedFrom(p)) inside = !inside;
             }
         }
     }
@@ -202,7 +198,7 @@ pub fn boundaryDistance(sheet: *const Body, p: Vec2, diag: *Diagnostics) Error!f
         var loops = traverse.Loops.init(sheet, f);
         while (loops.next() catch return corrupt(diag)) |l| {
             var it = traverse.Coedges.init(sheet, l);
-            while (it.next() catch return corrupt(diag)) |c| least = @min(least, distanceTo(try boolean.inputEdge(sheet, c, diag), p));
+            while (it.next() catch return corrupt(diag)) |c| least = @min(least, (try boolean.inputEdge(sheet, c, diag)).distance(p));
         }
     }
     return least;
@@ -235,24 +231,6 @@ pub fn isConvex(sheet: *const Body, diag: *Diagnostics) Error!bool {
 /// An edge of a sketch as its coedge runs it: from `a` to `b`, straight or an arc.
 const Edge = overlay.InputEdge;
 
-/// An arc edge's angle, the way it turns.
-fn sweepOf(edge: Edge) f64 {
-    return overlay.arcSweep(edge.a, edge.b, edge.arc.?);
-}
-
-/// The distance from `p` to an edge.
-fn distanceTo(edge: Edge, p: Vec2) f64 {
-    if (edge.arc) |arc| {
-        // On the arc's circle at p's angle when that lies on the arc, else at the nearer end
-        const angle = trig.atan2(p[1] - arc.c[1], p[0] - arc.c[0]);
-        const start = trig.atan2(edge.a[1] - arc.c[1], edge.a[0] - arc.c[0]);
-        const along = @mod(if (arc.ccw) angle - start else start - angle, 2 * std.math.pi);
-        if (along <= sweepOf(edge)) return @abs(vec.distance2(p, arc.c) - arc.r);
-        return @min(vec.distance2(p, edge.a), vec.distance2(p, edge.b));
-    }
-    return incidence.segmentDistance2(edge.a, edge.b, p);
-}
-
 /// Whether the corner from `prev` to `next` turns left (or goes straight on, within the
 /// angular tolerance), as the overlay decides a corner (`overlay.turnAt`): by the tangents
 /// alone a reflex cusp (an arc ending tangent to a line, the tangents opposite) was a turn
@@ -261,7 +239,7 @@ fn distanceTo(edge: Edge, p: Vec2) f64 {
 /// (`Tolerance.angleSine`), not its 1 − cos, which held a corner to 0.0056° (the audit of
 /// 2026-12-06, area D).
 fn turnsLeft(prev: Edge, next: Edge, tol: tolerance.Tolerance) bool {
-    return overlay.turnAt(prev.b, prev.a, prev.arc, prev.endTangent(), next.b, next.arc, next.startTangent(), tol.zone) >= -tol.angleSine();
+    return overlay.turnAt(prev.b, prev.a, prev.arc, prev.endTangent(), next.b, next.arc, next.startTangent(), tol) >= -tol.angleSine();
 }
 
 fn corrupt(diag: *Diagnostics) Error {

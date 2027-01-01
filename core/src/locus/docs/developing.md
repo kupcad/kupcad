@@ -113,6 +113,8 @@ exactly what it takes.
 | What of a body do some of its shells use? | `topology/extract.zig`: `Extractor`, with `geometry/extract.zig` |
 | How do sketch edges cross, and what is inside? | `sketch/overlay.zig` |
 | How far does an arc bow from its chord, and does it run half its circle, less or more? Is it its chord, or another arc over it? | `sketch/overlay.zig`: `bulge`; `halfTurnsOf`, and `halfTurnsTo` where a reading changes at the half turn; `chordOf` and `oneToZone` |
+| How far is a point from an edge of a sketch, and is it inside its outlines? | `sketch/overlay.zig`: `InputEdge.distance`, and `InputEdge.crossedFrom` over the edges (`math/ray_crossing.zig`) |
+| Is an outline shrunk past its middle, so that nothing is left of it? | `sketch/cells.zig`: `coversAll` |
 | What part of an offset's region can bound nothing? | `sketch/cells.zig`: `Cell.cut`, and `Cell.leanOver` at a tooth's tip |
 | Is a region of an offset cut, or does it go in whole? | `sketch/offset.zig`: `Band.settleCuts`, by `cells.findCrowded` |
 | What order do edges leave a vertex in? | `sketch/overlay.zig`: `orderAtSharedVertex` and the sort over it |

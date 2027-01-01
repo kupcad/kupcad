@@ -1066,6 +1066,9 @@ test "even-odd fill: a strip about the zone across, its ends cut a hair off its 
 /// other for 0.8, up to 1.07 zones apart, each through a middle corner within the zone of its line.
 const QD_LOWER = [_]Vec2{ .{ 0, 0 }, .{ -0.00000245, 0.59999829 }, .{ -0.49999965, 0.59999732 }, .{ -1.00000331, 0.59999851 }, .{ -1.00000336, -0.00000298 } };
 const QD_UPPER = [_]Vec2{ .{ 0.19999683, 1.19999666 }, .{ -0.79999917, 1.19999742 }, .{ -0.80000091, 0.60000801 }, .{ -0.30000229, 0.60000824 }, .{ 0.19999675, 0.60000492 } };
+/// A kite apart from both, a corner of it half a zone off the side it is merged into: no width of the
+/// strip's.
+const QD_APART = [_]Vec2{ .{ 5, 5 }, .{ 6, 4.999995 }, .{ 7, 5 }, .{ 6, 6 } };
 
 test "sketch booleans: a sheet whose boundary would run one edge both ways, the sides of a strip merged onto one line, is refused, and made with the strip wider, in every frame and whichever is listed first (find qd)" {
     // Made, its rules calling it sound: two faces with an edge between them, or one with a slit in
@@ -1078,17 +1081,18 @@ test "sketch booleans: a sheet whose boundary would run one edge both ways, the 
         errdefer std.debug.print("{d} zones wider, turned {d}, mirrored {d}, at {any}, swapped {}: {f}\n", .{ wider, turn, mirror, shift, swapped, diag });
         var lower = QD_LOWER;
         var upper = QD_UPPER;
+        var apart = QD_APART;
         for (&upper) |*p| p[1] += wider * tol.zone;
-        for ([_][]Vec2{ &lower, &upper }) |loop| for (loop) |*p| {
+        for ([_][]Vec2{ &lower, &upper, &apart }) |loop| for (loop) |*p| {
             const q: Vec2 = .{ mirror * p[0], p[1] };
             p.* = vec.add2(.{ @cos(turn) * q[0] - @sin(turn) * q[1], @sin(turn) * q[0] + @cos(turn) * q[1] }, shift);
         };
-        const loops: [2][]const Vec2 = if (swapped) .{ &upper, &lower } else .{ &lower, &upper };
+        const loops: [3][]const Vec2 = if (swapped) .{ &upper, &apart, &lower } else .{ &lower, &upper, &apart };
         if (boolean.evenOdd(talloc.allocator(), tol, &loops, &diag)) |made| {
             var sheet = made;
             defer sheet.deinit();
             try testing.expect(wider > 0);
-            try testing.expectEqual(2, sheet.counts().faces);
+            try testing.expectEqual(3, sheet.counts().faces);
             for (sheet.edges.items) |e| try testing.expect(e.flags.tombstone or sheet.coedge(e.coedge).partner == .none);
         } else |err| {
             try testing.expectEqual(0, wider);

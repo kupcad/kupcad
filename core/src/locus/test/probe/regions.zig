@@ -57,8 +57,11 @@ const Piece = struct {
         const yb = self.at(b);
         const straight = (ya + yb) / 2 * (b - a);
         if (self.r == 0) return straight;
-        const long = @sqrt((b - a) * (b - a) + (yb - ya) * (yb - ya));
-        const turn = 2 * std.math.asin(@min(1, @as(f64, @floatCast(long / (2 * @abs(self.r))))));
+        // By the turn between its two ends about the centre: by the chord's sine it is lost near a
+        // half turn, a disc of radius 8100 run from side to side 32 too large
+        const u = [2]f128{ a - self.c[0], ya - self.c[1] };
+        const v = [2]f128{ b - self.c[0], yb - self.c[1] };
+        const turn = std.math.atan2(@as(f64, @floatCast(@abs(u[0] * v[1] - u[1] * v[0]))), @as(f64, @floatCast(u[0] * v[0] + u[1] * v[1])));
         const bulge = self.r * self.r * exact.segment(turn) / 2;
         return straight + if (self.r > 0) bulge else -bulge;
     }
@@ -260,4 +263,13 @@ test "Probe regions: agrees with an outline's own area where the outline crosses
         .{ .a = .{ 3, 3 }, .b = .{ 0, 0 } },
     };
     try expectNear(exact.region(&bowed).area, try area(testing.allocator, &.{&.{&bowed}}, .any), 1e-14);
+}
+
+test "Probe regions: a disc in two halves, cut at or near its west and east, whatever its radius and place" {
+    for ([_]f64{ 1, 8100, 1e6 }) |r| for ([_]f64{ 0, 1e5 }) |x| for ([_]f64{ 0, 1e-7, 1e-4, 1e-2 }) |angle| {
+        const a = [2]f64{ x + r * @cos(angle), r * @sin(angle) };
+        const b = [2]f64{ x - r * @cos(angle), -r * @sin(angle) };
+        const halves = [_]Edge{ .{ .a = a, .b = b, .c = .{ x, 0 }, .r = r, .turn = PI }, .{ .a = b, .b = a, .c = .{ x, 0 }, .r = r, .turn = PI } };
+        try expectNear(1, try area(testing.allocator, &.{&.{&halves}}, .any) / (PI * r * r), 1e-14);
+    };
 }

@@ -26,6 +26,8 @@ const predicates = @import("../math/predicates.zig");
 const canonical = @import("../geometry/canonical.zig");
 const meeting_mod = @import("../geometry/meeting.zig");
 const union_find = @import("../math/union_find.zig");
+const ray_crossing = @import("../math/ray_crossing.zig");
+const segmentDistance2 = @import("../geometry/incidence.zig").segmentDistance2;
 const LineCircle = meeting_mod.LineCircle;
 const CommonChord = meeting_mod.CommonChord;
 const curves = @import("../geometry/curves.zig");
@@ -159,6 +161,30 @@ pub const InputEdge = struct {
     pub fn endTangent(self: InputEdge) Vec2 {
         if (self.arc) |arc| return arcTangent(self.b, arc);
         return vec.normalized2(vec.sub2(self.b, self.a)) orelse .{ 1, 0 };
+    }
+
+    /// How far `p` lies from the edge, an arc measured where it runs: from its circle within its
+    /// turn, which is told exactly (`onArcStrictly`), else from its nearer end. The one reading of
+    /// it in a sketch, either way the edge runs.
+    pub fn distance(self: InputEdge, p: Vec2) f64 {
+        const arc = self.arc orelse return segmentDistance2(self.a, self.b, p);
+        if (onArcStrictly(self.a, self.b, arc, p)) return offCircle(arc, p);
+        return @min(vec.distance2(p, self.a), vec.distance2(p, self.b));
+    }
+
+    /// Whether the edge comes nearer to `p` than `within` (`distance`), its circle asked first: no
+    /// point of an arc is nearer than its whole circle, and the exact turn costs many times that.
+    pub fn isNearer(self: InputEdge, p: Vec2, within: f64) bool {
+        if (self.arc) |arc| if (offCircle(arc, p) >= within) return false;
+        return self.distance(p) < within;
+    }
+
+    /// Whether the ray from `p` to +x crosses the edge an odd number of times: over the edges of
+    /// closed loops, whether `p` is inside them (`math/ray_crossing.zig`, exact, an arc's chord no
+    /// part of it).
+    pub fn crossedFrom(self: InputEdge, p: Vec2) bool {
+        const arc = self.arc orelse return ray_crossing.line(self.a, self.b, p);
+        return ray_crossing.arc(self.a, self.b, arc.c, arc.r, arc.ccw, p);
     }
 
     /// The edge run the other way.
@@ -424,7 +450,7 @@ pub const Overlay = struct {
         slot: u32,
 
         fn lessThan(_: void, x: RoundEnd, y: RoundEnd) bool {
-            return x.angle < y.angle or (x.angle == y.angle and x.slot < y.slot);
+            return x.angle < y.angle;
         }
     };
     /// A stretch of a circle and how many more ends arrive than leave before it (`joinInOrder`).
@@ -456,8 +482,7 @@ pub const Overlay = struct {
         arcs: []const ArcAt,
 
         fn lessThan(_: void, p: Yield, q: Yield) bool {
-            if (p.away != q.away) return p.away < q.away;
-            return p.v < q.v;
+            return p.away < q.away;
         }
     };
     /// An arc of the given edges a smooth vertex ends (`yieldSmooth`).
@@ -466,7 +491,7 @@ pub const Overlay = struct {
         given: u32,
 
         fn lessThan(_: void, x: ArcAt, y: ArcAt) bool {
-            return x.v < y.v or (x.v == y.v and x.given < y.given);
+            return x.v < y.v;
         }
     };
     const Added = struct { edge: InputEdge, input: u32 };
@@ -713,7 +738,7 @@ pub const Overlay = struct {
             fn visit(ask: *@This(), item: u32) bool {
                 work.add(.overlay_smooth, 1);
                 const y = ask.runs[item];
-                if (y.group != ask.x.group or !goesOver(y.stroke, ask.x.stroke.arc.?, ask.x.at(ask.end))) return true;
+                if (!goesOver(y.stroke, ask.x.at(ask.end))) return true;
                 ask.overlay.toldApart(ask.x, y, ask.end) catch |e| ask.refused.caught(e) catch unreachable;
                 return true;
             }
@@ -930,12 +955,10 @@ pub const Overlay = struct {
         return alike;
     }
 
-    /// Whether `stroke`, a run with two ends, goes over `p`, an end of a run of `arc`'s circle,
-    /// along it the same way, past any whole circles it goes round.
-    fn goesOver(stroke: Stroke, arc: Arc, p: Vec2) bool {
-        const its = stroke.arc orelse return false;
-        if (its.ccw != arc.ccw or !std.mem.eql(u64, &circleBits(its), &circleBits(arc))) return false;
-        return stroke.turn > 0 and !sameBits(stroke.a, stroke.b) and onArcStrictly(stroke.a, stroke.b, its, p);
+    /// Whether `stroke`, a run of arcs with two ends, goes over `p`, an end of a run of its
+    /// circle the same way round, past any whole circles it goes round.
+    fn goesOver(stroke: Stroke, p: Vec2) bool {
+        return stroke.turn > 0 and !sameBits(stroke.a, stroke.b) and onArcStrictly(stroke.a, stroke.b, stroke.arc.?, p);
     }
 
     /// How many vertices the cutting made: the crossings and touches at no corner given. One
@@ -1001,7 +1024,10 @@ pub const Overlay = struct {
             }
             const east: Vec2 = .{ arc.c[0] + arc.r, arc.c[1] };
             const first = try self.at(arc, east, NO_VERTEX);
-            return .{ first, try self.at(arc, if (o.joints.items[first] == .smooth) .{ arc.c[0] - arc.r, arc.c[1] } else oppositeOn(arc, o.point(first)), first) };
+            // Across from the east itself is the west: `oppositeOn` is that but for a last bit, one radius in
+            // nine, and a seam may not move by it where a corner lies the zone from it
+            const across: Vec2 = if (o.joints.items[first] == .smooth) .{ arc.c[0] - arc.r, arc.c[1] } else oppositeOn(arc, o.point(first));
+            return .{ first, try self.at(arc, across, first) };
         }
 
         /// A vertex of the circle at `q`: the plain vertex it gives way to, unless that is
@@ -1145,7 +1171,8 @@ pub const Overlay = struct {
                 while (end < past and ends.items[end].kind == kind) end += 1;
                 defer at = end;
                 const both = @min(middle - at, end - middle);
-                if (kind != 0) for (ends.items[at..][0..both], ends.items[middle..][0..both]) |x, y| goOn(next, x.slot, y.slot, turnBetween(x.p, y.p, circles[x.slot / 2].?));
+                // At one place, a rounding apart at the most: no gap to add
+                if (kind != 0) for (ends.items[at..][0..both], ends.items[middle..][0..both]) |x, y| goOn(next, x.slot, y.slot, 0);
                 if (over == 0) continue;
                 // Written behind where it is read
                 for ([2][2]usize{ .{ at + both, middle }, .{ middle + both, end } }) |left| {
@@ -1197,15 +1224,6 @@ pub const Overlay = struct {
         return there + std.math.tau * @round((given - there) / std.math.tau);
     }
 
-    /// The turn from `p` on to `q`, near it, the way `arc` runs, negative where it is back.
-    fn turnBetween(p: Vec2, q: Vec2, arc: Arc) f64 {
-        if (sameBits(p, q)) return 0;
-        const u = vec.sub2(p, arc.c);
-        const v = vec.sub2(q, arc.c);
-        const on = trig.atan2(vec.cross2(u, v), vec.dot2(u, v));
-        return if (arc.ccw) on else -on;
-    }
-
     /// `joinArcs` of an input's ends that meet none at their own place: grouped through any two
     /// within the zone, the arcs of one circle and way round go on as each other where as many
     /// of them arrive in a group as leave (`joinInOrder`), and are corners where not, the
@@ -1223,8 +1241,7 @@ pub const Overlay = struct {
             group: []const u32,
             fn lessThan(c: @This(), x: u32, y: u32) bool {
                 if (c.group[x] != c.group[y]) return c.group[x] < c.group[y];
-                if (c.ends[x].kind != c.ends[y].kind) return c.ends[x].kind < c.ends[y].kind;
-                return x < y;
+                return c.ends[x].kind < c.ends[y].kind;
             }
         };
         std.mem.sort(u32, order_by, ByGroup{ .ends = ends, .group = group }, ByGroup.lessThan);
@@ -1292,7 +1309,6 @@ pub const Overlay = struct {
     /// Whether as many of `ends` arrive as leave in each of their groups through any two within
     /// the zone: whether the weld closes them.
     fn closes(self: *const Overlay, ends: []const EdgeEnd) Error!bool {
-        if (ends.len == 0) return true;
         const allocator = self.allocator;
         const group = try allocator.alloc(u32, ends.len);
         defer allocator.free(group);
@@ -1377,7 +1393,7 @@ pub const Overlay = struct {
             }
             var open = false;
             for (self.given.items[start..end]) |g| {
-                open = open or over[g.a] != 0 or over[g.b] != 0;
+                open = open or over[g.a] != 0;
             }
             if (open and try self.givenClosed(input)) return error.NotOnePoint;
             for (self.given.items[start..end]) |g| {
@@ -1555,9 +1571,15 @@ pub const Overlay = struct {
 
     /// Notes at the vertex crossing `c` made what it was computed at, the largest of the
     /// crossings welded there.
+    ///
+    /// A touch hangs on the band it was read at (`contact`), the whole overlay's size: two circles of
+    /// a few units from a sheet computed 4e5 out cross by 1e-10 and touch there. Said to be computed
+    /// at their own reach, the two were two crossings to the next step, 1.5e-4 apart, and the sheet
+    /// was refused as crossing itself.
     fn computeCrossing(self: *Overlay, c: Meeting) void {
         const at = &self.computed.items[c.v];
         at.* = @max(at.*, self.computedOn(self.given.items[c.i]), self.computedOn(self.given.items[c.j]));
+        if (c.touch) at.* = @max(at.*, self.source_size);
     }
 
     /// What a point made on the given edge `g` is computed at, as `Body.computedOn` for a body's:
@@ -1897,10 +1919,7 @@ pub const Overlay = struct {
                     if (at.contains((@as(u64, v) << 32) | c.input)) shared = true;
                 }
                 if (shared) continue :vertices;
-                const d = if (e.arc) |arc|
-                    (if (onArcStrictly(pa, pb, arc, p)) offCircle(arc, p) else @min(vec.distance2(p, pa), vec.distance2(p, pb)))
-                else
-                    segmentDistance2(pa, pb, p);
+                const d = (InputEdge{ .a = pa, .b = pb, .arc = e.arc }).distance(p);
                 // On the edge or not the cutting decided (`cutAt`); past it, near or not
                 switch (canonical.verdict(&.{canonical.Comparison.distance(d, limit, band_size)})) {
                     .apart => {},
@@ -2034,10 +2053,7 @@ pub const Overlay = struct {
                     end = canonical.either(end, canonical.verdict(&.{canonical.Comparison.distance(vec.distance2(p, o.point(v)), o.tol.zone, size)}));
                 }
                 if (end == .same) continue;
-                const d = if (e.arc) |circle|
-                    (if (onArcStrictly(pa, pb, circle, p)) offCircle(circle, p) else @min(vec.distance2(p, pa), vec.distance2(p, pb)))
-                else
-                    segmentDistance2(pa, pb, p);
+                const d = (InputEdge{ .a = pa, .b = pb, .arc = e.arc }).distance(p);
                 // Within the zone of the edge the two meet there, the curve on it as a
                 // vertex within the zone is cut onto it: the overlay's (a touch, or pieces
                 // one to the zone)
@@ -2083,7 +2099,7 @@ pub const Overlay = struct {
     /// circle between vertices that stay; an arc does not end where it starts, so a run
     /// back to the one vertex it leaves, or to one on the same ray from the centre
     /// (`runGoesRound`), keeps one smooth vertex, placed opposite that vertex through the
-    /// circle's centre, and a closed run keeps two, its least and its greatest by x, then y.
+    /// circle's centre, and a closed run keeps both of its two (`Anchors.pair`).
     /// Which stay is decided here once, for the circle and not for
     /// any input's run of it: every input's and copy's arcs of the circle end at each of
     /// its smooth vertices (`cutAt`), so all are one map. A vertex kept lies on the circle
@@ -2178,12 +2194,8 @@ pub const Overlay = struct {
             const last = run_vertices.items.len - 1;
             var kept: [2]usize = .{ last, last };
             if (closed) {
-                kept = .{ 0, 0 };
-                for (run_vertices.items[0..last], 0..) |w, k| {
-                    if (vec.pointBefore2(self.point(w), self.point(run_vertices.items[kept[0]]))) kept[0] = k;
-                    if (vec.pointBefore2(self.point(run_vertices.items[kept[1]]), self.point(w))) kept[1] = k;
-                }
-                if (kept[0] > kept[1]) std.mem.swap(usize, &kept[0], &kept[1]);
+                std.debug.assert(last == 2);
+                kept = .{ 0, 1 };
             } else if (self.runGoesRound(run_vertices.items, run_edges.items)) {
                 // The one vertex kept stands opposite the run's own, through the circle's
                 // centre: the run's first smooth vertex moved there
@@ -2193,10 +2205,8 @@ pub const Overlay = struct {
                 self.points.items[run_vertices.items[1]] = .{ opposite[0], opposite[1], 0 };
                 kept = .{ 1, 1 };
             }
-            // A closed run rotated to start at its first kept vertex
-            const stops = [3]usize{ kept[0], kept[1], if (closed) kept[0] + last else last };
-            var piece_start: usize = if (closed) kept[0] else 0;
-            for (stops) |stop| {
+            var piece_start: usize = 0;
+            for ([3]usize{ kept[0], kept[1], last }) |stop| {
                 if (stop == piece_start) continue;
                 try self.mergedPiece(run_vertices.items, run_edges.items, piece_start, stop, &merged, &merged_contributions);
                 piece_start = stop;
@@ -2275,7 +2285,7 @@ pub const Overlay = struct {
     fn runGoesRound(self: *const Overlay, vertices: []const u32, run_edges: []const u32) bool {
         const p = vertices[0];
         const q = vertices[vertices.len - 1];
-        return p == q or oneRay(self.point(p), self.point(q), self.edges.items[run_edges[0]].arc.?.c) or self.runTurnsBack(vertices, run_edges);
+        return oneRay(self.point(p), self.point(q), self.edges.items[run_edges[0]].arc.?.c) or self.runTurnsBack(vertices, run_edges);
     }
 
     /// Whether a run of edges round a circle ends past where it starts by its ends' own
@@ -2294,16 +2304,14 @@ pub const Overlay = struct {
         return turnsBack(self.placeOf(p, at_p), self.placeOf(q, at_q), self.point(p), self.point(q), along);
     }
 
-    /// The run's edges from vertex `from` to `to` (indices into `vertices`, `to` past the
-    /// end wrapping round a closed run) as one edge onto `out`, its contributions the
+    /// The run's edges from vertex `from` to `to` (indices into `vertices`) as one edge onto `out`, its contributions the
     /// first edge's, read the way the run goes.
     fn mergedPiece(self: *const Overlay, vertices: []const u32, run_edges: []const u32, from: usize, to: usize, out: *std.ArrayList(Edge), contributions: *std.ArrayList(Contribution)) Error!void {
         const allocator = self.allocator;
-        const count = run_edges.len;
-        const p = vertices[if (from > count) from - count else from];
-        const q = vertices[if (to > count) to - count else to];
-        const first = self.edges.items[run_edges[if (from >= count) from - count else from]];
-        const last = self.edges.items[run_edges[if (to - 1 >= count) to - 1 - count else to - 1]];
+        const p = vertices[from];
+        const q = vertices[to];
+        const first = self.edges.items[run_edges[from]];
+        const last = self.edges.items[run_edges[to - 1]];
         const back = first.a != p;
         const arc = first.arc.?;
         const forward = p < q;
@@ -2517,7 +2525,6 @@ pub const Overlay = struct {
             }
             for (0..its.len) |c| {
                 const v = its[if (along) c else its.len - 1 - c].vertex;
-                if (v == from.v) continue;
                 try self.piece(&merged, g, from, .{ .v = v });
                 from = .{ .v = v };
             }
@@ -3376,7 +3383,7 @@ pub const Overlay = struct {
         // line tangent to another circle crossed it, the two cuts on the ray through the
         // crossing exactly once moved, was cut again at every vertex of the circle, its
         // faces taking in the disc (the overlay's moved arrangement on 9015ab26, dz)
-        const arc: ?Arc = if (g.arc) |given_arc| (if (back or (a != b and oneRay(self.point(a), self.point(b), given_arc.c))) null else .{ .c = given_arc.c, .r = given_arc.r, .ccw = if (forward) given_arc.ccw else !given_arc.ccw }) else null;
+        const arc: ?Arc = if (g.arc) |given_arc| (if (back or oneRay(self.point(a), self.point(b), given_arc.c)) null else .{ .c = given_arc.c, .r = given_arc.r, .ccw = if (forward) given_arc.ccw else !given_arc.ccw }) else null;
         const key = EdgeKey{ .a = a, .b = b, .arc = if (arc) |piece_arc| arcKey(piece_arc) else 0 };
         try merged.ensureUnusedCapacity(self.allocator, 1);
         const entry = merged.getOrPutAssumeCapacity(key);
@@ -3565,15 +3572,6 @@ pub const Overlay = struct {
                 .at_tolerance => return error.AtTolerance,
             }
         }
-        // Every member of one welded circle: the keeper keeps its bits, so its smooth
-        // vertices still read it as theirs (`mergeableAt`, `smooth_circles`)
-        const one_circle = for (group, 0..) |y, o| {
-            if (union_find.rootOf(root, @intCast(o)) != k) continue;
-            const arc = self.edges.items[y].arc orelse break false;
-            const own = first.arc orelse break false;
-            if (!oneCircle(arc, own)) break false;
-        } else true;
-        if (one_circle) return .{ .edge = group[k] };
         var bulges: std.ArrayList(f64) = .empty;
         defer bulges.deinit(self.allocator);
         for (group, 0..) |y, o| {
@@ -3627,7 +3625,7 @@ pub const Overlay = struct {
             if (union_find.rootOf(root, @intCast(i)) != k) continue;
             for (group[i + 1 ..], i + 1..) |y, j| {
                 const other = self.edges.items[y].arc orelse continue;
-                if (arc.ccw != other.ccw and std.mem.eql(u64, &circleBits(arc), &circleBits(other)) and union_find.rootOf(root, @intCast(j)) == k) return true;
+                if (std.mem.eql(u64, &circleBits(arc), &circleBits(other)) and union_find.rootOf(root, @intCast(j)) == k) return true;
             }
         }
         return false;
@@ -4238,25 +4236,30 @@ const Span = struct {
 
 /// Which way a boundary turns at `v`, arriving along the curve from `a` (straight, or along
 /// `arc`) with tangent `t1` there and leaving along the curve to `b` (straight, or along
-/// `next_arc`) with tangent `t2`: positive to the left, negative to the right. Within a
-/// quarter turn of straight on, the tangents' cross: the turn's size and side are the
-/// tangents' alone, however the curves bend. Past it, the side as the overlay orders the
-/// two curves about `v` (`orderAbout`), +1 or −1: at
-/// a cusp (an arc ending tangent to a line) the tangents oppose and their cross is 0 or a
-/// rounding either way, while the turn is a half turn to the side the face lies on, which
-/// only the curves' bend tells; elsewhere the two agree, the overlay having cut the curves
-/// where they cross. The offset's corners and the convexity query decide a corner by it
+/// `next_arc`) with tangent `t2`: positive to the left, negative to the right. The tangents'
+/// cross: the turn's size and side are the tangents' alone, however the curves bend. But at a
+/// cusp (an arc ending tangent to a line), the tangents opposite within `tol`'s angle, where their
+/// cross is 0 or a rounding either way, it is a half turn to the side the face lies on, which only
+/// the curves' bend tells: the side as the overlay orders the two curves about `v`
+/// (`orderAbout`), +1 or −1, and the cross where they never part by the zone and have no order.
+///
+/// Past a quarter turn the order was asked at once. An arc of a radius of the zone after a corner
+/// of 96° has its chord straight on, and read by it, as an arc the zone from its chord is, the turn
+/// was 0: the offset's join there was left out, a wedge of 24° as long as the distance.
+///
+/// The offset's corners and the convexity query decide a corner by it
 /// (the fuzzer, 2026-11-14: a round join at a cusp left out in place and put in turned;
 /// a reflex cusp taken for convex).
-pub fn turnAt(v: Vec2, a: Vec2, arc: ?Arc, t1: Vec2, b: Vec2, next_arc: ?Arc, t2: Vec2, zone: f64) f64 {
-    if (vec.dot2(t1, t2) >= 0) return vec.cross2(t1, t2);
+pub fn turnAt(v: Vec2, a: Vec2, arc: ?Arc, t1: Vec2, b: Vec2, next_arc: ?Arc, t2: Vec2, tol: Tolerance) f64 {
+    const cross = vec.cross2(t1, t2);
+    if (canonical.verdict(&.{canonical.Comparison.angle(1 + vec.dot2(t1, t2), tol.angle)}) == .apart) return cross;
     const back: ?Arc = if (arc) |circle| .{ .c = circle.c, .r = circle.r, .ccw = !circle.ccw } else null;
     // Left when the curve back lies within a half turn counter-clockwise of the one ahead:
     // the face, between them that way round, is the narrower side
-    return switch (orderAbout(v, leaving(v, b, next_arc, zone), leaving(v, a, back, zone))) {
+    return switch (orderAbout(v, leaving(v, b, next_arc, tol.zone), leaving(v, a, back, tol.zone))) {
         .ccw => 1,
         .cw => -1,
-        .along_same, .along_opposite => 0,
+        .along_same, .along_opposite => cross,
     };
 }
 
@@ -5198,13 +5201,13 @@ fn canonicalEnds(ends: [2]Vec2) [2]Vec2 {
     return if (vec.pointBefore2(ends[1], ends[0])) .{ ends[1], ends[0] } else ends;
 }
 
-/// Two segments' ends (`canonicalEnds`), the segments in the order of their ends by x
-/// then y: the order their crossing is built in, whichever is given first (`lineLine`).
+/// Two segments' ends (`canonicalEnds`), the segments in the order of their lesser ends by x
+/// then y: the order their crossing is built in, whichever is given first (`lineLine`). Two from
+/// one point don't cross.
 fn canonicalPair(p: [2]Vec2, q: [2]Vec2) [2][2]Vec2 {
     const x = canonicalEnds(p);
     const y = canonicalEnds(q);
-    const y_first = vec.pointBefore2(y[0], x[0]) or (y[0][0] == x[0][0] and y[0][1] == x[0][1] and vec.pointBefore2(y[1], x[1]));
-    return if (y_first) .{ y, x } else .{ x, y };
+    return if (vec.pointBefore2(y[0], x[0])) .{ y, x } else .{ x, y };
 }
 
 /// Where the segment between `ends` crosses a line, by the ends' turns about it, of opposite signs:
@@ -6222,14 +6225,6 @@ fn footOn(a: Vec2, b: Vec2, p: Vec2) Vec2 {
 /// Whether `a` and `b`, two points, lie on one ray from `c`, exactly (`orient2d`).
 fn oneRay(a: Vec2, b: Vec2, c: Vec2) bool {
     return predicates.orient2d(c, a, b) == 0 and vec.dot2(vec.sub2(a, c), vec.sub2(b, c)) > 0;
-}
-
-/// How far `p` lies from the segment from `a` to `b`.
-fn segmentDistance2(a: Vec2, b: Vec2, p: Vec2) f64 {
-    const d = vec.sub2(b, a);
-    const len2 = vec.dot2(d, d);
-    const t = if (len2 > 0) std.math.clamp(vec.dot2(vec.sub2(p, a), d) / len2, 0, 1) else 0;
-    return vec.distance2(p, vec.addScaled2(a, d, t));
 }
 
 /// The size of a point, its length from the origin: what its distances are rounded at, as

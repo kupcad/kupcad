@@ -18,6 +18,7 @@ const primitives = @import("../construct/primitives.zig");
 const overlay = @import("overlay.zig");
 const overlap = @import("overlap.zig");
 const query = @import("query.zig");
+const boolean = @import("boolean.zig");
 const Vec2 = vec.Vec2;
 const Outline = []const primitives.OutlineEdge;
 
@@ -27,6 +28,12 @@ const tol = Tolerance.fromZone(1e-5);
 const AREA_CLOSE: f64 = 1e-3;
 const QUARTER_TURNS = [_]Vec2{ .{ 1, 0 }, .{ 0, 1 }, .{ -1, 0 }, .{ 0, -1 } };
 const SHIFTS = [_]Vec2{ .{ 0, 0 }, .{ 3e5, -3e5 } };
+/// Two circles of one outline that cross by less than a far computed sheet's rounding, as such a
+/// sheet's outlines may: their radii, how deep they cross, and what every point of theirs was
+/// computed at.
+const FAR_TOUCH_RADII = [2]f64{ 6.45074867764219, 4.838061508231643 };
+const FAR_TOUCH_DEPTHS = [_]f64{ -1e-10, 0, 1e-10, 3e-10 };
+const FAR_TOUCH_COMPUTED = [_]f64{ 1e5, 4.324816840769462e5, 3e6 };
 const MOST_OUTLINES: usize = 6;
 const MOST_EDGES: usize = 24;
 /// How a case may be refused: a feature under the minimum size, or a distance at a
@@ -2079,6 +2086,36 @@ test "planar: an outline given closed whose corner's two ends are apart, beside 
     };
 }
 
+test "planar: an outline the weld opened is refused whichever of its edges comes first, and beside an input given open too" {
+    talloc.begin();
+    defer talloc.end();
+    for (APART, 0..) |case, c| for (0..case.arcs.len + 2) |first| for ([_]?bool{ null, false, true }) |beside| {
+        errdefer std.debug.print("case {d}, from edge {d}, a line before it {?}\n", .{ c, first, beside });
+        const n = case.arcs.len;
+        const arc: overlay.Arc = .{ .c = .{ 0, 0 }, .r = case.r * tol.zone, .ccw = true };
+        var edges: [8]primitives.OutlineEdge = undefined;
+        for (case.arcs, edges[0..n]) |ends, *e| e.* = .{ .a = vec.scale2(ends[0], tol.zone), .b = vec.scale2(ends[1], tol.zone), .arc = arc };
+        const from = vec.addScaled2(edges[n - 1].b, case.ends[0], tol.zone);
+        const to = vec.addScaled2(edges[0].a, case.ends[1], tol.zone);
+        edges[n] = .{ .a = from, .b = if (case.sector) .{ 0, 0 } else to };
+        edges[n + 1] = .{ .a = .{ 0, 0 }, .b = to };
+        const count = n + @as(usize, if (case.sector) 2 else 1);
+        var o = overlay.Overlay.init(talloc.allocator(), tol);
+        defer o.deinit();
+        for ([_]bool{ true, false, true }, 0..) |line, k| {
+            if (line) {
+                if (beside == null or beside.? != (k == 0)) continue;
+                _ = try o.addInput();
+                try o.addEdge(.{ .a = .{ 50, 50 }, .b = .{ 60, 50 } });
+                continue;
+            }
+            _ = try o.addInput();
+            for (0..count) |i| try o.addEdge(edges[(first + i) % count]);
+        }
+        try testing.expectError(error.NotOnePoint, o.run());
+    };
+}
+
 /// The point `s` along the circle of radius `r` through the origin from its top there, `out`
 /// above it: near the origin, without the rounding of the circle's own size.
 fn onTop(r: f64, s: f64, out: f64) Vec2 {
@@ -2261,5 +2298,38 @@ test "sketch: a disc a triangle's tip touches beside its circle's seam, a whole 
         try test_helpers.expectValid(&sheet);
         const measured = try @import("../measure/mass.zig").mass(&sheet, .{}, &diag);
         try testing.expectApproxEqRel((std.math.pi + 2) * r * r, measured.area, 1e-9);
+    };
+}
+
+test "planar: two circles touching to the rounding of a sheet computed far out touch for the next step too" {
+    talloc.begin();
+    defer talloc.end();
+    const allocator = talloc.allocator();
+    for (FAR_TOUCH_COMPUTED) |computed| for (FAR_TOUCH_DEPTHS) |depth| for (0..Frame.COUNT) |f| for ([_]bool{ false, true }) |inside| {
+        errdefer std.debug.print("computed at {d}, {e} deep, inside {}, frame {d}\n", .{ computed, depth, inside, f });
+        const frame = Frame.of(f);
+        const r, const s = FAR_TOUCH_RADII;
+        const apart = if (inside) r - s + depth else r + s - depth;
+        var diag = Diagnostics.init(allocator);
+        defer diag.deinit();
+        var rings: [2][2]overlay.InputEdge = undefined;
+        for (&rings, [_]Vec2{ .{ 0, 0 }, .{ 0, apart } }, [_]f64{ r, s }) |*ring, c, radius| {
+            const arc: overlay.Arc = .{ .c = c, .r = radius, .ccw = true };
+            const east: Vec2 = .{ c[0] + radius, c[1] };
+            const west: Vec2 = .{ c[0] - radius, c[1] };
+            for (ring, [2][2]Vec2{ .{ east, west }, .{ west, east } }) |*e, ends| {
+                const moved = frame.edge(.{ .a = ends[0], .b = ends[1], .arc = arc });
+                e.* = .{ .a = moved.a, .b = moved.b, .arc = moved.arc, .computed_at = .{ computed, computed } };
+            }
+        }
+        var sheet = try boolean.evenOddEdges(allocator, tol, &.{ &rings[0], &rings[1] }, &diag);
+        defer sheet.deinit();
+        try overlap.check(allocator, &sheet, &diag);
+        var far = try primitives.outlines(allocator, tol, &.{&.{ .{ .a = .{ 1e3, 0 }, .b = .{ 1001, 0 } }, .{ .a = .{ 1001, 0 }, .b = .{ 1001, 1 } }, .{ .a = .{ 1001, 1 }, .b = .{ 1e3, 0 } } }}, &diag);
+        defer far.deinit();
+        var both = try boolean.boolean(allocator, &.{ &sheet, &far }, .@"union", .{}, &diag);
+        defer both.deinit();
+        try testing.expectEqual(sheet.edges.items.len + 3, both.edges.items.len);
+        try testing.expectApproxEqRel(std.math.pi * (if (inside) r * r - s * s else r * r + s * s) + 0.5, try test_helpers.areaOf(&both), 1e-9);
     };
 }

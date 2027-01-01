@@ -1117,3 +1117,32 @@ test "hull: a vertex ending one chain of a circle's arcs competes with the circl
         try expectGapCase(-depth, height, along);
     };
 }
+
+test "hull: a tangent's point on a disc is computed at the size of the other circle it touches, and of a corner at what the corner was" {
+    const allocator = testing.allocator;
+    var diag = Diagnostics.init(allocator);
+    defer diag.deinit();
+    const apart = 3e5;
+    var round = try primitives.circle(allocator, tol, 1, &diag);
+    defer round.deinit();
+    var large = try primitives.circle(allocator, tol, 1.5, &diag);
+    defer large.deinit();
+    var far = try transform.transform(allocator, &large, &Affine.translate(.{ apart, 0, 0 }), .{}, &diag);
+    defer far.deinit();
+    // Given there, not moved: its corners are as exact as any
+    var plate = try primitives.polygon(allocator, tol, &.{ .{ apart, -1 }, .{ apart + 1, 0 }, .{ apart, 1 } }, &diag);
+    defer plate.deinit();
+    for ([_]*const Body{ &far, &plate }, [_]bool{ true, false }) |other, is_disc| {
+        var joined = try hull.hull(allocator, &.{ &round, other }, .{}, &diag);
+        defer joined.deinit();
+        var near: usize = 0;
+        for (joined.vertices.items) |v| {
+            const p = joined.geometry.point(v.point);
+            if (@abs(p[0]) > 2) continue;
+            near += 1;
+            errdefer std.debug.print("{any}, the other a disc {}: {d}\n", .{ p, is_disc, v.computed_at });
+            try testing.expectEqual(is_disc and p[0] > -0.5, v.computed_at >= apart);
+        }
+        try testing.expect(near >= 2);
+    }
+}
