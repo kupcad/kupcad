@@ -298,7 +298,7 @@ const Merging = struct {
             const of, const other = pair;
             // On a plane of the larger to rounding: the smaller's are no nearer, and a flat of many
             // triangles is not measured again for each it takes
-            if (of == smaller and joint.planes.count > 0 and joint.planes.items[0].off <= band) break;
+            if (joint.planes.count > 0 and joint.planes.items[0].off <= band) break;
             for (self.parts[of].planes.slice()) |held| {
                 const off = @max(held.off, self.offPlane(other, held.triangle, limit + band) orelse continue);
                 if (off >= limit - band) {
