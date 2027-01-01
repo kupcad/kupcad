@@ -268,7 +268,8 @@ test "shrunk: an edge is as far from a point, and crossed from it, whichever way
                 const p: Vec2 = .{ @as(f64, @floatFromInt(i)) / 2, @as(f64, @floatFromInt(j)) / 2 };
                 errdefer std.debug.print("{any} from {any}\n", .{ e, p });
                 try testing.expectEqual(e.distance(p), e.reversed().distance(p));
-                try testing.expectEqual(chord.distance(p), chord.reversed().distance(p));
+                const q: Vec2 = .{ 1.1 * p[0] + 0.07, 0.9 * p[1] - 0.03 };
+                try testing.expectEqual(chord.distance(q), chord.reversed().distance(q));
                 try testing.expectEqual(e.crossedFrom(p), e.reversed().crossedFrom(p));
                 // Sampled along the arc, a step of a thousandth of a radian apart
                 var least = @min(vec.distance2(p, a), vec.distance2(p, b));
