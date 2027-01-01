@@ -3,6 +3,10 @@ const testing = std.testing;
 const vec = @import("../math/vec.zig");
 const curves = @import("../geometry/curves.zig");
 const canonical = @import("../geometry/canonical.zig");
+const Tolerance = @import("../tolerance.zig").Tolerance;
+const diagnostics = @import("../diagnostics.zig");
+const primitives = @import("../construct/primitives.zig");
+const check = @import("check.zig");
 const cover = @import("cover.zig");
 const Vec3 = vec.Vec3;
 
@@ -59,4 +63,46 @@ test "cover: a spline whose own end is past its vertex, on a slant, is put on th
         try testing.expectEqual([2]f64{ 0, 1 }, ends);
         for (ends, at) |t, p| try testing.expect(vec.distance(curve.eval(t), p) <= canonical.roundingAt(4));
     };
+}
+
+test "cover: an end where the curve stands still is left where it is" {
+    // Two control points at one place: no speed there, and no way along it
+    const knots = [_]f64{ 0, 0, 0, 1, 1, 1 };
+    const points = [_]vec.Vec4{ .{ 0, 0, 0, 1 }, .{ 0, 0, 0, 1 }, .{ 2, 0, 0, 1 } };
+    const curve: curves.Curve = .{ .nurbs = .{ .degree = 2, .knots = &knots, .points = &points } };
+    try testing.expectEqual([2]f64{ 0, 1 }, cover.endsAtVertices(curve, .{ 0, 1 }, .{ .{ -0.5 * ZONE, 0, 0 }, .{ 2, 0, 0 } }));
+}
+
+test "cover: a spline's end at its vertex to rounding keeps its control point bit for bit" {
+    const knots = [_]f64{ 0, 0, 0, 1, 1, 1 };
+    const given = [_]vec.Vec4{ .{ 0, 0, 0, 1 }, .{ 1, 1, 0, 1 }, .{ 2, 0, 0, 1 } };
+    var points = given;
+    const curve: curves.Curve = .{ .nurbs = .{ .degree = 2, .knots = &knots, .points = &points } };
+    const ends = cover.splineEndsAtVertices(curve.nurbs, &points, .{ 0, 1 }, .{ .{ 0, 1e-16, 0 }, .{ std.math.nextAfter(f64, 2, 3), 0, 0 } });
+    try testing.expectEqual([2]f64{ 0, 1 }, ends);
+    try testing.expectEqual(given, points);
+}
+
+test "cover: a move that finds an edge farther off its faces than it was records the rounding it had there as none, on a sheet's boundary too" {
+    // A square's plane beside its edges by part of the rounding, none to record, and after the move
+    // by more than that, which the move did not decide: the record stays none, for the checker
+    var diag = diagnostics.Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const tol = Tolerance.fromZone(ZONE);
+    const rounding = check.offUnrecorded(tol);
+    var was = try primitives.polygon(testing.allocator, tol, &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } }, &diag);
+    defer was.deinit();
+    was.geometry.planes.items[0].frame.origin[2] = 0.5 * rounding;
+    var now = try was.clone(testing.allocator);
+    defer now.deinit();
+    now.geometry.planes.items[0].frame.origin[2] = 3 * rounding;
+    try cover.coverBody(&now, .{ .moved = .{ .from = &was, .factor = 1 } }, &diag);
+    for (now.edges.items) |e| try testing.expectEqual(0, e.off_face);
+    // And where it was that far already, and said so, the distance is its record still
+    try cover.coverBody(&now, .accepted, &diag);
+    for (now.edges.items) |e| try testing.expectApproxEqRel(3 * rounding, e.off_face, 1e-9);
+    var again = try now.clone(testing.allocator);
+    defer again.deinit();
+    try cover.coverBody(&again, .{ .moved = .{ .from = &now, .factor = 1 } }, &diag);
+    for (again.edges.items) |e| try testing.expectApproxEqRel(3 * rounding, e.off_face, 1e-9);
 }
