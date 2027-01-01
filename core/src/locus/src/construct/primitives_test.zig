@@ -14,6 +14,7 @@ const Body = @import("../topology/body.zig").Body;
 const traverse = @import("../topology/traverse.zig");
 const check = @import("../topology/check.zig");
 const primitives = @import("primitives.zig");
+const sew = @import("sew.zig");
 const hull = @import("hull.zig");
 const bbox = @import("../topology/bbox.zig");
 const body_json = @import("../io/body_json.zig");
@@ -1328,4 +1329,73 @@ test "cone: one hardly high across its radius is made and valid, to a point or c
         defer b.deinit();
         try test_helpers.expectValidAt(&b, .global);
     };
+}
+
+test "Builder: a plane asked for with corners is given for them alone, one asked for with none for its frame alone, whichever is asked first" {
+    const frame = geometry.Frame.init(vec.ZERO3, vec.X3, vec.Z3);
+    const off = 0.6 * tol.zone;
+    // Corners of the frame's plane, past the zone off the one within it of the frame
+    const far = [3]Vec3{ .{ 0, 0, -off }, .{ 1, 0, -off }, .{ 0, 1, -off } };
+    for ([_]bool{ false, true }) |cornered_first| {
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var b = try primitives.Builder.init(testing.allocator, tol, .solid, &diag);
+        defer b.deinit();
+        defer b.body.deinit();
+        const first = try b.facingPlane(geometry.Frame.init(.{ 0, 0, off }, vec.X3, vec.Z3), &.{});
+        for ([2]bool{ cornered_first, !cornered_first }) |cornered| {
+            const got = try b.facingPlane(frame, if (cornered) &far else &.{});
+            errdefer std.debug.print("corners first {}, corners {}: {any}\n", .{ cornered_first, cornered, got });
+            if (cornered) {
+                try testing.expect(!got.surface.eql(first.surface));
+                try testing.expectApproxEqAbs(off, got.off, 1e-12);
+            } else {
+                // Another record of this plane there is by now, or the one within the zone
+                try testing.expect(got.shared);
+                try testing.expect(got.off <= tol.zone);
+            }
+        }
+    }
+}
+
+test "sew: a surface that is not closed, or one edge of which two faces run the same way, is no solid's" {
+    for ([_]enum { closed, open, twice }{ .closed, .open, .twice }) |kind| {
+        errdefer std.debug.print("{t}\n", .{kind});
+        var diag = Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var b = try primitives.Builder.init(testing.allocator, tol, .solid, &diag);
+        defer b.deinit();
+        defer b.body.deinit();
+        const p = [4]Vec3{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 1 } };
+        var v: [4]types.VertexIndex = undefined;
+        for (p, &v) |at, *to| to.* = try b.vertex(at);
+        var edges: [4][3]sew.EdgeSpec = undefined;
+        var specs: [4]sew.FaceSpec = undefined;
+        for ([4][3]u2{ .{ 0, 2, 1 }, .{ 0, 1, 3 }, .{ 1, 2, 3 }, .{ 0, 3, 2 } }, &edges, &specs, 0..) |c, *e, *spec, i| {
+            // The last one wound the other way, every edge of it run as its neighbour runs it
+            const corners = if (kind == .twice and i == 3) [3]u2{ c[0], c[2], c[1] } else c;
+            for (e, 0..) |*to, k| to.* = try b.straight(v[corners[k]], v[corners[(k + 1) % 3]]);
+            const normal = vec.normalized(vec.cross(vec.sub(p[c[1]], p[c[0]]), vec.sub(p[c[2]], p[c[0]]))).?;
+            spec.* = .{ .surface = try b.plane(geometry.Frame.init(p[c[0]], vec.normalized(vec.sub(p[c[1]], p[c[0]])).?, normal), &.{}), .loops = &.{} };
+        }
+        var loops: [4][1]sew.LoopSpec = undefined;
+        for (&specs, &loops, &edges) |*spec, *l, *e| {
+            l[0] = .{ .edges = e };
+            spec.loops = l;
+        }
+        const sewn = sew.sew(&b.body, specs[0..if (kind == .open) 3 else 4], .outer);
+        if (kind == .closed) _ = try sewn else try testing.expectError(error.NotManifold, sewn);
+    }
+}
+
+test "hull: a face that holds its corners to rounding has no edge said to be off it" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    const turn = mat.Affine.rotate(vec.normalized(.{ 0.3, 0.5, 0.8 }).?, 1.1);
+    var corners: [8]Vec3 = undefined;
+    for (&corners, 0..) |*p, i| p.* = turn.point(.{ @floatFromInt(3 * (i & 1)), @floatFromInt(2 * (i >> 1 & 1)), @floatFromInt(i >> 2) });
+    var body = try @import("hull.zig").hull(testing.allocator, tol, &corners, &diag);
+    defer body.deinit();
+    try testing.expectEqual(6, body.counts().faces);
+    for (body.edges.items) |e| try testing.expectEqual(0, e.off_face);
 }

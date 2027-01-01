@@ -549,20 +549,14 @@ pub const Builder = struct {
     /// (a sheet's vertex off its arc's circle within the zone) sweeps edges off their
     /// faces' surfaces by as much, which the gaps carry, as OCCT's `SameParameter` grows an
     /// edge's tolerance to its pcurves. The primitives' edges lie on their faces: a cylinder's
-    /// and a cone's (`apart`, their height) to rounding, which a cone's half angle, all but a
-    /// right one where it is wide and low, grows by the width over the height
-    /// (`v = height / cos`), and nothing is measured where that is within the approximation
-    /// tolerance a pcurve may lift by. Not where the two ends are as near as the made-solid
-    /// rules read: under the zone they share records, and an edge is off its face by the height.
+    /// and a cone's (`apart`, their height) to rounding, however wide and low. Not where the two
+    /// ends are as near as the made-solid rules read: under the zone they share records, and an
+    /// edge is off its face by the height.
     fn covered(self: *Builder) Error!void {
         if (self.body.kind != .solid or self.made == null) return;
         // A sphere's and a torus's edges lie on their faces, circles of the same numbers
         if (self.apart == null and self.across != null) return;
-        if (self.apart) |apart| {
-            const extent = check.extentOf(&self.body);
-            const lift = canonical.roundingAt(extent * (1 + extent / apart));
-            if (lift < self.body.tol.approx and !overlap.mayRefuseMade(&self.body, apart, self.options)) return;
-        }
+        if (self.apart) |apart| if (!overlap.mayRefuseMade(&self.body, apart, self.options)) return;
         for (self.body.edges.items, 0..) |e, i| {
             if (e.flags.tombstone) continue;
             try cover.coverEdge(&self.body, types.EdgeIndex.of(i), .declared, self.diag);

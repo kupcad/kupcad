@@ -1717,7 +1717,14 @@ outputs, each testable alone, and whose intermediate bodies pass the structural 
   which took a point 300 out 240 zones off its place; and every distance from the axis is read
   at one size, the sheet's and the axis's (`ProfileFrame.scale`). By a plain comparison
   first and each vertex's own size after, a disc whose nearest point was the zone past the
-  axis was refused by three codes and in 5 frames of 96 made (find nr, 2026-12-27). A generator's copy of a circle
+  axis was refused by three codes and in 5 frames of 96 made (find nr, 2026-12-27). An arc past the
+  axis by part of the zone is swept as drawn, its vertices there on the axis: what of it lies past
+  is on the torus's tube of the other side, and an edge's distance from a torus is that from the
+  nearer of the two (`check.offFace`). About a half turn the two caps then lie in one plane, over
+  each other by up to twice that, and share their corners there, so no two features are near and
+  `overlap.refuseNear` asks nothing: the sweep, which knows it, asks the rules
+  (`refuseCapsOver`), and what they call a fault is refused `below_feature_size` (2027-01-01).
+  A generator's copy of a circle
   is a record of its own at each split angle, one for each record of the sheet's
   (`CopiedConics`), as OCCT's sweep moves the curve itself: which arcs are of one circle the
   sheet decided (`weldCircles`), and no copy is looked up among the others. An arc centred
@@ -1975,8 +1982,9 @@ point on a plane, in model units, a point passed by at the zone to rounding refu
 `at_tolerance`: relative to the largest coordinate, its band was 1e-11 in place and 3e-7
 moved 3e5 out, and a box with a point 1e-10 over its top, 2e-5 from an edge, was refused a
 sliver in place and made the box moved, the audit of 2026-11-22; refused too a corner
-taken, or a face replaced, by an eye's height over a face the zone to rounding, and a
-point passed by over the hull of the moment within the zone asked again of the final
+taken, or a face replaced, by an eye the zone to rounding from the hull (by its height over
+the face it lay outside of, a corner beyond an edge, clearly farther from the hull than the
+zone, was refused too, 2027-01-01), and a point passed by over the hull of the moment within the zone asked again of the final
 faces: a point over a box's top's middle was refused in place, passed by turned a quarter
 (measured against the first tetrahedron's face along the diagonal alone) and, half a band
 over, a ninth corner, the audit of 2026-12-06, batch 8a; the faces an eye replaces are

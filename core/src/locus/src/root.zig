@@ -182,6 +182,7 @@ test {
     _ = @import("topology/condition_test.zig");
     _ = @import("io/body_json_test.zig");
     _ = @import("construct/primitives_test.zig");
+    _ = @import("construct/hull_faces_test.zig");
     _ = @import("construct/hull_test.zig");
     _ = @import("spatial/bvh_test.zig");
     _ = @import("spatial/treap_test.zig");

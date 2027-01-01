@@ -824,3 +824,30 @@ test "transform: a box less a hull, an edge lifted off a face and leaning on it,
         }
     };
 }
+
+test "transform: a similarity keeps what a body says of its edges: how far they lie off their faces, times its factor, and the ranges of those on no line" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    // Two squares whose bottoms lie half a zone apart on one line of their sheet, and a disc
+    const off = 0.5 * tol.zone;
+    const E = primitives.OutlineEdge;
+    const low = [_]E{ .{ .a = .{ 1, 0 }, .b = .{ 2, 0 } }, .{ .a = .{ 2, 0 }, .b = .{ 2, 1 } }, .{ .a = .{ 2, 1 }, .b = .{ 1, 1 } }, .{ .a = .{ 1, 1 }, .b = .{ 1, 0 } } };
+    const up = [_]E{ .{ .a = .{ 3, off }, .b = .{ 4, off } }, .{ .a = .{ 4, off }, .b = .{ 4, 1 } }, .{ .a = .{ 4, 1 }, .b = .{ 3, 1 } }, .{ .a = .{ 3, 1 }, .b = .{ 3, off } } };
+    const round: primitives.OutlineArc = .{ .c = .{ 7, 0 }, .r = 1, .ccw = true };
+    const disc = [_]E{ .{ .a = .{ 8, 0 }, .b = .{ 6, 0 }, .arc = round }, .{ .a = .{ 6, 0 }, .b = .{ 8, 0 }, .arc = round } };
+    var sheet = try primitives.outlines(testing.allocator, tol, &.{ &low, &up, &disc }, &diag);
+    defer sheet.deinit();
+    for ([_]bool{ false, true }) |solid| {
+        var body = if (solid) try sweep.extrude(testing.allocator, &sheet, .{ 0, 0, 1 }, .{}, &diag) else try transform.transform(testing.allocator, &sheet, &Affine.identity, .{}, &diag);
+        defer body.deinit();
+        const turn = Affine.rotate(vec.normalized(.{ 0.2, 0.4, 0.7 }).?, 0.9);
+        for ([_]Affine{ turn, Affine.translate(.{ 3, -7, 2 }).compose(&turn), Affine.scaleBy(@splat(2)), Affine.scaleBy(@splat(0.125)) }, [_]f64{ 1, 1, 2, 0.125 }) |map, factor| {
+            var moved = try transform.transform(testing.allocator, &body, &map, .{}, &diag);
+            defer moved.deinit();
+            for (body.edges.items, moved.edges.items) |was, is| {
+                try testing.expectApproxEqRel(was.off_face * factor, is.off_face, 1e-9);
+                if (was.curve.kind != .line) try testing.expectEqual([2]f64{ was.t0, was.t1 }, [2]f64{ is.t0, is.t1 });
+            }
+        }
+    }
+}
