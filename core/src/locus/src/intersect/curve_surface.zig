@@ -344,7 +344,10 @@ fn conicPlane(curve: Curve, c: Vec3, x: Vec3, y: Vec3, radius: f64, t0: f64, t1:
         .apart => {},
         .at_tolerance => |cmp| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .label = "a curve whose farthest point from a plane is the reach from it to within rounding: lying in it or crossing it, either could be computed", .measured = cmp.measured, .threshold = cmp.limit }),
     }
-    const same = reach / radius;
+    // No more than half a turn, past which no place of the curve is farther on. A curve of a radius
+    // under a sixth of the reach had a step longer than a turn: its arc of any length was a whole one
+    // that ended before it began
+    const same = @min(reach / radius, std.math.pi);
     // A whole turn ends where it starts: its end is its start's crossing
     const whole = t1 - t0 >= TWO_PI - same;
     const last = if (whole) t1 - same else t1;

@@ -274,3 +274,17 @@ test "curvePlane: a whole circle's seam reads the crown alike a step and a half 
         diag.clear();
     };
 }
+
+test "curvePlane: an arc of a radius far under the reach meets a plane at its end whose vertex is on it alone, whatever part of half a turn it is" {
+    var diag = Diagnostics.init(testing.allocator);
+    defer diag.deinit();
+    // A tenth of the zone in radius, every place of it within the zone of every other: the plane just
+    // under the zone over the arc's start, and past it over its lowest point
+    const tiny: Curve = .{ .circle = .{ .c = .{ 0, 0, 5 }, .x = vec.X3, .y = vec.neg(vec.Z3), .r = 0.1 * tol.zone } };
+    const over = Plane.level(5 + 0.95 * tol.zone);
+    for ([_]f64{ 0.7, 1, PI / 2.0, 3 }) |turn| {
+        try expectParams(&.{0}, try curve_surface.curvePlane(tiny, 0, turn, over, tol.zone, .{ true, false }, &diag));
+        try expectParams(&.{PI}, try curve_surface.curvePlane(tiny, PI - turn, PI, over, tol.zone, .{ false, true }, &diag));
+        try expectParams(&.{}, try curve_surface.curvePlane(tiny, 0, turn, over, tol.zone, .{ false, false }, &diag));
+    }
+}
