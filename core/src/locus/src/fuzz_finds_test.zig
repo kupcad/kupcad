@@ -7244,7 +7244,7 @@ test "Fuzz solids: a face parallel to a face of the other within the angular tol
     // face and the hull's other face there; ordered by the turn, which the classification
     // never read, the face lay inside the plate's wedge: four coedges, NotValid. Two faces
     // parallel within the angular tolerance about such an edge are ordered as the
-    // classification decided each against the other's operand (`pipeline.Sides`). The
+    // classification decided each against the other's operand (`about_edge.pair`). The
     // chain as drawn, either way round and mirrored; then the plate alone with the hull by
     // each turn, nudge and zone, moved by each of the families' moves
     var diag = Diagnostics.init(talloc.allocator());
@@ -11058,7 +11058,7 @@ test "Fuzz solids: a union's edge where its two solids touch, a slit of one's to
     // the hull's), and left to their turn, the bottom 0.0034 rad under the top: four
     // coedges (`edge_coedge_count`, NotValid), even against a box that shares no point
     // with the union. Two faces of one operand along its own edges there are ordered as the
-    // operand has them (`pipeline.Sides.byOperandEdges`): along two copies, each outside the
+    // operand has them (`about_edge.Fans`): along two copies, each outside the
     // other's solid. Every operation made, against the plate and the far box, either way
     // round, renumbered and mirrored
     talloc.begin();
@@ -11136,7 +11136,7 @@ test "Fuzz solids: a V-notch's two sides, one edge of a block 0.01 rad apart abo
     // two lumps touching along the line had four coedges there, and so had the difference
     // with the prism under the line (`edge_coedge_count`, NotValid). One edge does not
     // tell a knife's wedge from a crack's sliver: their corners do, the copies of an edge
-    // alone ordered by the operand (`pipeline.Sides.byOperandEdges`). Up: every operation
+    // alone ordered by the operand (`about_edge.Fans`). Up: every operation
     // made; down: the union and the intersection made, the difference refused `pinched`
     // (the block touching itself along the line); every move, renumbered and either way
     // round

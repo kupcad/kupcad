@@ -40,6 +40,21 @@ const log = std.log.scoped(.vm);
 
 pub const Host = host_mod.Host;
 
+/// How runUntil's small helpers are called: inlined where the build optimises, and as calls
+/// in a debug build. Inlined there, each use keeps its own arguments and locals in
+/// runUntil's stack frame, and every run nested in a built-in's call holds one such frame:
+/// the helpers inlined took 6 KB more of each (vm_runtime_test keeps MAX_NESTED_RUNS of
+/// them within the native stack).
+const LOOP_HELPER: std.builtin.CallingConvention = if (builtin.mode == .debug) .auto else .@"inline";
+
+/// Where runUntil's code starts: at a memory page. The loop's speed depends on where its
+/// instructions lie, so code added anywhere before it in the binary moved the loop and
+/// changed it: two builds with the same loop, one with a print added to the session's
+/// start, differed by 5 % on a loop of locals (an M3, measured over placements of the
+/// data). At a page's start the loop lies the same whatever else the binary holds. The
+/// 16 KiB page of Apple's arm64 is the one measured; 4 KiB elsewhere, a page there.
+const RUN_LOOP_ALIGN = if (builtin.cpu.arch.isWasm()) @alignOf(fn () void) else if (builtin.cpu.arch == .aarch64 and builtin.os.tag.isDarwin()) 16384 else 4096;
+
 /// Stack slots every native call may push (GC roots) without reserving them (see VM.push).
 const NATIVE_STACK_RESERVE = 16;
 /// How much a run's scratch arena may hold before one of its loops frees it
@@ -758,38 +773,39 @@ pub const VM = struct {
         return self.runUntil(0);
     }
 
-    const StepLocal = union(enum) {
-        /// A Number stepped in place: nothing can have failed.
-        stepped,
-        /// The operator's own instruction ran: what it returned.
-        ran: InterpretResult,
-    };
-
     /// op_add_local, op_subtract_local and op_multiply_local (`x += n` and the others on a
-    /// local and a number constant): a Number stepped in place, the result stored and
-    /// pushed; any other value (a String, a Vector) or an overflow through the operator's
-    /// own instruction, then the store, unless it raised (a rescue has moved the run to its
-    /// handler). Out of runUntil, whose frame every nested run takes (the Debug build keeps
-    /// a slot for each arm's locals).
-    fn executeStepLocal(self: *VM, frame: *CallFrame, exec_chunk: *chunk.Chunk, op: chunk.OpCode) StepLocal {
+    /// local and a number constant) when the local is a Number and the result finite: the
+    /// local stepped in place and the result pushed, true. False leaves the instruction
+    /// unread for executeStepLocal.
+    fn numberStepLocal(self: *VM, op: chunk.OpCode, frame: *CallFrame, code: []const u8, ip: *usize, constants: []const value.Value, base: usize, stack: *[]value.Value, top: *usize) callconv(LOOP_HELPER) bool {
+        const slot = base + code[ip.*];
+        std.debug.assert(slot < top.*);
+        const current = stack.*[slot];
+        if (!current.isNumber()) return false;
+        const operand = constants[code[ip.* + 1]].asNumber();
+        const n = switch (op) {
+            .op_add_local => current.asNumber() + operand,
+            .op_subtract_local => current.asNumber() - operand,
+            else => current.asNumber() * operand,
+        };
+        if (!std.math.isFinite(n)) return false;
+        ip.* += 2;
+        frame.ip = ip.*;
+        const result = value.Value.initNumber(n);
+        stack.*[slot] = result;
+        self.pushAt(stack, top, result);
+        return true;
+    }
+
+    /// The same instructions on any other value (a String, a Vector) or an overflow:
+    /// through the operator's own instruction, then the store, unless it raised (a rescue
+    /// has moved the run to its handler). Out of runUntil, whose frame every nested run
+    /// takes (the Debug build keeps a slot for each arm's locals).
+    fn executeStepLocal(self: *VM, frame: *CallFrame, exec_chunk: *chunk.Chunk, op: chunk.OpCode) InterpretResult {
         const slot = exec_chunk.code.items[frame.ip];
         const operand = exec_chunk.constants.items[exec_chunk.code.items[frame.ip + 1]];
         frame.ip += 2;
-        const current = self.getLocal(frame, slot);
-        if (current.isNumber()) {
-            const n = switch (op) {
-                .op_add_local => current.asNumber() + operand.asNumber(),
-                .op_subtract_local => current.asNumber() - operand.asNumber(),
-                else => current.asNumber() * operand.asNumber(),
-            };
-            if (std.math.isFinite(n)) {
-                const result = value.Value.initNumber(n);
-                self.setLocal(frame, slot, result);
-                self.push(result);
-                return .stepped;
-            }
-        }
-        self.push(current);
+        self.push(self.getLocal(frame, slot));
         self.push(operand);
         const throws = self.throw_seq;
         const res = switch (op) {
@@ -798,12 +814,12 @@ pub const VM = struct {
             else => self.executeNumericBinary(.op_multiply),
         };
         if (res == .ok and self.throw_seq == throws) self.setLocal(frame, slot, self.stack[self.stack_top - 1]);
-        return .{ .ran = res };
+        return res;
     }
 
     /// The instruction at the frame's ip, which it moves past: runUntil's next, fetched in
     /// a `continue :dispatch`.
-    inline fn nextOp(frame: *CallFrame, code: []const u8, ip: *usize) chunk.OpCode {
+    fn nextOp(frame: *CallFrame, code: []const u8, ip: *usize) callconv(LOOP_HELPER) chunk.OpCode {
         const instruction = code[ip.*];
         ip.* += 1;
         frame.ip = ip.*;
@@ -814,7 +830,7 @@ pub const VM = struct {
     /// a sum, difference or product is finite: true when done. False leaves them for
     /// executeBinaryArithmetic or executeNumericBinary, which take every other case (a
     /// String's `+`, a shape's `-`) and raise the overflow.
-    inline fn numberStep(self: *VM, op: chunk.OpCode, stack: []value.Value, top: *usize) bool {
+    fn numberStep(self: *VM, op: chunk.OpCode, stack: []value.Value, top: *usize) callconv(LOOP_HELPER) bool {
         const a = stack[top.* - 2];
         const b = stack[top.* - 1];
         if (!a.isNumber() or !b.isNumber()) return false;
@@ -844,7 +860,7 @@ pub const VM = struct {
 
     /// `push` for runUntil's arms that keep the stack's top in a local: stored to the VM,
     /// never loaded back.
-    inline fn pushAt(self: *VM, stack: *[]value.Value, top: *usize, val: value.Value) void {
+    fn pushAt(self: *VM, stack: *[]value.Value, top: *usize, val: value.Value) callconv(LOOP_HELPER) void {
         if (top.* >= stack.len) {
             @branchHint(.cold);
             self.push(val);
@@ -857,7 +873,7 @@ pub const VM = struct {
         self.stack_top = top.*;
     }
 
-    inline fn popAt(self: *VM, stack: []value.Value, top: *usize) value.Value {
+    fn popAt(self: *VM, stack: []value.Value, top: *usize) callconv(LOOP_HELPER) value.Value {
         top.* -= 1;
         self.stack_top = top.*;
         return stack[top.*];
@@ -927,7 +943,7 @@ pub const VM = struct {
         }
 
         /// Whether the next instruction may be taken straight away; it is counted if so.
-        inline fn take(self: *Onward, vm: *VM) bool {
+        fn take(self: *Onward, vm: *VM) callconv(LOOP_HELPER) bool {
             if (self.free) return true;
             if (self.count == self.due) return false;
             self.count += 1;
@@ -936,7 +952,7 @@ pub const VM = struct {
         }
     };
 
-    pub fn runUntil(self: *VM, target_depth: usize) InterpretResult {
+    pub fn runUntil(self: *VM, target_depth: usize) align(RUN_LOOP_ALIGN) InterpretResult {
         // A run nested in a native's call (a block it calls through callClosureSync, an
         // import) has a scratch arena of its own: the native's is set aside as it is, the
         // native may still be using it, and the run's goes as the run ends, even after an
@@ -982,6 +998,9 @@ pub const VM = struct {
             var top = self.stack_top;
             var stack = self.stack;
             const code = exec_chunk.code.items;
+            // The chunk's constants and the frame's first slot, which no instruction moves
+            const constants = exec_chunk.constants.items;
+            const base = frame.base_slot;
             const instruction = code[ip];
             ip += 1;
             frame.ip = ip;
@@ -1032,7 +1051,7 @@ pub const VM = struct {
                     const const_idx = code[ip];
                     ip += 1;
                     frame.ip = ip;
-                    self.pushAt(&stack, &top, exec_chunk.constants.items[const_idx]);
+                    self.pushAt(&stack, &top, constants[const_idx]);
                     if (onward.take(self)) {
                         op = nextOp(frame, code, &ip);
                         continue :dispatch op;
@@ -1045,8 +1064,8 @@ pub const VM = struct {
                     const slot = code[ip];
                     ip += 1;
                     frame.ip = ip;
-                    std.debug.assert(frame.base_slot + slot < top);
-                    self.pushAt(&stack, &top, stack[frame.base_slot + slot]);
+                    std.debug.assert(base + slot < top);
+                    self.pushAt(&stack, &top, stack[base + slot]);
                     if (onward.take(self)) {
                         op = nextOp(frame, code, &ip);
                         continue :dispatch op;
@@ -1059,8 +1078,8 @@ pub const VM = struct {
                     const slot = code[ip];
                     ip += 1;
                     frame.ip = ip;
-                    std.debug.assert(frame.base_slot + slot < top);
-                    stack[frame.base_slot + slot] = stack[top - 1];
+                    std.debug.assert(base + slot < top);
+                    stack[base + slot] = stack[top - 1];
                     if (onward.take(self)) {
                         op = nextOp(frame, code, &ip);
                         continue :dispatch op;
@@ -1069,15 +1088,13 @@ pub const VM = struct {
                 .op_set_local_wide => {
                     self.setLocal(frame, self.readOperand(exec_chunk, frame, true), self.stack[self.stack_top - 1]);
                 },
-                .op_add_local, .op_subtract_local, .op_multiply_local => switch (self.executeStepLocal(frame, exec_chunk, op)) {
-                    .stepped => if (onward.take(self)) {
-                        ip = frame.ip;
-                        top = self.stack_top;
-                        stack = self.stack;
-                        op = nextOp(frame, code, &ip);
-                        continue :dispatch op;
-                    },
-                    .ran => |res| if (ended(res)) |out| return out,
+                .op_add_local, .op_subtract_local, .op_multiply_local => {
+                    if (self.numberStepLocal(op, frame, code, &ip, constants, base, &stack, &top)) {
+                        if (onward.take(self)) {
+                            op = nextOp(frame, code, &ip);
+                            continue :dispatch op;
+                        }
+                    } else if (ended(self.executeStepLocal(frame, exec_chunk, op))) |res| return res;
                 },
                 .op_add, .op_subtract => {
                     if (self.numberStep(op, stack, &top)) {
@@ -1286,9 +1303,15 @@ pub const VM = struct {
                     }
                 },
                 .op_loop => {
-                    const offset = self.readJumpOffset(exec_chunk, frame);
-                    frame.ip -= offset; // Jump backwards
+                    ip = ip + chunk.JUMP_OPERAND_SIZE - chunk.readU32(code, ip); // backwards
+                    frame.ip = ip;
                     self.recycleScratch();
+                    // The flag is read once a turn here, as the checks above read it
+                    if (self.cancel_token.load(.monotonic)) return .runtime_error;
+                    if (onward.take(self)) {
+                        op = nextOp(frame, code, &ip);
+                        continue :dispatch op;
+                    }
                 },
                 .op_switch, .op_switch_wide => self.executeSwitch(frame, exec_chunk, op == .op_switch_wide),
                 .op_for_next => if (ended(self.executeForNext(frame, exec_chunk))) |res| return res,
@@ -1428,7 +1451,7 @@ pub const VM = struct {
 
     /// What ends the run after an instruction gave `res`: nothing when it is .ok (an error
     /// it raised was rescued, and the loop goes on at the handler).
-    inline fn ended(res: InterpretResult) ?InterpretResult {
+    fn ended(res: InterpretResult) callconv(LOOP_HELPER) ?InterpretResult {
         return if (res == .ok) null else res;
     }
 

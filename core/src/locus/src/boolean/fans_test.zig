@@ -15,6 +15,7 @@ const transform = @import("../construct/transform.zig");
 const pipeline = @import("pipeline.zig");
 const helpers = @import("pipeline_test.zig");
 const degeneracy = @import("degeneracy_test.zig");
+const test_moves = @import("../test_moves.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const Vec2 = vec.Vec2;
 const Vec3 = vec.Vec3;
@@ -169,6 +170,35 @@ const TOUCHING = [_]struct { wedge: Wedge, hull: []const Vec3 }{
     },
 };
 
+/// A thin wedge about the z axis, and a hull past one of its sides, as thin as a zone along their
+/// edges on the axis: its farther face within the zone of the side over a triangle.
+const PAST: Wedge = .{ .p = .{ -0.16189160556294116, -0.2270442635871836 }, .q = .{ -0.1592798508824683, -0.22888407258359436 }, .lo = 0, .hi = 1 };
+const PAST_HULL = [_]Vec3{
+    .{ 0.000007064726232844773, 0.00001655435084861707, 0.6974203304421308 },
+    .{ -0.9537078738197616, -1.323757174473504, 0.2682458937968524 },
+    .{ -0.015525409844360794, -0.02177355170915057, -0.16666444343582637 },
+    .{ -0.5622058022201906, -0.7437428589611719, -0.37381543578943277 },
+    .{ -0.2021921291277349, -0.2781952851994078, 1.0809874473575583 },
+    .{ -0.000009011825089315054, 0.000013549305820123423, 0.7070415381520022 },
+};
+/// A block about both, for the hull's cast.
+const PAST_BLOCK = [_]Vec3{
+    .{ -1.2, -1.5, -0.6 }, .{ 0.3, -1.5, -0.6 }, .{ 0.3, 0.2, -0.6 }, .{ -1.2, 0.2, -0.6 },
+    .{ -1.2, -1.5, 1.3 },  .{ 0.3, -1.5, 1.3 },  .{ 0.3, 0.2, 1.3 },  .{ -1.2, 0.2, 1.3 },
+};
+/// How far the hull is slid out from the side, in zones; and how far a volume may lie from its own,
+/// less than a hundredth of the thin wedge's.
+const PAST_BY = [_]f64{ -0.4, 0, 0.05, 0.3 };
+const PAST_CLOSE: f64 = 2e-6;
+
+/// Two boxes, the first less `HEAP_CUT`, that meet along a strip of their sides 2e-5 high and 8.8e-5
+/// long. By their lowest and highest corners.
+const HEAP = [2][2]Vec3{
+    .{ .{ 1.9999599, 2, 1 }, .{ 2.9999901221129646, 4.0000101, 2.00002 } },
+    .{ .{ 0.00000000008645163768410709, 0, 1.9999999999157476 }, .{ 2.000047762469824, 2, 2.9999899 } },
+};
+const HEAP_CUT = [2]Vec3{ .{ 2.00004743166424, 2, 2.0000000000209237 }, .{ 3.00004, 2.9999584582360894, 4 } };
+
 /// How far a result's volume may lie from the wedges': the tolerance over faces this size.
 const CLOSE = 1e-4;
 
@@ -297,7 +327,7 @@ test "fans: a knife of one solid along a side of the other's, its second side dr
     talloc.begin();
     defer talloc.end();
     // The faces about the axis are paired by their turn about it, two along each other by
-    // their classes (`pipeline.pairByWedges`). A face outside the other solid is in front
+    // their classes (`about_edge.pair`). A face outside the other solid is in front
     // of both sides of a knife of it, and one side told where it lay as if the knife were
     // not there when the other side was dropped; and where every face lay along the others
     // the last was compared with the first, the whole turn about the axis apart, and passed
@@ -322,7 +352,7 @@ test "fans: a hull touching a thin wedge along a short edge of it alone is joine
     talloc.begin();
     defer talloc.end();
     // Each solid's faces pair among themselves where all are outside the other
-    // (`pipeline.Sides.splitApart`): by the turn alone one solid's face lay between the
+    // (`about_edge.pair`): by the turn alone one solid's face lay between the
     // other's two
     for (TOUCHING, 0..) |case, i| {
         errdefer std.debug.print("case {d}\n", .{i});
@@ -356,4 +386,95 @@ test "fans: a side of one solid in the crack between two wedges of the other, it
         errdefer std.debug.print("case {d}\n", .{i});
         try expectFansMoved(case.fans.first, case.fans.second, case.moved);
     }
+}
+
+test "fans: a hull past a side of a thin wedge, its farther face within the tolerance of the side where the nearer is too, leaves both whole and joins neither, and so does the hull's cast around the wedge" {
+    talloc.begin();
+    defer talloc.end();
+    // The side and the farther face, cut alike over the triangle where the nearer face is on the side
+    // too, were one region to drop in a difference, with the nearer face to keep: `unclassified`,
+    // either way round (find 6 of the conditions' audit, 2027-01-01). The cast has a crack there
+    // where the hull has a knife, and holds the wedge
+    var thin = try wedge(PAST);
+    defer thin.deinit();
+    var block = try degeneracy.fuzzHullPlaced(&PAST_BLOCK, vec.Z3, 0, null, vec.ZERO3, vec.ZERO3);
+    defer block.deinit();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const out = vec.normalized(.{ PAST.p[1], -PAST.p[0], 0 }).?;
+    for (PAST_BY) |by| {
+        var hull = try degeneracy.fuzzHullPlaced(&PAST_HULL, vec.Z3, 0, null, vec.ZERO3, vec.scale(out, by * tol.zone));
+        defer hull.deinit();
+        var cast = try helpers.sound(&block, &hull, .difference);
+        defer cast.deinit();
+        const of_thin = volumeOf(&.{PAST});
+        const of_hull = try helpers.volume(&hull);
+        const of_cast = try helpers.volume(&cast);
+        const asked = [_]struct { first: *const Body, second: *const Body, op: pipeline.Op, volume: f64 }{
+            .{ .first = &thin, .second = &hull, .op = .difference, .volume = of_thin },
+            .{ .first = &hull, .second = &thin, .op = .difference, .volume = of_hull },
+            .{ .first = &thin, .second = &hull, .op = .intersection, .volume = 0 },
+            .{ .first = &hull, .second = &thin, .op = .intersection, .volume = 0 },
+            .{ .first = &thin, .second = &cast, .op = .difference, .volume = 0 },
+            .{ .first = &thin, .second = &cast, .op = .intersection, .volume = of_thin },
+            .{ .first = &cast, .second = &thin, .op = .intersection, .volume = of_thin },
+            .{ .first = &thin, .second = &cast, .op = .@"union", .volume = of_cast },
+            .{ .first = &cast, .second = &thin, .op = .@"union", .volume = of_cast },
+        };
+        // The film the hull is there over the side is no solid of its own: its farther face lies on
+        // the side (find 8)
+        for (test_moves.AFFINES) |move| for ([2][2]*const Body{ .{ &thin, &hull }, .{ &hull, &thin } }) |operands| {
+            var a = try transform.transform(talloc.allocator(), operands[0], &move, .{}, &diag);
+            defer a.deinit();
+            var b = try transform.transform(talloc.allocator(), operands[1], &move, .{}, &diag);
+            defer b.deinit();
+            var refused = Diagnostics.init(talloc.allocator());
+            defer refused.deinit();
+            try testing.expectError(error.Degenerate, pipeline.boolean(talloc.allocator(), &a, &b, .@"union", .{}, &refused, null));
+            try testing.expectEqual(diagnostics.Code.below_feature_size, refused.first().?.code);
+        };
+        for (test_moves.AFFINES, 0..) |move, m| for (asked, 0..) |it, i| {
+            errdefer std.debug.print("{d} zones out, move {d}, case {d}\n", .{ by, m, i });
+            var a = try transform.transform(talloc.allocator(), it.first, &move, .{}, &diag);
+            defer a.deinit();
+            var b = try transform.transform(talloc.allocator(), it.second, &move, .{}, &diag);
+            defer b.deinit();
+            var made = try helpers.sound(&a, &b, it.op);
+            defer made.deinit();
+            try testing.expectApproxEqAbs(it.volume, try helpers.volume(&made), PAST_CLOSE);
+        };
+    }
+}
+
+test "fans: two boxes held together by a strip of their sides that closes to a line are refused pinched, whichever comes first, turned and mirrored" {
+    talloc.begin();
+    defer talloc.end();
+    // The strip's two short edges are collapsed after the assembly's pinch test, and its two long ones,
+    // each box's top or bottom joined there to the other's side, are then one line: made one solid that
+    // touches itself along it, which every union with a third was refused for (the review of
+    // `about_edge`, 2027-01-01)
+    var whole = try helpers.box(HEAP[0][0], HEAP[0][1]);
+    defer whole.deinit();
+    var cut = try helpers.box(HEAP_CUT[0], HEAP_CUT[1]);
+    defer cut.deinit();
+    var low = try helpers.sound(&whole, &cut, .difference);
+    defer low.deinit();
+    var high = try helpers.box(HEAP[1][0], HEAP[1][1]);
+    defer high.deinit();
+    // Far out the strip is as wide as the tolerance to rounding, another refusal (D27)
+    for (test_moves.AFFINES[0..test_moves.FAR_BASE], 0..) |move, m| for ([2][2]*const Body{ .{ &low, &high }, .{ &high, &low } }) |operands| {
+        errdefer std.debug.print("move {d}\n", .{m});
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var a = try transform.transform(talloc.allocator(), operands[0], &move, .{}, &diag);
+        defer a.deinit();
+        var b = try transform.transform(talloc.allocator(), operands[1], &move, .{}, &diag);
+        defer b.deinit();
+        if (pipeline.boolean(talloc.allocator(), &a, &b, .@"union", .{}, &diag, null)) |made| {
+            var body = made;
+            body.deinit();
+            return error.TestUnexpectedResult;
+        } else |err| try testing.expectEqual(error.Degenerate, err);
+        try testing.expectEqual(diagnostics.Code.pinched, diag.first().?.code);
+    };
 }

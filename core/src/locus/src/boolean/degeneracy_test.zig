@@ -3258,8 +3258,7 @@ test "degeneracy: a thin wedge cut from a block along a short edge of the block'
 }
 
 test "degeneracy: two solids each of two wedges along one edge, crossing: four faces are left about it, a face of the one bounding a wedge with a face of the other, though each is outside the other or inside it" {
-    // The rules by the classes alone (`Sides.splitApart`, `Sides.voidsApart`) hold only where
-    // no face about the edge was dropped: the union was refused, its four faces outside the
+    // A dropped face holds its place in the order about the edge (`about_edge.pair`): left out, the union was refused, its four faces outside the
     // other paired each solid's own, and the slivers' intersection the other way round
     // (2026-12-30, on 65ef212a and in find sn's first cure)
     const transform = @import("../construct/transform.zig").transform;
@@ -3318,7 +3317,7 @@ test "degeneracy: two solids each of two wedges along one edge, crossing: four f
 test "degeneracy: a thin wedge cut from a hull with a short edge along its edge, the hull's top parallel within the angular tolerance to the wedge's sides, is made, or refused where the hull would touch itself, alike in every frame, its faces paired: the top is on neither side of the two by its class" {
     // The same review: the hull under the wedge's edge, its top over the wedge there. The two
     // readings of the top against the wedge's sides contradict each other
-    // (`pipeline.parallelAfter`), and the result's faces did not pair
+    // (`about_edge.pair` reads the classes of every face there), and the result's faces did not pair
     const transform = @import("../construct/transform.zig").transform;
     const hull = @import("../construct/hull.zig");
     talloc.begin();
@@ -4425,7 +4424,7 @@ test "degeneracy: a wedge resting on its ridge in a plate's face, its face besid
     // by the angle (`tol.parallel`) where the paves hold the two in no one plane (they
     // hinge at the ridge): toward the shallow face it tells no side (a ray's or another
     // seam's to tell), away from it the wedge's other face tells it alone; past the angle
-    // both faces tell it. `pipeline.pairByWedges` then orders the four faces about the
+    // both faces tell it. `about_edge.pair` then orders the four faces about the
     // ridge where the solids only touch, the shallow face the turn from the plate's. The
     // outcome is the geometry's whichever branch reads it: two solids touching along the
     // ridge where the face rises from the plate's, the wedge cut into the plate where it
@@ -4456,7 +4455,7 @@ test "degeneracy: a box's edge along a wedge's ridge, the wedge's face over the 
     // about the other's edge (`classify.wedgeSide`: the box's face under the wedge's
     // shallow one runs onto it, no side; the box's side and the wedge's steep face are
     // read by both faces of the other's edge) and the four faces about the one line are
-    // ordered with the shallow pair the turn apart (`pipeline.pairByWedges`). A box
+    // ordered with the shallow pair the turn apart (`about_edge.pair`). A box
     // beside the ridge, the shallow face away from it, touches the wedge along the edge
     var under = try box(.{ 0, -2, -1 }, .{ 5, 0, 3 });
     defer under.deinit();
@@ -4479,7 +4478,7 @@ test "degeneracy: two wedges ridge to ridge, their facing faces shallow to each 
     // The same review: a wedge under y = 0 and one over it share the ridge, the lower's
     // top turned by the first angle and the upper's bottom by the second. The upper's
     // bottom the steeper, the two touch along the ridge, the faces the difference apart
-    // about it (0.006 to 0.028: `pipeline.pairByWedges` orders them; within the angular
+    // about it (0.006 to 0.028: `about_edge.pair` orders them; within the angular
     // tolerance `classify.wedgeSide` reads each face as in the other's plane, which the
     // paves do not hold); the same turn, the faces are one plane and the wedges join; the
     // lower's top the steeper, they cut into each other
@@ -4559,7 +4558,7 @@ test "degeneracy: a keel in a plate's face, both faces of it shallow to the plat
     // block's bottom creased along the ridge, each side leaving it at its own angle to the
     // plate's face (`classify.wedgeSide` tells no side of the plate's face either way
     // along it where both are within the angular tolerance, and by one face where the
-    // other is past it; `pipeline.pairByWedges` orders the four faces about the ridge,
+    // other is past it; `about_edge.pair` orders the four faces about the ridge,
     // each of the block's its angle from the plate's). Both rising, the block touches the
     // plate along the ridge, on the face or within the tolerance of it; both dipping, it
     // cuts into the plate either side of the ridge, the two cuts meeting along it; one

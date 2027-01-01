@@ -28,6 +28,7 @@ const geometry = @import("../geometry/types.zig");
 const pave = @import("pave.zig");
 const imprint = @import("imprint.zig");
 const classify = @import("classify.zig");
+const about_edge = @import("about_edge.zig");
 const in_face = @import("../query/in_face.zig");
 const select = @import("select.zig");
 const pipeline = @import("pipeline.zig");
@@ -478,8 +479,12 @@ fn coplanarForgotten(cov: *Coverage) !void {
         const up = in_face.outwardNormal(&b, types.FaceIndex.of(fragment.face), .{ 0, 0 })[2];
         if (fragment.operand == 1 and @abs(up) == 1) _ = fragments.items.orderedRemove(k) else k += 1;
     }
+    var fans = try about_edge.Fans.build(talloc.allocator(), &paves);
+    defer fans.deinit(talloc.allocator());
+    const twin_of = try classify.twins(talloc.allocator(), &fragments);
+    defer talloc.allocator().free(twin_of);
     var stats: classify.Stats = .{};
-    const classes = classify.run(talloc.allocator(), &paves, &fragments, .{}, true, &diag, &stats);
+    const classes = classify.run(talloc.allocator(), &paves, &fans, &fragments, twin_of, .{}, true, &diag, &stats);
     if (classes) |c| {
         talloc.allocator().free(c);
         return error.TestUnexpectedResult;
@@ -502,7 +507,10 @@ fn edgeUsedThrice(cov: *Coverage) !void {
     var specs = [_]sew.EdgeSpec{ try b.straight(p, q), try b.straight(q, p), try b.straight(p, q) };
     const uses = [_]pipeline.Use{ .{ .spec = 0, .face = 0 }, .{ .spec = 1, .face = 1 }, .{ .spec = 2, .face = 2 } };
     const normals = [_]Vec3{ vec.X3, vec.Y3, vec.neg(vec.X3) };
-    try testing.expectError(error.NotValid, pipeline.pairTouching(talloc.allocator(), &b.body, &specs, &uses, &normals, null, &diag));
+    // No fragment behind them: their number alone is refused
+    const none: imprint.Fragments = .{ .allocator = talloc.allocator() };
+    const sides: pipeline.Sides = .{ .fans = &.{}, .paves = undefined, .fragments = &none, .classes = &.{}, .keeps = &.{}, .face_fragment = &.{}, .merged_of = &.{ 0, 1 } };
+    try testing.expectError(error.NotValid, pipeline.pairTouching(talloc.allocator(), &b.body, &specs, &uses, &normals, sides, &diag));
     try testing.expectEqual(Code.edge_coedge_count, diag.first().?.code);
     cov.findings(&diag);
 }

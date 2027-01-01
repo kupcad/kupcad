@@ -1636,7 +1636,7 @@ fn addStripWedge(allocator: std.mem.Allocator, t: Tolerance, at: []const f64, of
     };
 }
 
-/// Whether `body` has a face folded back over another (`overlap.foldsBack`), the one pair of it.
+/// Whether `body` has two faces that share corners off one line (`overlap.foldsBack`), the one pair of it.
 fn foldsBack(body: *const Body, diag: *Diagnostics) !bool {
     var index = try index_mod.FaceIndex.build(testing.allocator, body, diag);
     defer index.deinit(testing.allocator);
@@ -1780,7 +1780,7 @@ test "overlap: a hinge a few zones wide opening out within the angular tolerance
     };
 }
 
-test "overlap: a top and the face going on from it, falling 0.0085 rad from a chain of corners off one line, are not folded back: they face one way (find nt's control)" {
+test "overlap: a top and the face going on from it, falling 0.0085 rad from a chain of corners off one line, are read by the rules, which find nothing: they lie beside each other (find nt's control)" {
     var diag = Diagnostics.init(testing.allocator);
     defer diag.deinit();
     const off = 3 * tol.xsect;
@@ -1789,7 +1789,9 @@ test "overlap: a top and the face going on from it, falling 0.0085 rad from a ch
     // The top and the face beside it each with the three corners, or the case says nothing
     try testing.expectEqual(7, solid.counts().faces);
     try testing.expectEqual(11, solid.counts().vertices);
-    try testing.expect(!try foldsBack(&solid, &diag));
+    // A pair of the sign's since faces that face one way are (find 8 of the conditions' audit)
+    try testing.expect(try foldsBack(&solid, &diag));
+    try testing.expectEqual(null, try refusalOf(&solid));
 }
 
 /// `overlap.check`'s refusal of the wedge's one top over its bottom, in every frame and numbering,

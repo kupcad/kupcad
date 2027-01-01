@@ -22,10 +22,17 @@ var mock_destructor_called = false;
 
 var mock_last_destroyed_handle: ?geom.GeometryHandle = null;
 
+/// Set by a script's `in_loop()`: the run of the cancel test has started.
+var cancel_test_started = std.atomic.Value(bool).init(false);
+/// The budget of the cancel test's endless loops: what ends them, as a failure, should the
+/// cancel flag not; seconds of a debug build, and far more than runs before the flag is set.
+const CANCEL_TEST_BUDGET = 200_000_000;
+
 /// The native stack MAX_NESTED_RUNS levels may take: half of the 16 MiB a script runs on
 /// (Zig links executables with that main stack and spawns threads with it), leaving the
-/// rest to what runs inside the deepest level. A debug build takes about 32 KiB a level,
-/// a release one about 4 KiB.
+/// rest to what runs inside the deepest level. A debug build takes about 34 KiB a level on
+/// arm64 and 37 KiB on x86-64 (runUntil's frame is most of it, so an instruction written
+/// out in its loop adds to every level), a release one about 4 KiB.
 const NESTED_RUN_STACK_BUDGET = 8 * 1024 * 1024;
 
 fn mockMeshDestructor(handle: geom.GeometryHandle) void {
@@ -1385,5 +1392,77 @@ test "Compiler: `if`, `while` and `? :` pop their condition with the jump, and a
         try testing.expectEqual(InterpretResult.ok, try helpers.compileAndRun(&vm, &out_chunk, case.src));
         try support.expectOps(&out_chunk, case.ops);
         try testing.expectEqual(case.expected, vm.globals.get(case.global).?.asNumber());
+    }
+}
+
+fn markStarted(_: *anyopaque, _: value.NativeArgs) anyerror!value.Value {
+    cancel_test_started.store(true, .release);
+    return value.Value.initNil();
+}
+
+fn cancelOnceStarted(vm: *VM) void {
+    while (!cancel_test_started.load(.acquire)) testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
+    // Long enough for the run to be in its loop, which calls nothing
+    testing.io.sleep(.fromMilliseconds(5), .awake) catch {};
+    vm.cancel_token.store(true, .release);
+}
+
+test "VM: a loop that calls nothing is stopped by the cancel flag" {
+    // The loop's instructions go from one to the next without coming back to runUntil's
+    // checks, its backward jump included, so the jump reads the flag itself. Without that
+    // read the loop runs on to the budget set here (and for ever where there is none).
+    const support = @import("../test_support.zig");
+    for ([_][]const u8{
+        "in_loop()\ni = 0\nwhile true\n  i += 1\nend",
+        "def spin()\n  i = 0\n  while true\n    i += 1\n  end\nend\nin_loop()\nspin()",
+    }) |src| {
+        var vm = try support.initVm();
+        defer vm.deinit();
+        try vm.defineNative("in_loop", markStarted);
+        vm.hooks.setLimit(CANCEL_TEST_BUDGET);
+        cancel_test_started.store(false, .release);
+        const canceller = try std.Thread.spawn(.{}, cancelOnceStarted, .{&vm});
+        defer canceller.join();
+        try testing.expectEqual(InterpretResult.runtime_error, try support.runOn(&vm, src));
+        try testing.expect(vm.instruction_count < CANCEL_TEST_BUDGET);
+    }
+}
+
+test "VM: a local stepped by a number (`x += 1`) that is no Number, or overflows, takes the operator's own way" {
+    // A Number local is stepped in the loop itself; anything else goes through the
+    // operator's instruction, and a step that raises leaves the local as it was.
+    const support = @import("../test_support.zig");
+    const src =
+        \\def f()
+        \\  v = Vector.new(1, 2, 3)
+        \\  v *= 2
+        \\  big = 1.0e308
+        \\  r = "none"
+        \\  begin
+        \\    big *= 10
+        \\  rescue => e
+        \\    r = "#{e.class}"
+        \\  end
+        \\  a = [1]
+        \\  t = "none"
+        \\  begin
+        \\    a += 1
+        \\  rescue => e
+        \\    t = "#{e.class}"
+        \\  end
+        \\  n = 5
+        \\  n -= 2
+        \\  n *= 4
+        \\  n += 1
+        \\  "#{v} #{big} #{r} #{a} #{t} #{n}"
+        \\end
+        \\out = f()
+    ;
+    for ([_]bool{ false, true }) |every_instruction| {
+        var vm = try support.initVm();
+        defer vm.deinit();
+        vm.hooks.setZealousGc(every_instruction);
+        try testing.expectEqual(InterpretResult.ok, try support.runOn(&vm, src));
+        try testing.expectEqualStrings("Vector(2, 4, 6) 1e308 RangeError [1] TypeError 13", vm.globals.get("out").?.asString().chars);
     }
 }
