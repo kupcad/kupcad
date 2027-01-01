@@ -428,7 +428,7 @@ test "index vs scan: a BVH query, segment and pairs are the scan's, boxes touchi
             var collect: Collect = .{ .list = &unused, .pairs = pair_list, .allocator = allocator };
             tree.selfPairs(&collect, Collect.visitPair);
             tree.queryPairs(&tree, &collect, Collect.visitPair);
-            std.mem.sort([2]u32, pair_list.items, {}, lessPair);
+            std.mem.sort([2]u32, pair_list.items, {}, vec.pairBefore);
         }
         try testing.expectEqualSlices([2]u32, pairs[1].items, pairs[0].items);
     };
@@ -437,10 +437,6 @@ test "index vs scan: a BVH query, segment and pairs are the scan's, boxes touchi
 /// The box with corners `a` and `b`.
 fn spanning(a: Vec3, b: Vec3) Box3 {
     return Box3.merge(Box3.ofPoint(a), Box3.ofPoint(b));
-}
-
-fn lessPair(_: void, x: [2]u32, y: [2]u32) bool {
-    return x[0] < y[0] or (x[0] == y[0] and x[1] < y[1]);
 }
 
 /// A unit box from `lo`.

@@ -18,6 +18,7 @@
 
 const std = @import("std");
 const vec = @import("../math/vec.zig");
+const union_find = @import("../math/union_find.zig");
 const trig = @import("../math/trig.zig");
 const geometry = @import("../geometry/types.zig");
 const curves = @import("../geometry/curves.zig");
@@ -1466,7 +1467,6 @@ fn middle(a: f64, b: f64) f64 {
 /// A vertex of the profile in `levelRuns`: the vertex its run is known by, and there the least
 /// and greatest coordinate of the run's vertices and of the fixed ones among them.
 const Run = struct {
-    parent: u32,
     least: f64 = std.math.inf(f64),
     greatest: f64 = -std.math.inf(f64),
     fixed_least: f64 = std.math.inf(f64),
@@ -1477,15 +1477,6 @@ const Run = struct {
     /// The largest size one of its vertices was computed at, and so its value
     /// (`types.Vertex.computed_at`).
     computed_at: f64 = 0,
-
-    fn rootOf(runs: []Run, v: usize) u32 {
-        var at: u32 = @intCast(v);
-        while (runs[at].parent != at) {
-            runs[at].parent = runs[runs[at].parent].parent;
-            at = runs[at].parent;
-        }
-        return at;
-    }
 
     /// The one coordinate the run's vertices take: the fixed ones', the middle of the least
     /// and the greatest where none is; null where the run stays as drawn, level already to its
@@ -1736,16 +1727,18 @@ fn levelProfile(allocator: std.mem.Allocator, profile: *Body, frame: ProfileFram
     defer levels.deinit(allocator);
     const coordinate = allocator.alloc(f64, n) catch return profileCopy(diag);
     defer allocator.free(coordinate);
+    const root = allocator.alloc(u32, n) catch return profileCopy(diag);
+    defer allocator.free(root);
     for ([2]bool{ true, false }, 0..) |radial, which| {
         for (profile.vertices.items, places, coordinate) |v, place, *c| {
             if (!v.tombstone) c.* = if (radial) place.swept() else place.axial;
         }
         const runs = allocator.alloc(Run, n) catch return profileCopy(diag);
         levels.runs[which] = runs;
-        try levelRuns(profile, coordinate, fixed, runs, frame.scale, tol, diag);
+        try levelRuns(profile, coordinate, fixed, root, runs, frame.scale, tol, diag);
         for (profile.vertices.items, coordinate, levels.steps, 0..) |v, c, *steps, i| {
             if (v.tombstone) continue;
-            const run = Run.rootOf(runs, i);
+            const run = root[i];
             const value = try runs[run].value(frame.scale, tol, .of(.vertex, i), diag);
             runs[run].level = value != null;
             steps[which] = .{ .run = run, .by = if (fixed[i]) 0 else (value orelse c) - c };
@@ -1817,25 +1810,27 @@ fn isZero(move: Vec3) bool {
 }
 
 /// The runs of the profile's lines whose ends' `coordinate` is the same within the zone, into
-/// `runs`, one item a vertex. A line between two fixed vertices joins nothing, nothing of it
+/// `runs`, each under its least vertex, `root[i]` the one of vertex `i`. A line between two fixed vertices joins nothing, nothing of it
 /// free to move. One the zone long in the coordinate to rounding is refused (`at_tolerance`).
 /// No line is level both ways: it would be shorter than any edge.
-fn levelRuns(profile: *const Body, coordinate: []const f64, fixed: []const bool, runs: []Run, scale: f64, tol: Tolerance, diag: *Diagnostics) Error!void {
-    for (runs, 0..) |*run, i| run.* = .{ .parent = @intCast(i) };
+fn levelRuns(profile: *const Body, coordinate: []const f64, fixed: []const bool, root: []u32, runs: []Run, scale: f64, tol: Tolerance, diag: *Diagnostics) Error!void {
+    @memset(runs, .{});
+    union_find.alone(root);
     for (profile.edges.items, 0..) |e, i| {
         if (e.flags.tombstone or e.curve.kind != .line) continue;
         const a = @backingInt(e.start);
         const b = @backingInt(e.end);
         if (fixed[a] and fixed[b]) continue;
         switch (canonical.verdict(&.{canonical.Comparison.distance(@abs(coordinate[a] - coordinate[b]), tol.zone, scale)})) {
-            .same => runs[Run.rootOf(runs, a)].parent = Run.rootOf(runs, b),
+            .same => union_find.unite(root, @intCast(a), @intCast(b)),
             .apart => {},
             .at_tolerance => |c| return diag.fail(error.Degenerate, .{ .code = .at_tolerance, .entity = .of(.edge, i), .label = "a line of the profile, its ends the zone apart along the axis or in their distance from it to rounding: level or oblique, either could be computed", .measured = c.measured, .threshold = c.limit }),
         }
     }
-    for (profile.vertices.items, coordinate, fixed, 0..) |v, c, held, i| {
+    union_find.flatten(root);
+    for (profile.vertices.items, coordinate, fixed, root) |v, c, held, own| {
         if (v.tombstone) continue;
-        const run = &runs[Run.rootOf(runs, i)];
+        const run = &runs[own];
         run.least = @min(run.least, c);
         run.greatest = @max(run.greatest, c);
         run.computed_at = @max(run.computed_at, v.computed_at);

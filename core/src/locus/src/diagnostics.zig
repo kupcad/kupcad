@@ -72,7 +72,6 @@ pub const Code = enum(u16) {
     not_finite,
     not_positive,
     empty_input,
-    range_reversed,
     bad_tolerance,
     too_large_for_tolerance,
     limit_exceeded,
@@ -148,7 +147,6 @@ pub const Code = enum(u16) {
             .not_finite => "is not a finite number",
             .not_positive => "must be positive",
             .empty_input => "is empty",
-            .range_reversed => "must start before it ends",
             .bad_tolerance => "is not a valid tolerance (every field finite and positive, xsect at least zone)",
             .too_large_for_tolerance => "is too large for the tolerance: zone must be at least the extent times 1e-12",
             .limit_exceeded => "went past a limit",
@@ -495,12 +493,6 @@ pub const input = struct {
     pub fn positive(diag: *Diagnostics, label: []const u8, value: f64) Error!void {
         try finite(diag, label, value);
         if (!(value > 0.0)) return diag.fail(error.InvalidInput, .{ .code = .not_positive, .entity = .{ .kind = .argument }, .label = label, .measured = value });
-    }
-
-    pub fn range(diag: *Diagnostics, label: []const u8, t0: f64, t1: f64) Error!void {
-        try finite(diag, label, t0);
-        try finite(diag, label, t1);
-        if (!(t0 < t1)) return diag.fail(error.InvalidInput, .{ .code = .range_reversed, .entity = .{ .kind = .argument }, .label = label, .measured = t0, .threshold = t1 });
     }
 
     pub fn nonEmpty(diag: *Diagnostics, label: []const u8, len: usize) Error!void {
