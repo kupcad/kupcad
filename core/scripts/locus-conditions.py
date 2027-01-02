@@ -9,7 +9,7 @@ some test must fail. From the repository root:
 A run that was stopped goes on with `--go-on` and a new --work.
 
 A site is a condition on a line that `git blame` gives to a commit after --since. All of them are
-written into one copy of the package and one ReleaseSafe test program, in which LOCUS_MUTANT picks
+written into one copy of the package and one ReleaseSafe test program, in which MUTANT picks
 the one that is live. A first run of every test, each in a process of its own, notes which
 conditions it sees come out both ways; then each mutant is asked of the tests that see it differ,
 the quickest first, until one fails, for at most --budget seconds of tests.
@@ -20,7 +20,7 @@ so (take it out). The report lists them by the commit that wrote them, commits o
 condition is held first: those are fixes a later change could undo unseen.
 
 The band and tie sites have a sweep of their own, locus-mutants.py, whose parser this uses, and
-test-locus-pool.py's test client. Zig 0.17 on the PATH; no package beyond the standard library.
+test-locus-pool.py's test client. lang-mutants.py is this sweep over the rest of the core. Zig 0.17 on the PATH; no package beyond the standard library.
 """
 
 import argparse
@@ -54,8 +54,10 @@ LEFT = re.compile(
 RIGHT = re.compile(r"[;,{}]|\belse\b|\borelse\b|\bcatch\b|\band\b|\bor\b")
 # How long a test may take with nothing live, in seconds
 TRACE_LIMIT = 900.0
+# How the report names the kinds of site that are no condition (lang-mutants.py's)
+KINDS = {"statement": "taken out", "boundary": "the other way where the two are equal"}
 RUNTIME = """//! Written by core/scripts/locus-conditions.py into a copy of the package: the mutants of its
-//! conditions. `LOCUS_MUTANT=<id>` makes one live; with `LOCUS_MUTANT_TRACE` each mutant that would
+//! conditions. `MUTANT=<id>` makes one live; with `MUTANT_TRACE` each mutant that would
 //! change a value is printed once (`@@infect`).
 const std = @import("std");
 
@@ -67,8 +69,8 @@ var seen: [MUTANTS]std.atomic.Value(bool) = @splat(.init(false));
 fn read() i64 {
     @branchHint(.cold);
     const env = std.testing.environ;
-    tracing.store(env.getPosix("LOCUS_MUTANT_TRACE") != null, .release);
-    const v: i64 = if (env.getPosix("LOCUS_MUTANT")) |s| std.fmt.parseInt(i64, s, 10) catch -1 else -1;
+    tracing.store(env.getPosix("MUTANT_TRACE") != null, .release);
+    const v: i64 = if (env.getPosix("MUTANT")) |s| std.fmt.parseInt(i64, s, 10) catch -1 else -1;
     state.store(v, .release);
     return v;
 }
@@ -193,11 +195,11 @@ def sites_of(path: str, text: str) -> list[Site]:
     return sorted(found.values(), key=lambda s: (s.start, -s.end))
 
 
-def blamed(path: str, since: str) -> dict[int, str]:
+def blamed(package: "Package", path: str, since: str) -> dict[int, str]:
     """The lines of a file written after `since`, and by which commit."""
     run = subprocess.run(
         ["git", "blame", "-w", "-M", "--porcelain", f"{since}..HEAD", "--", f"src/{path}"],
-        cwd=LOCUS,
+        cwd=package.root,
         check=True,
         capture_output=True,
         text=True,
@@ -213,50 +215,88 @@ def blamed(path: str, since: str) -> dict[int, str]:
     return {n: c for n, c in lines.items() if c not in old}
 
 
-def scan(args: argparse.Namespace) -> list[tuple[Site, str]]:
-    src = LOCUS / "src"
-    if subprocess.run(
-        ["git", "diff", "--quiet", "HEAD", "--", "src"], check=False, cwd=LOCUS
-    ).returncode:
-        sys.exit("Locus has uncommitted changes: the blame would not fit the text")
-    skipped = {"test_moves.zig", "test_helpers.zig", "test_alloc.zig", "fuzz_test.zig"}
-    skipped |= {"construct/test_bodies.zig", "boolean/step_corpus.zig", "fixtures/malformed.zig"}
-    skipped |= {"spatial/scan.zig", "check.zig", "work.zig"}
-    paths = [p.relative_to(src).as_posix() for p in sorted(src.rglob("*.zig"))]
-    paths = [p for p in paths if not p.endswith("_test.zig") and p not in skipped]
+class Package:
+    """What is swept: Locus here, the rest of the core in lang-mutants.py."""
+
+    root = LOCUS
+    # Under src/: helpers of the tests, and what is no part of the test program
+    skipped = frozenset(
+        {"test_moves.zig", "test_helpers.zig", "test_alloc.zig", "fuzz_test.zig"}
+        | {"construct/test_bodies.zig", "boolean/step_corpus.zig", "fixtures/malformed.zig"}
+        | {"spatial/scan.zig", "check.zig", "work.zig"}
+    )
+    # Installs the test program in the copy
+    build_step = mutants.BUILD_STEP
+
+    def paths(self) -> list[str]:
+        """The files swept, under src/: git's, as a blame has none for another's."""
+        listed = subprocess.run(
+            ["git", "ls-files", "src"], cwd=self.root, check=True, capture_output=True, text=True
+        )
+        found = [p.removeprefix("src/") for p in listed.stdout.split() if p.endswith(".zig")]
+        return [p for p in found if not p.endswith("_test.zig") and p not in self.skipped]
+
+    def sites(self, path: str, text: str) -> list[Site]:
+        return sites_of(path, text)
+
+    def wrap(self, site: Site, first: int) -> tuple[str, str]:
+        """What goes before and after the site's text, its mutants numbered from `first`."""
+        head = "".join(f"__m.set({first + k}, {str(t).lower()}, " for k, t in enumerate(site.to))
+        return head, ")" * len(site.to)
+
+    def copy(self, work: pathlib.Path) -> pathlib.Path:
+        """A copy of the package at `work`, or the one already there: where it is built."""
+        if not work.exists():
+            shutil.copytree(self.root, work, ignore=shutil.ignore_patterns(".zig-cache", "zig-out"))
+            self.add_step(work)
+        return work
+
+    def add_step(self, copy: pathlib.Path) -> None:
+        build = (copy / "build.zig").read_text()
+        anchor = "    const test_step = b.step("
+        # Before the last: the language's wasm build has one too
+        at = build.rfind(anchor)
+        assert at >= 0, "build.zig changed: the test step's line is gone"
+        (copy / "build.zig").write_text(build[:at] + self.build_step + build[at:])
+
+
+def scan(package: Package, args: argparse.Namespace) -> list[tuple[Site, str]]:
+    src = package.root / "src"
+    # Tests may be as they are: none is a site
+    diff = ["git", "diff", "--quiet", "HEAD", "--", "src", ":!*_test.zig"]
+    if subprocess.run(diff, check=False, cwd=package.root).returncode:
+        sys.exit("the sources have uncommitted changes: the blame would not fit the text")
+    paths = package.paths()
     if args.file:
         paths = [p for p in paths if any(fnmatch.fnmatch(p, f) for f in args.file)]
     with concurrent.futures.ThreadPoolExecutor(8) as workers:
-        blames = dict(zip(paths, workers.map(lambda p: blamed(p, args.since), paths), strict=True))
+        blames = dict(
+            zip(paths, workers.map(lambda p: blamed(package, p, args.since), paths), strict=True)
+        )
     found = []
     for path in paths:
-        own = sites_of(path, (src / path).read_text())
+        own = package.sites(path, (src / path).read_text())
         found += [(s, blames[path][s.line]) for s in own if s.line in blames[path]]
     return found
 
 
-def write(work: pathlib.Path, numbered: list[tuple[int, Site]]) -> dict[str, list[tuple[int, int]]]:
-    """The package copied to `work` with the sites written in. Each file's (line, site)."""
-    if not work.exists():
-        shutil.copytree(LOCUS, work, ignore=shutil.ignore_patterns(".zig-cache", "zig-out"))
-        build = (work / "build.zig").read_text()
-        anchor = "    const test_step = b.step("
-        assert anchor in build, "build.zig changed: the test step's line is gone"
-        (work / "build.zig").write_text(build.replace(anchor, mutants.BUILD_STEP + anchor, 1))
+def write(
+    package: Package, work: pathlib.Path, numbered: list[tuple[int, Site]]
+) -> dict[str, list[tuple[int, int]]]:
+    """The sites written into the copy at `work`. Each file's (line, site)."""
     lines: dict[str, list[tuple[int, int]]] = {}
     by_file: dict[str, list[tuple[int, Site]]] = {}
     for number, site in numbered:
         by_file.setdefault(site.path, []).append((number, site))
     for path in by_file:
-        text = (LOCUS / "src" / path).read_text()
+        text = (package.root / "src" / path).read_text()
         edits = []
         for number, s in by_file.get(path, []):
-            head = "".join(
-                f"__m.set({2 * number + k}, {str(t).lower()}, " for k, t in enumerate(s.to)
-            )
+            head, tail = package.wrap(s, 2 * number)
             edits.append((s.start, 1, s.start - s.end, head, number))
-            edits.append((s.end, 0, s.end - s.start, ")" * len(s.to), number))
-        edits.sort(key=lambda e: e[:3])
+            edits.append((s.end, 0, s.end - s.start, tail, number))
+        # Two sites of one span: the first is outside the other
+        edits.sort(key=lambda e: (*e[:3], e[4] if e[1] else -e[4]))
         out, at, row = [], 0, 1
         for pos, opens, _, piece, number in edits:
             row += text.count("\n", at, pos)
@@ -272,12 +312,12 @@ def write(work: pathlib.Path, numbered: list[tuple[int, Site]]) -> dict[str, lis
 
 
 def build(
-    args: argparse.Namespace, work: pathlib.Path, sites: list[Site]
+    package: Package, args: argparse.Namespace, work: pathlib.Path, sites: list[Site]
 ) -> tuple[pathlib.Path, set[int]]:
     """The test program with every site that compiles, and those left out."""
     out: set[int] = set()
     while True:
-        lines = write(work, [(n, s) for n, s in enumerate(sites) if n not in out])
+        lines = write(package, work, [(n, s) for n, s in enumerate(sites) if n not in out])
         command = ["nice", "-n", "10", args.zig, "build", "mutants-bin", "-Doptimize=ReleaseSafe"]
         command += ["--prefix", str(work / "out")]
         if args.cache:
@@ -354,18 +394,19 @@ def ask(
     return answers
 
 
-def run(args: argparse.Namespace) -> None:
+def run(package: Package, args: argparse.Namespace) -> None:
     folder = args.out.resolve()
     folder.mkdir(parents=True, exist_ok=True)
     work = (args.work or folder / "work").resolve()
-    found = scan(args)
+    found = scan(package, args)
     sites = [s for s, _ in found]
     print(f"{len(sites)} conditions, {sum(len(s.to) for s in sites)} mutants", file=sys.stderr)
     if args.list:
         for s, commit in found:
             print(f"{s.path}:{s.line}\t{commit[:8]}\t{s.what}\t{s.text}")
         return
-    binary, out = build(args, work, sites)
+    work = package.copy(work)
+    binary, out = build(package, args, work, sites)
     probe = pool.Suite("names", [])
     probe.cmd = [str(binary), "--listen=-"]
     runner = pool.Runner(probe, work, work / "names.err")
@@ -374,7 +415,7 @@ def run(args: argparse.Namespace) -> None:
     started = time.monotonic()
 
     def trace(test: int) -> Asked:
-        env = {"LOCUS_MUTANT_TRACE": "1"}
+        env = {"MUTANT_TRACE": "1"}
         return ask(binary, work, f"trace-{test}", [test], env, TRACE_LIMIT)[0]
 
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as workers:
@@ -422,7 +463,7 @@ def run(args: argparse.Namespace) -> None:
         fate, by = "unseen", ""
         if chosen:
             limit = max(20.0, 10 * max(clean[t].seconds for t in chosen))
-            env = {"LOCUS_MUTANT": str(2 * number + k)}
+            env = {"MUTANT": str(2 * number + k)}
             answers = ask(binary, work, f"m{2 * number + k}", chosen, env, limit)
             fate = "survived" if len(chosen) == len(tests) else "survived the budget"
             if answers[-1].failed:
@@ -490,22 +531,23 @@ def report(folder: pathlib.Path) -> None:
         subject = subprocess.run(
             ["git", "log", "-1", "--format=%h %s", commit],
             check=False,
-            cwd=LOCUS,
+            cwd=HERE,
             capture_output=True,
             text=True,
         ).stdout.strip()
         print(f"\n{subject}\n  {held(rows)} of {len(rows)} held")
         for r in sorted(rows, key=lambda r: (r["path"], r["line"])):
             if r["fate"] != "killed":
-                kind = "forced" if r["what"] == "if" else f"out of an `{r['what']}`,"
+                kind = KINDS.get(r["what"], f"out of an `{r['what']}`, {str(r['to']).lower()}")
+                kind = f"forced {str(r['to']).lower()}" if r["what"] == "if" else kind
                 print(
-                    f"  {r['path']}:{r['line']} {kind} {str(r['to']).lower()}: {r['fate']}, {r['tests']} tests see it: {r['text']}"
+                    f"  {r['path']}:{r['line']} {kind}: {r['fate']}, {r['tests']} tests see it: {r['text']}"
                 )
 
 
-def main() -> None:
+def main(package: Package, about: str) -> None:
     parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+        description=about, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     commands = parser.add_subparsers(dest="command", required=True)
     command = commands.add_parser("run")
@@ -531,8 +573,8 @@ def main() -> None:
     if args.command == "report":
         report(args.out)
     else:
-        run(args)
+        run(package, args)
 
 
 if __name__ == "__main__":
-    main()
+    main(Package(), __doc__)
