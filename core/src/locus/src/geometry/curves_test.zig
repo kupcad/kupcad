@@ -218,7 +218,7 @@ test "atOrAfter: a periodic parameter is moved to its first value from a range's
 
 /// The least distance from `p` to `curve` between `from` and `to`, by brute force: at the ends, and
 /// about every one of `n` samples no farther than those beside it by golden-section search.
-fn bruteDistance(curve: Curve, from: f64, to: f64, p: Vec3, n: usize) f64 {
+pub fn bruteDistance(curve: Curve, from: f64, to: f64, p: Vec3, n: usize) f64 {
     const step = (to - from) / @as(f64, @floatFromInt(n));
     var best = @min(vec.distance(curve.eval(from), p), vec.distance(curve.eval(to), p));
     for (0..n + 1) |k| {

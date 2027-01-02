@@ -154,6 +154,15 @@ pub fn uvOf(body: *const Body, f: types.FaceIndex, p: Vec3) Vec2 {
     return unwrap(surface, face.uv_box, surface.project(p, body.tol.approx, NEWTON_STEPS));
 }
 
+/// The parameters of the point nearest `p` on the part of face `f`'s surface its UV box holds,
+/// where the whole surface's nearest (`uvOf`) may be off the face and this one in it
+/// (`surfaces.Surface.projectWithin`).
+pub fn uvWithin(body: *const Body, f: types.FaceIndex, p: Vec3) ?Vec2 {
+    const face = body.face(f);
+    const surface = body.geometry.surface(face.surface);
+    return unwrap(surface, face.uv_box, surface.projectWithin(p, face.uv_box, body.tol.approx, NEWTON_STEPS) orelse return null);
+}
+
 /// The outward normal of face `f` at `uv`: its surface's, turned by the face's sense.
 pub fn outwardNormal(body: *const Body, f: types.FaceIndex, uv: Vec2) Vec3 {
     const face = body.face(f);

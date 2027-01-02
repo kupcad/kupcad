@@ -207,13 +207,23 @@ fn polish(a: *const Body, fa: types.FaceIndex, seed_a: Vec3, b: *const Body, fb:
 }
 
 /// The point of face `f` nearest `q`: the foot of `q` on the face's surface when that is
-/// in the face (or on its boundary), else the nearest point of its edges.
+/// in the face (or on its boundary), else the nearest point of its edges or, nearer, its foot
+/// on the part of the surface the face's box holds: a trough half an ellipse round was 1.98
+/// from a ball 1.08 over its bottom, the ball nearer the half that is not there (2027-01-02).
 fn nearestOnFace(body: *const Body, f: types.FaceIndex, q: Vec3, diag: *Diagnostics) Error!Vec3 {
     const uv = in_face.uvOf(body, f, q);
-    const foot = body.geometry.surface(body.face(f).surface).eval(uv[0], uv[1]);
+    const surface = body.geometry.surface(body.face(f).surface);
+    const foot = surface.eval(uv[0], uv[1]);
     if (try in_face.classify(body, f, foot, uv, body.tol.zone, diag) != .outside) return foot;
     var best = foot;
     var best_d = std.math.inf(f64);
+    if (in_face.uvWithin(body, f, q)) |other| {
+        const p = surface.eval(other[0], other[1]);
+        if (try in_face.classify(body, f, p, other, body.tol.zone, diag) != .outside) {
+            best = p;
+            best_d = vec.distance(p, q);
+        }
+    }
     var loops = traverse.Loops.init(body, f);
     while (loops.next() catch return corrupt(diag)) |l| {
         if (body.loop(l).vertex != .none) {

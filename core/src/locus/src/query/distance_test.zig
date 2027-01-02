@@ -14,6 +14,9 @@ const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const Body = @import("../topology/body.zig").Body;
 const primitives = @import("../construct/primitives.zig");
 const transform = @import("../construct/transform.zig");
+const sweeps = @import("../construct/sweep.zig");
+const sweep_test = @import("../construct/sweep_test.zig");
+const bruteDistance = @import("../geometry/curves_test.zig").bruteDistance;
 const tessellate = @import("../mesh/tessellate.zig");
 const test_exact = @import("../test_exact.zig");
 const distance = @import("distance.zig");
@@ -38,6 +41,11 @@ const IM_LEAST: f64 = 4.000099988665795e-5;
 /// Segments drawn against brute force, and the samples along each.
 const SEGMENT_PAIRS: usize = 300;
 const SEGMENT_SAMPLES: usize = 200;
+/// Troughs half an ellipse round, their semi-axes, and where in them the ball of `BALL` is, over
+/// either: nearer the half of the ellipse that is not there.
+const TROUGHS = [_][2]f64{ .{ 2, 1 }, .{ 3, 2.5 }, .{ 20, 4 } };
+const IN_TROUGH = [_][2]f64{ .{ 0, 0.1 }, .{ 0.15, 0.1 }, .{ -0.1, 0.05 } };
+const BALL: f64 = 0.02;
 /// Large circles a short segment lies over, its lengths in zones, and the segments asked of each.
 const OVER_RADII = [_]f64{ 1e3, 5e4, 1e6 };
 const OVER_LONG = [_]f64{ 2, 10, 100 };
@@ -83,21 +91,25 @@ const LONG_CLOSE: f64 = 1e-15;
 const LONG_POLISHED: f64 = 1e-12;
 const LongPass = enum { askew, from_its_end, past_its_end, through_the_axis, along_the_axis, level, in_the_plane, nearly_level, tangent, through_the_circle, halved_by_the_centre };
 
-/// A body moved by `offset`, with its mesh at `resolution`.
+/// A body moved, with its mesh at `resolution`.
 const Meshed = struct {
     body: Body,
     mesh: tessellate.Mesh,
     resolution: tolerance.Resolution,
 
     fn of(body: Body, offset: Vec3, resolution: tolerance.Resolution) !Meshed {
+        return moved(body, &mat.Affine.translate(offset), resolution);
+    }
+
+    fn moved(body: Body, move: *const mat.Affine, resolution: tolerance.Resolution) !Meshed {
         var diag = Diagnostics.init(talloc.allocator());
         defer diag.deinit();
         var original = body;
         defer original.deinit();
-        var moved = try transform.transform(talloc.allocator(), &original, &mat.Affine.translate(offset), .{}, &diag);
-        errdefer moved.deinit();
-        const mesh = try tessellate.tessellate(talloc.allocator(), &moved, resolution, .{}, &diag);
-        return .{ .body = moved, .mesh = mesh, .resolution = resolution };
+        var placed = try transform.transform(talloc.allocator(), &original, move, .{}, &diag);
+        errdefer placed.deinit();
+        const mesh = try tessellate.tessellate(talloc.allocator(), &placed, resolution, .{}, &diag);
+        return .{ .body = placed, .mesh = mesh, .resolution = resolution };
     }
 
     fn deinit(self: *Meshed) void {
@@ -169,6 +181,33 @@ test "distance: curved parts on their exact surfaces, not their polygons" {
     var inner = try Meshed.of(try primitives.sphere(talloc.allocator(), tol, 0.5, &diag), .{ 0.5, 0, 0 }, .{});
     defer inner.deinit();
     try testing.expectApproxEqAbs(@as(f64, 1), try gap(&s1, &inner, 100), CLOSE);
+}
+
+test "distance: a ball in a trough half an ellipse round, swept or turned, is as far from its bottom as it is over it, not as from its rims, the ellipse's nearest place on the half that is not there" {
+    const moves = [_]mat.Affine{ mat.Affine.identity, mat.Affine.rotate(vec.normalized(.{ 1, 2, -0.5 }).?, 1.1), mat.Affine.mirror(vec.X3) };
+    for (TROUGHS) |semi| for (IN_TROUGH) |share| for (moves) |move| for ([_]bool{ false, true }) |turned| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("semi-axes {any}, the ball at {any}, turned {}: {f}\n", .{ semi, share, turned, diag });
+        // The lower half, from its right end round to its left, the solid under it
+        const out: f64 = 3 * semi[0];
+        const half: curves.Curve = .{ .ellipse = .{ .c = .{ out, 0, 0 }, .x = vec.X3, .y = .{ 0, -1, 0 }, .a = semi[0], .b = semi[1] } };
+        const centre: Vec3 = .{ out + share[0] * semi[0], share[1] * semi[1], 0 };
+        var sheet = try sweep_test.arcSheet(half, 0, std.math.pi, &.{ .{ out - semi[0], -3 * semi[1], 0 }, .{ out + semi[0], -3 * semi[1], 0 } }, &diag);
+        defer sheet.deinit();
+        const long = 8 * semi[1];
+        const solid = if (turned) try sweeps.revolve(talloc.allocator(), &sheet, vec.ZERO3, vec.Y3, 1.5 * std.math.pi, .{}, &diag) else try sweeps.extrude(talloc.allocator(), &sheet, .{ 0, 0, long }, .{}, &diag);
+        // Off the turned trough's ends, its ball a quarter turn on
+        const over: mat.Affine = if (turned) mat.Affine.rotate(vec.Y3, 0.5 * std.math.pi) else mat.Affine.translate(.{ 0, 0, long / 2 });
+        var trough = try Meshed.moved(solid, &move, .{});
+        defer trough.deinit();
+        const at = move.compose(&mat.Affine.translate(over.point(centre)));
+        var ball = try Meshed.moved(try primitives.sphere(talloc.allocator(), tol, BALL, &diag), &at, .{});
+        defer ball.deinit();
+        const want = bruteDistance(half, 0, std.math.pi, centre, 512) - BALL;
+        try testing.expectApproxEqAbs(want, try gap(&trough, &ball, 1000), CLOSE);
+        try testing.expectApproxEqAbs(want, try gap(&ball, &trough, 1000), CLOSE);
+    };
 }
 
 test "distance: the triangle distances against brute force on random pairs" {

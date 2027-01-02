@@ -517,9 +517,10 @@ pub const Curve = struct {
     }
 
     /// `project`, everything seen along the unit `along`: the parameter whose point comes nearest
-    /// the line through `target` that way, as a surface swept along it asks.
-    pub fn projectAlong(self: Curve, target: Vec3, along: Vec3, eps: f64, max_steps: u32) f64 {
-        return (Seen{ .curve = self, .along = along, .range = self.domain() }).project(target, eps, max_steps);
+    /// the line through `target` that way, as a surface swept along it asks; between the ends of
+    /// `range`, in the domain.
+    pub fn projectAlong(self: Curve, target: Vec3, along: Vec3, range: Domain, eps: f64, max_steps: u32) f64 {
+        return (Seen{ .curve = self, .along = along, .range = range }).project(target, eps, max_steps);
     }
 
     /// The box of the control points whose spans cover `[t0, t1]` (the convex hull
@@ -1401,6 +1402,11 @@ fn xyz(h: Vec4) Vec3 {
 
 /// Newton (§6.1) on any surface from `seed`, through math/solve.zig.
 pub fn refineSurfaceProjection(surface: anytype, target: Vec3, seed: Vec2, eps: f64, max_steps: u32) Vec2 {
+    return refineWithin(surface, .{ surface.domainU(), surface.domainV() }, target, seed, eps, max_steps);
+}
+
+/// `refineSurfaceProjection` on the part of the surface `within` names, its `u` and its `v`.
+pub fn refineWithin(surface: anytype, within: [2]Domain, target: Vec3, seed: Vec2, eps: f64, max_steps: u32) Vec2 {
     const Ctx = struct {
         surface: @TypeOf(surface),
         fn sample(self: @This(), u: f64, v: f64) solve.SurfaceSample {
@@ -1408,8 +1414,7 @@ pub fn refineSurfaceProjection(surface: anytype, target: Vec3, seed: Vec2, eps: 
             return .{ .p = s.p, .du = s.du, .dv = s.dv, .duu = s.duu, .duv = s.duv, .dvv = s.dvv };
         }
     };
-    const du = surface.domainU();
-    const dv = surface.domainV();
+    const du, const dv = within;
     const r = solve.projectToSurface(Ctx{ .surface = surface }, Ctx.sample, target, seed, .{
         .u = .{ .range = .{ du.t0, du.t1 }, .periodic = du.periodic },
         .v = .{ .range = .{ dv.t0, dv.t1 }, .periodic = dv.periodic },

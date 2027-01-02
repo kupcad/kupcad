@@ -382,6 +382,11 @@ pub const Extrusion = struct {
     /// (the audit of the later phases, 2026-11-27; OCCT's `Extrema_ExtPExtS` projects the
     /// curve with the point, along the direction, which for a planar curve is this).
     pub fn project(self: Extrusion, p: Vec3, eps: f64, max_steps: u32) Vec2 {
+        return self.projectWithin(p, self.domainU(), eps, max_steps);
+    }
+
+    /// `project` on the part whose generator runs between the ends of `range`.
+    fn projectWithin(self: Extrusion, p: Vec3, range: Domain, eps: f64, max_steps: u32) Vec2 {
         const base = self.curve.anyPoint();
         const plane_normal: ?Vec3 = switch (self.curve) {
             .circle => |c| c.normal(),
@@ -391,11 +396,11 @@ pub const Extrusion = struct {
         const rise = if (plane_normal) |n| vec.dot(self.d, n) else 0;
         const height0 = if (rise != 0) vec.dot(vec.sub(p, base), plane_normal.?) / rise else vec.dot(vec.sub(p, base), self.d);
         const along = switch (self.curve) {
-            .nurbs => |n| n.projectAlong(p, self.d, eps, max_steps),
-            .line, .circle, .ellipse => self.curve.project(vec.addScaled(p, self.d, -height0), eps, max_steps),
+            .nurbs => |n| n.projectAlong(p, self.d, range, eps, max_steps),
+            .line, .circle, .ellipse => self.curve.projectWithin(vec.addScaled(p, self.d, -height0), range.t0, range.t1, eps, max_steps),
         };
         const height = vec.dot(vec.sub(p, self.curve.eval(along)), self.d);
-        return nurbs.refineSurfaceProjection(self, p, .{ along, height }, eps, max_steps);
+        return nurbs.refineWithin(self, .{ range, self.domainV() }, p, .{ along, height }, eps, max_steps);
     }
 
     pub fn bounds(self: Extrusion, box: Box2) Box3 {
@@ -472,10 +477,15 @@ pub const Revolution = struct {
     /// point is on the axis: an ellipse turned about its own long axis partway was refused
     /// `edge_off_surface` in most frames (find pa).
     pub fn project(self: Revolution, p: Vec3, eps: f64, max_steps: u32) Vec2 {
+        return self.projectWithin(p, self.domainV(), eps, max_steps);
+    }
+
+    /// `project` on the part whose generator runs between the ends of `range`.
+    fn projectWithin(self: Revolution, p: Vec3, range: Domain, eps: f64, max_steps: u32) Vec2 {
         const l = self.frame.toLocal(p);
         const back = self.frame.toWorld(.{ std.math.hypot(l[0], l[1]), 0, l[2] });
-        const v0 = self.curve.project(back, eps, max_steps);
-        return nurbs.refineSurfaceProjection(self, p, .{ types.angleOf(l[0], l[1]), v0 }, eps, max_steps);
+        const v0 = self.curve.projectWithin(back, range.t0, range.t1, eps, max_steps);
+        return nurbs.refineWithin(self, .{ self.domainU(), range }, p, .{ types.angleOf(l[0], l[1]), v0 }, eps, max_steps);
     }
 
     /// The most the generator between `v0` and `v1` lies off the half-plane its frame names, x
@@ -641,6 +651,19 @@ pub const Surface = union(types.SurfaceKind) {
             .extrusion => |s| s.project(p, eps, max_steps),
             .revolution => |s| s.project(p, eps, max_steps),
             .nurbs => |s| s.project(p, eps, max_steps),
+        };
+    }
+
+    /// The parameters of the point nearest `p` on the part of a swept surface whose generator runs
+    /// as far as `box`, which the whole's nearest (`project`) may be off: an ellipse or a spline has
+    /// several places no farther than those beside them (`curves.Curve.projectWithin`). Null for
+    /// the analytic kinds, which have one on either side of their axis or their tube, and for a
+    /// NURBS surface, which has no search of a part.
+    pub fn projectWithin(self: Surface, p: Vec3, box: Box2, eps: f64, max_steps: u32) ?Vec2 {
+        return switch (self) {
+            .extrusion => |s| s.projectWithin(p, .{ .t0 = box.min[0], .t1 = box.max[0] }, eps, max_steps),
+            .revolution => |s| s.projectWithin(p, .{ .t0 = box.min[1], .t1 = box.max[1] }, eps, max_steps),
+            .plane, .cylinder, .cone, .sphere, .torus, .nurbs => null,
         };
     }
 
