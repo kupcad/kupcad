@@ -190,6 +190,32 @@ fn expectCourse(draw: Draw, run: beside.Run, last: bool, features: anytype, wide
     return said;
 }
 
+test "beside: two rims all but whole, one leaning in the other and joined to it at both ends, are near again half a turn on" {
+    // A double cone in a ring whose inner edge leans, joined at one of the two places the two edges pass each
+    // other: at the other one a neck is all that parts them. Of both joints, as the overlap rules ask it
+    // (`Parted.parts`), where a rim that leaves the other and closes on it is a sound corner at either end
+    talloc.begin();
+    defer talloc.end();
+    const limit: f64 = 2e-5;
+    const short: f64 = 1e-3;
+    const decide: incidence.Decider = .{ .tol = .fromZone(limit / 2), .scale = 2 };
+    for ([_]f64{ 0.9, 3 }, [_]beside.Course{ .returns, .closes }) |far_gap, want| for ([_]bool{ false, true }) |last| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        // 0.9 of the limit apart where they are joined, `far_gap` at the other place
+        const out = (0.9 + far_gap) / 2 * limit;
+        const inner: curves.Circle = .{ .c = vec.ZERO3, .x = vec.X3, .y = vec.Y3, .r = 1 };
+        const outer: curves.Circle = .{ .c = .{ 0.9 * limit - out, 0, 0 }, .x = vec.X3, .y = .{ 0, @cos(0.01), @sin(0.01) }, .r = 1 + out };
+        const rim: beside.Run = .{ .arc = .{ .circle = inner, .from = short, .to = TURN - short } };
+        const features = [_]beside.Feature{
+            .{ .arc = .{ .circle = outer, .from = short, .to = TURN - short } },
+            .{ .segment = .{ inner.eval(short), outer.eval(short) } },
+            .{ .segment = .{ inner.eval(TURN - short), outer.eval(TURN - short) } },
+        };
+        try testing.expectEqual(want, (try beside.course(talloc.allocator(), decide, rim, last, beside.Few{ .items = &features }, limit, &diag)).?);
+    };
+}
+
 test "beside: a run over a face is as near as the face goes, not its plane" {
     // A plate with a round bite out of one side and a round hole, runs over it, past it and along its edges
     talloc.begin();

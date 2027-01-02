@@ -1678,7 +1678,8 @@ const Parted = struct {
         }
         for (joints.at(other)) |second| {
             if (second.item.edge == joint.item.edge or !try self.joins(second, other, side, to, limit)) continue;
-            // Beside that edge too, it is near in two stretches: one at either joint
+            // Beside that edge too, it is near in two stretches, one at either joint: in a third between them
+            // lies a neck, as of two rims joined at both ends, one leaning in the other, half a turn on
             if (try self.courseOf(side.edge, near, to, &.{ between, (Feature{ .edge = second.item }).measure(body) }, limit) == .closes) return true;
         }
         return false;
