@@ -285,6 +285,24 @@ test "curves: a point just beside an ellipse's major axis has its nearest place 
     };
 }
 
+/// How far off an ellipse's minor axis, and how far along it, over its minor semi-axis.
+const BESIDE_MINOR = [_]f64{ 1e-3, 1e-9, 1e-17, 1e-23, 1e-25, 1e-100, 1e-300, 0 };
+const ALONG_MINOR = [_]f64{ 1e-9, 0.1, 1, 1.5, 2.9 };
+
+test "curves: a point just beside an ellipse's minor axis has its other place across the major one, as one on it has (found none nearer than 1e-24 to it)" {
+    // Within the centre of curvature, 3 along the axis of an ellipse 2 by 1, both of the axis's ends
+    // are places no farther than those beside them
+    for ([_]bool{ false, true }) |swap| for (BESIDE_MINOR) |beside| for (ALONG_MINOR) |along| for ([_]f64{ 1, -1 }) |side| {
+        errdefer std.debug.print("{e} beside the axis, {d} along it, swapped {}, side {d}\n", .{ beside, along, swap, side });
+        const e: curves.Ellipse = .{ .c = vec.ZERO3, .x = vec.X3, .y = vec.Y3, .a = if (swap) 1 else 2, .b = if (swap) 2 else 1 };
+        const p: Vec3 = if (swap) .{ side * along, beside, 0 } else .{ beside, side * along, 0 };
+        for ([_]?f64{ e.project(p), e.projectOther(p) }, [_]f64{ side, -side }) |t, to| {
+            const want: Vec3 = if (swap) .{ to, 0, 0 } else .{ 0, to, 0 };
+            try expectVec(want, e.eval(t.?), 50 * beside + 1e-14);
+        }
+    };
+}
+
 /// Where a part of a curve starts and how long it is, in shares of the whole.
 const PART_STARTS = [_]f64{ 0, 0.1, 0.3, 0.55, 0.8 };
 const PART_LENGTHS = [_]f64{ 0.05, 0.3, 0.6, 0.95, 1 };

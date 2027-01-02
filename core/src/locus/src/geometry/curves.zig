@@ -378,14 +378,21 @@ pub const Ellipse = struct {
             // On the near side between the minor term alone and both at their largest
             var from: f64 = if (side == .near) self.minor else 0;
             var to = if (side == .near) std.math.hypot(self.major, self.minor) else least: {
-                const root = std.math.cbrt(self.major / self.minor);
-                break :least self.wide / (1 + root * root);
+                const major = std.math.cbrt(self.major) * std.math.cbrt(self.major);
+                const minor = std.math.cbrt(self.minor) * std.math.cbrt(self.minor);
+                // Two roots inside the evolute, whose closed form this is. Asked of the function at its
+                // least place, a point 1e-25 beside the minor axis had that place at `wide` but for
+                // rounding, where the first term is infinite, and no root
+                if (!((major + minor) * @sqrt(major + minor) < self.wide)) return null;
+                break :least self.wide * (minor / (major + minor));
             };
-            if (side == .across and !(self.past(sign, to) < 0)) return null;
             var w = to;
             for (0..MAX_BISECTIONS) |_| {
                 w = (from + to) / 2;
-                if (w == from or w == to) break;
+                if (w == from or w == to) {
+                    w = from;
+                    break;
+                }
                 const value = self.past(sign, w);
                 if (value > 0) from = w else if (value < 0) to = w else break;
             }
