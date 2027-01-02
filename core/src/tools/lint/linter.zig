@@ -229,7 +229,7 @@ const LintContext = struct {
         // 1. Trigger general lint rules
         for (self.linter.rules.items) |rule| try rule.checkNode(self.linter, tree, node_idx);
 
-        try self.linter.shapes.enter(self.linter.allocator, tree, node);
+        try self.linter.shapes.enter(self.linter.allocator, tree, node_idx);
 
         // 2. Open a new scope if we entered a block or function
         if (self.linter.opensScope(node.tag, node_idx)) {
@@ -250,7 +250,7 @@ const LintContext = struct {
             try self.linter.popScope();
         }
         // After the scope's rules: they ask what the body's variables hold at its end
-        try self.linter.shapes.leave(self.linter.allocator, node);
+        try self.linter.shapes.leave(self.linter.allocator, tree, node_idx);
         if (node.tag == .block) {
             _ = self.linter.closure_blocks.remove(node_idx);
             if (node_idx != self.linter.root) self.linter.body_depth -= 1;

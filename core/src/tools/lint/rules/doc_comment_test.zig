@@ -46,6 +46,7 @@ test "Lint: doc-comment knows the built-in classes, the script's and those it im
         \\end
         \\Later = Nut
     , &.{});
+    try expect("# @param a [TypeError, StandardError, Exception] One\ndef f(a)\nend", &.{});
     try expect("# @param a [Nubmer] One\n# @return [Array<Sloid>] Two\ndef f(a)\nend", &.{
         .{ "@param a [Nubmer] One", "Unknown type 'Nubmer': no class here has that name" },
         .{ "@return [Array<Sloid>] Two", "Unknown type 'Sloid': no class here has that name" },
@@ -86,6 +87,7 @@ test "Lint: doc-comment compares @return with what the last line surely gives" {
         "s = cube(1)\n# @return [String]\ndef f(s)\n  s\nend",
         "# @return [String]\ndef f(x)\n  if x\n    cube(1)\n  end\nend",
         "# @return [String]\ndef f\nend",
+        "# @return [Sketch]\ndef f(x)\n  s = cube(1)\n  s = circle(1) if x\n  s\nend",
     };
     for (right) |source| try expect(source, &.{});
 }

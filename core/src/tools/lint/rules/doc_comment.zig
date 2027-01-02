@@ -7,6 +7,7 @@ const std = @import("std");
 const ast = @import("../../../core/ast.zig");
 const token = @import("../../../core/token.zig");
 const manifest = @import("../../../stdlib/manifest.zig");
+const exceptions = @import("../../../stdlib/exceptions.zig");
 const doc_block = @import("../../doc/doc_block.zig");
 const linter = @import("../linter.zig");
 const LintRule = @import("rule.zig").LintRule;
@@ -118,7 +119,7 @@ pub const DocCommentRule = struct {
     /// Whether `name` is a built-in class, or may be one of the script's or that it imports
     /// (`Bolt`, or the `Fasteners` of `Fasteners::Bolt`).
     fn isClass(self: *DocCommentRule, engine: *linter.Linter, tree: *const ast.Tree, name: []const u8) !bool {
-        if (std.mem.eql(u8, name, doc_block.NIL)) return true;
+        if (std.mem.eql(u8, name, doc_block.NIL) or exceptions.isClass(name)) return true;
         for (manifest.core_namespaces) |known| if (std.mem.eql(u8, known, name)) return true;
         if (self.constants == null) self.constants = try constantsOf(engine.allocator, tree);
         return self.constants.?.contains(name[0 .. std.mem.find(u8, name, "::") orelse name.len]);

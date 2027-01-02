@@ -45,7 +45,7 @@ const Walker = struct {
         // Before the assignment is recorded: `a = a.translate(1)` is typed by the old `a`.
         if (node.tag == .assignment) try self.typeHint(tree, node);
         try self.shapes.observe(self.arena, tree, node);
-        try self.shapes.enter(self.arena, tree, node);
+        try self.shapes.enter(self.arena, tree, node_idx);
         if (node.tag != .method_call) return;
         const call = tree.methodCall(node);
         const signature = self.signatureOf(tree, call) orelse return;
@@ -66,7 +66,7 @@ const Walker = struct {
     }
 
     pub fn leaveNode(self: *Walker, tree: *const ast.Tree, node_idx: ast.NodeIndex) !void {
-        try self.shapes.leave(self.arena, tree.getNode(node_idx) orelse return);
+        try self.shapes.leave(self.arena, tree, node_idx);
     }
 
     /// `part = cube(1)` gets `: Geometry` after `part`, when the call is a built-in whose

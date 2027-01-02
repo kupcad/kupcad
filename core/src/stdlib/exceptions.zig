@@ -38,14 +38,23 @@ pub fn exceptionBacktrace(vm: *VM, receiver: value.Value) !value.Value {
 
 // --- Bootstrap Hierarchy ---
 
+/// The two classes every runtime error's is below.
+const BASE_CLASSES = [_][]const u8{ "Exception", "StandardError" };
+
+/// Whether `name` is the class of an error the language raises, or one of those above it.
+pub fn isClass(name: []const u8) bool {
+    for (BASE_CLASSES) |base| if (std.mem.eql(u8, base, name)) return true;
+    return std.meta.stringToEnum(ErrorKind, name) != null;
+}
+
 pub fn registerExceptions(vm: *VM) !void {
     // Base Exception. The class names are static strings, never collected, so nothing
     // needs rooting while the classes are made.
-    const exc_name = try vm.staticString("Exception");
+    const exc_name = try vm.staticString(BASE_CLASSES[0]);
     const exc_class = try vm.gc.allocateClass(vm, exc_name.asString(), vm.classes.get(.object));
 
     // Note: vm.globals.put safely stays vm.allocator because globals are tied to VM lifetime, not sandbox GC
-    try vm.setGlobal("Exception", value.Value.initObj(&exc_class.obj));
+    try vm.setGlobal(BASE_CLASSES[0], value.Value.initObj(&exc_class.obj));
     vm.classes.set(.exception, exc_class);
 
     const init_fn = try vm.gc.allocateNative("Exception#initialize", common.wrapMethod(exceptionInit));
@@ -63,9 +72,9 @@ pub fn registerExceptions(vm: *VM) !void {
     try exc_class.methods.put(vm.gc.trackingAllocator(), bt_key, value.Value.initObj(&bt_fn.obj));
 
     // StandardError < Exception
-    const std_name = try vm.staticString("StandardError");
+    const std_name = try vm.staticString(BASE_CLASSES[1]);
     const std_class = try vm.gc.allocateClass(vm, std_name.asString(), exc_class);
-    try vm.setGlobal("StandardError", value.Value.initObj(&std_class.obj));
+    try vm.setGlobal(BASE_CLASSES[1], value.Value.initObj(&std_class.obj));
 
     // One class per runtime error kind; the VM keeps them for raiseError.
     inline for (comptime @typeInfo(ErrorKind).@"enum".field_names) |err_name| {
