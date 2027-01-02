@@ -192,6 +192,7 @@ test {
     // Docs
     _ = @import("tools/doc/docstring_test.zig");
     _ = @import("tools/doc/extractor_test.zig");
+    _ = @import("tools/doc/doc_block_test.zig");
 
     // Dev tools
     _ = @import("tools/dev/ast_dumper_test.zig");
@@ -226,6 +227,8 @@ test {
     _ = @import("tools/lint/rules/string_append_in_loop_test.zig");
     _ = @import("tools/lint/rules/array_append_in_loop_test.zig");
     _ = @import("tools/lint/rules/param_order_test.zig");
+    _ = @import("tools/lint/rules/doc_comment_test.zig");
+    _ = @import("tools/lint/shapes_test.zig");
     _ = @import("tools/lint/rules/cad_rules_test.zig");
 
     // Debugger

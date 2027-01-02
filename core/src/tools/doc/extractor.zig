@@ -10,6 +10,7 @@ const visitor = @import("../../core/visitor.zig");
 const param_rules = @import("../../core/param_rules.zig");
 const token_span = @import("../../core/token_span.zig");
 const docstring = @import("docstring.zig");
+const doc_block = @import("doc_block.zig");
 
 pub const PresentationMeta = struct {
     title: ?[]const u8 = null,
@@ -46,13 +47,10 @@ pub const ParamMetadata = struct {
     }
 };
 
-/// A parameter a `# @param name text` line describes.
-pub const ParamDoc = struct { name: []const u8, description: []const u8 };
-
 /// A `def` at a file's top level with a doc block above it: the comment lines right above
 /// the `def`, tagged `# @doc` (what it does; the lines indented past its `#` continue it),
-/// `# @param name text`, `# @return text` (or `@returns`) and `# @example` (the lines under
-/// it). The hover in the editor and `kupcad doc` show it.
+/// `# @param name [Type] text`, `# @return [Type] text` (or `@returns`; the types are optional)
+/// and `# @example` (the lines under it). The hover in the editor and `kupcad doc` show it.
 pub const FunctionDoc = struct {
     name: []const u8,
     /// The line its `def` is on, from 1.
@@ -60,8 +58,8 @@ pub const FunctionDoc = struct {
     /// How it is called: `bolt(len, thread:)`.
     signature: []const u8,
     doc: ?[]const u8 = null,
-    params: []const ParamDoc = &.{},
-    returns: ?[]const u8 = null,
+    params: []const doc_block.Param = &.{},
+    returns: ?doc_block.Return = null,
     example: ?[]const u8 = null,
 };
 
@@ -150,74 +148,35 @@ fn addMethodDocs(allocator: std.mem.Allocator, doc: *const Document, owner: []co
 /// Adds the `def` at `node` to `found` when a doc block stands above it, named after
 /// `owner` when it is a class's or module's.
 fn addFunctionDoc(allocator: std.mem.Allocator, doc: *const Document, node: *const ast.Node, owner: ?[]const u8, found: *std.ArrayList(FunctionDoc)) !void {
-    {
-        const start = doc.tokens.starts[node.main_token];
-        const block = commentBlockAbove(doc.source, start);
-        const ds = doc.tree.defStmt(node);
-        const bare = doc.tree.getString(ds.name);
-        const method_name = if (std.mem.startsWith(u8, bare, "self.")) bare[5..] else bare;
-        const name = if (owner) |o|
-            try std.fmt.allocPrint(allocator, "{s}{s}{s}", .{ o, if (ds.is_class_method or std.mem.startsWith(u8, bare, "self.")) "." else "#", method_name })
-        else
-            bare;
-        var function: FunctionDoc = .{
-            .name = name,
-            .line = doc.line_index.humanPosition(start).line,
-            .signature = "",
-        };
-        var params: std.ArrayList(ParamDoc) = .empty;
-        defer params.deinit(allocator);
-        var lines = std.mem.splitScalar(u8, block, '\n');
-        var at: usize = 0;
-        while (lines.next()) |line| : (at += line.len + 1) {
-            // A continuation line starts no tag, so each tag is read once, from its own line
-            const tag = try docstring.parse(allocator, block[at..]) orelse continue;
-            const content = try withoutLeadingBreaks(allocator, tag.content);
-            if (std.mem.eql(u8, tag.tag, "doc")) {
-                function.doc = content;
-            } else if (std.mem.eql(u8, tag.tag, "param")) {
-                const name_end = std.mem.findAny(u8, content, " \t\n") orelse content.len;
-                try params.append(allocator, .{ .name = content[0..name_end], .description = std.mem.trimStart(u8, content[name_end..], " \t\n") });
-            } else if (std.mem.eql(u8, tag.tag, "return") or std.mem.eql(u8, tag.tag, "returns")) {
-                function.returns = content;
-            } else if (std.mem.eql(u8, tag.tag, "example")) {
-                function.example = content;
-            } else {
-                allocator.free(content);
-            }
+    const start = doc.tokens.starts[node.main_token];
+    const ds = doc.tree.defStmt(node);
+    const bare = doc.tree.getString(ds.name);
+    const method_name = if (std.mem.startsWith(u8, bare, "self.")) bare[5..] else bare;
+    const name = if (owner) |o|
+        try std.fmt.allocPrint(allocator, "{s}{s}{s}", .{ o, if (ds.is_class_method or std.mem.startsWith(u8, bare, "self.")) "." else "#", method_name })
+    else
+        bare;
+    var function: FunctionDoc = .{
+        .name = name,
+        .line = doc.line_index.humanPosition(start).line,
+        .signature = "",
+    };
+    var params: std.ArrayList(doc_block.Param) = .empty;
+    for (try doc_block.tagsAbove(allocator, doc.source, start)) |tag| {
+        if (tag.is("doc")) {
+            function.doc = tag.text;
+        } else if (tag.is("param")) {
+            try params.append(allocator, try .of(allocator, tag.text));
+        } else if (tag.isReturn()) {
+            function.returns = try .of(allocator, tag.text);
+        } else if (tag.is("example")) {
+            function.example = tag.text;
         }
-        if (function.doc == null and params.items.len == 0 and function.returns == null and function.example == null) return;
-        function.signature = try signatureOf(allocator, &doc.tree, node, name);
-        function.params = try params.toOwnedSlice(allocator);
-        try found.append(allocator, function);
     }
-}
-
-/// `content` (owned) without the line breaks it starts with: a tag whose text is all on the
-/// lines under it (`# @example`, then the code) began with one.
-fn withoutLeadingBreaks(allocator: std.mem.Allocator, content: []u8) ![]u8 {
-    const trimmed = std.mem.trimStart(u8, content, "\n");
-    if (trimmed.len == content.len) return content;
-    defer allocator.free(content);
-    return allocator.dupe(u8, trimmed);
-}
-
-/// The comment lines right above the statement at `start`, with nothing but blank space
-/// between them and it: the block, or empty.
-fn commentBlockAbove(source: []const u8, start: usize) []const u8 {
-    // Back to the start of the statement's line, then up while each line is a comment
-    var line_start = std.mem.lastIndexOfScalar(u8, source[0..start], '\n') orelse return "";
-    const end = line_start;
-    var block_start: usize = end;
-    while (true) {
-        const prev_line_start = if (line_start == 0) 0 else (std.mem.lastIndexOfScalar(u8, source[0..line_start], '\n') orelse 0);
-        const line = std.mem.trim(u8, source[prev_line_start..line_start], " \t\r\n");
-        if (line.len == 0 or line[0] != '#') break;
-        block_start = if (prev_line_start == 0) 0 else prev_line_start + 1;
-        if (prev_line_start == 0) break;
-        line_start = prev_line_start;
-    }
-    return source[block_start..end];
+    if (function.doc == null and params.items.len == 0 and function.returns == null and function.example == null) return;
+    function.signature = try signatureOf(allocator, &doc.tree, node, name);
+    function.params = params.items;
+    try found.append(allocator, function);
 }
 
 /// How the `def` at `node` is called, as `name`: `name(a, b = …, key:, *rest, **opts, &blk)`.

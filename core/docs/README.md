@@ -768,14 +768,14 @@ kupcad test --watch               # run again whenever a file the tests depend o
 
 ### Doc comments (`# @doc`)
 
-A `def` at a file's top level, or in a class or module (listed as `Nut#solid`, a class method as `Nut.sizes`), is documented by the comment lines right above it (nothing but blank space between them and the `def`), tagged as the file's header is: `# @doc` says what it does (a line indented two spaces or more past its `#` continues it), `# @param name text` describes a parameter, `# @return text` (or `@returns`) what it gives back, and `# @example` holds the lines under it. A plain comment documents nothing. The editor's hover shows the block on the `def` and on each call of it, with the signature read from the `def` (`bolt(len, thread: …)`: a keyword parameter with its colon, one with a default followed by `…`), and `kupcad doc` lists it under `functions`.
+A `def` at a file's top level, or in a class or module (listed as `Nut#solid`, a class method as `Nut.sizes`), is documented by the comment lines right above it (nothing but blank space between them and the `def`), tagged as the file's header is: `# @doc` says what it does (a line indented two spaces or more past its `#` continues it), `# @param name [Type] text` describes a parameter, `# @return [Type] text` (or `@returns`) what it gives back, and `# @example` holds the lines under it. The types in brackets are optional, and each is a class (`[Number]`), `nil`, or a list of one (`[Array<Solid>]`); several, parted by commas, mean any one of them (`[String, nil]`). They are for the tools and the reader: a run checks none, and `kupcad check` reports a block that doesn't fit its `def` (`doc-comment`). A plain comment documents nothing. The editor's hover shows the block on the `def` and on each call of it, with the signature read from the `def` (`bolt(len, thread: …)`: a keyword parameter with its colon, one with a default followed by `…`), and `kupcad doc` lists it under `functions`.
 
 ```ruby
 # @doc A bolt along -z, its head on z = 0.
 #   The thread is cosmetic unless asked for.
-# @param len The length under the head
-# @param thread Whether to cut a real thread
-# @return A Solid
+# @param len [Number] The length under the head
+# @param thread [Boolean] Whether to cut a real thread
+# @return [Solid] The bolt
 # @example
 #   bolt(10, thread: true)
 def bolt(len, thread: false)
@@ -795,6 +795,7 @@ Every finding names the rule that made it: `part.kup:3:1: W: Unused variable 'x'
 | `self-subtraction` | A shape taken away from itself, `part - part` or `part.difference(part)`, which leaves nothing (a number, `n - n`, is left alone). |
 | `param-order` | A `param` read before it is defined, or defined inside a body, where the UI can't find it. |
 | `unused-param` | A `param(:x, default: ...)` on a line of its own, its value dropped, and never read with `param(:x)` or `params[:x]`: a slider that changes nothing. One assigned to a variable is `unused-variable`'s. |
+| `doc-comment` | A doc comment that doesn't fit the `def` under it: a `# @param` for a parameter it doesn't have, a parameter left out when others are described (not a block's, nor one whose name starts with `_`), a type in brackets that is no class of KupCAD's, the script's or its imports', and a `# @return` type when the last line surely gives a value of another class (`# @return [String]` over a method that ends in `cube(1)`). |
 | `unknown-keyword` | A keyword a built-in doesn't take, with the nearest one it does when that is clear (`cube(sise: 3)`, `part.translate(X: 5)`). An **error** by default: it fails when the script runs. The keywords come from each primitive's and method's `Signature`. A method is checked where the script shows its receiver is a solid or a sketch (a primitive, a variable assigned one, a chain of methods on one), since a class of the script may have a `translate` of its own. |
 | `segments-as-sides` | `segments: 3` to `8` on a `cylinder` or `circle`, which is a polygon only on the mesh engine (B-Rep keeps the shape round): `sides:` makes it on both. |
 | `brep-unsupported` | After `CAD.config(engine: :brep)`, or inside `CAD.with_config(engine: :brep) do ... end`, something the B-Rep engine can't do yet, which fails when the script runs: a call (`loft`, `project`, a solid's `offset`, ...), or a call to a method of the script whose body needs one (`plate() uses translate`). A method's body runs under the engine of its call, so it is reported where it is called. |

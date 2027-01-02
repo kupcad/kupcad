@@ -112,9 +112,18 @@ export interface FunctionDoc {
   /** How it is called: `bolt(len, thread: …)`. */
   signature: string;
   doc: string | null;
-  params: { name: string; description: string }[];
-  returns: string | null;
+  params: (TypedDoc & { name: string })[];
+  returns: TypedDoc | null;
   example: string | null;
+}
+
+/**
+ * What a `@param` or `@return` tag says: the types it names in brackets (`Number`, `nil`,
+ * `Array<Solid>`), the value being of any one of them, none when it names none; and its text.
+ */
+export interface TypedDoc {
+  types: string[];
+  description: string;
 }
 
 /** A script's `@title`, `@description` and `@author` comments. */

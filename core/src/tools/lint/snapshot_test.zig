@@ -18,6 +18,7 @@ const CASES = [_][]const u8{
     "brep_unsupported",
     "clean_model",
     "compile_error",
+    "doc_comment",
     "fixes",
     "nonpositive_size",
     "param_order",

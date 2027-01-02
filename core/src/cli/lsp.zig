@@ -1616,11 +1616,26 @@ fn writeFunctionDoc(w: *std.Io.Writer, function: api.FunctionDoc) !void {
     if (function.doc) |text| try w.print("{s}\n\n", .{text});
     if (function.params.len > 0) {
         try w.writeAll("**Parameters**\n");
-        for (function.params) |param| try w.print("- `{s}`: {s}\n", .{ param.name, param.description });
+        for (function.params) |param| {
+            try w.print("- `{s}`", .{param.name});
+            try writeTyped(w, param.types, param.description);
+            try w.writeByte('\n');
+        }
         try w.writeAll("\n");
     }
-    if (function.returns) |text| try w.print("**Returns:** {s}\n\n", .{text});
+    if (function.returns) |returns| {
+        try w.writeAll("**Returns**");
+        try writeTyped(w, returns.types, returns.description);
+        try w.writeAll("\n\n");
+    }
     if (function.example) |text| try w.print("**Example**\n```kupcad\n{s}\n```\n", .{text});
+}
+
+/// What a doc block's tag says, after what it is about: ` (`Solid` or `Sketch`): The plate`.
+fn writeTyped(w: *std.Io.Writer, types: []const []const u8, description: []const u8) !void {
+    for (types, 0..) |name, i| try w.print("{s}`{s}`", .{ if (i == 0) " (" else " or ", name });
+    if (types.len > 0) try w.writeByte(')');
+    if (description.len > 0) try w.print(": {s}", .{description});
 }
 
 /// The command (`workspace/executeCommand` isn't its route: the editor's extension runs it)

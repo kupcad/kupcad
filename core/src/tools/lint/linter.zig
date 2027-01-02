@@ -27,6 +27,7 @@ const ArrayAppendInLoopRule = @import("rules/array_append_in_loop.zig").ArrayApp
 const BrepUnsupportedRule = @import("rules/brep_unsupported.zig").BrepUnsupportedRule;
 const ShapeMismatchRule = @import("rules/shape_mismatch.zig").ShapeMismatchRule;
 const UnusedParamRule = @import("rules/unused_param.zig").UnusedParamRule;
+const DocCommentRule = @import("rules/doc_comment.zig").DocCommentRule;
 
 pub const LinterSeverity = enum {
     @"error",
@@ -137,6 +138,7 @@ pub const RuleSet = struct {
     @"self-subtraction": SelfSubtractionRule = .{},
     @"param-order": ParamOrderRule = .{},
     @"unused-param": UnusedParamRule = .{},
+    @"doc-comment": DocCommentRule = .{},
     @"unknown-keyword": UnknownKeywordRule = .{},
     @"segments-as-sides": SegmentsAsSidesRule = .{},
     @"brep-unsupported": BrepUnsupportedRule = .{},
@@ -227,6 +229,8 @@ const LintContext = struct {
         // 1. Trigger general lint rules
         for (self.linter.rules.items) |rule| try rule.checkNode(self.linter, tree, node_idx);
 
+        try self.linter.shapes.enter(self.linter.allocator, tree, node);
+
         // 2. Open a new scope if we entered a block or function
         if (self.linter.opensScope(node.tag, node_idx)) {
             try self.linter.pushScope(.of(node.tag));
@@ -245,6 +249,8 @@ const LintContext = struct {
         if (self.linter.opensScope(node.tag, node_idx)) {
             try self.linter.popScope();
         }
+        // After the scope's rules: they ask what the body's variables hold at its end
+        try self.linter.shapes.leave(self.linter.allocator, node);
         if (node.tag == .block) {
             _ = self.linter.closure_blocks.remove(node_idx);
             if (node_idx != self.linter.root) self.linter.body_depth -= 1;
