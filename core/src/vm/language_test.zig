@@ -442,6 +442,15 @@ test "Language: a class or module body's variables end with it" {
     });
 }
 
+test "Language: a class body in a while loop has one set of variables for all its passes" {
+    // How it is, not how it has to be: in Ruby each pass's are new. A block's pass has its own.
+    try expectScripts(&.{
+        .{ .src = "seen = []\ni = 0\nwhile i < 3\n  i += 1\n  class C\n    v = i if i == 1\n    seen.push(v)\n  end\nend\nr = seen", .expected = .{ .nums = &.{ 1, 1, 1 } } },
+        .{ .src = "kept = []\ni = 0\nwhile i < 2\n  i += 1\n  class C\n    v = i\n    kept.push(-> { v })\n  end\nend\nr = kept.map { |f| f.call }", .expected = .{ .nums = &.{ 2, 2 } } },
+        .{ .src = "kept = []\n[1, 2].each do |i|\n  class C\n    v = i\n    kept.push(-> { v })\n  end\nend\nr = kept.map { |f| f.call }", .expected = .{ .nums = &.{ 1, 2 } } },
+    });
+}
+
 test "Language: a def takes the arguments it declares" {
     // Missing arguments were nil and extra ones dropped, as for a block; a Map that was
     // the last argument was taken for keyword arguments and moved into the slot of a

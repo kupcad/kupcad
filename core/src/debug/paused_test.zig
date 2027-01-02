@@ -433,7 +433,7 @@ test "debug evaluate: a class body's line changes no variable outside the body" 
             if (run.pauses < 3) {
                 // The method's: the body, then a block in it that uses it
                 for ([_][]const u8{ "w = 1", "w += 1", "a, w = 1, 2" }) |typed| {
-                    try expectFailure(paused, typed, .compile, "'w' is a variable outside this class or module body");
+                    try expectFailure(paused, typed, .compile, "'w' is a variable outside this class or module body, and a body assigns only its own variables");
                 }
                 return expectValue(paused, 0, "w", "5");
             }

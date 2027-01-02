@@ -2521,7 +2521,7 @@ pub const Compiler = struct {
         if (self.namespace_bodies.last()) |body| if (!body.at_pause) return;
         const name = self.tree.getString(name_id);
         if (identifier.kindOf(name) != .local or self.resolveLocal(name_id) != null) return;
-        if (scope.isPastBody(name)) return self.fail(error.VariableNotCaptured, "'{s}' is a variable outside this class or module body, which an assignment here doesn't change", .{name});
+        if (scope.isPastBody(name)) return self.fail(error.VariableNotCaptured, "'{s}' is a variable outside this class or module body, and a body assigns only its own variables", .{name});
         try self.refuseLost(name_id);
         if (scope.indexOf(name) == null) {
             if (!self.keepsItsNames() and (scope.hasGlobal(name) or self.isScriptGlobal(name_id))) return;

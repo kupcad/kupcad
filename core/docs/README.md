@@ -306,7 +306,7 @@ Mistakes found before a script runs (a syntax error, `break` outside a loop, ass
 | `misplaced-splat` | A `*` or `**` outside an array, a hash or a call's arguments. |
 | `outside-loop` | A `break` or `next` outside a loop or block. |
 | `outside-method` | A `yield`, `block_given?` or `super` outside a method. |
-| `variable-not-captured` | At a debugger's pause: a variable, or `self`, read in a block that doesn't use it. |
+| `variable-not-captured` | At a debugger's pause: a variable, or `self`, read in a block that doesn't use it; or a variable outside a class or module body, assigned in the body. |
 | `invalid-attribute` | An `attr_reader`, `attr_writer` or `attr_accessor` given something other than a name written as a symbol or a string (`attr_reader(size)`; write `attr_reader(:size)`), or a name that is none: empty, or with anything but letters, digits and `_` in it (`attr_reader(:"a b")`, `attr_reader(:ok?)`). They define their methods while the script compiles, so a name can't be computed. |
 | `invalid-test` | A test block (`test("name") do ... end`) somewhere other than the top level of a file (inside a `def`, a class, a block or a branch), without a block, or without a name written as a string literal and a block that takes no parameters, with an empty name (`test("") do`), or with an argument after the name other than `skip:`. See *Tests* under section 10. |
 | `builtin-redefined` | A built-in, such as `cube`, assigned or redefined. |
