@@ -6,6 +6,7 @@ const std = @import("std");
 const testing = std.testing;
 const options = @import("cli_test_options");
 const pkg_helpers = @import("pkg/test_helpers.zig");
+const TestTerminal = @import("test_terminal.zig").TestTerminal;
 
 const VALID_SCRIPT = "cube(10)\n";
 /// Runs far past any time limit a test gives, yet ends (test_support.PAST_ANY_TIME_LIMIT, which
@@ -963,6 +964,16 @@ const Watchdog = struct {
         if (self.fired) return error.Timeout;
     }
 
+    /// For a test that fails before `disarm`: ends and reaps its child, and the watch, which
+    /// went on over the next test's variables and broke that one too. Nothing after a `disarm`.
+    fn abandon(self: *Watchdog, child: *std.process.Child) void {
+        self.disarmed.set(testing.io);
+        self.task.await(testing.io);
+        if (child.id == null) return;
+        killNow(child);
+        _ = child.wait(testing.io) catch {};
+    }
+
     /// Ends `child` without waiting for it, as the test's thread may be reading its pipes:
     /// the reads end, and the test reaps it.
     fn killNow(child: *const std.process.Child) void {
@@ -1297,37 +1308,6 @@ const HeardInterrupt = struct {
     }
 };
 
-/// A terminal for a child's stdin: what is written on `keys` is typed on `screen`.
-const Typing = struct {
-    keys: std.Io.File,
-    screen: std.Io.File,
-
-    extern "c" fn posix_openpt(flags: c_int) c_int;
-    extern "c" fn grantpt(fd: c_int) c_int;
-    extern "c" fn unlockpt(fd: c_int) c_int;
-    extern "c" fn ptsname(fd: c_int) ?[*:0]const u8;
-
-    fn open() !Typing {
-        const flags: std.posix.O = .{ .ACCMODE = .RDWR, .NOCTTY = true, .CLOEXEC = true };
-        const keys: std.Io.File = .{ .handle = posix_openpt(@bitCast(flags)), .flags = .{ .nonblocking = false } };
-        if (keys.handle < 0) return error.NoTerminal;
-        errdefer keys.close(testing.io);
-        if (grantpt(keys.handle) != 0 or unlockpt(keys.handle) != 0) return error.NoTerminal;
-        const name = ptsname(keys.handle) orelse return error.NoTerminal;
-        return .{ .keys = keys, .screen = try std.Io.Dir.cwd().openFile(testing.io, std.mem.span(name), .{ .mode = .read_write }) };
-    }
-
-    /// Whether the terminal gives whole lines, as it does when no one has made it raw.
-    fn isCooked(self: Typing) !bool {
-        return (try std.posix.tcgetattr(self.keys.handle)).lflag.ICANON;
-    }
-
-    fn deinit(self: Typing) void {
-        self.screen.close(testing.io);
-        self.keys.close(testing.io);
-    }
-};
-
 test "kupcad: Ctrl+C stops what a repl on a terminal runs, a loop or a kernel operation, and the session goes on" {
     const builtin = @import("builtin");
     if (builtin.target.os.tag != .linux and !builtin.target.os.tag.isDarwin()) return error.SkipZigTest;
@@ -1335,7 +1315,7 @@ test "kupcad: Ctrl+C stops what a repl on a terminal runs, a loop or a kernel op
     defer sb.deinit();
     const heard: HeardInterrupt = .set();
     defer heard.restore();
-    const typing: Typing = try .open();
+    const typing: TestTerminal = try .open();
     defer typing.deinit();
     const exe = try kupcadPath();
     defer testing.allocator.free(exe);
@@ -1345,6 +1325,7 @@ test "kupcad: Ctrl+C stops what a repl on a terminal runs, a loop or a kernel op
     var child = try std.process.spawn(testing.io, .{ .argv = &.{ exe, "repl" }, .cwd = .{ .path = sb.path }, .environ_map = &env, .stdin = .{ .file = typing.screen }, .stdout = .pipe, .stderr = .ignore });
     var dog: Watchdog = undefined;
     try dog.arm(&child, READ_DEADLINE);
+    errdefer dog.abandon(&child);
     var buf: [1024]u8 = undefined;
     var said = child.stdout.?.readerStreaming(testing.io, &buf);
     // A method chain pasted runs as one: its next lines are there already
@@ -1391,12 +1372,13 @@ test "kupcad: a repl ended by a signal as a line is typed gives the terminal its
     var env = try testing.environ.createMap(testing.allocator);
     defer env.deinit();
     stripKupcadEnv(&env);
-    const typing: Typing = try .open();
+    const typing: TestTerminal = try .open();
     defer typing.deinit();
     try testing.expect(try typing.isCooked());
     var child = try std.process.spawn(testing.io, .{ .argv = &.{ exe, "repl" }, .cwd = .{ .path = sb.path }, .environ_map = &env, .stdin = .{ .file = typing.screen }, .stdout = .ignore, .stderr = .ignore });
     var dog: Watchdog = undefined;
     try dog.arm(&child, READ_DEADLINE);
+    errdefer dog.abandon(&child);
     while (try typing.isCooked()) try testing.io.sleep(.fromMilliseconds(5), .awake);
     try std.posix.kill(child.id.?, .TERM);
     const term = try child.wait(testing.io);
@@ -1418,6 +1400,7 @@ test "kupcad: Ctrl+C ends a repl whose lines are piped in" {
     try talk.writer.interface.flush();
     var dog: Watchdog = undefined;
     try dog.arm(&talk.child, READ_DEADLINE);
+    errdefer dog.abandon(&talk.child);
     try testing.expectEqualStrings("on\n", try talk.reader.interface.takeDelimiterInclusive('\n'));
     try std.posix.kill(talk.child.id.?, .INT);
     const term = try talk.child.wait(testing.io);

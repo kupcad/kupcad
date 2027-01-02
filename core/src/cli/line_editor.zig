@@ -6,6 +6,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const progress = @import("progress.zig");
+const terminal_mode = @import("terminal_mode.zig");
 
 const log = std.log.scoped(.line_editor);
 
@@ -192,7 +193,7 @@ fn consoleLine(allocator: std.mem.Allocator, io: std.Io, prompt: []const u8, out
 
 /// The terminal's mode to go back to, while it is a raw one, for a process ended there by a
 /// signal (`restoreTerminal`).
-var cooked: std.posix.termios = undefined;
+var cooked: terminal_mode.Mode = undefined;
 var is_raw: std.atomic.Value(bool) = .init(false);
 
 /// Gives the terminal its mode back, from any thread, when the process is about to end.
@@ -202,10 +203,11 @@ pub fn restoreTerminal() void {
 
 /// The terminal giving each key as it is typed, unechoed, until `end`.
 const RawTerminal = struct {
-    before: ?std.posix.termios,
+    before: ?terminal_mode.Mode,
 
     fn begin() RawTerminal {
-        const before = std.posix.tcgetattr(std.posix.STDIN_FILENO) catch return .{ .before = null };
+        var before: terminal_mode.Mode = undefined;
+        terminal_mode.read(std.posix.STDIN_FILENO, &before) catch return .{ .before = null };
         var raw = before;
         raw.lflag.ICANON = false;
         raw.lflag.ECHO = false;
@@ -223,8 +225,8 @@ const RawTerminal = struct {
 
     /// At once: waiting for what is drawn hung where no one read it, and dropping what is
     /// typed and not read yet lost the lines after the first of several pasted.
-    fn set(mode: std.posix.termios) void {
-        std.posix.tcsetattr(std.posix.STDIN_FILENO, .NOW, mode) catch |err| log.warn("Terminal config error: {}", .{err});
+    fn set(mode: terminal_mode.Mode) void {
+        terminal_mode.set(std.posix.STDIN_FILENO, &mode) catch |err| log.warn("Terminal config error: {}", .{err});
     }
 };
 

@@ -153,6 +153,7 @@ test {
     _ = @import("cli/dap_fuzz_test.zig");
     _ = @import("cli/repl_fuzz_test.zig");
     _ = @import("cli/line_editor_test.zig");
+    _ = @import("cli/terminal_mode_test.zig");
     _ = @import("cli/repl_cmd_test.zig");
     _ = @import("cli/run_cmd_test.zig");
     _ = @import("cli/test_cmd_test.zig");

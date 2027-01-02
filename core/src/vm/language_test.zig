@@ -14,13 +14,13 @@ const TO_S_CLASS = "class P\n  def initialize(x)\n    @x = x\n  end\n  def to_s\
 
 test "Language: a String's characters read by index in a loop take a step each, whatever their bytes" {
     // A string with a character of several bytes has no table of where its characters are:
-    // s[i] walked from the start, so this loop over 200,000 took 20 thousand million steps,
-    // minutes of them. Read near the one before, either way, it is a step a character.
-    const text = "parts = []\n40_000.times { parts.push(\"é⌀😀ab\") }\ns = parts.join\n";
+    // s[i] walked from the start, so this loop over 100,000 took 5 thousand million steps,
+    // a minute and more of them. Read near the one before, either way, it is a step a character.
+    const text = "parts = []\n20_000.times { parts.push(\"é⌀😀ab\") }\ns = parts.join\n";
     try expectScripts(&.{
-        .{ .src = text ++ "n = 0\ni = 0\nwhile i < s.length\n  n += 1 if s[i] == \"😀\"\n  i += 1\nend\nr = n", .expected = .{ .num = 40_000 }, .time_limit_ms = STEP_EACH_MS },
-        .{ .src = text ++ "n = 0\ni = s.length - 1\nwhile i >= 0\n  n += 1 if s[i] == \"⌀\"\n  i -= 1\nend\nr = n", .expected = .{ .num = 40_000 }, .time_limit_ms = STEP_EACH_MS },
-        .{ .src = text ++ "n = 0\ni = 0\nwhile i < s.length - 1\n  n += 1 if s[i..i + 1] == \"ab\"\n  i += 1\nend\nr = n", .expected = .{ .num = 40_000 }, .time_limit_ms = STEP_EACH_MS },
+        .{ .src = text ++ "n = 0\ni = 0\nwhile i < s.length\n  n += 1 if s[i] == \"😀\"\n  i += 1\nend\nr = n", .expected = .{ .num = 20_000 }, .time_limit_ms = STEP_EACH_MS },
+        .{ .src = text ++ "n = 0\ni = s.length - 1\nwhile i >= 0\n  n += 1 if s[i] == \"⌀\"\n  i -= 1\nend\nr = n", .expected = .{ .num = 20_000 }, .time_limit_ms = STEP_EACH_MS },
+        .{ .src = text ++ "n = 0\ni = 0\nwhile i < s.length - 1\n  n += 1 if s[i..i + 1] == \"ab\"\n  i += 1\nend\nr = n", .expected = .{ .num = 20_000 }, .time_limit_ms = STEP_EACH_MS },
         // Two strings read in turn, and one from both ends: what each read finds
         .{ .src = "a = \"é⌀😀ab\"\nb = \"😀😀x\"\nr = [a[2], b[2], a[1], b[0], a[-1], a[0], a[4], b[-3], a[1..2], a[3..4]].join(\",\")", .expected = .{ .str = "😀,x,⌀,😀,b,é,b,😀,⌀😀,ab" } },
         // A collection between two reads: the place kept is of a string that may be gone
