@@ -8,6 +8,7 @@ const vec = @import("../math/vec.zig");
 const geometry = @import("../geometry/types.zig");
 const curves = @import("../geometry/curves.zig");
 const surfaces = @import("../geometry/surfaces.zig");
+const canonical = @import("../geometry/canonical.zig");
 const incidence = @import("../geometry/incidence.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
@@ -386,5 +387,74 @@ test "beside: a run past the crest of an edge with no closed form, the limit off
                 try testing.expect(parts > 0 and parts < 1000);
             }
         }
+    }
+}
+
+test "beside: an arc the limit off an all but round edge with no closed form all along is asked in a few parts" {
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    const tol = Tolerance.fromZone(1e-5);
+    for ([_]f64{ 1e-5, 1e-6, 1e-8, 1e-10, 1e-11, 1e-12, 1e-13, 0 }) |flat| for ([_]f64{ -1e-9, -1e-12, 0, 1e-12, 1e-9 }, [_]?canonical.Verdict{ .apart, null, null, null, .same }) |nearer, want| {
+        var disc = try test_bodies.ellipseDisc(talloc.allocator(), tol, vec.X3, vec.Y3, 1, 1 - flat, 0.7, std.math.pi, &diag);
+        defer disc.deinit();
+        // The limit under the farther of its two radii, over a place at either
+        const run: beside.Run = .{ .arc = .{ .circle = .{ .c = vec.ZERO3, .x = vec.X3, .y = vec.Y3, .r = 1 - tol.xsect + nearer }, .from = -0.5, .to = 2 } };
+        errdefer std.debug.print("{d} flatter, {d} nearer, {d} parts\n", .{ flat, nearer, work.read(.beside_parts) });
+        var features: [4]beside.Feature = undefined;
+        for (0..disc.edges.items.len) |e| features[e] = .{ .edge = .{ .body = &disc, .e = .of(e) } };
+        work.reset();
+        const said = try beside.keeps(.{ .tol = tol, .scale = 1 }, run, beside.Few{ .items = features[0..disc.edges.items.len] }, tol.xsect, &diag);
+        if (want) |w| try testing.expectEqual(std.meta.activeTag(w), std.meta.activeTag(said));
+        try testing.expect(work.read(.beside_parts) < 200);
+    };
+}
+
+test "beside: a run is held by edges with no closed form as far as its places say and no nearer" {
+    talloc.begin();
+    defer talloc.end();
+    var prng: std.Random.DefaultPrng = .init(0xe111b5e);
+    const draw: Draw = .{ .random = prng.random() };
+    for (0..DRAWS) |i| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        const tol = Tolerance.fromZone(1e-5);
+        // The whole of an ellipse in two edges, so that what of it is nearest a place is on one
+        const b = draw.between(0.2, 1.5);
+        var disc = try test_bodies.ellipseDisc(talloc.allocator(), tol, vec.X3, vec.Y3, 1, b, draw.between(0, TURN), draw.between(1, 5), &diag);
+        defer disc.deinit();
+        var edges: [2]beside.Feature = undefined;
+        for (&edges, 0..) |*edge, e| edge.* = .{ .edge = .{ .body = &disc, .e = .of(e) } };
+        const few: beside.Few = .{ .items = &edges };
+        // Beside it, by less than it bends at: of two places as near the one a point is given may be the other
+        const at = draw.between(0, TURN);
+        const wide = draw.between(0.01, 0.2) * @min(b * b, 1 / b);
+        const on: Vec3 = .{ @cos(at), b * @sin(at), 0 };
+        const way = vec.normalized(Vec3{ -@sin(at), b * @cos(at), draw.between(-0.3, 0.3) }).?;
+        const off = vec.normalized(vec.cross(way, vec.Z3)).?;
+        const from = vec.addScaled(on, off, draw.between(-0.2, 0.2) * wide);
+        const run: beside.Run = if (i % 2 == 0) .{ .segment = .{ from, vec.addScaled(from, way, wide) } } else arc: {
+            const r = draw.between(0.3, 3);
+            break :arc .{ .arc = .{ .circle = .{ .c = vec.addScaled(from, off, -r), .x = off, .y = way, .r = r }, .from = 0, .to = wide / r } };
+        };
+        // The farthest of its places, and beside the farthest of them
+        var k: usize = 0;
+        for (1..PLACES + 1) |j| {
+            if (try few.from(run.at(place(run, j)), &diag) > try few.from(run.at(place(run, k)), &diag)) k = j;
+        }
+        var lo = place(run, k -| 1);
+        var hi = place(run, @min(k + 1, PLACES));
+        for (0..60) |_| {
+            const third = (hi - lo) / 3;
+            if (try few.from(run.at(lo + third), &diag) < try few.from(run.at(hi - third), &diag)) lo += third else hi -= third;
+        }
+        const far = @max(try few.from(run.at(lo), &diag), try few.from(run.at(place(run, k)), &diag));
+        errdefer std.debug.print("draw {d}, {d} off: {any}\n", .{ i, far, run });
+        const decide: incidence.Decider = .{ .tol = tol, .scale = 2 };
+        work.reset();
+        try testing.expect(try beside.keeps(decide, run, few, far * (1 + 1e-7), &diag) == .same);
+        try testing.expect(try beside.keeps(decide, run, few, far * (1 - 1e-7), &diag) == .apart);
+        try testing.expect(work.read(.beside_parts) < 300);
     }
 }

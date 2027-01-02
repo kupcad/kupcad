@@ -840,10 +840,11 @@ fn Keeping(comptime Features: type) type {
 
         /// No less than how far the run gets from a feature with no closed form between `t0` and `t1`: how
         /// far from what of it is nearest the middle (`Feature.through`), which is by `h²/8d` more for a
-        /// part `h` long and `d` off; and for an ellipse's edge how far from its chord between what is
-        /// nearest the part's two ends and its bow over that, a part of `h` as of the distance's own turn.
+        /// part `h` long and `d` off; and for an ellipse's edge how far from the circle that runs along with
+        /// it there and how far that leaves it, a part of `h` as of the two radii's difference.
         fn atMost(self: *const Self, t0: f64, t1: f64, feature: Feature) f64 {
-            const by_middle = farthestIn(self.run, t0, t1, feature.through(self.run.at((t0 + t1) / 2))).?;
+            const middle = self.run.at((t0 + t1) / 2);
+            const by_middle = farthestIn(self.run, t0, t1, feature.through(middle)).?;
             const edge = switch (feature) {
                 .edge => |x| x,
                 else => return by_middle,
@@ -852,11 +853,22 @@ fn Keeping(comptime Features: type) type {
                 .ellipse => |x| x,
                 .line, .circle, .nurbs => return by_middle,
             };
-            const a = in_face.nearestAlongEdge(edge.body, edge.e, self.run.at(t0));
-            const b = in_face.nearestAlongEdge(edge.body, edge.e, self.run.at(t1));
-            const turn = b.t - a.t;
-            const bow = turn * turn / 8 * @max(ellipse.a, ellipse.b);
-            return @min(by_middle, farthestIn(self.run, t0, t1, .{ .segment = .{ a.point, b.point } }).? + bow);
+            // At one place and one speed with the ellipse at `at`, and `|a − b| (1 − cos(t − at))` from it at
+            // `t`: the two differ by what turns as they do about the one centre and not the other
+            const at = in_face.nearestAlongEdge(edge.body, edge.e, middle).t;
+            const cos = @cos(at);
+            const sin = @sin(at);
+            const wide = ellipse.a - ellipse.b;
+            const centre = vec.addScaled(vec.addScaled(ellipse.c, ellipse.x, wide * cos), ellipse.y, -wide * sin);
+            const r = std.math.hypot(ellipse.a * sin, ellipse.b * cos);
+            const out = vec.add(vec.scale(ellipse.x, ellipse.b * cos / r), vec.scale(ellipse.y, ellipse.a * sin / r));
+            const on = vec.add(vec.scale(ellipse.x, -ellipse.a * sin / r), vec.scale(ellipse.y, ellipse.b * cos / r));
+            // Of the ellipse what is between its places nearest the part's two ends
+            const a = in_face.nearestAlongEdge(edge.body, edge.e, self.run.at(t0)).t - at;
+            const b = in_face.nearestAlongEdge(edge.body, edge.e, self.run.at(t1)).t - at;
+            const half = @sin(@min(@max(@abs(a), @abs(b)), std.math.pi) / 2);
+            const along: distance.Arc = .{ .circle = .{ .c = centre, .x = out, .y = on, .r = r }, .from = @min(a, b), .to = @max(a, b) };
+            return @min(by_middle, farthestIn(self.run, t0, t1, .{ .arc = along }).? + @abs(wide) * 2 * half * half);
         }
     };
 }
