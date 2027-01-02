@@ -22,6 +22,8 @@ const SEGMENT_TERMS: usize = 7;
 /// The most halvings of the bracket of an ellipse's nearest point (`Ellipse.project`):
 /// enough to reach any double's ulp from any start, the double's digits and exponents.
 const MAX_BISECTIONS: usize = 1100;
+/// How far a direction's share of an ellipse's axes may round, of one square to them.
+const LEVEL_ULPS: f64 = 4;
 
 /// A sample of a curve: the point and its first two derivatives.
 pub const Sample = nurbs.Sample;
@@ -324,6 +326,35 @@ pub const Ellipse = struct {
         return seen.angleAt(at, -1);
     }
 
+    /// An ellipse seen along a direction: laid on a plane square to it, an ellipse too, whose place at
+    /// `t` is the ellipse's own at `t + turn`.
+    pub const Laid = struct { ellipse: Ellipse, turn: f64 };
+
+    /// The ellipse laid along the unit `d`, through its own centre; null where `d` is square to its
+    /// plane to rounding, and it lies there as it is. `d` is not in its plane.
+    pub fn laidAlong(self: Ellipse, d: Vec3) ?Laid {
+        const leans = [2]f64{ vec.dot(self.x, d), vec.dot(self.y, d) };
+        if (@max(@abs(leans[0]), @abs(leans[1])) <= LEVEL_ULPS * std.math.floatEps(f64)) return null;
+        // Two half diameters, each along the tangent at the other's end, turned to the two square to
+        // each other (Rytz)
+        const p = vec.scale(vec.addScaled(self.x, d, -leans[0]), self.a);
+        const q = vec.scale(vec.addScaled(self.y, d, -leans[1]), self.b);
+        const turn = trig.atan2(2 * vec.dot(p, q), vec.dot(p, p) - vec.dot(q, q)) / 2;
+        const long = vec.add(vec.scale(p, @cos(turn)), vec.scale(q, @sin(turn)));
+        const a = vec.length(long);
+        const x = vec.scale(long, 1 / a);
+        // The other by the area the two span, whose digits their difference would lose where `d` is
+        // near the ellipse's plane
+        const rise = vec.dot(self.normal(), d);
+        return .{ .turn = turn, .ellipse = .{
+            .c = self.c,
+            .x = x,
+            .y = vec.scale(vec.cross(d, x), std.math.copysign(@as(f64, 1), rise)),
+            .a = a,
+            .b = self.a * (self.b / a) * @abs(rise),
+        } };
+    }
+
     /// A point as both readings take it: `u` and `v` along the ellipse's own axes, `swap` where the
     /// second is the major one; `wide` the square of the semi-axes' ratio less 1, without the digits
     /// the two lose; and how far the point is along either axis, positive, over the minor semi-axis,
@@ -528,7 +559,7 @@ pub const Curve = union(types.CurveKind) {
 
     /// `t`, taken whole periods over where that brings it between `from` and `to`; null where it
     /// is not there.
-    fn turnedInto(self: Curve, t: f64, from: f64, to: f64) ?f64 {
+    pub fn turnedInto(self: Curve, t: f64, from: f64, to: f64) ?f64 {
         const over = self.domain();
         for (if (over.periodic) &[_]f64{ 0, -1, 1, 2 } else &[_]f64{0}) |k| {
             const turned = if (k == 0) t else t + k * over.span();

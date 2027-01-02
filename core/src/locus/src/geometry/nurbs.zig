@@ -523,6 +523,12 @@ pub const Curve = struct {
         return (Seen{ .curve = self, .along = along, .range = range }).project(target, eps, max_steps);
     }
 
+    /// `projectAlong`, of the places alone that `target` is over by a height in `heights`, along
+    /// `along`: those a surface swept along it has between its ends. Null where there is none.
+    pub fn projectBetween(self: Curve, target: Vec3, along: Vec3, range: Domain, heights: Domain, eps: f64, max_steps: u32) ?f64 {
+        return (Seen{ .curve = self, .along = along, .range = range }).projectBetween(target, heights, eps, max_steps);
+    }
+
     /// The box of the control points whose spans cover `[t0, t1]` (the convex hull
     /// property, P3.5): a bound on the curve there.
     pub fn bounds(self: Curve, t0: f64, t1: f64) Box3 {
@@ -672,6 +678,92 @@ const Seen = struct {
             count += 2;
         }
         return near;
+    }
+
+    /// As `project`, of the places `point` is over by a height in `heights` alone, the nearest of all
+    /// maybe not among them. Sought as `nearerIn` seeks one, a stretch left also where its points are
+    /// all at heights past the same end. A place at an end of the heights is found to `eps` only: it is
+    /// on an edge of the surface, whose own nearest place is found by itself.
+    fn projectBetween(self: Seen, point: Vec3, heights: Domain, eps: f64, max_steps: u32) ?f64 {
+        const target = self.laid(point);
+        const p: usize = self.curve.degree;
+        // A place is in the heights by twice what a stretch is left out by, more than they round by: a
+        // stretch all of one height is left or has a place, and is not halved for ever
+        const size = vec.length(point) + largestPoint(self.curve.points);
+        const band = PROJECT_NEARER_ULPS * std.math.floatEps(f64) * size;
+        const held: [2]f64 = .{ heights.t0 - 2 * band, heights.t1 + 2 * band };
+        var near: ?Near = null;
+        var span = p;
+        while (span <= self.curve.n()) : (span += 1) {
+            for (self.samplesOf(span) orelse continue) |t| near = self.nearerAt(t, target, point, held, near) orelse near;
+        }
+        if (near) |x| near = self.settled(x, target, point, held, eps, max_steps);
+        span = p;
+        while (span <= self.curve.n()) : (span += 1) {
+            const low, const high = self.within(span);
+            if (!(high > low)) continue;
+            var local: [MAX_DEGREE + 1]Vec4 = undefined;
+            for (local[0 .. p + 1], self.curve.points[span - p .. span + 1]) |*q, h| {
+                const off = vec.scale(vec.sub(vec.project4(h), point), h[3]);
+                q.* = .{ off[0], off[1], off[2], h[3] };
+            }
+            var stack: [PROJECT_HALVINGS + 2]Piece = undefined;
+            stack[0] = .{ .from = 0, .halvings = 0, .points = undefined };
+            _ = pieceOf(p, self.curve.knots, span, low, high, &local, &stack[0].points);
+            var count: usize = 1;
+            while (count > 0) {
+                count -= 1;
+                const piece = stack[count];
+                if (!self.reaches(&piece, heights, band)) continue;
+                if (near) |x| if (!(self.leastLaid(&piece) < x.distance - @max(eps, band))) continue;
+                const parts = piece.halves(p);
+                if (self.nearerAt(low + (high - low) * parts[1].from, target, point, held, near)) |x| near = self.settled(x, target, point, held, eps, max_steps);
+                if (parts[0].halvings > PROJECT_HALVINGS) continue;
+                const second: usize = if (self.leastLaid(&parts[0]) <= self.leastLaid(&parts[1])) 1 else 0;
+                stack[count] = parts[second];
+                stack[count + 1] = parts[1 - second];
+                count += 2;
+            }
+        }
+        return if (near) |x| x.t else null;
+    }
+
+    /// The place at `t`, where it is in the heights `held` and nearer than `near`.
+    fn nearerAt(self: Seen, t: f64, target: Vec3, point: Vec3, held: [2]f64, near: ?Near) ?Near {
+        const at = self.curve.eval(t);
+        const height = vec.dot(vec.sub(point, at), self.along);
+        if (!(height >= held[0] and height <= held[1])) return null;
+        const distance = vec.distance(self.laid(at), target);
+        return if (near == null or distance < near.?.distance) .{ .t = t, .distance = distance } else null;
+    }
+
+    /// Newton from the place `x`, or `x` where that leaves the heights `held`.
+    fn settled(self: Seen, x: Near, target: Vec3, point: Vec3, held: [2]f64, eps: f64, max_steps: u32) Near {
+        return self.nearerAt(self.refined(target, x.t, eps, max_steps).t, target, point, held, x) orelse x;
+    }
+
+    /// Whether the points of a stretch told from the point are at a height of `heights`, to `band`, or
+    /// either side of them.
+    fn reaches(self: Seen, piece: *const Piece, heights: Domain, band: f64) bool {
+        var least = std.math.inf(f64);
+        var most = -std.math.inf(f64);
+        for (piece.points[0 .. self.curve.degree + 1]) |q| {
+            const height = -vec.dot(vec.project4(q), self.along);
+            least = @min(least, height);
+            most = @max(most, height);
+        }
+        return most >= heights.t0 - band and least <= heights.t1 + band;
+    }
+
+    /// `Piece.least` of a stretch whose points are not laid along `along` yet.
+    fn leastLaid(self: Seen, piece: *const Piece) f64 {
+        const p: usize = self.curve.degree;
+        var flat = piece.*;
+        for (flat.points[0 .. p + 1]) |*q| {
+            const off = self.laid(.{ q[0], q[1], q[2] });
+            q.* = .{ off[0], off[1], off[2], q[3] };
+        }
+        return flat.least(p);
     }
 
     fn laid(self: Seen, p: Vec3) Vec3 {

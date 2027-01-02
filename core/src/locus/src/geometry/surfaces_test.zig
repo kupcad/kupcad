@@ -366,6 +366,89 @@ test "Extrusion: a spline swept askew projects every point of its surface to its
     }
 }
 
+/// Parts of a curve, in shares of the whole, and how high a part swept along is.
+const SWEPT_PARTS = [_][2]f64{ .{ 0, 0.5 }, .{ 0.2, 0.75 }, .{ 0.4, 1 } };
+const SWEPT_HIGH: f64 = 1.3;
+/// The samples of a curve, and the thirds about the least of them, a distance is sought by.
+const SWEPT_SAMPLES: usize = 200;
+const SWEPT_THIRDS: usize = 70;
+
+/// The least distance from `p` to the segments `SWEPT_HIGH` long along `d` from the curve between
+/// `from` and `to`: about every sample no farther than those beside it.
+fn sweptDistance(curve: curves.Curve, d: Vec3, from: f64, to: f64, p: Vec3) f64 {
+    const Swept = struct {
+        fn at(c: curves.Curve, way: Vec3, t: f64, q: Vec3) f64 {
+            const foot = c.eval(t);
+            return vec.distance(vec.addScaled(foot, way, std.math.clamp(vec.dot(vec.sub(q, foot), way), 0, SWEPT_HIGH)), q);
+        }
+    };
+    const step = (to - from) / @as(f64, @floatFromInt(SWEPT_SAMPLES));
+    var best = std.math.inf(f64);
+    for (0..SWEPT_SAMPLES + 1) |k| {
+        const t = from + step * @as(f64, @floatFromInt(k));
+        var lo = @max(from, t - step);
+        var hi = @min(to, t + step);
+        const here = Swept.at(curve, d, t, p);
+        best = @min(best, here);
+        if (Swept.at(curve, d, lo, p) < here or Swept.at(curve, d, hi, p) < here) continue;
+        for (0..SWEPT_THIRDS) |_| {
+            const a = lo + (hi - lo) / 3;
+            const b = hi - (hi - lo) / 3;
+            if (Swept.at(curve, d, a, p) < Swept.at(curve, d, b, p)) hi = b else lo = a;
+        }
+        best = @min(best, Swept.at(curve, d, (lo + hi) / 2, p));
+    }
+    return best;
+}
+
+test "Extrusion: the nearest place of a part swept askew is found where the curve's nearest is under the point past the part's ends, or is not the nearest seen along the direction" {
+    // The gap to a hollow half an ellipse round swept askew was 0.398 where it is 0.307, and to a
+    // half disc 0.3 of its size too much (the review of m5-far, 2027-01-02)
+    const points = [_]vec.Vec4{ .{ 2, 0, 0, 1 }, .{ 1.5, 3, 0, 1 }, .{ 2, -4, 0, 2 }, .{ -0.4, 3, 0, 1 }, .{ -1, -3, 0, 1 }, .{ -2, 0, 0, 1 } };
+    const grid = 5;
+    for ([_]curves.Curve{
+        .{ .circle = curves.Circle.inPlane(vec.ZERO3, vec.Z3, 2) },
+        .{ .ellipse = .{ .c = vec.ZERO3, .x = vec.X3, .y = vec.Y3, .a = 2, .b = 1 } },
+        .{ .ellipse = .{ .c = vec.ZERO3, .x = vec.X3, .y = vec.neg(vec.Y3), .a = 0.5, .b = 2 } },
+        .{ .nurbs = .{ .degree = 3, .knots = &.{ 0, 0, 0, 0, 1, 2, 3, 3, 3, 3 }, .points = &points } },
+    }) |curve| for (SKEW_DIRECTIONS ++ [_]Vec3{vec.Z3}) |direction| for (SWEPT_PARTS) |part| {
+        const d = vec.normalized(direction).?;
+        const s: Surface = .{ .extrusion = .{ .curve = curve, .d = d } };
+        const whole = curve.domain();
+        const from = part[0] * whole.span();
+        const to = part[1] * whole.span();
+        var inside: usize = 0;
+        for (0..grid) |i| for (0..grid) |j| for (0..grid) |k| {
+            const share: Vec3 = .{ @floatFromInt(i), @floatFromInt(j), @floatFromInt(k) };
+            const p = vec.addScaled(.{ share[0] - 1.9, share[1] - 2.1, 0 }, d, 0.4 * share[2] - 0.1);
+            const want = sweptDistance(curve, d, from, to, p);
+            // At an edge of the part, or at the place found in it
+            var got = std.math.inf(f64);
+            errdefer std.debug.print("{s} along {any} from {d} to {d}, the point {any}: {d} where it is {d}\n", .{ @tagName(curve), direction, from, to, p, got, want });
+            for ([_]f64{ 0, SWEPT_HIGH }) |high| {
+                const q = vec.addScaled(p, d, -high);
+                got = @min(got, vec.distance(curve.eval(curve.projectWithin(q, from, to, 1e-10, 64)), q));
+            }
+            for ([_]f64{ from, to }) |t| {
+                const a = curve.eval(t);
+                got = @min(got, vec.distance(vec.addScaled(a, d, std.math.clamp(vec.dot(vec.sub(p, a), d), 0, SWEPT_HIGH)), p));
+            }
+            if (s.projectWithin(p, .{ .min = .{ from, 0 }, .max = .{ to, SWEPT_HIGH } }, 1e-10, 64)) |uv| {
+                try testing.expect(uv[0] >= from and uv[0] <= to and uv[1] >= 0 and uv[1] <= SWEPT_HIGH);
+                const own = vec.distance(s.eval(uv[0], uv[1]), p);
+                if (own < got - 1e-9) inside += 1;
+                got = @min(got, own);
+            }
+            // Each a place of the part, so none is nearer than the nearest
+            try testing.expect(got <= want + 1e-9);
+            // And of the whole, all along
+            const uv = s.project(p, 1e-10, 64);
+            try testing.expect(vec.distance(s.eval(uv[0], uv[1]), p) <= want + 1e-9);
+        };
+        try testing.expect(inside > 0);
+    };
+}
+
 test "Surface.widest: the most du is long between two v, at an end or at a turn of the tube between them, a lens's tube past the axis too" {
     const f = Frame.world;
     const pi = std.math.pi;

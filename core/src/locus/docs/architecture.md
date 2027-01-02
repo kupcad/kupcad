@@ -505,8 +505,9 @@ missed, stopping at the major axis's end seen from inside, the audit of 2026-11-
 with the NURBS Book's four stopping tests, §6.1, for the rest, seeded by a coarse sample,
 no step of it farther from the point, and for a spline every span whose control points come
 nearer than the place found halved as a Bézier piece, a piece left once its points allow no
-nearer place, `Seen.nearerIn`; a point of a linear extrusion of a spline is sought as seen
-along `d`), `bounds(interval) → AABB` (convex hull per span for NURBS, P3.5), and
+nearer place, `Seen.nearerIn`; a point of a linear extrusion is sought as seen along `d`,
+a circle or an ellipse swept askew as the ellipse it is seen as, `Ellipse.laidAlong`, and of a
+face among the places between its ends, `Surface.projectWithin`), `bounds(interval) → AABB` (convex hull per span for NURBS, P3.5), and
 `toNurbs()` for STEP fallback and parity tests (A7.1 circles, ch. 8 extrusion, A8.1
 revolution).
 
