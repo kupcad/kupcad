@@ -494,7 +494,14 @@ pub const Along = struct {
     /// Taken at one place, a pair only joins groups next to each other along the line,
     /// which asks every pair it asked apart and more, so with several such pairs every
     /// way of taking them asks pairs between the two, and where those two ask the same
-    /// pairs of such points every way gives the same pieces. Refused whatever it changed, a
+    /// pairs of such points every way gives the same pieces. The places asked together are next to
+    /// each other among those with such a point, as the readers take them (`sharedBy`,
+    /// `acrossPlaces`): a mark in one face alone is a place that ends no gap. Counted among all of
+    /// them, a corner 9.4 zones off the end of an edge two faces share, on the plane of one and
+    /// outside it, was read as parting the edge's two ends or not, and refused a sound solid cut
+    /// from a wedge 3e5 out, which the boolean had made.
+    ///
+    /// Refused whatever it changed, a
     /// plate's vertical corner edge on a hull's face at 45°, its ends 4.2e-5 apart across
     /// the line of that face with another plate's side turned by the angular tolerance's
     /// own angle, stood at the plate's turn from square to the line, and the overlap rules
@@ -571,8 +578,17 @@ pub const Along = struct {
             _ = groupNumbers(joined);
             for (items, 0..) |x, i| {
                 if (!candidateOf(context, x)) continue;
+                // How many places with a candidate lie past `x`'s, taken either way
+                var past_apart: usize = 0;
+                var past_joined: usize = 0;
+                var last = i;
                 for (items[i + 1 ..], i + 1..) |y, j| {
-                    if (candidateOf(context, y) and joined[j] - joined[i] <= 1 and apart[j] - apart[i] > 1) return .{ .refused = refusal };
+                    if (!candidateOf(context, y)) continue;
+                    past_apart += @intFromBool(apart[j] != apart[last]);
+                    past_joined += @intFromBool(joined[j] != joined[last]);
+                    last = j;
+                    if (past_joined > 1) break;
+                    if (past_apart > 1) return .{ .refused = refusal };
                 }
             }
         }

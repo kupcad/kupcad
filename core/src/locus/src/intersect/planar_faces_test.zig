@@ -707,3 +707,44 @@ test "planar faces: a face's boundary in trees gives every pair of faces what sc
     };
     for (seen) |n| try testing.expect(n > 0);
 }
+
+/// A point of two faces' line for `Along.places`: where, and whether both faces hold it.
+const Placed = struct { p: Vec3, both: bool };
+
+fn placedPoint(_: void, x: Placed) Vec3 {
+    return x.p;
+}
+
+fn placedBoth(_: void, x: Placed) bool {
+    return x.both;
+}
+
+test "Planar faces: two points at one place by the angular tolerance to rounding are refused where points both faces hold are asked together one way and not the other, those of one face alone parting none" {
+    const across = 1e-4;
+    const beside: Vec3 = .{ tol.angleSine() * across, across, 0 };
+    const order: planar_faces.Along = .{ .line = vec.X3, .opposite = false, .one = tol.zone };
+    const Case = struct { points: []const Placed, refused: bool };
+    for ([_]Case{
+        // The point beside the first is one face's: the two both hold are next to each other
+        .{ .points = &.{ .{ .p = vec.ZERO3, .both = true }, .{ .p = beside, .both = false }, .{ .p = vec.X3, .both = true } }, .refused = false },
+        // Both faces': the first and the last are asked together where the two are one place
+        .{ .points = &.{ .{ .p = vec.ZERO3, .both = true }, .{ .p = beside, .both = true }, .{ .p = vec.X3, .both = true } }, .refused = true },
+        // The same with one face's points between the places, which hide it not
+        .{ .points = &.{ .{ .p = vec.ZERO3, .both = true }, .{ .p = beside, .both = true }, .{ .p = .{ 0.5, 0, 0 }, .both = false }, .{ .p = .{ 0.7, 0, 0 }, .both = false }, .{ .p = vec.X3, .both = true } }, .refused = true },
+        // No point past the two: they are asked together either way
+        .{ .points = &.{ .{ .p = vec.ZERO3, .both = true }, .{ .p = beside, .both = true }, .{ .p = vec.X3, .both = false } }, .refused = false },
+        // Two of one face alone, between those both hold
+        .{ .points = &.{ .{ .p = .{ -1, 0, 0 }, .both = true }, .{ .p = vec.ZERO3, .both = false }, .{ .p = beside, .both = false }, .{ .p = vec.X3, .both = true } }, .refused = false },
+        // And past more that both hold, which are asked together with their neighbours alone
+        .{ .points = &.{ .{ .p = .{ -2, 0, 0 }, .both = true }, .{ .p = .{ -1, 0, 0 }, .both = true }, .{ .p = vec.ZERO3, .both = false }, .{ .p = beside, .both = false }, .{ .p = vec.X3, .both = true } }, .refused = false },
+    }, 0..) |case, k| for (test_moves.MOVES) |move| {
+        errdefer std.debug.print("case {d}, {s}\n", .{ k, move.name });
+        var items: [5]Placed = undefined;
+        for (case.points, items[0..case.points.len]) |x, *y| y.* = .{ .p = move.affine.point(x.p), .both = x.both };
+        var moved = order;
+        moved.line = planar_faces.lineDirection(move.affine.vector(vec.X3));
+        var starts: [2 * items.len + 1]usize = undefined;
+        const found = moved.places(Placed, items[0..case.points.len], {}, placedPoint, placedBoth, tol.angleSine(), &starts);
+        try testing.expectEqual(case.refused, found == .refused);
+    };
+}

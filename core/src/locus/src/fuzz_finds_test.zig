@@ -14813,3 +14813,74 @@ test "Fuzz solids: a needle's tip in a plate by less than the minimum feature si
         try expectPo(&moved, &plate, 0, 1e-9, .{ false, kept, false, kept }, length.code orelse .below_feature_size, &diag);
     };
 }
+
+/// Pyramids of many sides and one height, 1 wide at the foot, their tip cut by a box: how many
+/// sides, and how far apart, in zones, the corners of the cut. Each corner is within the tolerance
+/// of the plane of the facet past the next one, and too far to be in it.
+const FAR_TIPS = [_]struct { sides: usize, zones: f64 }{ .{ .sides = 32, .zones = 9 }, .{ .sides = 40, .zones = 10 }, .{ .sides = 48, .zones = 12 } };
+const FAR_HIGH: f64 = 5.5;
+/// How far past a facet's edge's end, along the edge, the cut's next corner is, over how far it is
+/// beside it, in the angular tolerance's sine; the most the cut is tilted for it.
+const FAR_SHARES = [_]f64{ 0.9, 1 - 1e-3, 1, 1 + 1e-3, 1.1 };
+const FAR_MOST_TILT: f64 = 0.3;
+
+/// The corner on edge `i` of a pyramid of `sides`, its tip at the origin, of the plane tilted by
+/// `tilt` in x that crosses its axis at `depth`.
+fn farCorner(sides: usize, i: usize, depth: f64, tilt: f64) vec.Vec3 {
+    const angle = 2 * std.math.pi * @as(f64, @floatFromInt(i % sides)) / @as(f64, @floatFromInt(sides));
+    const k = depth / (FAR_HIGH - @tan(tilt) * @cos(angle));
+    return .{ k * @cos(angle), k * @sin(angle), k * FAR_HIGH };
+}
+
+/// How far corner `i + 1` is past corner `i` along that one's edge, over how far it is beside it.
+fn farLean(sides: usize, i: usize, depth: f64, tilt: f64) f64 {
+    const from = farCorner(sides, i, depth, tilt);
+    const d = vec.sub(farCorner(sides, i + 1, depth, tilt), from);
+    const along = vec.dot(d, vec.normalized(from).?);
+    return along / @sqrt(vec.dot(d, d) - along * along);
+}
+
+test "Fuzz solids: a corner at one place with an edge's end by the angular tolerance to rounding, on the plane of one of the edge's faces and outside it, parts the edge's ends from each other in no reading: a pyramid's tip cut aslant is made and sound, mirrored, turned, far and either way round (find far)" {
+    // `planar_faces.Along.places`: two facets share their edge, and the next corner of the cut is
+    // on the planes of both, in one alone. Whether it is at one place with the edge's end or at its
+    // own is a tie; the one piece is the edge either way. The boolean made the solid, and the rules
+    // refused it (`at_tolerance`)
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var slab = try primitives.box(talloc.allocator(), tol, 4, 4, 1, false, &diag);
+    defer slab.deinit();
+    for (FAR_TIPS) |tip| {
+        const half = std.math.pi / @as(f64, @floatFromInt(tip.sides));
+        const points = try talloc.allocator().alloc(vec.Vec3, tip.sides + 1);
+        defer talloc.allocator().free(points);
+        points[0] = vec.ZERO3;
+        for (points[1..], 0..) |*p, i| p.* = farCorner(tip.sides, i, FAR_HIGH, 0);
+        var pyramid = try solid_hull.hull(talloc.allocator(), tol, points, &diag);
+        defer pyramid.deinit();
+        const depth = FAR_HIGH * tip.zones * tol.zone / (2 * @sin(half));
+        for (FAR_SHARES) |share| {
+            // The edge square to the tilt: the cut runs along it most
+            const edge = tip.sides / 4;
+            var least = -FAR_MOST_TILT;
+            var most = FAR_MOST_TILT;
+            const rises = farLean(tip.sides, edge, depth, most) > farLean(tip.sides, edge, depth, least);
+            for (0..100) |_| {
+                const middle = (least + most) / 2;
+                if ((farLean(tip.sides, edge, depth, middle) < tol.angleSine() * share) == rises) least = middle else most = middle;
+            }
+            var common: f64 = 0;
+            for (0..tip.sides) |i| common += vec.dot(.{ 0, 0, depth }, vec.cross(farCorner(tip.sides, i, depth, least), farCorner(tip.sides, i + 1, depth, least))) / 6;
+            const tilt = Affine.translate(.{ 0, 0, depth }).compose(&Affine.rotate(vec.Y3, -least)).compose(&Affine.translate(.{ -2, -2, -1 }));
+            for (MOVES, test_moves.MOVES) |move, named| {
+                errdefer std.debug.print("{d} sides, {d} zones, {d} of the angle, tilted {d}, {s}\n", .{ tip.sides, tip.zones, share, least, named.name });
+                var moved = try transform.transform(talloc.allocator(), &pyramid, &move, .{}, &diag);
+                defer moved.deinit();
+                var plate = try transform.transform(talloc.allocator(), &slab, &move.compose(&tilt), .{}, &diag);
+                defer plate.deinit();
+                try expectPo(&moved, &plate, common, 1e-7, .{ false, false, false, false }, .at_tolerance, &diag);
+            }
+        }
+    }
+}
