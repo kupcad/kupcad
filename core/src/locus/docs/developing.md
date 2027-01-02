@@ -90,6 +90,7 @@ exactly what it takes.
 | How far apart are a point and a segment, or two segments? | `incidence.segmentDistance`, `incidence.segmentsNearest` |
 | How far apart are a circle's arc and a segment, or two arcs? | `query/distance.zig`: `segmentArc`, `arcArc` |
 | Which place of an edge, a part of its curve, is nearest a point? | `query/in_face.zig`: `nearestAlongEdge`; of a part of a curve, `curves.Curve.projectWithin`, never the whole curve's nearest taken to the nearer end |
+| Which place of a swept or turned surface's part, a face's box, is nearest a point? | `query/in_face.zig`: `uvWithin`, by `geometry/surfaces.zig`: `Surface.projectWithin`; where it has none the face's edges have the nearest |
 | Does a line or an arc keep within a limit of a feature, or of several, all along it, and how far off does it get? | `query/beside.zig`: `keeps`, `farthest`; never its ends and its middle. Of a face as far as it goes, `Region`; of its plane, past it too, `Feature.plane` |
 | Near a feature at one end, does a line or an arc leave it, and come back? | `query/beside.zig`: `course` |
 | Where do a line and a circle, or two circles, cross? | `geometry/meeting.zig` |

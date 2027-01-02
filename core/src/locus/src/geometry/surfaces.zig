@@ -371,36 +371,62 @@ pub const Extrusion = struct {
         return vec.normalized(vec.cross(self.curve.d1(u), self.d)) orelse vec.ZERO3;
     }
 
-    /// Seed and refine: `u` from the curve's nearest point to `p` moved along `d` into the
-    /// generator's plane (a circle's or an ellipse's, which a point of the surface reaches
-    /// at its own generator point exactly), a spline's nearest as seen along `d`
-    /// (`nurbs.Curve.projectAlong`), which need not lie in one plane nor square to `d`: by its
-    /// distance itself, a point of a cubic stretched 3 times found another 4.7 off. `v` the
-    /// height there. Moved square to `d` alone, a point of a disc
+    /// Seed and refine: `u` from the curve's nearest point as seen along `d`, by which a place of the
+    /// surface is as far from `p` as its generator is from the line through `p`: a circle's or an
+    /// ellipse's closed form (`curves.Ellipse.laidAlong`), a spline's found (`nurbs.Curve.projectAlong`),
+    /// which need not lie in one plane. `v` the height there. By the distance in the curve's own
+    /// plane, which `d` need not be square to, a point of a cubic stretched 3 times found another 4.7 off,
+    /// and a point off a half disc swept askew the far side, its nearest 0.5 and not 0.3 away (the review
+    /// of m5-far, 2027-01-02). Moved square to `d` alone, a point of a disc
     /// swept along (1, 0, 1) landed off the circle's plane and the refinement settled on
     /// the circle's far side: the sweep's own check found its side 3.02 off its bottom edge
     /// (the audit of the later phases, 2026-11-27; OCCT's `Extrema_ExtPExtS` projects the
     /// curve with the point, along the direction, which for a planar curve is this).
     pub fn project(self: Extrusion, p: Vec3, eps: f64, max_steps: u32) Vec2 {
-        return self.projectWithin(p, self.domainU(), eps, max_steps);
+        return self.projectWithin(p, .{ self.domainU(), self.domainV() }, eps, max_steps).?;
     }
 
-    /// `project` on the part whose generator runs between the ends of `range`.
-    fn projectWithin(self: Extrusion, p: Vec3, range: Domain, eps: f64, max_steps: u32) Vec2 {
-        const base = self.curve.anyPoint();
-        const plane_normal: ?Vec3 = switch (self.curve) {
-            .circle => |c| c.normal(),
-            .ellipse => |e| e.normal(),
-            .line, .nurbs => null,
-        };
-        const rise = if (plane_normal) |n| vec.dot(self.d, n) else 0;
-        const height0 = if (rise != 0) vec.dot(vec.sub(p, base), plane_normal.?) / rise else vec.dot(vec.sub(p, base), self.d);
+    /// `project` on the part whose generator runs between the ends of the first of `within`, and `d`
+    /// between those of the second: null where no such place is under `p`, and the part's nearest is on
+    /// an edge it ends at. Swept askew, the generator's nearest place may be under `p` past the part's
+    /// end, and another one not.
+    fn projectWithin(self: Extrusion, p: Vec3, within: [2]Domain, eps: f64, max_steps: u32) ?Vec2 {
+        const range, const heights = within;
         const along = switch (self.curve) {
-            .nurbs => |n| n.projectAlong(p, self.d, range, eps, max_steps),
-            .line, .circle, .ellipse => self.curve.projectWithin(vec.addScaled(p, self.d, -height0), range.t0, range.t1, eps, max_steps),
+            .nurbs => |n| if (heights.span() == std.math.inf(f64)) n.projectAlong(p, self.d, range, eps, max_steps) else n.projectBetween(p, self.d, range, heights, eps, max_steps) orelse return null,
+            .line => self.curve.projectWithin(vec.addScaled(p, self.d, -self.heightOver(p, self.curve.anyPoint())), range.t0, range.t1, eps, max_steps),
+            .circle => |c| self.conicWithin(.{ .c = c.c, .x = c.x, .y = c.y, .a = c.r, .b = c.r }, p, range, heights, eps, max_steps) orelse return null,
+            .ellipse => |e| self.conicWithin(e, p, range, heights, eps, max_steps) orelse return null,
         };
-        const height = vec.dot(vec.sub(p, self.curve.eval(along)), self.d);
-        return nurbs.refineWithin(self, .{ range, self.domainV() }, p, .{ along, height }, eps, max_steps);
+        const height = self.heightOver(p, self.curve.eval(along));
+        if (!(height >= heights.t0 and height <= heights.t1)) return null;
+        return nurbs.refineWithin(self, within, p, .{ along, height }, eps, max_steps);
+    }
+
+    fn heightOver(self: Extrusion, p: Vec3, from: Vec3) f64 {
+        return vec.dot(vec.sub(p, from), self.d);
+    }
+
+    /// The generator's parameter for `projectWithin`, `conic` the circle or the ellipse it is.
+    fn conicWithin(self: Extrusion, conic: Ellipse, p: Vec3, range: Domain, heights: Domain, eps: f64, max_steps: u32) ?f64 {
+        // Square to its plane every place has one height, and is asked as it is
+        const laid = conic.laidAlong(self.d) orelse return self.curve.projectWithin(vec.addScaled(p, self.d, -self.heightOver(p, conic.c)), range.t0, range.t1, eps, max_steps);
+        const q = vec.addScaled(p, self.d, -self.heightOver(p, conic.c));
+        var best: ?f64 = null;
+        var best_d = std.math.inf(f64);
+        const nearest = laid.ellipse.project(q) + laid.turn;
+        const other = if (laid.ellipse.projectOther(q)) |t| t + laid.turn else nearest;
+        for ([_]?f64{ self.curve.turnedInto(nearest, range.t0, range.t1), self.curve.turnedInto(other, range.t0, range.t1), range.t0, range.t1 }) |place| {
+            const t = place orelse continue;
+            const height = self.heightOver(p, self.curve.eval(t));
+            if (!(height >= heights.t0 and height <= heights.t1)) continue;
+            const distance = vec.distance(laid.ellipse.eval(t - laid.turn), q);
+            if (distance < best_d) {
+                best = t;
+                best_d = distance;
+            }
+        }
+        return best;
     }
 
     pub fn bounds(self: Extrusion, box: Box2) Box3 {
@@ -655,13 +681,14 @@ pub const Surface = union(types.SurfaceKind) {
     }
 
     /// The parameters of the point nearest `p` on the part of a swept surface whose generator runs
-    /// as far as `box`, which the whole's nearest (`project`) may be off: an ellipse or a spline has
-    /// several places no farther than those beside them (`curves.Curve.projectWithin`). Null for
-    /// the analytic kinds, which have one on either side of their axis or their tube, and for a
+    /// as far as `box`, an extrusion's as high too, which the whole's nearest (`project`) may be off: an
+    /// ellipse or a spline has several places no farther than those beside them
+    /// (`curves.Curve.projectWithin`). Null for an extrusion with no such place under `p`, its part's
+    /// nearest on an edge; for the analytic kinds, which have one on either side of their axis or their tube, and for a
     /// NURBS surface, which has no search of a part.
     pub fn projectWithin(self: Surface, p: Vec3, box: Box2, eps: f64, max_steps: u32) ?Vec2 {
         return switch (self) {
-            .extrusion => |s| s.projectWithin(p, .{ .t0 = box.min[0], .t1 = box.max[0] }, eps, max_steps),
+            .extrusion => |s| s.projectWithin(p, .{ .{ .t0 = box.min[0], .t1 = box.max[0] }, .{ .t0 = box.min[1], .t1 = box.max[1] } }, eps, max_steps),
             .revolution => |s| s.projectWithin(p, .{ .t0 = box.min[1], .t1 = box.max[1] }, eps, max_steps),
             .plane, .cylinder, .cone, .sphere, .torus, .nurbs => null,
         };
