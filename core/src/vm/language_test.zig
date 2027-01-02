@@ -399,6 +399,58 @@ test "Language: self in a class or module body is the namespace being defined" {
     });
 }
 
+test "Language: a class or module body's variables end with it" {
+    // They were the script's (or the def's around): `v = 7` in a body changed a `v` outside it,
+    // and was still there after it, where `v -1` called it.
+    const undefined_v = "NameError: Undefined variable 'v'";
+    try expectScripts(&.{
+        // Clean locals: read, subtracted from, indexed, multiplied, in the body and its blocks
+        .{ .src = "class C\n  v = 7\n  A = [v -1, v *2, v - 1]\nend\nr = C::A", .expected = .{ .nums = &.{ 6, 14, 6 } } },
+        .{ .src = "module M\n  v = [4, 5]\n  A = v [1]\nend\nr = M::A", .expected = .{ .num = 5 } },
+        .{ .src = "class C\n  v = 1\n  [1, 2].each { |i| v += i }\n  A = v\nend\nr = C::A", .expected = .{ .num = 4 } },
+        .{ .src = "class C\n  a, *b = 1, 2, 3\n  for i in [5, 6]\n  end\n  A = [a, b.length, i]\nend\nr = C::A", .expected = .{ .nums = &.{ 1, 2, 6 } } },
+        .{ .src = "class C\n  v = 1 if false\n  A = v.nil?\nend\nr = C::A", .expected = .{ .boolean = true } },
+        .{ .src = "class C\n  v = 2\n  F = -> { v += 1 }\nend\nC::F.call\nr = C::F.call", .expected = .{ .num = 4 } },
+        // None of the script's
+        .{ .src = rescued("class C\n  v = 7\nend\nv"), .expected = .{ .str = undefined_v } },
+        .{ .src = rescued("module M\n  v = 7\nend\nv"), .expected = .{ .str = undefined_v } },
+        .{ .src = rescued("class C\n  class << self\n    v = 7\n  end\n  v\nend"), .expected = .{ .str = undefined_v } },
+        .{ .src = rescued("class C\n  v, w = 7, 8\nend\nv"), .expected = .{ .str = undefined_v } },
+        .{ .src = rescued("class C\n  for v in [1]\n  end\nend\nv"), .expected = .{ .str = undefined_v } },
+        .{ .src = "class C\n  v = 7\nend\nr = defined?(v) ? 1 : 0", .expected = .{ .num = 0 } },
+        .{ .src = "v = 9\nclass C\n  v = 7\n  v += 1\n  [1].each { v = 3 }\nend\nr = v -1", .expected = .{ .num = 8 } },
+        .{ .src = "v = 9\nclass C\n  [1].each { v = 3 }\n  v, w = 1, 2\n  begin\n    raise \"no\"\n  rescue => v\n  end\n  for v in [1]\n  end\nend\nr = v", .expected = .{ .num = 9 } },
+        .{ .src = "def v(n) = n\nclass C\n  v = 7\nend\nr = v -1", .expected = .{ .num = -1 } },
+        // What is around the body is read in it
+        .{ .src = "v = 9\nclass C\n  A = v\n  v += 1\n  B = v\nend\nr = [C::A, C::B, v]", .expected = .{ .nums = &.{ 9, 10, 9 } } },
+        // A body in another, each with its own
+        .{ .src = "class C\n  v = 1\n  class D\n    A = v\n    v = 2\n    B = v\n  end\n  E = v\nend\nr = [C::D::A, C::D::B, C::E]", .expected = .{ .nums = &.{ 1, 2, 1 } } },
+        .{ .src = rescued("class C\n  v = 1\nend\nclass C\n  v\nend"), .expected = .{ .str = undefined_v } },
+        // Its defs don't see them: they see the script's
+        .{ .src = rescued("class C\n  v = 7\n  def size = v\nend\nC.new.size"), .expected = .{ .str = undefined_v } },
+        .{ .src = rescued("class C\n  v = 7\n  def self.size = [1].map { v }\nend\nC.size"), .expected = .{ .str = undefined_v } },
+        .{ .src = rescued("class C\n  v = 7\n  class D\n    def size = v\n  end\nend\nC::D.new.size"), .expected = .{ .str = undefined_v } },
+        .{ .src = "v = 9\nclass C\n  v = 7\n  def size = v -1\nend\nr = C.new.size", .expected = .{ .num = 8 } },
+        .{ .src = "class C\n  v = 7\n  def size\n    v = 2\n    v -1\n  end\n  A = v\nend\nr = [C.new.size, C::A]", .expected = .{ .nums = &.{ 1, 7 } } },
+        .{ .src = "class C\n  V = 7\n  @@v = 8\n  def both = [V -1, @@v -1]\nend\nr = C.new.both", .expected = .{ .nums = &.{ 6, 7 } } },
+        .{ .src = "v = 9\nclass C\n  v = 7\n  A = [1].map do |x|\n    def m = v\n    m.call\n  end\nend\nr = C::A", .expected = .{ .nums = &.{9} } },
+        // In a def, whose own variables its class's methods see
+        .{ .src = "def f\n  w = 5\n  class D\n    w = 2\n    [1].each { w = 3 }\n  end\n  w -1\nend\nr = f", .expected = .{ .num = 4 } },
+        .{ .src = "def f\n  w = 5\n  class D\n    w = 2\n    def size = w\n    def set\n      w = 8\n    end\n  end\n  D.new.set\n  [D.new.size, w]\nend\nr = f", .expected = .{ .nums = &.{ 5, 5 } } },
+        .{ .src = rescued("def f\n  class D\n    w = 2\n  end\n  w\nend\nf"), .expected = .{ .str = "NameError: Undefined variable 'w'" } },
+        .{ .src = "r = [1, 2].map do |i|\n  class D\n    w = i * 2\n    A = w\n  end\n  w = i\n  w\nend", .expected = .{ .nums = &.{ 1, 2 } } },
+    });
+}
+
+test "Language: a class body in a while loop has one set of variables for all its passes" {
+    // How it is, not how it has to be: in Ruby each pass's are new. A block's pass has its own.
+    try expectScripts(&.{
+        .{ .src = "seen = []\ni = 0\nwhile i < 3\n  i += 1\n  class C\n    v = i if i == 1\n    seen.push(v)\n  end\nend\nr = seen", .expected = .{ .nums = &.{ 1, 1, 1 } } },
+        .{ .src = "kept = []\ni = 0\nwhile i < 2\n  i += 1\n  class C\n    v = i\n    kept.push(-> { v })\n  end\nend\nr = kept.map { |f| f.call }", .expected = .{ .nums = &.{ 2, 2 } } },
+        .{ .src = "kept = []\n[1, 2].each do |i|\n  class C\n    v = i\n    kept.push(-> { v })\n  end\nend\nr = kept.map { |f| f.call }", .expected = .{ .nums = &.{ 1, 2 } } },
+    });
+}
+
 test "Language: a def takes the arguments it declares" {
     // Missing arguments were nil and extra ones dropped, as for a block; a Map that was
     // the last argument was taken for keyword arguments and moved into the slot of a

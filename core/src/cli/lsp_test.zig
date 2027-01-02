@@ -1215,15 +1215,15 @@ test "LSP: a hover on a documented def, or a call of it, shows its @doc block" {
     var server: Server = undefined;
     try server.init();
     defer server.deinit();
-    try server.open(URI, "# @doc A bolt along -z.\n# @param len The length\n# @return A Solid\n# @example\n#   bolt(10)\ndef bolt(len, thread: false)\n  cylinder(r: 3, h: len)\nend\nb = bolt(10)\ndef plain\nend\nplain()\n");
-    const on_call = server.hover(URI, 8, 4).?;
+    try server.open(URI, "# @doc A bolt along -z.\n# @param len [Number, nil] The length\n# @param thread Cut it\n# @return [Solid] The bolt\n# @example\n#   bolt(10)\ndef bolt(len, thread: false)\n  cylinder(r: 3, h: len)\nend\nb = bolt(10)\ndef plain\nend\nplain()\n");
+    const on_call = server.hover(URI, 9, 4).?;
     errdefer std.debug.print("on call:\n{s}\n", .{on_call});
-    try testing.expect(std.mem.find(u8, on_call, "```kupcad\n(method) bolt(len, thread: …)\n```\nA bolt along -z.\n\n**Parameters**\n- `len`: The length\n\n**Returns:** A Solid\n\n**Example**\n```kupcad\nbolt(10)\n```\n") != null);
-    const on_def = server.hover(URI, 5, 0).?;
+    try testing.expect(std.mem.find(u8, on_call, "```kupcad\n(method) bolt(len, thread: …)\n```\nA bolt along -z.\n\n**Parameters**\n- `len` (`Number` or `nil`): The length\n- `thread`: Cut it\n\n**Returns** (`Solid`): The bolt\n\n**Example**\n```kupcad\nbolt(10)\n```\n") != null);
+    const on_def = server.hover(URI, 6, 0).?;
     errdefer std.debug.print("on def:\n{s}\n", .{on_def});
     try testing.expect(std.mem.find(u8, on_def, "(method) bolt(len, thread: …)") != null);
     // One without a block keeps the bare line
-    try testing.expect(std.mem.find(u8, server.hover(URI, 11, 0).?, "(method) plain(...)") != null);
+    try testing.expect(std.mem.find(u8, server.hover(URI, 12, 0).?, "(method) plain(...)") != null);
 }
 
 test "LSP: a code lens runs each test block, and one the whole file's, on the first" {

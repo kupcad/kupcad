@@ -92,8 +92,9 @@ pub const DebugInfo = struct {
     /// Whether the chunk has a stop yet, while it is compiled.
     entered: bool = false,
 
-    /// A variable, in reach of the code from the offset `from` on, where it is first assigned.
-    pub const Variable = struct { name: []const u8, from: u32 };
+    /// A variable, in reach of the code from the offset `from` on, where it is first assigned,
+    /// to the end of the body (its index in `bodies`) that assigns it, or of the function.
+    pub const Variable = struct { name: []const u8, from: u32, body: ?u32 };
 
     /// The code from `from` to `to` is a body's: what its names are looked up in, and the
     /// hidden slot that holds its `self`.
@@ -133,18 +134,56 @@ pub const DebugInfo = struct {
     }
 
     /// Whether the code that ends at `ip` can name what is in `slot`: assigned further on, a
-    /// variable is none yet, and its name what it is outside the function.
+    /// variable is none yet, and its name what it is outside the function; a class body's own
+    /// hides one of its name around it, whose slot is an earlier one.
     pub fn declares(self: *const DebugInfo, slot: usize, ip: usize) bool {
-        return slot < self.variables.items.len and self.variables.items[slot].from <= ip;
+        if (!self.reaches(slot, ip)) return false;
+        if (self.bodyAt(ip) == null) return true;
+        for (self.variables.items[slot + 1 ..], slot + 1..) |later, i| {
+            if (std.mem.eql(u8, later.name, self.variables.items[slot].name) and self.reaches(i, ip)) return false;
+        }
+        return true;
+    }
+
+    fn reaches(self: *const DebugInfo, slot: usize, ip: usize) bool {
+        if (slot >= self.variables.items.len) return false;
+        const variable = self.variables.items[slot];
+        return variable.from <= ip and (variable.body == null or ip <= self.bodies.items[variable.body.?].to);
+    }
+
+    /// Whether `name`, in the code that ends at `ip`, is a variable outside the innermost body
+    /// that code is in, whichever function's the body is.
+    pub fn isPastBody(self: *const DebugInfo, name: []const u8, ip: usize) bool {
+        var info = self;
+        var at = ip;
+        var in_def = false;
+        var past = false;
+        while (true) {
+            const body = info.bodyIndexAt(at);
+            for (info.variables.items, 0..) |variable, slot| {
+                if (!std.mem.eql(u8, variable.name, name) or !info.declares(slot, at)) continue;
+                if (variable.body == null) return past or body != null;
+                if (!in_def) return past or variable.body != body;
+            }
+            past = past or body != null;
+            in_def = in_def or info.is_method;
+            const around = info.around orelse return false;
+            info = around.info;
+            at = around.at;
+        }
     }
 
     /// The innermost body the code that ends at `ip` is in.
     pub fn bodyAt(self: *const DebugInfo, ip: usize) ?*const Body {
+        return &self.bodies.items[self.bodyIndexAt(ip) orelse return null];
+    }
+
+    fn bodyIndexAt(self: *const DebugInfo, ip: usize) ?u32 {
         var i = self.bodies.items.len;
         while (i > 0) {
             i -= 1;
             const body = &self.bodies.items[i];
-            if (body.from <= ip and ip <= body.to) return body;
+            if (body.from <= ip and ip <= body.to) return @intCast(i);
         }
         return null;
     }
@@ -155,7 +194,7 @@ pub const DebugInfo = struct {
     }
 
     /// The variables of the functions around, innermost first: what the code could have named,
-    /// whether it captured it or not.
+    /// whether it captured it or not. Not a class body's own past a def, which doesn't see them.
     pub fn outerVariables(self: *const DebugInfo) OuterVariables {
         return .{ .around = self };
     }
@@ -163,15 +202,18 @@ pub const DebugInfo = struct {
     pub const OuterVariables = struct {
         around: *const DebugInfo,
         slot: usize = 0,
+        in_def: bool = false,
 
         pub fn next(self: *OuterVariables) ?[]const u8 {
             while (self.around.around) |outer| {
+                const in_def = self.in_def or self.around.is_method;
                 while (self.slot < outer.info.variables.items.len) {
                     defer self.slot += 1;
                     const variable = outer.info.variables.items[self.slot];
-                    if (variable.name.len > 0 and variable.from <= outer.at) return variable.name;
+                    if (variable.name.len == 0 or (in_def and variable.body != null)) continue;
+                    if (outer.info.declares(self.slot, outer.at)) return variable.name;
                 }
-                self.* = .{ .around = outer.info };
+                self.* = .{ .around = outer.info, .in_def = in_def };
             }
             return null;
         }

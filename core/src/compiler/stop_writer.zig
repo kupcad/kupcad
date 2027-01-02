@@ -61,10 +61,10 @@ pub const StopWriter = struct {
     /// one of the compiler's own.
     pub fn declares(self: *StopWriter, compiler: *Compiler, slot: u16, name: []const u8) CompileError!void {
         const info = try self.infoOf(compiler);
-        while (info.variables.items.len <= slot) try info.variables.append(info.allocator, .{ .name = "", .from = 0 });
+        while (info.variables.items.len <= slot) try info.variables.append(info.allocator, .{ .name = "", .from = 0, .body = null });
         const owned = try info.allocator.dupe(u8, name);
         info.allocator.free(info.variables.items[slot].name);
-        info.variables.items[slot] = .{ .name = owned, .from = codeLength(compiler) };
+        info.variables.items[slot] = .{ .name = owned, .from = codeLength(compiler), .body = openBody(info) };
     }
 
     /// A class or module body starts, its `self` in `slot`.
@@ -80,14 +80,18 @@ pub const StopWriter = struct {
 
     /// The innermost body entered and not left yet ends.
     pub fn leaves(_: *StopWriter, compiler: *Compiler) void {
-        const bodies = compiler.current_chunk.debug.?.bodies.items;
-        var i = bodies.len;
+        const info = compiler.current_chunk.debug.?;
+        info.bodies.items[openBody(info).?].to = codeLength(compiler);
+    }
+
+    /// The innermost body entered and not left yet.
+    fn openBody(info: *const stops.DebugInfo) ?u32 {
+        var i = info.bodies.items.len;
         while (i > 0) {
             i -= 1;
-            if (bodies[i].to != std.math.maxInt(u32)) continue;
-            bodies[i].to = codeLength(compiler);
-            return;
+            if (info.bodies.items[i].to == std.math.maxInt(u32)) return @intCast(i);
         }
+        return null;
     }
 
     /// The function being compiled captures another variable of those around it.

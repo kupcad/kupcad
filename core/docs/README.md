@@ -249,7 +249,7 @@ KupCAD borrows Ruby's syntax but deliberately keeps a simpler model; these are d
   ```
 * **Recursion has fixed limits**, where Ruby's depends on its stack: 100,000 calls deep, and 200 calls nested inside built-ins (a method that a block given to `map` or `each` calls again, or a raised class whose `initialize` raises), which run on the native stack. Past either, the run stops with `Call stack overflow`, which `rescue` doesn't catch (Ruby's `SystemStackError` can be caught).
 * **No `retry`, `alias` or `__method__`.** A script is deterministic, so a `retry` with nothing changed fails again forever: write the fallback in the `rescue` clause (`rescue GeometryError` then the coarser version of the part). For a second name, define it: `def d = self.diameter`. Errors already name the method they come from, so write the name in a message yourself. All three are read as variables today, so they fail when the line runs ("Undefined variable 'retry'"), not when the script is checked.
-* **Methods can read top-level variables** (convenient for parametric scripts: `width = param(:width, ...)` is visible inside every `def`). Assigning inside a `def`, or inside a block within it, always creates a local, so a helper's scratch `x` never overwrites a top-level `x`. Top-level code, and blocks or lambdas written at the top level, do update top-level variables. `$name` is the file's wherever it is assigned (see above).
+* **Methods can read top-level variables** (convenient for parametric scripts: `width = param(:width, ...)` is visible inside every `def`). Assigning inside a `def`, or inside a block within it, always creates a local, so a helper's scratch `x` never overwrites a top-level `x`. Top-level code, and blocks or lambdas written at the top level, do update top-level variables. A class or module body reads the variables around it and keeps what it assigns to itself: its blocks see it, its methods don't (a constant or `@@name` is for them), and after the body's `end` it is gone. `$name` is the file's wherever it is assigned (see above).
 
 ```ruby
 width = 20
@@ -306,7 +306,7 @@ Mistakes found before a script runs (a syntax error, `break` outside a loop, ass
 | `misplaced-splat` | A `*` or `**` outside an array, a hash or a call's arguments. |
 | `outside-loop` | A `break` or `next` outside a loop or block. |
 | `outside-method` | A `yield`, `block_given?` or `super` outside a method. |
-| `variable-not-captured` | At a debugger's pause: a variable, or `self`, read in a block that doesn't use it. |
+| `variable-not-captured` | At a debugger's pause: a variable, or `self`, read in a block that doesn't use it; or a variable outside a class or module body, assigned in the body. |
 | `invalid-attribute` | An `attr_reader`, `attr_writer` or `attr_accessor` given something other than a name written as a symbol or a string (`attr_reader(size)`; write `attr_reader(:size)`), or a name that is none: empty, or with anything but letters, digits and `_` in it (`attr_reader(:"a b")`, `attr_reader(:ok?)`). They define their methods while the script compiles, so a name can't be computed. |
 | `invalid-test` | A test block (`test("name") do ... end`) somewhere other than the top level of a file (inside a `def`, a class, a block or a branch), without a block, or without a name written as a string literal and a block that takes no parameters, with an empty name (`test("") do`), or with an argument after the name other than `skip:`. See *Tests* under section 10. |
 | `builtin-redefined` | A built-in, such as `cube`, assigned or redefined. |
@@ -768,14 +768,14 @@ kupcad test --watch               # run again whenever a file the tests depend o
 
 ### Doc comments (`# @doc`)
 
-A `def` at a file's top level, or in a class or module (listed as `Nut#solid`, a class method as `Nut.sizes`), is documented by the comment lines right above it (nothing but blank space between them and the `def`), tagged as the file's header is: `# @doc` says what it does (a line indented two spaces or more past its `#` continues it), `# @param name text` describes a parameter, `# @return text` (or `@returns`) what it gives back, and `# @example` holds the lines under it. A plain comment documents nothing. The editor's hover shows the block on the `def` and on each call of it, with the signature read from the `def` (`bolt(len, thread: …)`: a keyword parameter with its colon, one with a default followed by `…`), and `kupcad doc` lists it under `functions`.
+A `def` at a file's top level, or in a class or module (listed as `Nut#solid`, a class method as `Nut.sizes`), is documented by the comment lines right above it (nothing but blank space between them and the `def`), tagged as the file's header is: `# @doc` says what it does (a line indented two spaces or more past its `#` continues it), `# @param name [Type] text` describes a parameter, `# @return [Type] text` (or `@returns`) what it gives back, and `# @example` holds the lines under it. The types in brackets are optional, and each is a class (`[Number]`), `nil`, or a list of one (`[Array<Solid>]`); several, parted by commas, mean any one of them (`[String, nil]`). They are for the tools and the reader: a run checks none, and `kupcad check` reports a block that doesn't fit its `def` (`doc-comment`). A plain comment documents nothing. The editor's hover shows the block on the `def` and on each call of it, with the signature read from the `def` (`bolt(len, thread: …)`: a keyword parameter with its colon, one with a default followed by `…`), and `kupcad doc` lists it under `functions`.
 
 ```ruby
 # @doc A bolt along -z, its head on z = 0.
 #   The thread is cosmetic unless asked for.
-# @param len The length under the head
-# @param thread Whether to cut a real thread
-# @return A Solid
+# @param len [Number] The length under the head
+# @param thread [Boolean] Whether to cut a real thread
+# @return [Solid] The bolt
 # @example
 #   bolt(10, thread: true)
 def bolt(len, thread: false)
@@ -795,6 +795,7 @@ Every finding names the rule that made it: `part.kup:3:1: W: Unused variable 'x'
 | `self-subtraction` | A shape taken away from itself, `part - part` or `part.difference(part)`, which leaves nothing (a number, `n - n`, is left alone). |
 | `param-order` | A `param` read before it is defined, or defined inside a body, where the UI can't find it. |
 | `unused-param` | A `param(:x, default: ...)` on a line of its own, its value dropped, and never read with `param(:x)` or `params[:x]`: a slider that changes nothing. One assigned to a variable is `unused-variable`'s. |
+| `doc-comment` | A doc comment that doesn't fit the `def` under it: a `# @param` for a parameter it doesn't have, a parameter left out when others are described (not a block's, nor one whose name starts with `_`), a type in brackets that is no class of KupCAD's, the script's or its imports', and a `# @return` type when the last line surely gives a value of another class (`# @return [String]` over a method that ends in `cube(1)`). |
 | `unknown-keyword` | A keyword a built-in doesn't take, with the nearest one it does when that is clear (`cube(sise: 3)`, `part.translate(X: 5)`). An **error** by default: it fails when the script runs. The keywords come from each primitive's and method's `Signature`. A method is checked where the script shows its receiver is a solid or a sketch (a primitive, a variable assigned one, a chain of methods on one), since a class of the script may have a `translate` of its own. |
 | `segments-as-sides` | `segments: 3` to `8` on a `cylinder` or `circle`, which is a polygon only on the mesh engine (B-Rep keeps the shape round): `sides:` makes it on both. |
 | `brep-unsupported` | After `CAD.config(engine: :brep)`, or inside `CAD.with_config(engine: :brep) do ... end`, something the B-Rep engine can't do yet, which fails when the script runs: a call (`loft`, `project`, a solid's `offset`, ...), or a call to a method of the script whose body needs one (`plate() uses translate`). A method's body runs under the engine of its call, so it is reported where it is called. |

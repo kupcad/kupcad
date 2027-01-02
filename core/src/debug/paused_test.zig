@@ -348,12 +348,19 @@ test "debug evaluate: what is kept survives a collection during the pause, and i
 /// further on, a class's constants and its `self`, a block around another.
 const Written = struct { around: []const u8, typed: []const []const u8 };
 const WRITTEN = [_]Written{
-    .{ .around = "size = 1\ndef late = 'def'\ndef f(n)\n  %\n  size = 5\n  late = 6\n  other = 7\n  [size, late, other]\nend\nf(3)", .typed = &.{ "size", "late", "n", "other", "size + n", "[1].map { size }" } },
+    .{ .around = "size = 1\ndef late = 'def'\ndef f(n)\n  %\n  size = 5\n  late = 6\n  other = 7\n  [size, late, other]\nend\nf(3)", .typed = &.{ "size", "late", "n", "other", "size + n", "[1].map { size }", "class T; n = 8; end; n", "class T; fresh = 8; end; fresh" } },
     .{ .around = "def f(n)\n  i = 0\n  while i < 2\n    i += 1\n    %\n    after = i\n  end\n  after\nend\nafter = 9\nf(3)", .typed = &.{ "after", "i", "n -1" } },
     .{ .around = "Z = 'top'\nW = 'w'\nmodule A\n  Z = 'a'\n  class B\n    Z = 'b'\n    def go\n      %\n    end\n  end\n  def self.go\n    %\n  end\nend\nA::B.new.go\nA.go", .typed = &.{ "Z", "W", "B", "A::Z", "[1].map { Z }", "Q" } },
     .{ .around = "Z = 'top'\nclass A\n  Z = 'a'\n  @@n = 4\n  %\n  [1].each { |x| %; self }\n  [1].each { |x| [2].each { |y| % } }\n  Z = 'later'\nend", .typed = &.{ "Z", "self", "@@n", "@@n + 1", "[1].map { self }", "[1].map { [2].map { @@n } }", "@@n = 8", "@none" } },
     .{ .around = "class A\n  def self.make = 3\n  class << self\n    %\n    def two = 2\n  end\n  %\nend\n%", .typed = &.{ "self.to_s.length > 0", "make" } },
     .{ .around = "class Out\n  T = 1\nend\nclass Out::In\n  U = 2\n  %\n  def go\n    %\n  end\nend\nOut::In.new.go", .typed = &.{ "U", "T" } },
+    // A class body's own variables: in the body before and after they are set, in its blocks,
+    // its defs, a class in it, and after it
+    .{ .around = "v = 9\nclass A\n  %\n  v = 7\n  %\n  [1].each { |x| %; v }\n  def size\n    %\n  end\n  %\nend\n%\nA.new.size", .typed = &.{ "v", "v -1", "[1].map { v }", "v = 3; v", "[1].each { v = 6 }; v" } },
+    .{ .around = "class A\n  v = 7\n  class B\n    %\n    v = 4\n    %\n    def size\n      %\n    end\n  end\n  %\n  B.new.size\nend", .typed = &.{ "v", "v -1", "[1].map { v }" } },
+    .{ .around = "v = 9\nclass A\n  v = 7\n  [1].each do |x|\n    def go\n      %\n      1\n    end\n    go.call\n  end\nend", .typed = &.{ "v", "v -1" } },
+    .{ .around = "module M\n  w = 7\n  def self.size\n    %\n  end\n  %\nend\n%\nM.size", .typed = &.{ "w", "w = 3; w", "defined?(w)" } },
+    .{ .around = "def f(w)\n  class D\n    %\n    w = 2\n    %\n    def size\n      %\n      w\n    end\n    [1].each { |x| %; w }\n  end\n  %\n  D.new.size\nend\nf(5)", .typed = &.{ "w", "w -1", "[1].map { w }" } },
     // A top-level name set further down, or where the run didn't go
     .{ .around = "def late = 8\nif false\n  gone = 1\nend\n%\nlate = 2\n%\n", .typed = &.{ "late", "gone = 5; gone", "[1].each { gone = 6 }; gone", "late -1 rescue 0" } },
     .{ .around = "def f(n)\n  m = n * 2\n  [1].each do |x|\n    [5].each { |y| %; [m, x, n] }\n  end\nend\nm = 'top'\nf(3)", .typed = &.{ "m", "x + y", "n -1", "->(m) { m }.call(4)", "m = 9; m" } },
@@ -418,6 +425,47 @@ test "debug evaluate: what is typed at a pause gives what it gives written there
         defer testing.allocator.free(got);
         try testing.expectEqualStrings(expected, got);
     };
+}
+
+test "debug evaluate: a class body's line changes no variable outside the body" {
+    var run = try PausingRun.init(struct {
+        fn look(run: *PausingRun, paused: *Paused) !void {
+            if (run.pauses < 3) {
+                // The method's: the body, then a block in it that uses it
+                for ([_][]const u8{ "w = 1", "w += 1", "a, w = 1, 2" }) |typed| {
+                    try expectFailure(paused, typed, .compile, "'w' is a variable outside this class or module body, and a body assigns only its own variables");
+                }
+                return expectValue(paused, 0, "w", "5");
+            }
+            // Both named w: the body's own is the one in reach, and listed
+            try expectValue(paused, 0, "w = w + 1", "3");
+            const frame = test_pause.frameIndex(paused, 0);
+            const found = (try variables.named(paused, testing.allocator, frame, "w")).?;
+            try testing.expectEqual(@as(f64, 3), found.value.asNumber());
+            const listed = (try variables.page(paused, testing.allocator, .{ .scope = .locals, .frame = frame }, 0, 10)).?;
+            defer listed.deinit(testing.allocator);
+            try testing.expectEqual(@as(usize, 1), listed.total);
+        }
+    }.look);
+    defer run.deinit();
+    _ = run.debug();
+    try testing.expectEqual(.ok, try run.run("def f(w)\n  class D\n    debugger\n    [1].each { debugger; w }\n    w = 2\n    debugger\n    A = w\n  end\n  [w, D::A]\nend\nr = f(5)\na = r[0]\nb = r[1]"));
+    try testing.expectEqual(@as(usize, 3), run.pauses);
+    try testing.expectEqual(@as(f64, 5), try run.number("a"));
+    try testing.expectEqual(@as(f64, 3), try run.number("b"));
+}
+
+test "debug evaluate: what a class body's line makes stays for the pause, the script's as it was" {
+    var run = try PausingRun.init(struct {
+        fn look(_: *PausingRun, paused: *Paused) !void {
+            try expectValue(paused, 0, "v = 3", "3");
+            try expectValue(paused, 0, "v", "3");
+        }
+    }.look);
+    defer run.deinit();
+    _ = run.debug();
+    try testing.expectEqual(.ok, try run.run("v = 9\nclass A\n  debugger\n  B = v\nend\nb = A::B + v"));
+    try testing.expectEqual(@as(f64, 18), try run.number("b"));
 }
 
 test "debug evaluate: a variable around a block that doesn't use it is refused, not read as another" {

@@ -81,7 +81,7 @@ pub const UnusedVarsRule = struct {
             .def_stmt => {
                 const ds = tree.defStmt(node);
                 // Function names belong to the scope they are declared in
-                if (!self.members.contains(node_idx)) try engine.declareVar(tree.getString(ds.name), engine.getLoc(node.main_token), false);
+                if (!self.members.contains(node_idx)) try engine.declareDef(tree.getString(ds.name), engine.getLoc(node.main_token));
                 try markResultUsed(engine, tree, ds.body);
             },
             .lambda_expr => try markResultUsed(engine, tree, tree.lambdaExpr(node).body),
@@ -110,7 +110,7 @@ pub const UnusedVarsRule = struct {
         for (tree.getNodes(tree.block(body).stmts)) |stmt| {
             const node = tree.getNode(stmt).?;
             if (node.tag != .def_stmt or self.members.contains(stmt)) continue;
-            try engine.declareVar(tree.getString(tree.defStmt(node).name), engine.getLoc(node.main_token), false);
+            try engine.declareDef(tree.getString(tree.defStmt(node).name), engine.getLoc(node.main_token));
         }
     }
 
