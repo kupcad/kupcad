@@ -120,6 +120,26 @@ test "beside: the farthest a run gets from a feature is no nearer than any place
     };
 }
 
+test "beside: an arc past another circle's axis is farthest from the circle beside it" {
+    // The distance turns there in a crest as sharp as the miss is small, which the polynomials of the two
+    // nearest lost: 5e-7 too near
+    const run: beside.Run = .{ .arc = .{ .circle = .{ .c = vec.ZERO3, .x = vec.X3, .y = vec.Y3, .r = 13693.878885307033 }, .from = -1.5380143303421954, .to = -1.538010055288407 } };
+    const other: curves.Circle = .{ .c = .{ 439.05004350635625, -13721.203732414238, 39.795687616074126 }, .x = .{ 0.9832186777932008, -0.11986024756915842, 0.13753018829060765 }, .y = .{ 0.000000000000000013877787807814457, 0.7538755313456054, 0.6570172625117101 }, .r = 223.44807729083976 };
+    const feature: beside.Feature = .{ .arc = .{ .circle = other, .from = -1.5380143303421954, .to = 0.5305910820588196 } };
+    var k: usize = 0;
+    for (1..PLACES + 1) |i| {
+        if (feature.from(run.at(place(run, i))) > feature.from(run.at(place(run, k)))) k = i;
+    }
+    // One crest between the places beside the farthest of them
+    var lo = place(run, k - 1);
+    var hi = place(run, k + 1);
+    for (0..40) |_| {
+        const third = (hi - lo) / 3;
+        if (feature.from(run.at(lo + third)) < feature.from(run.at(hi - third))) lo += third else hi -= third;
+    }
+    try testing.expect(beside.farthest(run, feature).? >= feature.from(run.at(lo)) - 1e-9);
+}
+
 test "beside: a run that leaves a feature comes back to it or does not as its places say, from either end" {
     talloc.begin();
     defer talloc.end();

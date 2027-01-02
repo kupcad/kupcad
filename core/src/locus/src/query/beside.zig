@@ -40,9 +40,10 @@ const Error = diagnostics.Error;
 /// The polynomials of two circles' nearest points (`distance.Stationary`).
 const octics = poly.UpTo(8);
 
-/// The most places a distance along a run turns at, and its ends: an arc against another has the
-/// two ends, eight places in each half of the turn, and seven more by the other's ends and centre.
-const MAX_BREAKS = 32;
+/// The most places a distance along a run turns at, and its ends: an arc against another has the two
+/// ends, eight places in each half of the turn, four by the other's axis, where the halves meet by both,
+/// and eight more by the other's ends and centre.
+const MAX_BREAKS = 40;
 
 /// A straight piece, read from 0 at its first point to 1 at its second, or a circle's arc, read by
 /// its angle.
@@ -410,12 +411,14 @@ fn crossings(out: *Breaks, circle: curves.Circle, plane: curve_surface.Plane) vo
     out.add(top - spread);
 }
 
-/// Where `circle` turns toward `other` or away.
+/// Where `circle` turns toward `other` or away, and where toward its axis.
 fn circleRound(out: *Breaks, circle: curves.Circle, other: curves.Circle) void {
     const at = distance.Stationary.round(other, circle);
     for (at.slice()) |t| out.add(t);
     // Of two level ones on the line of their centres alone
     bothWays(out, circle.project(other.c));
+    // As sharp a crest beside the other's axis as it passes near it, which the polynomials lose
+    axisAlong(out, circle, .{ .o = other.c, .z = other.normal() }, null);
 }
 
 /// Where `circle` turns toward `axis` or away, or, given a cone's half angle, toward the side of a
