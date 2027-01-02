@@ -1070,13 +1070,23 @@ fn combRules(n: usize) !void {
 /// A gear of `n` teeth as deep as they are wide, its tips on one circle and its floors on another,
 /// extruded and asked the overlap rules.
 fn gearRules(n: usize) !void {
+    return toothedRules(n, 1 - 2 * std.math.pi / @as(f64, @floatFromInt(n)), true);
+}
+
+/// A gear of `n` straight-sided teeth a twentieth of its size deep: a tip's plane passes over many of the
+/// others.
+fn starRules(n: usize) !void {
+    return toothedRules(n, 0.95, false);
+}
+
+fn toothedRules(n: usize, floor: f64, round: bool) !void {
     const allocator = talloc.allocator();
     var diag = Diagnostics.init(allocator);
     defer diag.deinit();
     const edges = try allocator.alloc(primitives.OutlineEdge, 4 * n);
     defer allocator.free(edges);
     const pitch = 2 * std.math.pi / @as(f64, @floatFromInt(n));
-    const radii = [2]f64{ 1, 1 - pitch };
+    const radii = [2]f64{ 1, floor };
     for (0..n) |i| {
         var at: [5]Vec2 = undefined;
         for (&at, [5]f64{ 0, 0.5, 0.5, 1, 1 }, [5]usize{ 0, 0, 1, 1, 0 }) |*p, part, k| {
@@ -1084,7 +1094,7 @@ fn gearRules(n: usize) !void {
             p.* = .{ radii[k] * @cos(turn), radii[k] * @sin(turn) };
         }
         for (edges[4 * i ..][0..4], 0..) |*e, k| {
-            e.* = .{ .a = at[k], .b = at[k + 1], .arc = if (k % 2 == 0) .{ .c = .{ 0, 0 }, .r = radii[k / 2], .ccw = true } else null };
+            e.* = .{ .a = at[k], .b = at[k + 1], .arc = if (round and k % 2 == 0) .{ .c = .{ 0, 0 }, .r = radii[k / 2], .ccw = true } else null };
         }
     }
     var sheet = try primitives.outlines(allocator, tol, &.{edges}, &diag);
@@ -1713,6 +1723,15 @@ test "Complexity: a comb's overlap rules ask its top's marks on a tip's plane be
     talloc.begin();
     defer talloc.end();
     try expectGrowth(combRules, COMB_TEETH / 4, COMB_TEETH, &.{}, &.{.face_marks});
+}
+
+test "Complexity: a comb's and a star's overlap rules find and put in order the marks beside two faces alone" {
+    // A comb's end crosses the plane of each gap's floor at every floor's corners, and a star's that of a
+    // tip at a tenth of its teeth: 800 teeth put 1e7 marks in order, 3.1 s, of which 0.025 is left
+    talloc.begin();
+    defer talloc.end();
+    try expectGrowth(combRules, COMB_TEETH / 4, COMB_TEETH, &.{ .marks_sorted, .boundary_edges, .face_marks }, &.{});
+    try expectGrowth(starRules, GEAR_TEETH, 4 * GEAR_TEETH, &.{ .marks_sorted, .boundary_edges, .face_marks }, &.{});
 }
 
 test "Complexity: a gear's overlap rules ask its ends of each side's plane by the edges near it" {

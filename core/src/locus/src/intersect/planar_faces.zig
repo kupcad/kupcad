@@ -418,6 +418,8 @@ pub const Along = struct {
     opposite: bool,
     /// How near two points are one point.
     one: f64,
+    /// The size the points round at, where it is more than their own.
+    size: f64 = 0,
 
     pub fn init(line: Vec3, out_a: Vec3, out_b: Vec3, one: f64, tol: Tolerance) Along {
         return .{ .line = line, .opposite = vec.dot(out_a, out_b) < 0 and tol.parallel(out_a, out_b), .one = one };
@@ -469,7 +471,7 @@ pub const Along = struct {
             }
         };
         std.mem.sort(T, items, Exact{ .ctx = context, .line = self.line }, Exact.lessThan);
-        var scale: f64 = 0;
+        var scale = self.size;
         for (items) |item| scale = @max(scale, canonical.magnitude(&.{pointOf(context, item)}));
         return scale;
     }
@@ -618,16 +620,47 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
     const frame_b = frameOf(b, fb) orelse return notPlanar(diag, fb);
     var marks: std.ArrayList(Mark) = .empty;
     defer marks.deinit(allocator);
+    if (try Stretch.of(a, fa, b, fb, known, tol, diag)) |stretch| {
+        if (try meetAlong(allocator, a, smooth_a, fa, b, smooth_b, fb, known, stretch, tol, band, &marks, pieces, diag)) |relation| return relation;
+        marks.clearRetainingCapacity();
+    }
     // Each face's boundary on the other's plane
-    const in_b = try crossings(allocator, a, smooth_a, fa, 0, b, fb, frame_b, known, tol, &marks, diag);
-    const in_a = try crossings(allocator, b, smooth_b, fb, 1, a, fa, frame_a, .{ known[1], known[0] }, tol, &marks, diag);
+    const in_b = try crossings(allocator, a, smooth_a, fa, 0, b, fb, frame_b, known, null, tol, &marks, diag);
+    const in_a = try crossings(allocator, b, smooth_b, fb, 1, a, fa, frame_a, .{ known[1], known[0] }, null, tol, &marks, diag);
     if (in_b or in_a) return .{ .coplanar = .{ .first = in_a, .second = in_b } };
     if (marks.items.len == 0) return .apart;
     // And where an edge of each, lying over the other within reach, passes over its boundary
     try passings(allocator, a, fa, 0, b, fb, frame_b, known, tol, &marks, diag);
     try passings(allocator, b, fb, 1, a, fa, frame_a, .{ known[1], known[0] }, tol, &marks, diag);
     const along = lineDirection(vec.normalized(vec.cross(frame_a.z, frame_b.z)) orelse return .apart);
+    return (try sharedBy(allocator, a, fa, b, fb, known, along, null, tol, band, &marks, pieces, diag)).?;
+}
 
+/// `meet` of two planes that cross by the marks near both faces alone, `stretch` of the planes' line: null
+/// where one further along might be one point or one place with one of them, or there is none, and all
+/// are asked. A comb's end crosses the plane of each gap's floor at every other floor's corners, and a
+/// star's that of each tip at a tenth of its teeth: 1e7 marks found and put in order for the 1,600 floors
+/// of 800 teeth, four of each near.
+fn meetAlong(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smooth, fa: types.FaceIndex, b: *const Body, smooth_b: *const Smooth, fb: types.FaceIndex, known: [2]?*const Known, stretch: Stretch, tol: Tolerance, band: *Band, marks: *std.ArrayList(Mark), pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!?Relation {
+    const frame_a = frameOf(a, fa).?;
+    const frame_b = frameOf(b, fb).?;
+    // A face in trees does not lie in the other's plane (`Stretch.of`), one of few edges may
+    const in_b = try crossings(allocator, a, smooth_a, fa, 0, b, fb, frame_b, known, stretch, tol, marks, diag);
+    const in_a = try crossings(allocator, b, smooth_b, fb, 1, a, fa, frame_a, .{ known[1], known[0] }, stretch, tol, marks, diag);
+    if (in_b or in_a or marks.items.len == 0) return null;
+    try passings(allocator, a, fa, 0, b, fb, frame_b, known, tol, marks, diag);
+    try passings(allocator, b, fb, 1, a, fa, frame_a, .{ known[1], known[0] }, tol, marks, diag);
+    if (!stretch.standsAlone(marks, tol)) return null;
+    return sharedBy(allocator, a, fa, b, fb, known, stretch.line, stretch.size, tol, band, marks, pieces, diag);
+}
+
+/// What the faces share by `marks` (`meet`), their planes crossing along `along`. Where the marks are not
+/// all there are, `most` is no less than the size of any: null where a size between theirs and it says
+/// another thing of their places.
+fn sharedBy(allocator: std.mem.Allocator, a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceIndex, known: [2]?*const Known, along: Vec3, most: ?f64, tol: Tolerance, band: *Band, marks: *std.ArrayList(Mark), pieces: *std.ArrayList(Piece), diag: *Diagnostics) Error!?Relation {
+    const frame_a = frameOf(a, fa).?;
+    const frame_b = frameOf(b, fb).?;
+    work.add(.marks_sorted, marks.items.len);
     // In the exact order along the line, a mark within the zone of the one before it being
     // that one, the vertices of both kept (`Vertices`): each face's corner on the other's
     // plane comes once from each face
@@ -701,6 +734,17 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
         break :one 1;
     } else places: {
         const order: Along = .{ .line = along, .opposite = false, .one = tol.zone };
+        if (most) |size| {
+            // A band widens with the size: the same places at either end of it are those at any between
+            const wider = try allocator.alloc(usize, 2 * points.len + 1);
+            defer allocator.free(wider);
+            var at_most = order;
+            at_most.size = size;
+            const far = at_most.places(Mark, points, {}, markPoint, markInBoth, tol.angleSine(), wider);
+            const near = order.places(Mark, points, {}, markPoint, markInBoth, tol.angleSine(), starts.items);
+            if (far != .groups or near != .groups or far.groups != near.groups or !std.mem.eql(usize, wider[0 .. far.groups + 1], starts.items[0 .. near.groups + 1])) return null;
+            break :places near.groups;
+        }
         break :places switch (order.places(Mark, points, {}, markPoint, markInBoth, tol.angleSine(), starts.items)) {
             .groups => |n| n,
             .refused => |refusal| return switch (refusal) {
@@ -781,6 +825,89 @@ pub fn meet(allocator: std.mem.Allocator, a: *const Body, smooth_a: *const Smoot
     }
     return if (pieces.items.len > first) .crossing else .apart;
 }
+
+/// The stretch of two planes' line that both faces' boxes reach, where every mark in both faces is, and how
+/// much past either end of it the marks are still asked.
+const Stretch = struct {
+    line: Vec3,
+    from: f64,
+    to: f64,
+    /// No two marks farther apart than this along the line are one point or at one place.
+    beyond: f64,
+    /// How far off either plane a mark may be, its gap too (`Known.of`).
+    reach: f64,
+    /// No less than the size of any mark of the two faces.
+    size: f64,
+
+    /// Of two faces whose planes cross at more than the angular tolerance, one of them in trees and none
+    /// in trees in the other's plane; null of any others, all whose marks are asked.
+    fn of(a: *const Body, fa: types.FaceIndex, b: *const Body, fb: types.FaceIndex, known: [2]?*const Known, tol: Tolerance, diag: *Diagnostics) Error!?Stretch {
+        if ((known[0] == null and known[1] == null) or scan.scanning()) return null;
+        const frames = [2]Frame{ frameOf(a, fa).?, frameOf(b, fb).? };
+        if (parallelPlanes(frames[0].z, frames[1].z, tol) != .apart) return null;
+        for (known, [2]Frame{ frames[1], frames[0] }) |one, frame| if (one) |k| if (!k.leaves(frame)) return null;
+        const across = vec.cross(frames[0].z, frames[1].z);
+        const line = lineDirection(vec.normalized(across) orelse return null);
+        const boxes = [2]geometry.Box3{ if (known[0]) |k| k.box else try boxOf(a, fa, tol, diag), if (known[1]) |k| k.box else try boxOf(b, fb, tol, diag) };
+        const both = boxes[0].merge(boxes[1]);
+        var farthest: Vec3 = undefined;
+        for (&farthest, both.min, both.max) |*x, lo, hi| x.* = @max(@abs(lo), @abs(hi));
+        const size = vec.length(farthest);
+        const rounding = canonical.roundingAt(size);
+        const reach = @max(if (known[0]) |k| k.edges.reach else 0, if (known[1]) |k| k.edges.reach else 0);
+        var self: Stretch = .{
+            .line = line,
+            .from = -std.math.inf(f64),
+            .to = std.math.inf(f64),
+            // Marks lie within reach of both planes, so this far from each other across the line
+            .beyond = @max(tol.zone, tol.angleSine() * 4 * reach / vec.length(across)) + 4 * rounding,
+            .reach = reach,
+            .size = size,
+        };
+        for (boxes) |box| {
+            // A mark reaches a box by its gap too
+            const span = self.spanOf(box.inflated(reach));
+            self.from = @max(self.from, span[0] - rounding);
+            self.to = @min(self.to, span[1] + rounding);
+        }
+        return self;
+    }
+
+    fn spanOf(self: Stretch, box: geometry.Box3) [2]f64 {
+        var span: [2]f64 = .{ 0, 0 };
+        for (self.line, box.min, box.max) |x, lo, hi| {
+            span[0] += @min(x * lo, x * hi);
+            span[1] += @max(x * lo, x * hi);
+        }
+        return span;
+    }
+
+    /// Whether `box` comes to the stretch or as far past it as marks are asked.
+    fn reaches(self: Stretch, box: geometry.Box3) bool {
+        const span = self.spanOf(box);
+        return span[0] <= self.to + 2 * self.beyond and span[1] >= self.from - 2 * self.beyond;
+    }
+
+    /// Leaves `marks` those on the stretch, in order: whether none left out is so near one of them that the
+    /// two might be one.
+    fn standsAlone(self: Stretch, marks: *std.ArrayList(Mark), tol: Tolerance) bool {
+        var out: [2]f64 = .{ self.from - 2 * self.beyond, self.to + 2 * self.beyond };
+        var in: [2]f64 = .{ std.math.inf(f64), -std.math.inf(f64) };
+        var kept: usize = 0;
+        for (marks.items) |m| {
+            // Of a body whose gaps the trees were not built for
+            if (4 * (tol.xsect + m.gap) > self.reach) return false;
+            const at = vec.dot(m.p, self.line);
+            if (at < self.from) out[0] = @max(out[0], at) else if (at > self.to) out[1] = @min(out[1], at) else {
+                in = .{ @min(in[0], at), @max(in[1], at) };
+                marks.items[kept] = m;
+                kept += 1;
+            }
+        }
+        marks.shrinkRetainingCapacity(kept);
+        return in[0] - out[0] > self.beyond and out[1] - in[1] > self.beyond;
+    }
+};
 
 /// The boundary of a planar face of many edges in trees, for the pairs of faces of one body a caller
 /// asks (`meet`, `placeAt`): the answers of the scans of every edge, from those near the plane, the
@@ -888,25 +1015,32 @@ pub const Known = struct {
     }
 
     /// Which of `runs` come within reach of the plane of `frame`, in order, in `out`.
-    fn runsNearPlane(self: *const Known, allocator: std.mem.Allocator, frame: Frame, out: *std.ArrayList(u32)) Error!void {
-        return nearPlane(&self.tree, allocator, frame, out);
-    }
-
-    /// Which of the face's coedges do.
-    fn edgesNearPlane(self: *const Known, allocator: std.mem.Allocator, frame: Frame, out: *std.ArrayList(u32)) Error!void {
-        return nearPlane(&self.edges.near, allocator, frame, out);
-    }
-
-    fn nearPlane(tree: *const bvh_mod.Bvh, allocator: std.mem.Allocator, frame: Frame, out: *std.ArrayList(u32)) Error!void {
-        const all = struct {
-            fn past(_: *collect.Items, _: u32) bool {
-                return false;
+    fn runsNearPlane(self: *const Known, allocator: std.mem.Allocator, frame: Frame, stretch: ?Stretch, out: *std.ArrayList(u32)) Error!void {
+        const Near = struct {
+            tree: *const bvh_mod.Bvh,
+            stretch: ?Stretch,
+            gathered: collect.Items,
+            fn past(s: *@This(), node: u32) bool {
+                return if (s.stretch) |x| !x.reaches(s.tree.nodes[node].box) else false;
+            }
+            fn visit(s: *@This(), item: u32) bool {
+                if (s.stretch) |x| if (!x.reaches(s.tree.boxes[item])) return true;
+                return s.gathered.visit(item);
             }
         };
-        var gathered: collect.Items = .{ .allocator = allocator, .out = out };
-        tree.queryPlanePast(frame.origin, frame.z, 0, &gathered, collect.Items.visit, all.past);
-        try gathered.done();
+        var near: Near = .{ .tree = &self.tree, .stretch = stretch, .gathered = .{ .allocator = allocator, .out = out } };
+        self.tree.queryPlanePast(frame.origin, frame.z, 0, &near, Near.visit, Near.past);
+        try near.gathered.done();
         std.sort.pdq(u32, out.items, {}, std.sort.asc(u32));
+    }
+
+    /// Whether one of the face's edges is clear of the plane of `frame`, which then does not hold the face.
+    fn leaves(self: *const Known, frame: Frame) bool {
+        for (self.tree.boxes) |box| {
+            work.add(.bvh_visits, 1);
+            if (!bvh_mod.planeMeetsBox(box, frame.origin, frame.z)) return true;
+        }
+        return false;
     }
 
     /// Which of the face's coedges come within reach of `box`, in order, in `out`.
@@ -1418,11 +1552,13 @@ pub fn outward(body: *const Body, f: types.FaceIndex) Vec3 {
 /// along it on a side's plane and the arc leaving that plane square there, was the
 /// tolerance off the plane to rounding and refused `at_tolerance`, which the arc turned to
 /// put its seam elsewhere was not (find kk).
-fn crossings(allocator: std.mem.Allocator, body: *const Body, smooth: *const Smooth, f: types.FaceIndex, side: u1, other: *const Body, g: types.FaceIndex, frame: Frame, known: [2]?*const Known, tol: Tolerance, marks: *std.ArrayList(Mark), diag: *Diagnostics) Error!bool {
+///
+/// Given a `stretch` of the two planes' line, of a face in trees those along it alone.
+fn crossings(allocator: std.mem.Allocator, body: *const Body, smooth: *const Smooth, f: types.FaceIndex, side: u1, other: *const Body, g: types.FaceIndex, frame: Frame, known: [2]?*const Known, stretch: ?Stretch, tol: Tolerance, marks: *std.ArrayList(Mark), diag: *Diagnostics) Error!bool {
     var near: std.ArrayList(u32) = .empty;
     defer near.deinit(allocator);
     // Of a boundary in trees those the plane comes near: any other is clear of it, with no mark
-    if (known[0]) |k| try k.runsNearPlane(allocator, frame, &near);
+    if (known[0]) |k| try k.runsNearPlane(allocator, frame, stretch, &near);
     var every_in = true;
     var any = false;
     var it: Asked = .{ .body = body, .loops = .init(body, f), .of = if (known[0]) |k| .{ .coedges = k.runs, .near = near.items } else null };
@@ -1529,7 +1665,8 @@ fn passings(allocator: std.mem.Allocator, body: *const Body, f: types.FaceIndex,
     var box: geometry.Box3 = .empty;
     var near: std.ArrayList(u32) = .empty;
     defer near.deinit(allocator);
-    if (known[0]) |k| try k.edgesNearPlane(allocator, frame, &near);
+    // A mark lies within reach of `g`'s boundary, straight over it: an edge off its box gives none
+    if (known[0]) |k| try k.edgesNearBox(allocator, if (known[1]) |of_g| of_g.box else try boxOf(other, g, tol, diag), &near);
     var it: Asked = .{ .body = body, .loops = .init(body, f), .of = if (known[0]) |k| .{ .coedges = k.edges.coedges, .near = near.items } else null };
     while (try it.next(diag)) |c| {
         const index = body.coedge(c).edge;

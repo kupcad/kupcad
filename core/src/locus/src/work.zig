@@ -125,6 +125,9 @@ pub const Counter = enum {
     /// Two planar faces' marks (intersect/planar_faces.zig, `meet`): those asked whether they lie in
     /// both, and pairs asked whether they are at one place along the faces' line.
     face_marks,
+    /// Two planar faces' marks (intersect/planar_faces.zig, `meet`): those put in order along the
+    /// faces' line.
+    marks_sorted,
     /// Two planar faces' marks: edges of a face's boundary gone over for one pair of faces or one
     /// point of them (`crossings`, `passings`, `VertexOf`, `in_face.boundaryVerdict`).
     boundary_edges,

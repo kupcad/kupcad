@@ -102,7 +102,7 @@ exactly what it takes.
 | Which side of a line, a circle or a plane is a point on, exactly? | `math/predicates.zig` |
 | Where do two planar faces meet? | `intersect/planar_faces.zig` |
 | Which two of the points two planar faces share, not next to each other along their line, are asked together? | `intersect/planar_faces.zig`: `acrossPlaces`, for the overlap rules and the paves |
-| Which edges of a face of many are near a plane, a box or a point that a pair of faces asks about? | `intersect/planar_faces.zig`: `Known`, the trees the overlap rules keep for a body's faces; the answers are the scans' |
+| Which edges of a face of many are near a plane, a box or a point that a pair of faces asks about? | `intersect/planar_faces.zig`: `Known`, the trees the overlap rules keep for a body's faces, and `Stretch`, the part of the planes' line near both faces; the answers are the scans' |
 | Is a point in a face? In a solid? | `query/in_face.zig`; `query/point_in_body.zig` |
 | Is a point on a body's boundary? | `point_in_body.zig`: `onBoundary` |
 | Is a ray or a point at an edge of a face, and where does a face end beside an edge kept off its plane? | `query/in_face.zig`: `atEdge`, `drawnSide` (a ray's pass: `raycast.edgePass`, on the same side) |
