@@ -2923,7 +2923,7 @@ importing only those before it, which the layering test holds):**
   and both edges' gaps (`edgesMeet`; by `xsect` alone a box's edge between corners with gaps of 3.5e-5, its
   face in another's plane by them, missed that face's edge crossing it, 2026-11-16; a
   crossing whose vertex would lie past the zone from both refused, `gap_too_large`, as a
-  ball past it is; the pairs taken nearest first, so which crossing a merged vertex stands
+  vertex–vertex ball past it is; the pairs taken nearest first, so which crossing a merged vertex stands
   for, and which others share it, is the nearest meeting's, not the numbering's: a
   tetrahedron's apex 2.5e-5 from a hull's edge, its edges crossing that edge exactly and
   6.9e-6 and 1.6e-5 off, made the union one way and refused it mirrored, cj, 2026-11-22;
@@ -2982,7 +2982,9 @@ importing only those before it, which the layering test holds):**
   decided as a set, never by numbering: each one's point, those
   within `xsect` of one another (`decide.merged`) joined, and sets whose balls merge joined
   until none do, each set welded at its `Ball` as vertex–vertex places one, OCCT's
-  `TreatNewVertices`, a ball past the zone refused `gap_too_large` as there: a regular
+  `TreatNewVertices`, a ball past the zone, edge–edge's sets' too, refused
+  `below_feature_size`, as where one of its crossings comes first and the next misses its
+  vertex, no gap being at fault (`Filler.weld`, 2027-01-02): a regular
   tetrahedron's three edges crossing a box's top as steep but for rounding put the
   intersection's apex 1.08e-5 apart mirrored alone, the audit of 2026-12-06, A4);
   then each face's merged vertices (its edges' paves and what the face stages found), and

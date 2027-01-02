@@ -14884,3 +14884,44 @@ test "Fuzz solids: a corner at one place with an edge's end by the angular toler
         }
     }
 }
+
+/// A pyramid's height on a base of 1 by 1, and how far, in zones, a box's upright edge passes its
+/// axis: under, at and past the intersection tolerance (2), the last clear of it.
+const BESIDE_APEX_HIGH: f64 = 1.2;
+const BESIDE_APEX = [_]struct { zones: f64, made: bool }{ .{ .zones = 2.2, .made = false }, .{ .zones = 2.5, .made = false }, .{ .zones = 2.8, .made = false }, .{ .zones = 20, .made = true } };
+/// The edge aside, in zones: in the middle of two of the pyramid's edges, which it then passes
+/// alike, and a hair and more off it.
+const BESIDE_APEX_ASIDE = [_]f64{ 0, 1e-3, -1e-3, 0.1 };
+
+test "Fuzz solids: a box's edge passing two of a pyramid's near its apex, farther apart than one vertex holds, is below the minimum feature size whether or not it passes them alike, turned, mirrored, far and either way round (bools 30008 case 3165)" {
+    // `pave.Filler.weld`: the two crossings tie and are merged at their middle, 1.5 zones from
+    // each, or the nearer comes first and the other misses its vertex. One cause: the tied one
+    // was refused for a gap past the zone (`gap_too_large`), which neither solid has
+    talloc.begin();
+    defer talloc.end();
+    var diag = Diagnostics.init(talloc.allocator());
+    defer diag.deinit();
+    var pyramid = try solid_hull.hull(talloc.allocator(), tol, &.{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 1, 1, 0 }, .{ 0, 1, 0 }, .{ 0.5, 0.5, BESIDE_APEX_HIGH } }, &diag);
+    defer pyramid.deinit();
+    var cube = try primitives.box(talloc.allocator(), tol, 1, 1, 1, false, &diag);
+    defer cube.deinit();
+    for (BESIDE_APEX) |beside| for (BESIDE_APEX_ASIDE) |aside| for (MOVES, test_moves.MOVES) |move, named| {
+        var a = try transform.transform(talloc.allocator(), &pyramid, &move, .{}, &diag);
+        defer a.deinit();
+        var b = try transform.transform(talloc.allocator(), &cube, &move.compose(&Affine.translate(.{ 0.5 + aside * tol.zone, 0.5 - beside.zones * tol.zone, 0.5 })), .{}, &diag);
+        defer b.deinit();
+        for ([2][2]*const Body{ .{ &a, &b }, .{ &b, &a } }) |operands| {
+            errdefer std.debug.print("{d} zones beside, {d} aside, {s}: {f}\n", .{ beside.zones, aside, named.name, diag });
+            diag.clear();
+            var made = solid_boolean.pipeline.boolean(talloc.allocator(), operands[0], operands[1], .intersection, .{}, &diag, null) catch |err| {
+                try testing.expectEqual(error.Degenerate, err);
+                try testing.expect(!beside.made);
+                try testing.expectEqual(diagnostics.Code.below_feature_size, diag.first().?.code);
+                continue;
+            };
+            defer made.deinit();
+            try testing.expect(beside.made);
+            try expectSolid(&made, &diag);
+        }
+    };
+}

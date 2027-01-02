@@ -1385,15 +1385,26 @@ const Filler = struct {
     /// (2026-11-14): a hull's edge 1.9e-5 from a plate's top edge and 1.8e-6 from its
     /// bottom one, 2.5e-5 below, at a tolerance of 2e-5: the top crossing welded to the
     /// bottom one's vertex, the top edge's piece ending 2.56e-5 off its line. A new one
-    /// whose gap would pass the zone is refused (`gap_too_large`), as vertex–vertex refuses
-    /// a ball past it: two edges meet within the tolerance and their gaps
+    /// whose gap would pass the zone is refused. By the crossing's own gap, `own`, as
+    /// vertex–vertex refuses a ball past it (`gap_too_large`): two edges meet within the
+    /// tolerance and their gaps
     /// (`incidence.Decider.edgesMeet`), and their crossing halfway can lie farther than the
     /// zone from both (the edge-case matrix, 2026-11-16: a box's corners 5e-5 under its
     /// top, its edge 2.3e-4 under another box's at a tolerance of 2e-4, welded a vertex
-    /// 1.15e-4 from each, the union past the zone).
-    fn weld(self: *Filler, q: Vec3, gap: f64, made_on: [2]Feature) Error!u32 {
+    /// 1.15e-4 from each, the union past the zone). By its ball's alone, `q` the middle of
+    /// crossings that tie (`crossTied`, `tiedBalls`), no gap is at fault: the features cross
+    /// within the tolerance of each other and farther than one vertex holds, as where one of
+    /// them comes first and the next misses its vertex, and are refused as there
+    /// (`below_feature_size`). A plate's edge 2.5 zones beside a pyramid's apex, passing two of
+    /// its edges alike, was refused for a gap neither solid had, and a needle cut where it is two
+    /// zones thick (the closing audit of M5's entry gate, 2027-01-02).
+    fn weld(self: *Filler, q: Vec3, gap: f64, own: f64, made_on: [2]Feature) Error!u32 {
         const computed_at = @max(try self.computedOn(made_on[0]), try self.computedOn(made_on[1]));
         const found = try self.joinedVertex(q, gap) orelse {
+            if (gap > self.p.tol.zone and own <= self.p.tol.zone) return self.diag.fail(error.Degenerate, .{ .code = .below_feature_size, .entity = made_on[0].entity(), .label = switch (made_on[1]) {
+                .edge => "edges crossing within the tolerance of each other, farther from their middle than one vertex holds,",
+                .face => "edges crossing a face within the tolerance of each other, farther from their middle than one vertex holds,",
+            }, .measured = gap, .threshold = self.p.tol.zone });
             if (gap > self.p.tol.zone) return self.diag.fail(error.Degenerate, .{ .code = .gap_too_large, .entity = made_on[0].entity(), .label = stageLabel(self.stage.*), .measured = gap, .threshold = self.p.tol.zone });
             return self.addPoint(q, gap, computed_at, 0);
         };
@@ -2269,7 +2280,7 @@ const Filler = struct {
     /// Pair `c`'s crossing welded at `ball` (its set's, `crossTied`), a pave of both edges
     /// and tried against every other edge too.
     fn cross(self: *Filler, c: Crossing, ball: Ball) Error!void {
-        const v = try self.weld(ball.centre, ball.gap, .{ .{ .edge = .{ .k = 0, .e = c.ea } }, .{ .edge = .{ .k = 1, .e = c.eb } } });
+        const v = try self.weld(ball.centre, ball.gap, c.gap / 2, .{ .{ .edge = .{ .k = 0, .e = c.ea } }, .{ .edge = .{ .k = 1, .e = c.eb } } });
         // Both edges asked before either's refusal is taken, whichever operand's is first
         var refusals: diagnostics.Refusals = .{};
         for ([2]usize{ 0, 1 }, [2]types.EdgeIndex{ c.ea, c.eb }) |k, e| {
@@ -2755,7 +2766,7 @@ const Filler = struct {
             .crossing => |x| x,
         };
         const at_ball = ball orelse Ball{ .centre = crossing.q, .gap = 0 };
-        const w = try self.weld(at_ball.centre, at_ball.gap, .{ .{ .edge = .{ .k = k, .e = e } }, .{ .face = .{ .k = other, .f = f } } });
+        const w = try self.weld(at_ball.centre, at_ball.gap, 0, .{ .{ .edge = .{ .k = k, .e = e } }, .{ .face = .{ .k = other, .f = f } } });
         if (!self.hasPave(k, e, w)) {
             if (self.along(k, e, self.p.point(w))) |at| {
                 if (try self.inStrip(at, e)) try self.endStrip(k, e, w, .own) else try self.addPave(k, e, w, at, .own);
