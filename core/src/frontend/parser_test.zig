@@ -4338,6 +4338,18 @@ test "Parser: names are in scope in the bodies inside them and after their bindi
         // A def, block or class body sees the names around it (KupCAD closures capture them).
         .{ .src = "v = 1\ndef f\n  v -1\nend", .local = true },
         .{ .src = "v = 1\nclass C\n  def f = v -1\nend", .local = true },
+        // What a class or module body itself binds: its blocks see it, its defs don't.
+        .{ .src = "class C\n  v = 1\n  v -1\nend", .local = true },
+        .{ .src = "class C\n  class << self\n    v = 1\n    v -1\n  end\nend", .local = true },
+        .{ .src = "module M\n  v = 1\n  [1].each { v -1 }\nend", .local = true },
+        .{ .src = "class C\n  v = 1\n  class D\n    v -1\n  end\nend", .local = true },
+        .{ .src = "class C\n  v = 1\n  def f = v -1\nend", .local = false },
+        .{ .src = "class C\n  v = 1\n  class D\n    def f = [1].map { v -1 }\n  end\nend", .local = false },
+        .{ .src = "class C\n  v = 1\n  def f(v) = v -1\nend", .local = true },
+        .{ .src = "class C\n  v = 1\n  def g(v) = v\n  def f = v -1\nend", .local = false },
+        .{ .src = "class C\n  v = 1\n  def g(v) = v\n  v -1\nend", .local = true },
+        .{ .src = "v = 1\nclass C\n  v = 2\n  def f = v -1\nend", .local = true },
+        .{ .src = "def g\n  class C\n    v = 1\n    v -1\n  end\nend", .local = true },
         .{ .src = "v = 1\n[1].each do\n  v -1\nend", .local = true },
         // Not yet bound, or bound in another body.
         .{ .src = "def f\n  v -1\nend\nv = 1", .local = false },

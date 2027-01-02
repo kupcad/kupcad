@@ -333,6 +333,10 @@ const Generator = struct {
         try g.emit("attr_accessor :size");
         try g.newline();
         try g.emitf("@@made = {d}", .{g.pick(3)});
+        if (g.pick(3) == 0) {
+            try g.newline();
+            try g.bodyVariable();
+        }
         try g.newline();
         try g.emitf("def initialize({s})", .{if (arity == 1) "a" else "a, b"});
         g.nesting += 1;
@@ -358,12 +362,27 @@ const Generator = struct {
         try g.emitf("module Mod{d}", .{g.pick(2)});
         g.nesting += 1;
         try g.newline();
-        try g.emit("LIMIT = ");
-        try g.literal(.number);
+        if (g.pick(2) == 1) {
+            try g.bodyVariable();
+        } else {
+            try g.emit("LIMIT = ");
+            try g.literal(.number);
+        }
         try g.newline();
         try g.emit("def self.limit = LIMIT");
         g.nesting -= 1;
         try g.end();
+    }
+
+    /// A variable of the class or module body's own, which may have the name of one of the
+    /// script's, and the constant LIMIT made of it.
+    fn bodyVariable(g: *Generator) Error!void {
+        const name = VAR_NAMES[g.pick(4)];
+        try g.emitf("{s} = {d}", .{ name, g.pick(5) });
+        try g.newline();
+        try g.emitf("[1, 2].each {{ |x| {s} += x }}", .{name});
+        try g.newline();
+        try g.emitf("LIMIT = {s} -1", .{name});
     }
 
     fn beginRescue(g: *Generator) Error!void {

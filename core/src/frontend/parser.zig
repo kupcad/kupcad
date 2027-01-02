@@ -141,11 +141,16 @@ pub const Parser = struct {
     /// or ` [0]` is arithmetic or indexing, while a method name followed by them takes
     /// them as its first argument (`puts -1`), as in Ruby and Crystal. The scopes mirror
     /// the resolver's: a def, lambda, block, class or module body sees the names around
-    /// it and drops its own at its end, while `if`/`while`/`begin` bodies don't scope.
+    /// it and drops its own at its end, while `if`/`while`/`begin` bodies don't scope. A
+    /// class or module body's own names a def in it doesn't see.
     /// Keys are slices of `source`.
-    locals: std.StringHashMapUnmanaged(void) = .empty,
-    /// The names of `locals` in the order they were bound, so a scope drops exactly its own.
-    local_order: std.ArrayList([]const u8) = .empty,
+    locals: std.StringHashMapUnmanaged(Binding) = .empty,
+    /// The names of `locals` in the order they were bound, each with the binding it hid, so a
+    /// scope drops exactly its own.
+    local_order: std.ArrayList(struct { name: []const u8, hid: ?Binding }) = .empty,
+    /// The innermost scope, and how many defs it is in.
+    scope_kind: ScopeKind = .block,
+    def_depth: u32 = 0,
     /// The names set before the source, in scope throughout it.
     earlier: *const EarlierNames = &.none,
 
@@ -342,32 +347,53 @@ pub const Parser = struct {
         self.ast_depth += 1;
     }
 
+    /// A lambda's or block's body (and the script), a def's, or a class's or module's.
+    const ScopeKind = enum { block, def, namespace };
+
+    /// Where a name of `locals` was bound: in how many defs, and whether straight in a class
+    /// or module body, whose names end at a def in it.
+    const Binding = struct { def_depth: u32, in_namespace: bool };
+
+    const OuterScope = struct { names: usize, kind: ScopeKind };
+
     /// Opens a def, lambda, block, class or module body (imports are top-level only, and
     /// the names bound inside end with it). Pair with `defer self.leaveScope(scope)`.
-    fn enterScope(self: *Parser) usize {
+    fn enterScope(self: *Parser, kind: ScopeKind) OuterScope {
+        defer self.scope_kind = kind;
         self.scope_depth += 1;
-        return self.local_order.items.len;
+        if (kind == .def) self.def_depth += 1;
+        return .{ .names = self.local_order.items.len, .kind = self.scope_kind };
     }
 
-    fn leaveScope(self: *Parser, scope: usize) void {
-        for (self.local_order.items[scope..]) |name| _ = self.locals.remove(name);
-        self.local_order.shrinkRetainingCapacity(scope);
+    fn leaveScope(self: *Parser, outer: OuterScope) void {
+        while (self.local_order.items.len > outer.names) {
+            const bound = self.local_order.pop().?;
+            if (bound.hid) |hid| self.locals.getPtr(bound.name).?.* = hid else _ = self.locals.remove(bound.name);
+        }
+        if (self.scope_kind == .def) self.def_depth -= 1;
+        self.scope_kind = outer.kind;
         self.scope_depth -= 1;
     }
 
     fn declareLocal(self: *Parser, name_tok: u24) ParseError!void {
         const name = self.tokens.lexeme(self.source, name_tok);
-        if (self.locals.contains(name)) return;
+        if (self.isLocal(name)) return;
         try self.local_order.ensureUnusedCapacity(self.allocator, 1);
-        try self.locals.put(self.allocator, name, {});
-        self.local_order.appendAssumeCapacity(name);
+        const hid = try self.locals.fetchPut(self.allocator, name, .{ .def_depth = self.def_depth, .in_namespace = self.scope_kind == .namespace });
+        self.local_order.appendAssumeCapacity(.{ .name = name, .hid = if (hid) |entry| entry.value else null });
+    }
+
+    /// Whether `name` is a local in scope here.
+    fn isLocal(self: *const Parser, name: []const u8) bool {
+        const binding = self.locals.get(name) orelse return false;
+        return !binding.in_namespace or binding.def_depth == self.def_depth;
     }
 
     /// A constant, `@field`, `@@class_var`, `$global` or a local in scope: a value, never
     /// a call, where the two would read differently (`x -1`, `X [0]`).
     fn isVariable(self: *const Parser, name_tok: u24) bool {
         const name = self.tokens.lexeme(self.source, name_tok);
-        return identifier.kindOf(name) != .local or self.locals.contains(name) or self.earlier.isVariable(name);
+        return identifier.kindOf(name) != .local or self.isLocal(name) or self.earlier.isVariable(name);
     }
 
     fn spaceBefore(self: *const Parser, tok: u24) bool {
@@ -744,7 +770,7 @@ pub const Parser = struct {
         const outer = self.enterBrackets();
         defer self.leaveBrackets(outer);
         const start_tok = try self.expect(.minus_greater);
-        const scope = self.enterScope();
+        const scope = self.enterScope(.block);
         defer self.leaveScope(scope);
         const params = try self.parseParenParams();
         self.skipIgnored();
@@ -843,7 +869,7 @@ pub const Parser = struct {
         defer self.leaveBrackets(outer);
         const is_brace = (self.tag(0) == .l_brace);
         const start_tok = if (is_brace) try self.expect(.l_brace) else try self.expect(.keyword_do);
-        const scope = self.enterScope();
+        const scope = self.enterScope(.block);
         defer self.leaveScope(scope);
 
         var params: ast.Span = .empty;
@@ -1164,7 +1190,7 @@ pub const Parser = struct {
             self.advance();
         }
 
-        const scope = self.enterScope();
+        const scope = self.enterScope(.def);
         defer self.leaveScope(scope);
         var params_span: ast.Span = .{ .start = 0, .end = 0 };
         if (self.tag(0) == .l_paren) {
@@ -1232,7 +1258,7 @@ pub const Parser = struct {
         self.advance();
         self.skipIgnored();
 
-        const scope = self.enterScope();
+        const scope = self.enterScope(.namespace);
         defer self.leaveScope(scope);
         const body = try self.parseBlock(&.{.keyword_end});
 
@@ -1275,7 +1301,7 @@ pub const Parser = struct {
             const target = try self.parseExpression(.none);
             self.skipIgnored();
 
-            const scope = self.enterScope();
+            const scope = self.enterScope(.namespace);
             defer self.leaveScope(scope);
             const body = try self.parseBlock(&.{.keyword_end});
 
@@ -1293,7 +1319,7 @@ pub const Parser = struct {
 
         self.skipIgnored();
 
-        const scope = self.enterScope();
+        const scope = self.enterScope(.namespace);
         defer self.leaveScope(scope);
         const body = try self.parseBlock(&.{.keyword_end});
 

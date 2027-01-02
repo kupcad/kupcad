@@ -1,0 +1,16 @@
+# @doc A bolt along -z
+# @param lenght [Number] The length under the head
+# @param d [Nubmer] The shank's diameter
+# @param head [number] The head's height
+# @return [Sketch] The bolt
+def bolt(length, d: 3, head: 2)
+  cylinder(d: d, h: length) + cylinder(d: d * 2, h: head)
+end
+
+# @param part [Solid, Sketch] What to copy
+# @return [Array<Solid>, nil] The copies
+def twice(part)
+  [part, part]
+end
+
+twice(bolt(10))

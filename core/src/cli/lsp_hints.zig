@@ -11,8 +11,7 @@ const visitor = @import("../core/visitor.zig");
 const token_span = @import("../core/token_span.zig");
 const manifest = @import("../stdlib/manifest.zig");
 const Signature = @import("../stdlib/signature.zig").Signature;
-const shapes_mod = @import("../tools/lint/shapes.zig");
-const Shapes = shapes_mod.Shapes;
+const Shapes = @import("../tools/lint/shapes.zig").Shapes;
 
 pub const Hint = struct {
     /// Where it goes in the source: the start of the argument, or the end of the variable.
@@ -46,6 +45,7 @@ const Walker = struct {
         // Before the assignment is recorded: `a = a.translate(1)` is typed by the old `a`.
         if (node.tag == .assignment) try self.typeHint(tree, node);
         try self.shapes.observe(self.arena, tree, node);
+        try self.shapes.enter(self.arena, tree, node);
         if (node.tag != .method_call) return;
         const call = tree.methodCall(node);
         const signature = self.signatureOf(tree, call) orelse return;
@@ -65,6 +65,10 @@ const Walker = struct {
         }
     }
 
+    pub fn leaveNode(self: *Walker, tree: *const ast.Tree, node_idx: ast.NodeIndex) !void {
+        try self.shapes.leave(self.arena, tree.getNode(node_idx) orelse return);
+    }
+
     /// `part = cube(1)` gets `: Geometry` after `part`, when the call is a built-in whose
     /// result's class is known.
     fn typeHint(self: *Walker, tree: *const ast.Tree, node: *const ast.Node) !void {
@@ -73,18 +77,7 @@ const Walker = struct {
         const value = tree.getNode(assignment.value) orelse return;
         if (value.tag != .method_call) return;
         const call = tree.methodCall(value);
-        const name = tree.getString(call.method_name);
-        const result = if (call.receiver == .none) shapes_mod.globalResult(tree, call) orelse return else blk: {
-            const receiver = self.shapes.of(tree, call.receiver) orelse return;
-            const result = manifest.methodResultOf(name) orelse return;
-            // Of the receiver's own kind: a Path's `translate` was typed `: Sketch`
-            if (result == .receiver) break :blk switch (receiver) {
-                .solid => manifest.Result.solid,
-                .sketch => .sketch,
-                .path => .path,
-            };
-            break :blk result;
-        };
+        const result = self.shapes.resultOf(tree, call) orelse return;
         if (result == .nothing) return; // nothing worth saying
         const class = result.className() orelse return;
         const tok = node.main_token;

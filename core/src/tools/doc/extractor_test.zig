@@ -277,8 +277,8 @@ test "Extractor: a def's @doc block above it, its params, return and example, an
         \\# @doc A bolt along -z, its head on z = 0.
         \\#   Threads are cosmetic unless asked for.
         \\# @param len The length under the head
-        \\# @param thread Whether to cut a thread
-        \\# @return A Solid
+        \\# @param thread [Boolean, nil] Whether to cut a thread
+        \\# @return [Solid] The bolt
         \\# @example
         \\#   bolt(10)
         \\#   bolt(10, thread: true)
@@ -312,12 +312,14 @@ test "Extractor: a def's @doc block above it, its params, return and example, an
     try testing.expectEqualStrings("len", bolt.params[0].name);
     try testing.expectEqualStrings("The length under the head", bolt.params[0].description);
     try testing.expectEqualStrings("thread", bolt.params[1].name);
-    try testing.expectEqualStrings("A Solid", bolt.returns.?);
     try testing.expectEqualStrings("bolt(10)\nbolt(10, thread: true)", bolt.example.?);
 
     // The JSON `kupcad doc` prints carries them
     const json = try std.fmt.allocPrint(arena.allocator(), "{f}", .{std.json.fmt(schema, .{})});
     try testing.expect(std.mem.find(u8, json, "\"functions\":[{\"name\":\"bolt\",\"line\":16,") != null);
+    try testing.expect(std.mem.find(u8, json,
+        \\"params":[{"name":"len","types":[],"description":"The length under the head"},{"name":"thread","types":["Boolean","nil"],"description":"Whether to cut a thread"}],"returns":{"types":["Solid"],"description":"The bolt"},
+    ) != null);
 }
 
 test "Extractor: a class's or module's documented methods are listed under their owner" {
@@ -365,7 +367,8 @@ test "Extractor: a def with one tag alone is documented, a file without any has 
     try testing.expectEqual(@as(usize, 1), functions.len);
     try testing.expectEqualStrings("count()", functions[0].signature);
     try testing.expectEqual(@as(?[]const u8, null), functions[0].doc);
-    try testing.expectEqualStrings("The count", functions[0].returns.?);
+    try testing.expectEqualStrings("The count", functions[0].returns.?.description);
+    try testing.expectEqual(@as(usize, 0), functions[0].returns.?.types.len);
 
     var bare = try Document.parse(testing.allocator, "def plain\nend\nplain\n");
     defer bare.deinit();

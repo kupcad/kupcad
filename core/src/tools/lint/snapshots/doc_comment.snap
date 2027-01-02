@@ -1,0 +1,5 @@
+2:3 W [doc-comment] 'lenght' isn't a parameter of bolt
+3:3 W [doc-comment] Unknown type 'Nubmer': no class here has that name
+4:3 W [doc-comment] [number] isn't a type: one is a class, as in [Number], [Solid, Sketch] or [Array<Solid>]
+5:3 W [doc-comment] bolt's last line gives a value of class Solid, which its @return doesn't name
+6:10 W [doc-comment] 'length' has no @param, and other parameters of bolt do
