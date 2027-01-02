@@ -3447,16 +3447,18 @@ pub const VM = struct {
         if (receiver.isInstance()) {
             const instance = receiver.asInstance();
 
-            // --- 1. Property Fast/Slow Path ---
-            if (self.getPropertyCached(instance, name_val, ic)) |prop_val| {
-                self.stack[self.stack_top - 1] = prop_val;
+            // A method comes before a field of its name, as where the read is written as a call:
+            // `part.size += 1` read the field past the class's own `size`, a private one too
+            self.refreshInlineCache(ic);
+            if (ic.fieldOffset(instance.class)) |idx| {
+                self.stack[self.stack_top - 1] = if (idx < instance.fields.items.len) instance.fields.items[idx] else value.Value.initNil();
                 return null;
             }
 
-            // --- 2. Method Fallback: a reader is called (`q.p ||= 6` read the
-            // attr_accessor's reader as a value, a truthy method object, and kept it).
-            // The site's cache remembers the method, as a call site's does: without
-            // it every read walked the class chain and tried the private name.
+            // A reader is called (`q.p ||= 6` read the attr_accessor's reader as a value, a
+            // truthy method object, and kept it). The site's cache remembers the method, as a
+            // call site's does: without it every read walked the class chain and tried the
+            // private name.
             const resolved = self.findMethodWithPrivacy(instance.class, name_val, ic);
             if (resolved.method) |method_val| {
                 // A read is a call of the reader, and private as a call is: `obj.secret ||= 5`
@@ -3487,8 +3489,8 @@ pub const VM = struct {
                 return null;
             }
 
-            // Gracefully return nil for uninitialized variables instead of crashing
-            self.stack[self.stack_top - 1] = value.Value.initNil();
+            // No such method: the field, or nil where it was never set
+            self.stack[self.stack_top - 1] = self.getPropertyCached(instance, name_val, ic) orelse value.Value.initNil();
             return null;
         } else if (receiver.isModule()) {
             const mod = receiver.asModule();

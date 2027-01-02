@@ -831,3 +831,93 @@ test "Language: a quoted symbol is read as the string in the same quotes" {
         .{ .src = "k = \"b\"\nr = { :\"a #{k}\" => 1 }[:\"a b\"]", .expected = .{ .num = 1 } },
     });
 }
+
+test "Language: a compound assignment reads an object as a plain read does: its method, then its field" {
+    // `part.size += 1` read the field past the class's own `size`, and one that is private
+    const part = "class Part\n  attr_writer :size, :label, :code\n  attr_accessor :count\n  def initialize\n    @size = 1\n    @label = nil\n    @code = 4\n    @count = 2\n    @bare = 5\n  end\n" ++
+        "  def size\n    @size + 1000\n  end\n  def label\n    \"none\"\n  end\n  private def code\n    @code\n  end\n  def grow\n    self.code += 1\n    self.code\n  end\n  def field\n    @size\n  end\nend\np = Part.new\n";
+    try expectScripts(&.{
+        .{ .src = part ++ "p.size += 1\nr = [p.field, p.size]", .expected = .{ .nums = &.{ 1002, 2002 } } },
+        .{ .src = part ++ "p.label ||= \"set\"\nr = p.label", .expected = .{ .str = "none" } },
+        .{ .src = part ++ "r = begin\n  p.code += 1\n  \"read\"\nrescue NoMethodError => e\n  e.message\nend", .expected = .{ .str = "private method 'code' called." } },
+        .{ .src = part ++ "r = begin\n  p.code ||= 1\n  \"read\"\nrescue NoMethodError => e\n  e.message\nend", .expected = .{ .str = "private method 'code' called." } },
+        .{ .src = part ++ "r = p.grow", .expected = .{ .num = 5 } },
+        // An accessor's, and a field with no method, at one site again and again
+        .{ .src = part ++ "3.times {\n  p.count += 1\n  p.bare += 1 }\nr = [p.count, p.bare]", .expected = .{ .nums = &.{ 5, 8 } }, .gc_stress = true },
+        // A reader defined once the site has read the field
+        .{ .src = "class Open\n  def initialize\n    @v = 1\n  end\nend\no = Open.new\nr = []\n2.times { |k|\n  o.v += 1\n  r.push(o.v)\n  if k == 0\n    class Open\n      def v\n        @v * 10\n      end\n    end\n  end }", .expected = .{ .nums = &.{ 2, 210 } } },
+    });
+    // Not rescued, it ends the run
+    try rescuedNot(part ++ "p.code += 1", "private method 'code' called.");
+}
+
+/// Nothing in `source` rescues its error: the run fails with `message`.
+fn rescuedNot(source: []const u8, message: []const u8) !void {
+    var vm = try support.initVm();
+    defer vm.deinit();
+    vm.mute_errors = true;
+    try testing.expectEqual(.runtime_error, try support.runOn(&vm, source));
+    try testing.expect(std.mem.find(u8, vm.last_error.?, message) != null);
+}
+
+test "Language: one call site that sees objects of two classes reads each as its class has it" {
+    // The site remembers two classes: which field of one, which method of the other
+    const cells = "class Cell\n  attr_accessor :v\n  def initialize(v)\n    @pad = 0\n    @v = v\n  end\nend\n" ++
+        "class Wide\n  attr_writer :v\n  def initialize(v)\n    @v = v\n  end\n  def v\n    @v + 1000\n  end\nend\n" ++
+        "class Bare\n  def initialize(v)\n    @a = 0\n    @b = 0\n    @v = v\n  end\nend\nr = []\n";
+    try expectScripts(&.{
+        .{ .src = cells ++ "[Cell.new(1), Wide.new(1), Cell.new(2), Wide.new(2)].each { |o| 2.times { r.push(o.v) } }", .expected = .{ .nums = &.{ 1, 1, 1001, 1001, 2, 2, 1002, 1002 } } },
+        .{ .src = cells ++ "[Wide.new(1), Cell.new(1), Wide.new(2), Cell.new(2)].each { |o| 2.times { r.push(o.v) } }", .expected = .{ .nums = &.{ 1001, 1001, 1, 1, 1002, 1002, 2, 2 } } },
+        .{ .src = cells ++ "[Bare.new(1), Wide.new(1), Cell.new(1), Bare.new(2), Wide.new(2)].each { |o| 2.times { r.push(o.v) } }", .expected = .{ .nums = &.{ 1, 1, 1001, 1001, 1, 1, 2, 2, 1002, 1002 } } },
+        .{ .src = cells ++ "[Cell.new(1), Bare.new(1), Wide.new(1), Cell.new(2), Bare.new(2)].each { |o| 2.times {\n  o.v += 1\n  r.push(o.v) } }", .expected = .{ .nums = &.{ 2, 3, 2, 3, 2002, 3003, 3, 4, 3, 4 } } },
+    });
+}
+
+test "Language: a for loop begun again, over another Map or a list, starts anew" {
+    try expectScripts(&.{
+        .{ .src = "r = []\nn = 0\nwhile n < 2\n  for m in [{ 1 => 10, 2 => 20, 3 => 30 }, { 4 => 40, 5 => 50 }, {}, { 6 => 60 }]\n    for k, v in m\n      r.push(k)\n      break if k == 2\n    end\n  end\n  n += 1\nend", .expected = .{ .nums = &.{ 1, 2, 4, 5, 6, 1, 2, 4, 5, 6 } } },
+        .{ .src = "r = []\nfor m in [{ 1 => 10, 2 => 20 }, [7, 8, 9], { 3 => 30 }, 4..5, { 6 => 60 }]\n  for k in m\n    r.push(k.is_a?(Array) ? k[0] : k)\n  end\nend", .expected = .{ .nums = &.{ 1, 2, 7, 8, 9, 3, 4, 5, 6 } } },
+        // One Map that has grown since the loop over it was left
+        .{ .src = "h = { 1 => 1, 2 => 2 }\nr = []\n3.times { |t|\n  for k, v in h\n    r.push(k)\n    break if k == 2\n  end\n  h.delete(1) if t == 1\n  h[10 + t] = 0 }", .expected = .{ .nums = &.{ 1, 2, 1, 2, 2 } } },
+    });
+}
+
+test "Language: values of two kinds are never equal, and each kind is found again as a Map's key" {
+    const point = "P = Data.define(:a)\nQ = Data.define(:a)\n";
+    try expectScripts(&.{
+        .{ .src = point ++ "r = [{ 1 => 2 } == [1, 2], [1, 2] == { 1 => 2 }, {} == [], [] == {}, P.new(1) == [1], [1] == P.new(1), P.new(1) == { a: 1 }, { a: 1 } == P.new(1), P.new(1) == Q.new(1), (1..2) == [1, 2], [1, 2] == (1..2), [] == nil].uniq.inspect", .expected = .{ .str = "[false]" } },
+        .{ .src = point ++ "h = { (1..3) => \"a\", (1...3) => \"b\", [1, 2, 3] => \"c\", [1, [2, 3]] => \"d\", P.new(1) => \"e\", Q.new(1) => \"f\", { 1 => 2 } => \"g\", [] => \"h\", {} => \"i\" }\n" ++
+            "r = [h[1..3], h[1...3], h[[1, 2, 3]], h[[1, [2, 3]]], h[P.new(1)], h[Q.new(1)], h[{ 1 => 2 }], h[[]], h[{}], h[1..4], h[P.new(2)]].inspect", .expected = .{ .str = "[\"a\", \"b\", \"c\", \"d\", \"e\", \"f\", \"g\", \"h\", \"i\", nil, nil]" } },
+    });
+}
+
+test "Language: minmax orders objects by their own <=>" {
+    const v = "class V\n  attr_reader :n\n  def initialize(n)\n    @n = n\n  end\n  def <=>(o)\n    @n <=> o.n\n  end\nend\n";
+    try expectScripts(&.{
+        .{ .src = v ++ "r = [V.new(2), V.new(9), V.new(1), V.new(5)].minmax.map { |v| v.n }", .expected = .{ .nums = &.{ 1, 9 } }, .gc_stress = true },
+        .{ .src = v ++ "r = [V.new(3)].minmax.map { |v| v.n }", .expected = .{ .nums = &.{ 3, 3 } } },
+    });
+}
+
+test "Language: a long key in an error message is cut between two characters" {
+    // Six starts, so that the cut falls on each byte of a character of four
+    for ([_][]const u8{ "", "a", "aa", "aaa", "é", "⌀" }) |start| {
+        const source = try std.fmt.allocPrint(testing.allocator, "long = \"{s}\" + (1..200).map {{ |i| \"😀\" }}.join\nr = begin\n  {{ \"a\" => 1 }}.fetch(long)\nrescue KeyError => e\n  e.message\nend", .{start});
+        defer testing.allocator.free(source);
+        var vm = try support.initVm();
+        defer vm.deinit();
+        try testing.expectEqual(.ok, try support.runOn(&vm, source));
+        const message = vm.globals.get("r").?.asString().chars;
+        errdefer std.debug.print("{s}\n", .{message});
+        try testing.expect(std.unicode.utf8ValidateSlice(message));
+        try testing.expect(std.mem.find(u8, message, "😀... (its keys") != null);
+    }
+}
+
+test "Language: a block writes the script's variable, a method or a class body its own" {
+    try expectScripts(&.{
+        .{ .src = "x = 0\n[1, 2].each { |n|\n  x = x + n\n  y, x = x, x + 10 }\nr = x", .expected = .{ .num = 23 } },
+        .{ .src = "x = 1\ndef f\n  x = 99\n  [1].each { x = 5 }\n  a, x = 1, x + 1\n  x\nend\nr = [f, x]", .expected = .{ .nums = &.{ 6, 1 } } },
+        .{ .src = "x = 1\nclass K\n  x = 7\n  [1].each {\n    x += 1\n    a, x = 1, x + 1 }\n  N = x\nend\nr = [K::N, x]", .expected = .{ .nums = &.{ 9, 1 } } },
+    });
+}
