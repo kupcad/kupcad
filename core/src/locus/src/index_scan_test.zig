@@ -655,6 +655,79 @@ test "index vs scan: inlays in a plate's holes, in another material, are the sca
     };
 }
 
+/// A plate of `side` by `side` cells with a pocket of `corners` corners in each, uneven, an inlay in every
+/// pocket `off` zones off it along x and y and `over` zones over the plate's top, from `low` of its
+/// thickness up, and a second plate with a hole laid on both, flush: what the boolean with that one asks
+/// near a face hangs on few of its edges or loops, found wherever they are.
+const Covered = struct {
+    side: usize,
+    corners: usize,
+    off: Vec2,
+    over: f64,
+    low: f64,
+    op: pipeline.Op,
+    move: usize,
+
+    const MOST = 9;
+    const CORNERS = 12;
+    const THICK = 0.3;
+
+    fn run(self: Covered, allocator: std.mem.Allocator, diag: *Diagnostics) anyerror!Body {
+        const place = test_moves.MOVES[self.move].affine;
+        const count = self.side * self.side;
+        const wide: f64 = @floatFromInt(self.side);
+        var pockets: [2][MOST][CORNERS]Vec2 = undefined;
+        for (0..count) |i| for (0..self.corners) |j| {
+            const turn = 0.4 + 2 * std.math.pi * @as(f64, @floatFromInt(j)) / @as(f64, @floatFromInt(self.corners));
+            const r = 0.35 * (1 - 0.1 * @as(f64, @floatFromInt((j * 7 + i * 3) % 5)));
+            const p = Vec2{ @as(f64, @floatFromInt(i % self.side)) + 0.5 + r * @cos(turn), @as(f64, @floatFromInt(i / self.side)) + 0.5 + r * @sin(turn) };
+            pockets[0][i][j] = p;
+            pockets[1][i][j] = vec.add2(p, vec.scale2(self.off, tol.zone));
+        };
+        const outline = [_]Vec2{ .{ 0, 0 }, .{ wide, 0 }, .{ wide, wide }, .{ 0, wide } };
+        const laid = [_]Vec2{ .{ 0.12 * wide, 0.05 * wide }, .{ 0.96 * wide, 0.06 * wide }, .{ 1.08 * wide, 1.4 * wide }, .{ 0.06 * wide, 0.96 * wide } };
+        const hole = [_]Vec2{ .{ 0.36 * wide, 0.36 * wide }, .{ 0.84 * wide, 0.36 * wide }, .{ 0.84 * wide, 0.72 * wide }, .{ 0.36 * wide, 0.72 * wide } };
+        var rings: [2][MOST + 1][]const Vec2 = undefined;
+        for (0..count) |i| for (0..2) |k| {
+            rings[k][i] = pockets[k][i][0..self.corners];
+        };
+        rings[0][count] = &outline;
+        var bodies: [3]Body = undefined;
+        var made: usize = 0;
+        defer for (bodies[0..made]) |*b| b.deinit();
+        for ([3][]const []const Vec2{ rings[0][0 .. count + 1], rings[1][0..count], &.{ &laid, &hole } }, [3][2]f64{ .{ 0, THICK }, .{ self.low * THICK, THICK + self.over * tol.zone }, .{ THICK, 2 * THICK } }) |contours, level| {
+            var sheet = try primitives.polygonsEvenOdd(allocator, tol, contours, diag);
+            defer sheet.deinit();
+            var solid = try sweep.extrude(allocator, &sheet, .{ 0, 0, level[1] - level[0] }, .{}, diag);
+            defer solid.deinit();
+            bodies[made] = try transform.transform(allocator, &solid, &place.compose(&mat.Affine.translate(.{ 0, 0, level[0] })), .{}, diag);
+            made += 1;
+        }
+        for (bodies[1].faces.items) |*f| f.attribute = 2;
+        var inlaid = try pipeline.boolean(allocator, &bodies[0], &bodies[1], .@"union", .{}, diag, null);
+        defer inlaid.deinit();
+        return pipeline.boolean(allocator, &inlaid, &bodies[2], self.op, .{}, diag, null);
+    }
+};
+
+test "index vs scan: a plate laid on pockets and their inlays is the scan's, whatever its faces' few or many edges near the other's" {
+    talloc.begin();
+    defer talloc.end();
+    for ([_]Covered{
+        .{ .side = 1, .corners = 6, .off = .{ 0, 0.06 }, .over = 0, .low = 0.5, .op = undefined, .move = undefined },
+        .{ .side = 2, .corners = 11, .off = .{ -0.84, 0 }, .over = 0.54, .low = 0.5, .op = undefined, .move = undefined },
+        .{ .side = 1, .corners = 5, .off = .{ 1.01, -4.15 }, .over = -2.41, .low = 0, .op = undefined, .move = undefined },
+        .{ .side = 3, .corners = 7, .off = .{ 0.5, 0.3 }, .over = 0, .low = 0.5, .op = undefined, .move = undefined },
+        .{ .side = 3, .corners = 4, .off = .{ 0, 0 }, .over = 1.5, .low = 0.5, .op = undefined, .move = undefined },
+    }, 0..) |shape, k| for ([_]pipeline.Op{ .@"union", .difference, .intersection }) |op| for (0..test_moves.MOVES.len) |move| {
+        var case = shape;
+        case.op = op;
+        case.move = move;
+        errdefer std.debug.print("shape {d}, {t}, {s}\n", .{ k, op, test_moves.MOVES[move].name });
+        try expectScanAlike(case, Covered.run);
+    };
+}
+
 /// How many corners the front of the roof below bends at, past those whose faces are asked in trees,
 /// and how far out they go, in zones.
 const FRONT_CORNERS = 39;

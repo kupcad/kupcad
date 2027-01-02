@@ -25,6 +25,7 @@ const body_mod = @import("../topology/body.zig");
 const traverse = @import("../topology/traverse.zig");
 const Tolerance = @import("../tolerance.zig").Tolerance;
 const in_face = @import("../query/in_face.zig");
+const beside = @import("../query/beside.zig");
 const face_edges = @import("../query/face_edges.zig");
 const curve_surface = @import("curve_surface.zig");
 const incidence = @import("../geometry/incidence.zig");
@@ -1874,130 +1875,48 @@ fn gapIn(body: *const Body, f: types.FaceIndex, known: ?*const Known, m: Mark, n
 /// Whether the segment between marks `m` and `n` keeps within reach of the boundary of `side`'s face
 /// all along: every point of it within the intersection tolerance of the boundary
 /// (`in_face.boundaryDistance`, as `placed` puts a point with no gap on it) or within its
-/// reach of an end (each end on the boundary by its own decision, its gap its own). Its
-/// farthest point is found by halving the segment until each part is settled: within reach
-/// where one straight edge, loop vertex or end holds both its ends within reach (the
-/// distance to a segment or a point is convex along a line, so it holds all between), or
-/// where the distances' change along the part (at most the point's, a Lipschitz bound,
-/// what a curved edge leaves) keeps the part's farthest within reach; beyond it where one
-/// point is, which settles the segment; at the reach to rounding (D27) where the part's
-/// farthest is held between two bounds both at it: an end at the reach to rounding and
-/// one such part holding both ends there, or the Lipschitz bound of a part the band long.
-/// A part nearer one end, loop vertex or straight edge than anything else all along is
-/// settled at once (its farthest is at one of its ends, the distance to that one convex), so
-/// only the parts holding a point where the nearest changes are halved, each down to the
-/// band at most, a bounded number of halvings for each such point: a gap at a straight
-/// edge's reach to rounding all along is halved only where it leaves that edge for an end.
-/// Held by the Lipschitz bound alone there, every part of it was halved down to the band:
-/// a gap 1.03 long, 2e-5 from a triangle's edge to 1.8e-13 against a band of 2.8e-11 at
-/// 2e3 from the origin, 1e10 parts, a hang (the locus session on e2f02498, hc). The
-/// verdict is the one that search would have reached: no point of such a part lies beyond
-/// the band, and its end lies in it.
+/// reach of an end (each end on the boundary by its own decision, its gap its own): `beside.keeps`,
+/// asked of the two ends and of every part of the boundary.
 fn keepsWithin(side: *const Side, m: Mark, n: Mark, tol: Tolerance, diag: *Diagnostics) Error!canonical.Verdict {
-    const span: Span = .{
-        .side = side,
-        .m = m,
-        .n = n,
-        .length = vec.distance(m.p, n.p),
-        .decide = .{ .tol = tol, .scale = @max(canonical.magnitude(&.{ m.p, n.p }), try side.boundarySize(diag)) },
-        .reach = incidence.reach(tol, 0),
-        .diag = diag,
-    };
-    var at: ?canonical.Comparison = null;
-    if (try span.beyond(0, try span.farthest(0), 1, try span.farthest(1), &at)) return .apart;
-    return if (at) |c| .{ .at_tolerance = c } else .same;
+    const decide: incidence.Decider = .{ .tol = tol, .scale = @max(canonical.magnitude(&.{ m.p, n.p }), try side.boundarySize(diag)) };
+    return beside.keeps(decide, .{ .segment = .{ m.p, n.p } }, Edging{ .side = side, .ends = .{ m, n } }, incidence.reach(tol, 0), diag);
 }
 
-/// The segment `keepsWithin` measures, from mark `m` (at 0) to mark `n` (at 1).
-const Span = struct {
+/// What `keepsWithin` measures from: the two ends, and the parts of the face's boundary.
+const Edging = struct {
     side: *const Side,
-    m: Mark,
-    n: Mark,
-    length: f64,
-    decide: incidence.Decider,
-    reach: f64,
-    diag: *Diagnostics,
+    ends: [2]Mark,
 
-    fn at(self: Span, t: f64) Vec3 {
-        return vec.lerp(self.m.p, self.n.p, t);
+    /// How far `p` lies beyond what reaches it: the face's boundary, or an end less that end's gap.
+    pub fn from(self: Edging, p: Vec3, diag: *Diagnostics) Error!f64 {
+        return @min(self.end(0).from(p), self.end(1).from(p), try self.side.fromBoundary(p, diag));
     }
 
-    /// How far the point at `t` lies beyond what reaches it: the face's boundary, or an
-    /// end less that end's gap.
-    fn farthest(self: Span, t: f64) Error!f64 {
-        const p = self.at(t);
-        return @min(self.toEnds(p), try self.side.fromBoundary(p, self.diag));
+    fn end(self: Edging, k: usize) beside.Feature {
+        return .{ .point = .{ .p = self.ends[k].p, .gap = self.ends[k].gap } };
     }
 
-    fn toEnds(self: Span, p: Vec3) f64 {
-        return @min(vec.distance(p, self.m.p) - self.m.gap, vec.distance(p, self.n.p) - self.n.gap);
+    pub fn each(self: Edging) Each {
+        return .{ .edging = self, .parts = self.side.parts() };
     }
 
-    /// Whether a point between `t0` and `t1` (their distances `d0`, `d1`) lies beyond reach;
-    /// `at_reach` the comparison of a part whose farthest is at the reach to rounding.
-    fn beyond(self: Span, t0: f64, d0: f64, t1: f64, d1: f64, at_reach: *?canonical.Comparison) Error!bool {
-        var end_at_reach = false;
-        for ([_]f64{ d0, d1 }) |d| switch (self.decide.within(d, self.reach)) {
-            .same => {},
-            .apart => return true,
-            .at_tolerance => |c| {
-                end_at_reach = true;
-                if (at_reach.* == null) at_reach.* = c;
-            },
-        };
-        // The part's farthest lies at least as far as its ends and at most as far as one
-        // convex part holds them: held within reach, every point is; held at the reach to
-        // rounding with an end there, the farthest is at it too, noted with that end
-        switch (try self.heldByOne(t0, t1)) {
-            .same => return false,
-            .at_tolerance => if (end_at_reach) return false,
-            .apart => {},
-        }
-        const along = self.length * (t1 - t0);
-        // The farthest a point between can lie: each distance grows at most as the point
-        // moves
-        const bound = canonical.Comparison.distance((d0 + d1 + along) / 2, self.reach, self.decide.scale);
-        if (canonical.verdict(&.{bound}) == .same) return false;
-        if (along <= 2 * bound.band) {
-            if (at_reach.* == null) at_reach.* = bound;
-            return false;
-        }
-        const t = (t0 + t1) / 2;
-        const d = try self.farthest(t);
-        return try self.beyond(t0, d0, t, d, at_reach) or try self.beyond(t, d, t1, d1, at_reach);
-    }
+    const Each = struct {
+        edging: Edging,
+        parts: Side.Parts,
+        ended: usize = 0,
 
-    /// How one convex part of what reaches the segment (an end, a loop's vertex, a
-    /// straight edge) holds the points at `t0` and `t1`, and so every point between, at
-    /// best: within reach (`same`), at the reach to rounding, or none holds them (`apart`).
-    fn heldByOne(self: Span, t0: f64, t1: f64) Error!canonical.Verdict {
-        const p0 = self.at(t0);
-        const p1 = self.at(t1);
-        var held: canonical.Verdict = .apart;
-        for ([_]Mark{ self.m, self.n }) |end| {
-            held = canonical.either(held, self.holds(@max(vec.distance(p0, end.p), vec.distance(p1, end.p)) - end.gap));
-            if (held == .same) return held;
-        }
-        const body = self.side.body;
-        var parts = self.side.parts();
-        while (try parts.next(self.diag)) |part| {
-            const farther = switch (part) {
-                .vertex => |v| @max(vec.distance(p0, body.point(v)), vec.distance(p1, body.point(v))),
-                .coedge => |c| straight: {
-                    const e = body.coedge(c).edge;
-                    if (body.edge(e).curve.kind != .line) continue;
-                    break :straight @max(in_face.edgeDistance(body, e, p0), in_face.edgeDistance(body, e, p1));
-                },
+        pub fn next(self: *Each, diag: *Diagnostics) Error!?beside.Feature {
+            if (self.ended < self.edging.ends.len) {
+                self.ended += 1;
+                return self.edging.end(self.ended - 1);
+            }
+            const body = self.edging.side.body;
+            return switch (try self.parts.next(diag) orelse return null) {
+                .vertex => |v| .{ .point = .{ .p = body.point(v) } },
+                .coedge => |c| .{ .edge = .{ .body = body, .e = body.coedge(c).edge } },
             };
-            held = canonical.either(held, self.holds(farther));
-            if (held == .same) return held;
         }
-        return held;
-    }
-
-    fn holds(self: Span, d: f64) canonical.Verdict {
-        return self.decide.within(d, self.reach);
-    }
+    };
 };
 
 /// `place`, by record where one holds: a vertex of the face (`VertexOf.bounds`; eh), or

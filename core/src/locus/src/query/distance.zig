@@ -502,7 +502,7 @@ pub const Arc = struct {
 /// as small as the two curves are near: from `|P|²` and `ρ²`, the radius's square larger, two
 /// equal circles of radius 1,000 about one axis, leaning by less than the few zones between
 /// them, were read as near as their rounding left them, 2.4 zones too far (find nc's review).
-const Stationary = struct {
+pub const Stationary = struct {
     const Poly = octics.Polynomial;
 
     /// The circle's radius, and the positive power of `1 + u²` the ones below are times.
@@ -522,7 +522,7 @@ const Stationary = struct {
     /// Expanded about an end 10,000 away, `ρ² − r²` beside a circle of three zones was the
     /// rounding of that distance's square, and the least was read up to six zones too far
     /// (find nz).
-    fn ofSegment(circle: curves.Circle, p: Vec3, d: Vec3) Stationary {
+    pub fn ofSegment(circle: curves.Circle, p: Vec3, d: Vec3) Stationary {
         const from = vec.sub(p, circle.c);
         const n = circle.normal();
         const x0 = vec.dot(from, circle.x);
@@ -539,6 +539,34 @@ const Stationary = struct {
         const rise: Poly = .of(&.{ 2 * z0 * dz, 2 * dz * dz });
         return .{ .r = circle.r, .weight = .of(&.{1}), .across = x.mul(x).add(y.mul(y)), .beyond = beyond, .out = out, .rise = rise, .slope = out.add(rise) };
     }
+
+    /// The angles of `other` its distance from `circle` is stationary at, in two halves of the turn, and
+    /// the two angles the halves meet at: a place there to rounding is past the end of both, and was in
+    /// neither (a level circle's over an arc, by how the frame rounded it).
+    pub fn round(circle: curves.Circle, other: curves.Circle) Round {
+        var out: Round = .{};
+        for ([_]f64{ 0, std.math.pi }) |middle| {
+            const at = ofCircle(circle, other, middle).params(-1, 1);
+            for (at.slice()) |u| out.add(middle + 2 * trig.atan(u));
+            out.add(middle + std.math.pi / 2.0);
+        }
+        return out;
+    }
+
+    /// Places round a circle.
+    pub const Round = struct {
+        t: [18]f64 = undefined,
+        len: usize = 0,
+
+        fn add(self: *Round, t: f64) void {
+            self.t[self.len] = t;
+            self.len += 1;
+        }
+
+        pub fn slice(self: *const Round) []const f64 {
+            return self.t[0..self.len];
+        }
+    };
 
     /// `other`'s point at the angle `middle + 2 atan u`: half its turn over `[−1, 1]`.
     fn ofCircle(circle: curves.Circle, other: curves.Circle, middle: f64) Stationary {
@@ -592,7 +620,7 @@ const Stationary = struct {
         return self.out.eval(u) * self.beyond.eval(u) / (rho + self.r * self.weight.eval(u)) + self.rise.eval(u) * rho;
     }
 
-    fn params(self: *const Stationary, lo: f64, hi: f64) octics.Zeros {
+    pub fn params(self: *const Stationary, lo: f64, hi: f64) octics.Zeros {
         // `(|P|²)′²·ρ² − r²·(ρ²)′²`, `ρ²` as `r²` and what it is beyond
         const squared = self.slope.mul(self.slope).mul(self.beyond).add(self.rise.mul(self.out.scale(2).add(self.rise)).scale(self.r * self.r));
         return octics.changes(self, value, squared, lo, hi);
@@ -683,8 +711,8 @@ fn seen(v: Vec3, n: Vec3) Vec3 {
 /// at a point of each on the line of the two centres, or where the two circles cross;
 /// circles about one centre are as near everywhere, and an end of one on the other decides
 /// it. In planes at an angle (the arcs of a part turn's two caps), at an end of either or
-/// where the distance to the one circle is stationary along the other (`Stationary`), at
-/// most eight places, in two halves of the turn. The place moves along the smaller circle,
+/// where the distance to the one circle is stationary along the other (`Stationary.round`), at
+/// most eight places. The place moves along the smaller circle,
 /// `a` (`Arc.before`, so the answer is the same in either order): along the larger, near the
 /// smaller only on a bit of it, its distance from the smaller's axis was the rounding of its
 /// coordinates, and a circle of three zones beside one of 10,000 was read 63 zones too far
@@ -697,14 +725,11 @@ pub fn arcArc(one: Arc, other: Arc) f64 {
     for (a.ends()) |e| least = @min(least, vec.distance(e, b.nearest(e)));
     for (b.ends()) |e| least = @min(least, vec.distance(e, a.nearest(e)));
     if (!(vec.length(vec.cross(n, b.circle.normal())) * @max(a.circle.r, b.circle.r) <= canonical.roundingAt(scale))) {
-        for ([_]f64{ 0, std.math.pi }) |middle| {
-            const at = Stationary.ofCircle(b.circle, a.circle, middle).params(-1, 1);
-            for (at.slice()) |u| {
-                const t = middle + 2 * trig.atan(u);
-                if (!a.holds(t)) continue;
-                const pa = a.circle.eval(t);
-                if (b.at(pa)) |pb| least = @min(least, vec.distance(pa, pb));
-            }
+        const places = Stationary.round(b.circle, a.circle);
+        for (places.slice()) |t| {
+            if (!a.holds(t)) continue;
+            const pa = a.circle.eval(t);
+            if (b.at(pa)) |pb| least = @min(least, vec.distance(pa, pb));
         }
         return least;
     }

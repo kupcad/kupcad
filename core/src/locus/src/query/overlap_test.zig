@@ -2699,6 +2699,170 @@ test "overlap: a slit whose round side rises past the tolerance and comes back w
     };
 }
 
+/// A profile in zones, each corner with how far the side that leaves it bows to its left, and
+/// whether it is made: its sides near each other open from a corner, or a wall or a room between two of
+/// them is thin where no corner opens or all the way round.
+const Opening = struct {
+    about: []const u8,
+    sides: []const Side,
+    made: bool,
+
+    const Side = struct { x: f64, y: f64, bow: f64 = 0 };
+
+    /// Its outline from corner `first` on, in `out`.
+    fn outline(self: Opening, first: usize, out: *[8]primitives.OutlineEdge) []primitives.OutlineEdge {
+        const n = self.sides.len;
+        for (out[0..n], 0..) |*e, k| {
+            const from = self.sides[(first + k) % n];
+            const to = self.sides[(first + k + 1) % n];
+            e.* = .{ .a = .{ from.x * tol.zone, from.y * tol.zone }, .b = .{ to.x * tol.zone, to.y * tol.zone } };
+            if (from.bow == 0) continue;
+            const chord = vec.sub2(e.b, e.a);
+            const l = vec.length2(chord);
+            const sag = @abs(from.bow) * tol.zone;
+            const r = (l * l / 4 + sag * sag) / (2 * sag);
+            // The centre is on the other side of the chord
+            const back = (r - sag) / l * -std.math.sign(from.bow);
+            e.arc = .{ .c = .{ (e.a[0] + e.b[0]) / 2 - chord[1] * back, (e.a[1] + e.b[1]) / 2 + chord[0] * back }, .r = r, .ccw = from.bow < 0 };
+        }
+        return out[0..n];
+    }
+};
+
+const FAR_UP = 2e5;
+const OPENINGS = [_]Opening{
+    // A corner nearer a flat side than the zone, where the side it ends turns away: made turned with its
+    // long side round, refused upright and with it flat
+    .{ .about = "a sharp corner whose short side ends half a zone over the long one", .made = true, .sides = &.{ .{ .x = 1e4, .y = 0 }, .{ .x = 9e4, .y = 0 }, .{ .x = 7e4, .y = 0.5 }, .{ .x = 7e4, .y = FAR_UP }, .{ .x = 1e4, .y = FAR_UP } } },
+    .{ .about = "and a twentieth", .made = true, .sides = &.{ .{ .x = 1e4, .y = 0 }, .{ .x = 9e4, .y = 0 }, .{ .x = 7e4, .y = 0.05 }, .{ .x = 7e4, .y = FAR_UP }, .{ .x = 1e4, .y = FAR_UP } } },
+    // One of two sides in one plane that is the side of a corner says it
+    .{ .about = "a sliver whose long side leans out of its base's reach in two steps", .made = true, .sides = &.{ .{ .x = 33543, .y = 0 }, .{ .x = 47859, .y = 0 }, .{ .x = 34568, .y = 1.366 }, .{ .x = 33543, .y = 2.742 } } },
+    .{ .about = "and the second step an arc", .made = true, .sides = &.{ .{ .x = 55047, .y = 0 }, .{ .x = 141619, .y = 0 }, .{ .x = 55151, .y = 1.926, .bow = -4.77 }, .{ .x = 55047, .y = 3.086 } } },
+    .{ .about = "a fin from a block's side, its end cut off past the tolerance", .made = true, .sides = &.{ .{ .x = 17963, .y = 0 }, .{ .x = 18118, .y = 0 }, .{ .x = 18118, .y = -1e5 }, .{ .x = 118273, .y = -1e5 }, .{ .x = 118273, .y = 1e5 }, .{ .x = 18273, .y = 1e5 }, .{ .x = 18273, .y = 1.906 } } },
+    // An arc over a flat side joined by the next side of the profile
+    .{ .about = "a sliver whose next side is an arc that leaves", .made = true, .sides = &.{ .{ .x = 14733, .y = 0 }, .{ .x = 17483, .y = 0 }, .{ .x = 17149, .y = 0.448, .bow = 0.3 }, .{ .x = 14733, .y = 2.12 } } },
+    .{ .about = "and one whose first side is flat to a few hundredths of a zone", .made = true, .sides = &.{ .{ .x = 23426, .y = 0 }, .{ .x = 69047, .y = 0 }, .{ .x = 114668, .y = 0.056, .bow = 0.32 }, .{ .x = 23426, .y = 2.494 } } },
+    .{ .about = "a slit whose round roof never rises past the tolerance", .made = true, .sides = &.{ .{ .x = 1000, .y = -FAR_UP }, .{ .x = 94159, .y = -FAR_UP }, .{ .x = 94159, .y = 0 }, .{ .x = 6908, .y = 0, .bow = 1.22 }, .{ .x = 70007, .y = 0.688 }, .{ .x = 70007, .y = FAR_UP }, .{ .x = 1000, .y = FAR_UP } } },
+    // A room between two sides near each other at both its ends, a corner at either
+    .{ .about = "a round room closed by a blunt end at either side, one of them askew", .made = true, .sides = &.{ .{ .x = 30306, .y = 0 }, .{ .x = 38954, .y = 0 }, .{ .x = 39046, .y = 1.274, .bow = -1.216 }, .{ .x = 30546, .y = 1.331 } } },
+    // A neck: a side that leaves the other and comes back before its end, or bends nearer it before it leaves
+    .{ .about = "a slit whose round roof rises past the tolerance and comes back over the floor's end", .made = false, .sides = &.{ .{ .x = 1000, .y = -FAR_UP }, .{ .x = 12920, .y = -FAR_UP }, .{ .x = 12920, .y = 0 }, .{ .x = 12372, .y = 0, .bow = 1.31 }, .{ .x = 12960, .y = 1.416 }, .{ .x = 12960, .y = FAR_UP }, .{ .x = 1000, .y = FAR_UP } } },
+    .{ .about = "a sliver whose next side is an arc that bends nearer first", .made = false, .sides = &.{ .{ .x = 14733, .y = 0 }, .{ .x = 17483, .y = 0 }, .{ .x = 17149, .y = 0.448, .bow = 0.79 }, .{ .x = 14733, .y = 2.12 } } },
+    // Thin all the way round: a flat side of a whole turn is asked of a round one, and of another flat one
+    .{ .about = "a needle of four corners under the tolerance, flat below", .made = false, .sides = &.{ .{ .x = 66404, .y = 0 }, .{ .x = 66807, .y = 0 }, .{ .x = 69375, .y = 0.294 }, .{ .x = 66667, .y = 1.983 } } },
+    .{ .about = "and flat above and below", .made = false, .sides = &.{ .{ .x = 6221, .y = 0 }, .{ .x = 6937, .y = 0 }, .{ .x = 6963, .y = 0.621 }, .{ .x = 6935, .y = 0.621 } } },
+};
+
+test "overlap: a corner opens, a neck is refused and a needle is, whichever way the profile is swept, in every frame and drawn from whichever corner" {
+    talloc.begin();
+    defer talloc.end();
+    const drawn = Tolerance.fromZone(1e-7);
+    for (OPENINGS) |case| for (0..case.sides.len) |first| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        var edges: [8]primitives.OutlineEdge = undefined;
+        var flat = try primitives.outlines(talloc.allocator(), drawn, &.{case.outline(first, &edges)}, &diag);
+        defer flat.deinit();
+        for ([_]enum { straight, whole, part }{ .straight, .whole, .part }) |way| {
+            errdefer std.debug.print("{s}, from corner {d}, {t}: {f}\n", .{ case.about, first, way, diag });
+            var swept = switch (way) {
+                .straight => try sweep.extrude(talloc.allocator(), &flat, vec.Z3, .{}, &diag),
+                .whole, .part => try sweep.revolve(talloc.allocator(), &flat, vec.ZERO3, vec.Y3, if (way == .whole) 2 * std.math.pi else 2, .{}, &diag),
+            };
+            defer swept.deinit();
+            for (test_moves.movesAt(OUT)) |placed| {
+                errdefer std.debug.print("{s}\n", .{placed.name});
+                var solid = try transform.transform(talloc.allocator(), &swept, &placed.affine, .{}, &diag);
+                defer solid.deinit();
+                const found = overlap.check(talloc.allocator(), &solid, .{ .tolerance = tol }, &diag);
+                if (case.made) try found else try testing.expectError(error.Degenerate, found);
+                diag.clear();
+            }
+        }
+    };
+}
+
+/// Profiles with something thin at the axis, or a side that goes on past the one near it, and the ways of
+/// sweeping them that make a body: whole a tip's room is as wide as it is round, in part its caps are near
+/// each other, and a turn of a half lays them in one plane. Each row's verdict hangs on a condition of
+/// `Parted` or of the joints at a seam or a vertex that no row above asks.
+const Swept = struct {
+    about: []const u8,
+    made: []const Way,
+    sides: []const Opening.Side,
+
+    const Way = enum {
+        whole,
+        half,
+        part,
+        most,
+        straight,
+
+        fn angle(self: Way) ?f64 {
+            return switch (self) {
+                .whole => 2 * std.math.pi,
+                .half => std.math.pi,
+                .part => 2,
+                .most => 4.5,
+                .straight => null,
+            };
+        }
+    };
+};
+
+const SWEPT = [_]Swept{
+    .{ .about = "two tips at the axis in a room between them", .made = &.{}, .sides = &.{ .{ .x = 0, .y = -100119.159223 }, .{ .x = 101882.603497, .y = -100119.159223 }, .{ .x = 101882.603497, .y = 100004.779056 }, .{ .x = 0, .y = 100004.779056 }, .{ .x = 0, .y = 1.99 }, .{ .x = 1882.603497, .y = 4.779056 }, .{ .x = 1882.603497, .y = -119.159223 }, .{ .x = 0, .y = 0 } } },
+    .{ .about = "a lens of two arcs a zone and a half thick at the axis", .made = &.{ .half, .part }, .sides = &.{ .{ .x = 0, .y = 0, .bow = -10.799261 }, .{ .x = 101.129813, .y = 0.75, .bow = -9.134395 }, .{ .x = 0, .y = 1.5 } } },
+    .{ .about = "two tips in a room thinner than the tolerance", .made = &.{}, .sides = &.{ .{ .x = 0, .y = -100001.5 }, .{ .x = 100000.349181, .y = -100001.5 }, .{ .x = 100000.349181, .y = 100543.027993 }, .{ .x = 0, .y = 100543.027993 }, .{ .x = 0, .y = 0.99 }, .{ .x = 0.349181, .y = 543.027993 }, .{ .x = 0.349181, .y = -1.5 }, .{ .x = 0, .y = 0 } } },
+    .{ .about = "a room a tolerance wide at the axis, a tip below and one far above", .made = &.{.whole}, .sides = &.{ .{ .x = 0, .y = -100000 }, .{ .x = 100001.804251, .y = -100000 }, .{ .x = 100001.804251, .y = 100047.393233 }, .{ .x = 0, .y = 100047.393233 }, .{ .x = 0, .y = 46.383233 }, .{ .x = 1.804251, .y = 47.393233 }, .{ .x = 1.804251, .y = 0 }, .{ .x = 0, .y = 0 } } },
+    .{ .about = "a lens under the tolerance, one of its sides most of a circle", .made = &.{ .half, .part }, .sides = &.{ .{ .x = 0, .y = 0, .bow = -0.035221 }, .{ .x = 4.113788, .y = 1.001945, .bow = -1.122758 }, .{ .x = 0, .y = 1.683545 } } },
+    .{ .about = "a tip and an arc under the tolerance wide, far apart at the axis", .made = &.{.whole}, .sides = &.{ .{ .x = 0, .y = 0 }, .{ .x = 1.981877, .y = 4.422967, .bow = 0.247548 }, .{ .x = 0, .y = 11.677755 } } },
+    .{ .about = "a disc dimpled to a zone at the axis", .made = &.{.part}, .sides = &.{ .{ .x = 0, .y = 0 }, .{ .x = 182762.296238, .y = -34113.771153 }, .{ .x = 182762.296238, .y = 296.571081 }, .{ .x = 0, .y = 1 } } },
+    .{ .about = "two arcs to a tip under the tolerance wide, twice it apart at the axis", .made = &.{.whole}, .sides = &.{ .{ .x = 0, .y = 0, .bow = 0.008887 }, .{ .x = 1.694734, .y = 2, .bow = -0.138846 }, .{ .x = 0, .y = 4 } } },
+    .{ .about = "a room half a zone wide at the axis", .made = &.{}, .sides = &.{ .{ .x = 0, .y = -102692.133716 }, .{ .x = 100000.5, .y = -102692.133716 }, .{ .x = 100000.5, .y = 102646.11227 }, .{ .x = 0, .y = 102646.11227 }, .{ .x = 0, .y = 3.791864 }, .{ .x = 0.5, .y = 2646.11227 }, .{ .x = 0.5, .y = -2692.133716 }, .{ .x = 0, .y = 0 } } },
+    .{ .about = "a slit whose floor goes on past its round roof", .made = &.{ .whole, .half, .part, .most, .straight }, .sides = &.{ .{ .x = 205965.813298, .y = -101635.052997 }, .{ .x = 308046.141632, .y = -101635.052997 }, .{ .x = 308046.141632, .y = 0 }, .{ .x = 305965.813298, .y = 0, .bow = 0.882783 }, .{ .x = 307600.866295, .y = 1.292081 }, .{ .x = 307600.866295, .y = 202080.328335 }, .{ .x = 205965.813298, .y = 202080.328335 } } },
+    .{ .about = "and one of no corner, its end nine tenths of a zone high", .made = &.{}, .sides = &.{ .{ .x = 2957.226518, .y = -103232.908259 }, .{ .x = 107153.532822, .y = -103232.908259 }, .{ .x = 107153.532822, .y = 0 }, .{ .x = 102957.226518, .y = 0 }, .{ .x = 102957.226518, .y = 0.890785, .bow = 3.756859 }, .{ .x = 106190.134777, .y = 1.807755 }, .{ .x = 106190.134777, .y = 204196.306304 }, .{ .x = 2957.226518, .y = 204196.306304 } } },
+    .{ .about = "a wedge whose flat side goes on past its round one", .made = &.{ .whole, .half, .part, .most, .straight }, .sides = &.{ .{ .x = 22423.657611, .y = 0 }, .{ .x = 24229.829455, .y = 0 }, .{ .x = 24217.545858, .y = 1.020277, .bow = -2.145288 } } },
+    .{ .about = "a sliver whose round side starts under the tolerance and leaves", .made = &.{ .whole, .half, .part, .most, .straight }, .sides = &.{ .{ .x = 3299.152469, .y = 0 }, .{ .x = 11127.568227, .y = 0 }, .{ .x = 6585.842893, .y = 0.840821, .bow = -642.26986 }, .{ .x = 3299.152469, .y = 3.553764 } } },
+    .{ .about = "and one whose round side starts so and goes up steeply, short", .made = &.{}, .sides = &.{ .{ .x = 219131.310483, .y = 0 }, .{ .x = 219485.021341, .y = 0 }, .{ .x = 219186.307255, .y = 1.29333, .bow = 3.133113 }, .{ .x = 219131.310483, .y = 6 } } },
+    .{ .about = "a slit's neck where its round roof dips past its end", .made = &.{}, .sides = &.{ .{ .x = 117072.584441, .y = -100021.289466 }, .{ .x = 217207.122907, .y = -100021.289466 }, .{ .x = 217207.122907, .y = 0 }, .{ .x = 217072.584441, .y = 0 }, .{ .x = 217072.584441, .y = 2.01, .bow = -1.2 }, .{ .x = 217093.873907, .y = 1.064646 }, .{ .x = 217093.873907, .y = 200134.538466 }, .{ .x = 117072.584441, .y = 200134.538466 } } },
+};
+
+test "overlap: a tip, a lens or a room thin at the axis, and a side that goes on past the one near it, are made or refused by how far they turn, in every frame and mirrored" {
+    talloc.begin();
+    defer talloc.end();
+    const drawn = Tolerance.fromZone(1e-7);
+    for (SWEPT) |case| for ([_]bool{ false, true }) |flipped| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        // Mirrored along the axis and run the other way, a side still bows to the same hand
+        var sides: [8]Opening.Side = undefined;
+        const n = case.sides.len;
+        for (sides[0..n], 0..) |*s, k| {
+            const corner = case.sides[n - 1 - k];
+            s.* = if (flipped) .{ .x = corner.x, .y = -corner.y, .bow = case.sides[(2 * n - 2 - k) % n].bow } else case.sides[k];
+        }
+        var edges: [8]primitives.OutlineEdge = undefined;
+        const profile = Opening{ .about = case.about, .sides = sides[0..n], .made = undefined };
+        var flat = try primitives.outlines(talloc.allocator(), drawn, &.{profile.outline(0, &edges)}, &diag);
+        defer flat.deinit();
+        for (std.enums.values(Swept.Way)) |way| {
+            errdefer std.debug.print("{s}, {t}, flipped {}: {f}\n", .{ case.about, way, flipped, diag });
+            var swept = if (way.angle()) |angle| try sweep.revolve(talloc.allocator(), &flat, vec.ZERO3, vec.Y3, angle, .{}, &diag) else try sweep.extrude(talloc.allocator(), &flat, vec.Z3, .{}, &diag);
+            defer swept.deinit();
+            const made = std.mem.findScalar(Swept.Way, case.made, way) != null;
+            for (test_moves.movesAt(OUT)) |placed| {
+                errdefer std.debug.print("{s}\n", .{placed.name});
+                var solid = try transform.transform(talloc.allocator(), &swept, &placed.affine, .{}, &diag);
+                defer solid.deinit();
+                const found = overlap.check(talloc.allocator(), &solid, .{ .tolerance = tol }, &diag);
+                if (made) try found else if (found) |_| return error.Made else |_| try testing.expect(diag.first() != null);
+                diag.clear();
+            }
+        }
+    };
+}
+
 test "overlap: a corner whose next side is an arc that bends back to the long side is refused however it is swept, and made where the arc leaves" {
     // The straight short side was let off as a corner's, and the arc after it as joined to the long side
     // there: a wall 0.35 zones thick farther on was made. Zones: where the short side ends, and the arc

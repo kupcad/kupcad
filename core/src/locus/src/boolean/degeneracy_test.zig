@@ -1894,9 +1894,31 @@ test "degeneracy: a union's top moved 7e-5 onto a box's plane, a hull's top 1.8e
     // one plane, the edge imprinted on the hull's top, which the paves had kept off it
     // (`imprint_unmatched`). No decision of the tolerance is consistent: refused, every
     // operation either way round.
+    // With holes in the union's top away from the hull its edges are asked in trees, and are found
+    for ([_]usize{ 0, 10 }) |holes| try expectTopRefused(holes);
+}
+
+fn expectTopRefused(holes: usize) !void {
+    errdefer std.debug.print("{d} holes in the top\n", .{holes});
     var diag = Diagnostics.init(talloc.allocator());
     defer diag.deinit();
-    var small = try helpers.boxAt(Tolerance.fromZone(1e-5), .{ -49.50002, -48.00002, 2.00002 }, .{ 0.99998, 51.99998, 4.00002 });
+    const low = Vec3{ -49.50002, -48.00002, 2.00002 };
+    const high = Vec3{ 0.99998, 51.99998, 4.00002 };
+    var small = drilled: {
+        var corners: [11][4][2]f64 = undefined;
+        var rings: [11][]const [2]f64 = undefined;
+        corners[0] = .{ .{ low[0], low[1] }, .{ high[0], low[1] }, .{ high[0], high[1] }, .{ low[0], high[1] } };
+        for (corners[1..][0..holes], 0..) |*ring, i| {
+            const x = -45 + 3 * @as(f64, @floatFromInt(i));
+            ring.* = .{ .{ x, -20 }, .{ x + 1, -20 }, .{ x + 1, -19 }, .{ x, -19 } };
+        }
+        for (&rings, &corners) |*ring, *of| ring.* = of;
+        var sheet = try primitives.polygonsEvenOdd(talloc.allocator(), Tolerance.fromZone(1e-5), rings[0 .. 1 + holes], &diag);
+        defer sheet.deinit();
+        var solid = try @import("../construct/sweep.zig").extrude(talloc.allocator(), &sheet, .{ 0, 0, high[2] - low[2] }, .{}, &diag);
+        defer solid.deinit();
+        break :drilled try @import("../construct/transform.zig").transform(talloc.allocator(), &solid, &.translate(.{ 0, 0, low[2] }), .{}, &diag);
+    };
     defer small.deinit();
     var plate = try helpers.boxAt(Tolerance.fromZone(1e-4), .{ -7.9998, -2.9999, 0.99995 }, .{ 2.0002, 12.0001, 3.99995 });
     defer plate.deinit();
@@ -7945,4 +7967,37 @@ fn cornersOf(outline: [4]vec.Vec2, lo: f64, hi: f64) [8]Vec3 {
         top.* = .{ q[0], q[1], hi };
     }
     return out;
+}
+
+test "degeneracy: a wedge through a box's edge holds the two by a neck where its ridge comes out over the top a few zones in: refused, and made farther in" {
+    // The wedge's two flanks leave an edge each, one on the box's top and one on its front, askew; the
+    // edge that joins them is 2.1 zones from either's end, past the tolerance, and they pass each other
+    // 1.5 zones apart farther on. Read as a corner's two sides, joined there, they were let off
+    talloc.begin();
+    defer talloc.end();
+    const matrix = @import("matrix_test.zig");
+    const transform = @import("../construct/transform.zig");
+    for ([_]struct { over: f64, made: bool }{ .{ .over = 3.25, .made = false }, .{ .over = 3.5, .made = false }, .{ .over = 5, .made = true } }) |case| for (test_moves.MOVES) |move| for ([_]bool{ false, true }) |swapped| {
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{d} zones in, {s}, swapped {}: {f}\n", .{ case.over, move.name, swapped, diag });
+        var solids: [2]Body = undefined;
+        var built: usize = 0;
+        defer for (solids[0..built]) |*b| b.deinit();
+        for (0..2) |k| {
+            var made = if (k == 0) try helpers.boxAt(Tolerance.fromZone(1e-5), .{ 0, 0, 0 }, matrix.GAP_BOX) else try matrix.offEndMeeting(.{ .name = "", .across = matrix.GAP_RIDGE_ANGLE }, .{ matrix.GAP_ALONG, case.over * 1e-5, matrix.GAP_BOX[2] }, vec.X3);
+            defer made.deinit();
+            solids[k] = try transform.transform(talloc.allocator(), &made, &move.affine, .{}, &diag);
+            built += 1;
+        }
+        const first: usize = @intFromBool(swapped);
+        if (pipeline.boolean(talloc.allocator(), &solids[first], &solids[1 - first], .@"union", .{}, &diag, null)) |both| {
+            var made = both;
+            defer made.deinit();
+            try testing.expect(case.made);
+        } else |err| {
+            try testing.expectEqual(error.Degenerate, err);
+            try testing.expect(!case.made);
+        }
+    };
 }

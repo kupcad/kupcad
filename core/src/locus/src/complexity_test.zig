@@ -17,6 +17,7 @@ const surfaces = @import("geometry/surfaces.zig");
 const work = @import("work.zig");
 const vec = @import("math/vec.zig");
 const mat = @import("math/mat.zig");
+const test_moves = @import("test_moves.zig");
 const Tolerance = @import("tolerance.zig").Tolerance;
 const diagnostics = @import("diagnostics.zig");
 const Body = @import("topology/body.zig").Body;
@@ -100,6 +101,10 @@ const SHALLOW_HEIGHT: f64 = 0.05 / 500.0 / 500.0;
 /// thirty halvings, each keeping a few pieces, where the ray lies along the rim to the rounding.
 const RIM_SIZES = [_]f64{ 1e-4, 1e-3, 0.04, 1, 1e3 };
 const RIM_PIECES: u64 = 2000;
+/// How far out a run past a crest is asked too, and its parts at most: some forty halvings about each of the
+/// few places where what holds it changes.
+const CREST_OUT = Vec3{ 1e3, -2e3, 5e2 };
+const CREST_PARTS: u64 = 1000;
 /// Slots of a comb asked along its length.
 const COMB_SLOTS = 25;
 const POLYGON_POINTS = 500;
@@ -1548,6 +1553,38 @@ test "Complexity: the walls of a leaning tube are looked for in no more steps th
     }
     errdefer std.debug.print("{d} visits level, {d} leaning\n", .{ visits[0], visits[1] });
     try testing.expect(visits[0] > 0 and @as(f64, @floatFromInt(visits[1])) < 1.2 * @as(f64, @floatFromInt(visits[0])));
+}
+
+test "Complexity: a run past a round edge flat at its crest the tolerance off it is asked in a few parts, whatever the frame" {
+    // A room with a lens on the axis, its round side as high as the tolerance: the faces of the two
+    // caps meet along the axis beside it. Only straight edges held a stretch of it whole, and by how
+    // fast a distance can change alone it was halved down to the rounding all about the crest: 2 s at
+    // 1.99 zones, and at 2 no end (the review of m5-hold5)
+    talloc.begin();
+    defer talloc.end();
+    var most: u64 = 0;
+    for ([_]f64{ 1.5, 1.99, 1.999999, 2, 2.000001, 2.01 }) |rise| for ([_]f64{ 0.01, 0.1, 1 }) |long| for (test_moves.movesAt(CREST_OUT), 0..) |placed, m| {
+        errdefer std.debug.print("a side {d} long and {d} zones high, move {d}\n", .{ long, rise, m });
+        var diag = Diagnostics.init(talloc.allocator());
+        defer diag.deinit();
+        errdefer std.debug.print("{f}\n", .{diag});
+        const up = rise * tol.zone;
+        const back = (long * long / 4 - up * up) / (2 * up);
+        const corners = [_]Vec2{ .{ 0, -1 }, .{ 1, -1 }, .{ 1, 2 }, .{ 0, 2 }, .{ 0, long }, .{ 0, 0 } };
+        var ring: [corners.len]primitives.OutlineEdge = undefined;
+        for (&ring, corners, 0..) |*e, a, i| e.* = .{ .a = a, .b = corners[(i + 1) % corners.len] };
+        ring[4].arc = .{ .c = .{ -back, long / 2 }, .r = back + up, .ccw = false };
+        var drawn = try primitives.outlines(talloc.allocator(), .fromZone(1e-7), &.{&ring}, &diag);
+        defer drawn.deinit();
+        var sheet = try transform.transform(talloc.allocator(), &drawn, &placed.affine, .{}, &diag);
+        defer sheet.deinit();
+        var solid = try sweep.revolve(talloc.allocator(), &sheet, placed.affine.point(vec.ZERO3), placed.affine.vector(if (placed.mirrored) vec.neg(vec.Y3) else vec.Y3), 2, .{}, &diag);
+        defer solid.deinit();
+        work.reset();
+        overlap.check(talloc.allocator(), &solid, .{ .tolerance = tol }, &diag) catch {};
+        most = @max(most, work.read(.beside_parts));
+    };
+    try testing.expect(most > 0 and most < CREST_PARTS);
 }
 
 test "Complexity: a point's rays at a plate of many holes" {

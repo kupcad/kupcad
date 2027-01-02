@@ -97,6 +97,9 @@ pub const Counter = enum {
     pair_loops,
     /// The near features' search (query/overlap.zig, `nearestOf`): the pairs of edges it measures.
     near_pairs,
+    /// The parts a run is cut in to ask whether it keeps near one of several features all along
+    /// (query/beside.zig, `keeps`).
+    beside_parts,
     /// The pieces a boolean keeps of one operand that may lie on each other (boolean/pipeline.zig,
     /// `refuseLyingOnOwn`): the pairs it measures.
     lying_pairs,

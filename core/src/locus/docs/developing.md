@@ -89,6 +89,8 @@ exactly what it takes.
 | How high is a point over the plane of three corners? Which way does it face? | `incidence.CornersPlane`; `predicates.planeNormal`, never a cross product rounded at the first corner |
 | How far apart are a point and a segment, or two segments? | `incidence.segmentDistance`, `incidence.segmentsNearest` |
 | How far apart are a circle's arc and a segment, or two arcs? | `query/distance.zig`: `segmentArc`, `arcArc` |
+| Does a line or an arc keep within a limit of a feature, or of several, all along it, and how far off does it get? | `query/beside.zig`: `keeps`, `farthest`; never its ends and its middle. Of a face as far as it goes, `Region`; of its plane, past it too, `Feature.plane` |
+| Near a feature at one end, does a line or an arc leave it, and come back? | `query/beside.zig`: `course` |
 | Where do a line and a circle, or two circles, cross? | `geometry/meeting.zig` |
 | Where does an edge end when its vertex is beside its curve's own point? | `topology/cover.zig`: `endsAtVertices`; `splineEndsAtVertices` for a spline whose control points may move |
 | How far does an edge lie off its face, and how far may it? | `topology/check.zig`: `offFace`, and `onFace` for what needs no record; `Edge.off_face`, said by its maker (`sew.EdgeSpec.off`, `sew.FaceSpec.off`, `Builder.Facing.off`) and set by `cover.coverEdge` |
@@ -106,7 +108,7 @@ exactly what it takes.
 | Is a ray or a point at an edge of a face, and where does a face end beside an edge kept off its plane? | `query/in_face.zig`: `atEdge`, `drawnSide` (a ray's pass: `raycast.edgePass`, on the same side) |
 | Are a ray's meetings with a body one place? Which side is it on between two? | `query/raycast.zig`: `onePlace`, `doubtful`; `Sides.between` |
 | Which two features of a body are nearest? Does the body overlap or fold over itself? | `query/overlap.zig`: `nearest`, `refuseNear`, `refuseFolded`, `refuseCrossing`; two curved faces on one surface, `coverTogether` |
-| Is a face beside another one the side of a corner that opens, or a thin wall? | `query/overlap.zig`: `Parted.joined` by the features' distance, `Parted.endsSide` for the faces' rules |
+| Is a face beside another one the side of a corner that opens, or a thin wall? | `query/overlap.zig`: `Parted.joined` for two features within the limit (`parts`: each leaves the other, by `beside.course`), `Parted.endsSide` for the faces' rules |
 | Which faces of a boolean's result on one plane become one? Would faces lie on another once joined? | `boolean/simplify.zig`: `oneFaces`; `intersect/planar_faces.zig`: `liesOver` (a hull's, convex and of no body yet: `construct/hull_faces.zig`: `lapped`) |
 | Which triangles of a hull are one face, and in which of their planes? | `construct/hull_faces.zig`: `merge` |
 | Which points are one point? | `spatial/weld_set.zig` in 2D; `spatial/intern_set.zig` for what a construction builds |

@@ -48,6 +48,8 @@ const AXIS_RADII = [_]f64{ 0.95e-5, 1e-3, 1, 250 };
 /// each axis, and how far its end is tilted off parallel for a nearly parallel pair.
 const SEGMENT_OFFSET: f64 = 1e-4;
 const SEGMENT_TILT: f64 = 1e-9;
+/// Pairs of arcs nearest a quarter turn from where their angles start.
+const QUARTER_PAIRS: usize = 300;
 /// The rounding a segment distance may lie above brute force or its points' distance by.
 const SEGMENT_CLOSE: f64 = 1e-12;
 /// Arcs in parallel planes drawn against brute force, the samples along each, and how far
@@ -473,6 +475,36 @@ test "distance: an arc and a segment or another arc in planes at any angle, agai
         try testing.expectApproxEqAbs(reach, near, close);
         try testing.expectApproxEqAbs(near, distance.arcArc(b, a), close);
         try testing.expectApproxEqAbs(sampledLeast(a, ends, Along.segment, 0, 1), distance.arcSegment(a, ends[0], ends[1]), close);
+    }
+}
+
+test "distance: two arcs nearest a quarter turn from where the one's angle starts are as near as a search finds, however the frame rounds it" {
+    // The turn is asked in two halves, which meet there: a place the rounding puts past the end of both was in
+    // neither, and the arcs were read as far apart as the next one
+    talloc.begin();
+    defer talloc.end();
+    var prng = std.Random.DefaultPrng.init(0x9a47e2);
+    const random = prng.random();
+    const Along = struct {
+        fn arc(b: distance.Arc, t: f64) Vec3 {
+            return b.circle.eval(t);
+        }
+    };
+    for (0..QUARTER_PAIRS) |k| {
+        errdefer std.debug.print("pair {d}\n", .{k});
+        // Each its own mirror image across the plane x = 0, in a frame turned anyhow
+        const turn = mat.Affine.rotate(vec.normalized(.{ random.float(f64) - 0.5, random.float(f64) - 0.5, random.float(f64) - 0.5 }).?, 3 * random.float(f64));
+        var pair: [2]distance.Arc = undefined;
+        for (&pair, [_]f64{ 1, 1 + 2 * random.float(f64) }, 0..) |*a, r, i| {
+            const lean = 3 * random.float(f64);
+            const c: Vec3 = if (i == 0) vec.ZERO3 else .{ 0, 4 * random.float(f64) - 2, 2 * random.float(f64) };
+            const y: Vec3 = if (random.boolean()) .{ 0, @cos(lean), @sin(lean) } else .{ 0, -@cos(lean), -@sin(lean) };
+            // Ends clear of the places a quarter from the start
+            a.* = .{ .circle = .{ .c = turn.point(c), .x = turn.vector(vec.X3), .y = turn.vector(y), .r = r }, .from = 0.2, .to = std.math.tau - 0.3 * random.float(f64) };
+        }
+        const a, const b = pair;
+        const reach = @min(sampledLeast(a, b, Along.arc, b.from, b.to), sampledLeast(b, a, Along.arc, a.from, a.to));
+        try testing.expectApproxEqAbs(reach, distance.arcArc(a, b), ASKEW_CLOSE);
     }
 }
 
