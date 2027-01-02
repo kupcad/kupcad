@@ -371,27 +371,12 @@ pub fn nearestOnEdge(body: *const Body, e: types.EdgeIndex, p: Vec3) Vec3 {
     return nearestAlongEdge(body, e, p).point;
 }
 
-/// The nearest point to `p` on edge `e`, and the end of the edge it is when `p` lies past
-/// that end (none within the edge's range).
-pub fn nearestAlongEdge(body: *const Body, e: types.EdgeIndex, p: Vec3) struct { point: Vec3, t: f64, end: enum { none, start, end } } {
+/// The nearest point to `p` on edge `e`, and its parameter there (`curves.Curve.projectWithin`).
+pub fn nearestAlongEdge(body: *const Body, e: types.EdgeIndex, p: Vec3) struct { point: Vec3, t: f64 } {
     const edge = body.edge(e);
     const curve = body.geometry.curve(edge.curve);
-    if (edge.flags.degenerate) return .{ .point = curve.eval(edge.t0), .t = edge.t0, .end = .start };
-    var t = curve.project(p, body.tol.approx, NEWTON_STEPS);
-    const domain = curve.domain();
-    if (domain.periodic and (t < edge.t0 or t > edge.t1)) {
-        for ([_]f64{ -1, 1, 2 }) |k| {
-            const shifted = t + k * domain.span();
-            if (shifted >= edge.t0 and shifted <= edge.t1) {
-                t = shifted;
-                break;
-            }
-        }
-    }
-    if (t >= edge.t0 and t <= edge.t1) return .{ .point = curve.eval(t), .t = t, .end = .none };
-    const a = curve.eval(edge.t0);
-    const b = curve.eval(edge.t1);
-    return if (vec.distance(a, p) <= vec.distance(b, p)) .{ .point = a, .t = edge.t0, .end = .start } else .{ .point = b, .t = edge.t1, .end = .end };
+    const t = if (edge.flags.degenerate) edge.t0 else curve.projectWithin(p, edge.t0, edge.t1, body.tol.approx, NEWTON_STEPS);
+    return .{ .point = curve.eval(t), .t = t };
 }
 
 /// Whether `p`, a point of planar face `f`'s plane, lies on the image of the face's loops

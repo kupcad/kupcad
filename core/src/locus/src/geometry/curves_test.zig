@@ -216,27 +216,26 @@ test "atOrAfter: a periodic parameter is moved to its first value from a range's
     try testing.expectEqual(@as(f64, -0.3), types.atOrAfter(-0.3, -0.5));
 }
 
-/// The least distance from `p` to the ellipse, by brute force: the best of `n` samples,
-/// then golden-section search about it.
-fn bruteEllipseDistance(e: curves.Ellipse, p: Vec3, n: usize) f64 {
-    var best_t: f64 = 0;
-    var best = std.math.inf(f64);
-    for (0..n) |k| {
-        const t = types.TWO_PI * @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(n));
-        const d = vec.distance(e.eval(t), p);
-        if (d < best) {
-            best = d;
-            best_t = t;
+/// The least distance from `p` to `curve` between `from` and `to`, by brute force: at the ends, and
+/// about every one of `n` samples no farther than those beside it by golden-section search.
+fn bruteDistance(curve: Curve, from: f64, to: f64, p: Vec3, n: usize) f64 {
+    const step = (to - from) / @as(f64, @floatFromInt(n));
+    var best = @min(vec.distance(curve.eval(from), p), vec.distance(curve.eval(to), p));
+    for (0..n + 1) |k| {
+        const t = from + step * @as(f64, @floatFromInt(k));
+        const d = vec.distance(curve.eval(t), p);
+        best = @min(best, d);
+        var lo = @max(from, t - step);
+        var hi = @min(to, t + step);
+        if (vec.distance(curve.eval(lo), p) < d or vec.distance(curve.eval(hi), p) < d) continue;
+        for (0..80) |_| {
+            const m1 = lo + (hi - lo) * 0.381966;
+            const m2 = hi - (hi - lo) * 0.381966;
+            if (vec.distance(curve.eval(m1), p) < vec.distance(curve.eval(m2), p)) hi = m2 else lo = m1;
         }
+        best = @min(best, vec.distance(curve.eval((lo + hi) / 2), p));
     }
-    var lo = best_t - types.TWO_PI / @as(f64, @floatFromInt(n));
-    var hi = best_t + types.TWO_PI / @as(f64, @floatFromInt(n));
-    for (0..200) |_| {
-        const m1 = lo + (hi - lo) * 0.381966;
-        const m2 = hi - (hi - lo) * 0.381966;
-        if (vec.distance(e.eval(m1), p) < vec.distance(e.eval(m2), p)) hi = m2 else lo = m1;
-    }
-    return @min(best, vec.distance(e.eval((lo + hi) / 2), p));
+    return best;
 }
 
 test "curves: an ellipse's nearest point is its nearest, inside or outside, thin up to 100 to 1" {
@@ -255,12 +254,70 @@ test "curves: an ellipse's nearest point is its nearest, inside or outside, thin
             const u = -reach + 2 * reach * @as(f64, @floatFromInt(i)) / grid;
             const v = -reach + 2 * reach * @as(f64, @floatFromInt(j)) / grid;
             const p: Vec3 = .{ e.c[0] + u, e.c[1] + v, e.c[2] + lift };
-            const want = bruteEllipseDistance(e, p, 4096);
+            const want = bruteDistance(curve, 0, types.TWO_PI, p, 4096);
             const t = curve.project(p, 1e-12, 64);
             errdefer std.debug.print("axes {any}, the point {any}: t {d}\n", .{ axes, p, t });
             try testing.expectApproxEqAbs(want, vec.distance(curve.eval(t), p), 1e-9 * reach);
         };
     }
+}
+
+/// How far off an ellipse's major axis, over its minor semi-axis, and how far along it.
+const BESIDE_AXIS = [_]f64{ 1e-3, 1e-6, 1e-9, 1e-12, 1e-15, 1e-17, 0 };
+const ALONG_AXIS = [_]f64{ 0, 0.3, 1.2, 1.45 };
+
+test "curves: a point just beside an ellipse's major axis has its nearest place there, as one on it has (the reading lost the digits of how far beside it)" {
+    // On the axis the nearest places are where the cosine is a u / (a² − b²), either side; a point
+    // `v` beside it moves the nearer by `v` at most over how the ellipse turns there
+    for ([_]bool{ false, true }) |swap| for (BESIDE_AXIS) |beside| for (ALONG_AXIS) |along| for ([_]f64{ 1, -1 }) |side| {
+        // On the axis itself no side is the point's
+        if (beside == 0 and side < 0) continue;
+        errdefer std.debug.print("{e} beside the axis, {d} along it, swapped {}, side {d}\n", .{ beside, along, swap, side });
+        const e: curves.Ellipse = .{ .c = vec.ZERO3, .x = vec.X3, .y = vec.Y3, .a = if (swap) 1 else 2, .b = if (swap) 2 else 1 };
+        const cos = 2 * along / 3;
+        const sin = @sqrt(1 - cos * cos);
+        const p: Vec3 = if (swap) .{ side * beside, along, 0 } else .{ along, side * beside, 0 };
+        for ([_]?f64{ e.project(p), e.projectOther(p) }, [_]f64{ side, -side }) |t, to| {
+            const q = e.eval(t.?);
+            const want: Vec3 = if (swap) .{ to * sin, 2 * cos, 0 } else .{ 2 * cos, to * sin, 0 };
+            try expectVec(want, q, 30 * beside + 1e-14);
+        }
+    };
+}
+
+/// Where a part of a curve starts and how long it is, in shares of the whole.
+const PART_STARTS = [_]f64{ 0, 0.1, 0.3, 0.55, 0.8 };
+const PART_LENGTHS = [_]f64{ 0.05, 0.3, 0.6, 0.95, 1 };
+/// A spline that folds.
+const FOLDED = [_]vec.Vec4{ .{ 0, 0, 0, 1 }, .{ 3, 0, 0, 1 }, .{ -1, 1, 0.5, 1 }, .{ 2, 2, 0, 1 }, .{ 0, 3, 0, 1 }, .{ 3, 3, 0, 1 } };
+const FOLDED_KNOTS = [_]f64{ 0, 0, 0, 0, 1.0 / 3.0, 2.0 / 3.0, 1, 1, 1, 1 };
+
+test "curves: the nearest place on a part of a curve is the nearest of that part, the whole curve's nearest off it or not: circles, ellipses and a spline that folds" {
+    // A point 0.47 from a part of an ellipse was read 0.85 from it, the part's nearer end, the
+    // whole ellipse's nearest place being off the part (the review of m5-crown, 2027-01-01)
+    const grid = 8;
+    const centre: Vec3 = .{ 1, -2, 3 };
+    for ([_]Curve{
+        .{ .circle = .{ .c = centre, .x = vec.X3, .y = vec.Y3, .r = 2 } },
+        .{ .ellipse = .{ .c = centre, .x = vec.X3, .y = vec.Y3, .a = 2, .b = 1 } },
+        .{ .ellipse = .{ .c = centre, .x = vec.X3, .y = vec.Y3, .a = 1, .b = 2.5 } },
+        .{ .ellipse = .{ .c = centre, .x = vec.X3, .y = vec.Y3, .a = 20, .b = 1 } },
+        .{ .nurbs = .{ .degree = 3, .knots = &FOLDED_KNOTS, .points = &FOLDED } },
+    }, 0..) |curve, kind| for (PART_STARTS) |start| for (PART_LENGTHS) |length| {
+        const whole = curve.domain();
+        const from = start * whole.span();
+        const to = if (whole.periodic) from + length * whole.span() else @min(whole.t1, from + length * whole.span());
+        const box = curve.bounds(whole.t0, whole.t1);
+        const middle = vec.lerp(box.min, box.max, 0.5);
+        const size = vec.scale(vec.sub(box.max, box.min), 0.7);
+        for (0..grid + 1) |i| for (0..grid + 1) |j| for ([_]f64{ 0, 0.4 }) |lift| {
+            const p: Vec3 = .{ middle[0] + size[0] * (2 * @as(f64, @floatFromInt(i)) / grid - 1), middle[1] + size[1] * (2 * @as(f64, @floatFromInt(j)) / grid - 1), middle[2] + lift };
+            const t = curve.projectWithin(p, from, to, 1e-10, 64);
+            errdefer std.debug.print("curve {d} from {d} to {d}, the point {any}: t {d}\n", .{ kind, from, to, p, t });
+            try testing.expect(t >= from and t <= to);
+            try testing.expectApproxEqAbs(bruteDistance(curve, from, to, p, 128), vec.distance(curve.eval(t), p), 1e-9);
+        };
+    };
 }
 
 test "segment term: an arc's sweep less its sine, exact to a few roundings from 1e-7 of a radian to a whole turn, either way round (find ll)" {

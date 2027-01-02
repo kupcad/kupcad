@@ -308,70 +308,103 @@ pub const Ellipse = struct {
     /// `(a²u/(s + a²), b²v/(s + b²))` for the one root `s` of a function monotone on its
     /// bracket, found by halving it to the last bit; on an axis, closed form.
     pub fn project(self: Ellipse, p: Vec3) f64 {
-        const d = vec.sub(p, self.c);
-        const u = vec.dot(d, self.x);
-        const v = vec.dot(d, self.y);
-        // In the frame whose first axis is the major one
-        const swap = self.b > self.a;
-        const e0 = if (swap) self.b else self.a;
-        const e1 = if (swap) self.a else self.b;
-        const y0 = @abs(if (swap) v else u);
-        const y1 = @abs(if (swap) u else v);
-        var x0: f64 = undefined;
-        var x1: f64 = undefined;
-        if (y1 > 0) {
-            if (y0 > 0) {
-                const z0 = y0 / e0;
-                const z1 = y1 / e1;
-                const g = z0 * z0 + z1 * z1 - 1;
-                if (g != 0) {
-                    const r0 = (e0 / e1) * (e0 / e1);
-                    const s = nearestRoot(r0, z0, z1, g);
-                    x0 = r0 * y0 / (s + r0);
-                    x1 = y1 / (s + 1);
-                } else {
-                    x0 = y0;
-                    x1 = y1;
-                }
-            } else {
-                x0 = 0;
-                x1 = e1;
-            }
-        } else {
-            const numerator = e0 * y0;
-            const denominator = e0 * e0 - e1 * e1;
-            if (numerator < denominator) {
-                const share = numerator / denominator;
-                x0 = e0 * share;
-                x1 = e1 * @sqrt(@max(1 - share * share, 0));
-            } else {
-                x0 = e0;
-                x1 = 0;
-            }
-        }
-        // Back to the ellipse's own axes and the quadrant of `p`
-        const along_x = std.math.copysign(if (swap) x1 else x0, u);
-        const along_y = std.math.copysign(if (swap) x0 else x1, v);
-        return types.angleOf(along_x / self.a, along_y / self.b);
+        const seen = Seen.of(self, p);
+        return seen.angleAt(if (seen.onAxis()) |at| at else seen.square(.near).?, 1);
     }
 
-    /// The root of `(r0·z0/(s + r0))² + (z1/(s + 1))² − 1` (Eberly's `GetRoot`), `g` its
-    /// value at 0: the function falls on the bracket, so halving it finds the root.
-    fn nearestRoot(r0: f64, z0: f64, z1: f64, g: f64) f64 {
-        const n0 = r0 * z0;
-        var s0 = z1 - 1;
-        var s1: f64 = if (g < 0) 0 else std.math.hypot(n0, z1) - 1;
-        var s: f64 = 0;
-        for (0..MAX_BISECTIONS) |_| {
-            s = (s0 + s1) / 2;
-            if (s == s0 or s == s1) break;
-            const ratio0 = n0 / (s + r0);
-            const ratio1 = z1 / (s + 1);
-            const value = ratio0 * ratio0 + ratio1 * ratio1 - 1;
-            if (value > 0) s0 = s else if (value < 0) s1 = s else break;
-        }
-        return s;
+    /// The parameter of the other place of the ellipse no nearer `p` than any beside it, where
+    /// there is one: across the major axis from the nearest (`project`), for a point between the
+    /// ellipse's centres of curvature (its evolute), and farther than it, or as far on that
+    /// axis. An edge that is part of an ellipse may have this one and not the nearest.
+    pub fn projectOther(self: Ellipse, p: Vec3) ?f64 {
+        const seen = Seen.of(self, p);
+        // Inside the evolute, a point is nearer either axis than the evolute's corner on it
+        if (!(seen.major < seen.wide and seen.minor < seen.wide)) return null;
+        const at: [2]f64 = if (seen.minor == 0) seen.onAxis().? else if (seen.major == 0) .{ 0, 1 } else seen.square(.across) orelse return null;
+        return seen.angleAt(at, -1);
     }
+
+    /// A point as both readings take it: `u` and `v` along the ellipse's own axes, `swap` where the
+    /// second is the major one; `wide` the square of the semi-axes' ratio less 1, without the digits
+    /// the two lose; and how far the point is along either axis, positive, over the minor semi-axis,
+    /// the major one's times the ratio.
+    const Seen = struct {
+        u: f64,
+        v: f64,
+        swap: bool,
+        wide: f64,
+        major: f64,
+        minor: f64,
+
+        fn of(self: Ellipse, p: Vec3) Seen {
+            const d = vec.sub(p, self.c);
+            const u = vec.dot(d, self.x);
+            const v = vec.dot(d, self.y);
+            const swap = self.b > self.a;
+            const e0 = if (swap) self.b else self.a;
+            const e1 = if (swap) self.a else self.b;
+            return .{
+                .u = u,
+                .v = v,
+                .swap = swap,
+                .wide = (e0 - e1) / e1 * ((e0 + e1) / e1),
+                .major = e0 / e1 * (@abs(if (swap) v else u) / e1),
+                .minor = @abs(if (swap) u else v) / e1,
+            };
+        }
+
+        /// The cosine and the sine, from the major axis, of the nearest place of a point on an
+        /// axis; null for one on neither.
+        fn onAxis(self: Seen) ?[2]f64 {
+            if (self.minor == 0) {
+                if (!(self.major < self.wide)) return .{ 1, 0 };
+                const share = self.major / self.wide;
+                return .{ share, @sqrt((1 - share) * (1 + share)) };
+            }
+            return if (self.major == 0) .{ 0, 1 } else null;
+        }
+
+        /// The cosine and the sine of the place whose way to the point is square to the ellipse,
+        /// on the point's side of the major axis or across it (`Ellipse.projectOther`), where one is.
+        ///
+        /// Eberly's function, told from where its second term is infinite, `w = ±(s + 1)`: of a
+        /// point beside the major axis `s + 1` is as small as the point is near, and lost its digits
+        /// in `s` (1e-14 off it, the place was 3e-3 out). On the near side it falls. Across, its
+        /// first term grows as the second falls: it is least at one place, closed form, and has two
+        /// roots or none, the nearer to the minor axis the place, the other one the farthest of
+        /// those beside it. Halved to the last bit.
+        fn square(self: Seen, side: enum { near, across }) ?[2]f64 {
+            const sign: f64 = if (side == .near) 1 else -1;
+            // On the near side between the minor term alone and both at their largest
+            var from: f64 = if (side == .near) self.minor else 0;
+            var to = if (side == .near) std.math.hypot(self.major, self.minor) else least: {
+                const root = std.math.cbrt(self.major / self.minor);
+                break :least self.wide / (1 + root * root);
+            };
+            if (side == .across and !(self.past(sign, to) < 0)) return null;
+            var w = to;
+            for (0..MAX_BISECTIONS) |_| {
+                w = (from + to) / 2;
+                if (w == from or w == to) break;
+                const value = self.past(sign, w);
+                if (value > 0) from = w else if (value < 0) to = w else break;
+            }
+            return .{ self.major / (self.wide + sign * w), self.minor / w };
+        }
+
+        fn past(self: Seen, sign: f64, w: f64) f64 {
+            const cos = self.major / (self.wide + sign * w);
+            const sin = self.minor / w;
+            return cos * cos + sin * sin - 1;
+        }
+
+        /// The parameter at the cosine and sine `at` from the major axis, in the point's quadrant,
+        /// or across the major axis from it for a `side` of −1.
+        fn angleAt(self: Seen, at: [2]f64, side: f64) f64 {
+            if (self.swap) return types.angleOf(std.math.copysign(at[1], side * self.u), std.math.copysign(at[0], self.v));
+            return types.angleOf(std.math.copysign(at[0], self.u), std.math.copysign(at[1], side * self.v));
+        }
+    };
 
     pub fn bounds(self: Ellipse, t0: f64, t1: f64) Box3 {
         var box = Box3.ofPoint(self.eval(t0));
@@ -465,6 +498,36 @@ pub const Curve = union(types.CurveKind) {
             .ellipse => |c| c.project(p),
             .nurbs => |c| c.project(p, eps, max_steps),
         };
+    }
+
+    /// The parameter of the point nearest `p` between `from` and `to`, a periodic curve's taken
+    /// whole periods over into them: the whole curve's nearest (`project`) where it is there;
+    /// else the nearer end, or a place between them no nearer `p` than any beside it. A circle
+    /// has none (past its nearest point the distance grows to the farthest), an ellipse one at
+    /// most (`Ellipse.projectOther`), a free-form curve is searched there alone. The ends alone
+    /// taken, a point was 0.85 from a part of an ellipse it is 0.47 from (the review of
+    /// m5-crown, 2027-01-01).
+    pub fn projectWithin(self: Curve, p: Vec3, from: f64, to: f64, eps: f64, max_steps: u32) f64 {
+        if (self.turnedInto(self.project(p, eps, max_steps), from, to)) |t| return t;
+        const ends = [2]f64{ vec.distance(self.eval(from), p), vec.distance(self.eval(to), p) };
+        const end = if (ends[0] <= ends[1]) from else to;
+        const between = switch (self) {
+            .line, .circle => null,
+            .ellipse => |c| if (c.projectOther(p)) |t| self.turnedInto(t, from, to) else null,
+            .nurbs => |c| c.projectWithin(p, from, to, eps, max_steps),
+        } orelse return end;
+        return if (vec.distance(self.eval(between), p) < @min(ends[0], ends[1])) between else end;
+    }
+
+    /// `t`, taken whole periods over where that brings it between `from` and `to`; null where it
+    /// is not there.
+    fn turnedInto(self: Curve, t: f64, from: f64, to: f64) ?f64 {
+        const over = self.domain();
+        for (if (over.periodic) &[_]f64{ 0, -1, 1, 2 } else &[_]f64{0}) |k| {
+            const turned = if (k == 0) t else t + k * over.span();
+            if (turned >= from and turned <= to) return turned;
+        }
+        return null;
     }
 
     /// A box around the curve between `t0` and `t1` (`t0 < t1`, within the domain).

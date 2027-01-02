@@ -508,13 +508,18 @@ pub const Curve = struct {
     /// refused `edge_off_surface` (find qq). `eps` the point tolerance, by which another
     /// place must be nearer to be taken; `max_steps` the Newton bound.
     pub fn project(self: Curve, target: Vec3, eps: f64, max_steps: u32) f64 {
-        return (Seen{ .curve = self, .along = vec.ZERO3 }).project(target, eps, max_steps);
+        return (Seen{ .curve = self, .along = vec.ZERO3, .range = self.domain() }).project(target, eps, max_steps);
+    }
+
+    /// `project` on the curve between `from` and `to` alone, both in its domain.
+    pub fn projectWithin(self: Curve, target: Vec3, from: f64, to: f64, eps: f64, max_steps: u32) f64 {
+        return (Seen{ .curve = self, .along = vec.ZERO3, .range = .{ .t0 = from, .t1 = to } }).project(target, eps, max_steps);
     }
 
     /// `project`, everything seen along the unit `along`: the parameter whose point comes nearest
     /// the line through `target` that way, as a surface swept along it asks.
     pub fn projectAlong(self: Curve, target: Vec3, along: Vec3, eps: f64, max_steps: u32) f64 {
-        return (Seen{ .curve = self, .along = along }).project(target, eps, max_steps);
+        return (Seen{ .curve = self, .along = along, .range = self.domain() }).project(target, eps, max_steps);
     }
 
     /// The box of the control points whose spans cover `[t0, t1]` (the convex hull
@@ -557,16 +562,17 @@ pub const Curve = struct {
 pub const Sample = struct { p: Vec3, d1: Vec3, d2: Vec3 };
 
 /// A curve laid along the unit `along` on the plane square to it, by which its points' nearness
-/// is asked (`Curve.projectAlong`); as it is, where `along` is zero.
+/// is asked (`Curve.projectAlong`); as it is, where `along` is zero. Asked between the ends of `range`.
 const Seen = struct {
     curve: Curve,
     along: Vec3,
+    range: Domain,
 
     const Near = struct { t: f64, distance: f64 };
 
     fn project(self: Seen, point: Vec3, eps: f64, max_steps: u32) f64 {
         const target = self.laid(point);
-        var seed: Near = .{ .t = self.curve.domain().t0, .distance = std.math.inf(f64) };
+        var seed: Near = .{ .t = self.range.t0, .distance = std.math.inf(f64) };
         // Not of the degree's own type, a byte, which a spline of 253 spans overflows
         var span: usize = self.curve.degree;
         while (span <= self.curve.n()) : (span += 1) {
@@ -579,7 +585,8 @@ const Seen = struct {
         if (best.distance <= eps) return best.t;
         span = self.curve.degree;
         while (span <= self.curve.n()) : (span += 1) {
-            if (!(self.curve.knots[span + 1] > self.curve.knots[span])) continue;
+            const ends = self.within(span);
+            if (!(ends[1] > ends[0])) continue;
             if (!(self.boxOf(span).distance(target) < best.distance - eps)) continue;
             best = self.nearerIn(span, target, best, eps, max_steps);
             if (best.distance <= eps) return best.t;
@@ -636,8 +643,7 @@ const Seen = struct {
     fn nearerIn(self: Seen, span: usize, target: Vec3, best: Near, eps: f64, max_steps: u32) Near {
         const by = @max(eps, PROJECT_NEARER_ULPS * std.math.floatEps(f64) * (vec.length(target) + best.distance));
         const p: usize = self.curve.degree;
-        const low = self.curve.knots[span];
-        const high = self.curve.knots[span + 1];
+        const low, const high = self.within(span);
         var local: [MAX_DEGREE + 1]Vec4 = undefined;
         for (local[0 .. p + 1], self.curve.points[span - p .. span + 1]) |*q, h| {
             const off = vec.scale(vec.sub(self.laid(vec.project4(h)), target), h[3]);
@@ -678,16 +684,20 @@ const Seen = struct {
 
     /// Newton (§6.1) from `seed`, through math/solve.zig.
     fn refined(self: Seen, target: Vec3, seed: f64, eps: f64, max_steps: u32) Near {
-        const dom = self.curve.domain();
-        const r = solve.projectToCurve(self, Seen.sample, target, seed, .{ .range = .{ dom.t0, dom.t1 } }, eps, eps, max_steps);
+        const r = solve.projectToCurve(self, Seen.sample, target, seed, .{ .range = .{ self.range.t0, self.range.t1 } }, eps, eps, max_steps);
         return .{ .t = r.t, .distance = r.distance };
+    }
+
+    /// What of span `span` is in the range asked: its first and its last parameter, the last no
+    /// greater where nothing is.
+    fn within(self: Seen, span: usize) [2]f64 {
+        return .{ @max(self.curve.knots[span], self.range.t0), @min(self.curve.knots[span + 1], self.range.t1) };
     }
 
     /// The parameters a projection starts from in span `span`, both its ends among them; null
     /// where it is empty.
     fn samplesOf(self: Seen, span: usize) ?[PROJECT_SAMPLES_PER_SPAN + 1]f64 {
-        const a = self.curve.knots[span];
-        const b = self.curve.knots[span + 1];
+        const a, const b = self.within(span);
         if (!(b > a)) return null;
         var out: [PROJECT_SAMPLES_PER_SPAN + 1]f64 = undefined;
         for (&out, 0..) |*t, s| t.* = a + (b - a) * @as(f64, @floatFromInt(s)) / @as(f64, @floatFromInt(PROJECT_SAMPLES_PER_SPAN));
