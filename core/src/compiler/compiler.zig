@@ -235,9 +235,9 @@ pub const Compiler = struct {
     has_export_module: bool = false,
     // Lexical Scope tracking
     namespace_stack: std.ArrayList([]const u8) = .empty,
-    /// The hidden local holding `self` for each class, module or singleton body being
-    /// compiled, innermost last (enterNamespaceSelf).
-    namespace_selfs: std.ArrayList(u16) = .empty,
+    /// The class, module and singleton bodies being compiled, innermost last
+    /// (enterNamespaceBody).
+    namespace_bodies: std.ArrayList(scope_mod.NamespaceBody) = .empty,
 
     upvalues: std.ArrayList(Upvalue) = .empty,
     locals: std.ArrayList(Local) = .empty,
@@ -281,12 +281,14 @@ pub const Compiler = struct {
     pub const refuseLost = scope_mod.refuseLost;
     pub const buildFullyQualifiedPath = scope_mod.buildFullyQualifiedPath;
     pub const addLocal = scope_mod.addLocal;
+    pub const resolveVariable = scope_mod.resolveVariable;
     pub const resolveLocal = scope_mod.resolveLocal;
     pub const resolveUpvalue = scope_mod.resolveUpvalue;
     pub const resolveSelfUpvalue = scope_mod.resolveSelfUpvalue;
     pub const addUpvalue = scope_mod.addUpvalue;
     pub const isScriptGlobal = scope_mod.isScriptGlobal;
     pub const insideDef = scope_mod.insideDef;
+    pub const keepsItsNames = scope_mod.keepsItsNames;
     pub const writesScriptGlobal = scope_mod.writesScriptGlobal;
 
     /// The namespace of the module being compiled (null for the main script).
@@ -347,7 +349,7 @@ pub const Compiler = struct {
         // the body of one it is `self`, which the run is given where a method's is
         var namespaces = std.mem.splitSequence(u8, scope.namespace, NAMESPACE_SEPARATOR);
         if (scope.namespace.len > 0) while (namespaces.next()) |namespace| try self.namespace_stack.append(allocator, namespace);
-        if (scope.receiver == .body) try self.namespace_selfs.append(allocator, 0);
+        if (scope.receiver == .body) try self.namespace_bodies.append(allocator, .{ .self_slot = 0, .at_pause = true });
         return self;
     }
 
@@ -400,7 +402,8 @@ pub const Compiler = struct {
         self.scratch_ops.deinit(self.allocator);
         self.scratch_rights.deinit(self.allocator);
         self.namespace_stack.deinit(self.allocator);
-        self.namespace_selfs.deinit(self.allocator);
+        for (self.namespace_bodies.items) |*body| body.slots.deinit(self.allocator);
+        self.namespace_bodies.deinit(self.allocator);
         self.string_slots.deinit(self.allocator);
         self.constant_slots.deinit(self.allocator);
     }
@@ -652,14 +655,8 @@ pub const Compiler = struct {
         const sc = self.tree.singletonClassPayload(node);
         try self.compileNode(sc.target); // `class << self` in a class body: the class (emitPushSelf)
 
-        const body_node = self.tree.getNode(sc.body).?;
-        const block_payload = self.tree.block(body_node);
-        const stmts = self.tree.getNodes(block_payload.stmts);
-
         // Compile entire body as singleton methods
-        try self.enterNamespaceSelf();
-        defer self.leaveNamespaceSelf();
-        try self.compileNamespaceBody(stmts, true);
+        try self.compileNamespaceBody(sc.body, true);
 
         // Stack equilibrium: The target remains on the stack as the expression's return value
     }
@@ -798,23 +795,8 @@ pub const Compiler = struct {
             return;
         }
 
-        // Check if the variable exists locally or in an upvalue FIRST
-        const local_slot = self.resolveLocal(name_id);
-        const upval_slot = try self.resolveUpvalue(name_id) orelse try self.makePausedVariable(name_id);
-
-        // If it doesn't exist locally/upvalue, and we're at the top-level, it's a global.
-        // Otherwise, if it's a new local declaration inside a block:
-        const is_new_local = self.enclosing != null and
-            sym == .local and
-            kind != .class_var and
-            local_slot == null and
-            upval_slot == null and
-            !self.writesScriptGlobal(name_id);
-
-        if (is_new_local) {
-            const slot = self.getNextLocalSlot();
-            try self.addLocal(name_id, slot);
-        }
+        // Before the value is evaluated, which may read it
+        try self.makePausedVariable(name_id);
 
         if (assign_payload.op) |op| if (try self.emitStepLocal(op, name_id, sym, assign_payload.value)) return;
 
@@ -842,7 +824,7 @@ pub const Compiler = struct {
             else => return false,
         };
         const n = self.tryConstantFold(rhs) orelse return false;
-        const storage = try self.classifyStorage(name_id, sym);
+        const storage = try self.classifyStorage(name_id, sym, .write);
         if (storage.kind != .local or storage.index > std.math.maxInt(u8)) return false;
         const constant = try self.makeConstant(value.Value.initNumber(n));
         if (constant > std.math.maxInt(u8)) return false;
@@ -1934,8 +1916,7 @@ pub const Compiler = struct {
             if (t.name == .none) continue;
             if (self.enclosing != null and
                 identifier.kindOf(self.tree.getString(t.name)) == .local and
-                self.resolveLocal(t.name) == null and
-                (try self.resolveUpvalue(t.name)) == null and
+                (try self.resolveVariable(t.name, .write)) == null and
                 !self.writesScriptGlobal(t.name))
             {
                 const slot = self.getNextLocalSlot();
@@ -2021,14 +2002,8 @@ pub const Compiler = struct {
             try self.emitOp(.op_inherit);
         }
 
-        const body_node = self.tree.getNode(cs.body).?;
-        const block_payload = self.tree.block(body_node);
-        const stmts = self.tree.getNodes(block_payload.stmts);
-
         // Compile entire class body natively!
-        try self.enterNamespaceSelf();
-        defer self.leaveNamespaceSelf();
-        try self.compileNamespaceBody(stmts, false);
+        try self.compileNamespaceBody(cs.body, false);
 
         // Export Fully Qualified Name
         try self.defineFullyQualifiedNamespace(name_str);
@@ -2078,14 +2053,8 @@ pub const Compiler = struct {
         defer self.allocator.free(full_name);
         try self.emitOpWithOperand(.op_module, .op_module_wide, try self.makeStringConstant(full_name));
 
-        const body_node = self.tree.getNode(ms.body).?;
-        const block_payload = self.tree.block(body_node);
-        const stmts = self.tree.getNodes(block_payload.stmts);
-
         // Compile entire module body natively
-        try self.enterNamespaceSelf();
-        defer self.leaveNamespaceSelf();
-        try self.compileNamespaceBody(stmts, false);
+        try self.compileNamespaceBody(ms.body, false);
 
         // Export Fully Qualified Name
         try self.defineFullyQualifiedNamespace(name_str);
@@ -2431,16 +2400,18 @@ pub const Compiler = struct {
     /// code and the blocks in it reach it. `self` there used to be the script closure
     /// (slot 0 of the top-level frame), so `@@count = 0` in a class body had "no class
     /// context" and `self.helper` called the script.
-    fn enterNamespaceSelf(self: *Compiler) CompileError!void {
+    fn enterNamespaceBody(self: *Compiler) CompileError!void {
         const slot = try self.hiddenLocalSlots(1);
         try self.emitOpWithOperand(.op_set_local, .op_set_local_wide, slot); // keeps the namespace on the stack
-        try self.namespace_selfs.append(self.allocator, slot);
+        try self.namespace_bodies.append(self.allocator, .{ .self_slot = slot });
         if (self.stops) |stops| try stops.enters(self, slot);
     }
 
-    fn leaveNamespaceSelf(self: *Compiler) void {
+    /// The body's variables end with it.
+    fn leaveNamespaceBody(self: *Compiler) void {
         if (self.stops) |stops| stops.leaves(self);
-        _ = self.namespace_selfs.pop();
+        var body = self.namespace_bodies.pop().?;
+        body.slots.deinit(self.allocator);
     }
 
     fn emitPushSelf(self: *Compiler) CompileError!void {
@@ -2449,7 +2420,7 @@ pub const Compiler = struct {
         };
         if (self.is_method) return self.emitOpWithOperand(.op_get_local, .op_get_local_wide, 0);
         // A class or module body: the namespace being defined
-        if (self.namespace_selfs.last()) |slot| return self.emitOpWithOperand(.op_get_local, .op_get_local_wide, slot);
+        if (self.namespace_bodies.last()) |body| return self.emitOpWithOperand(.op_get_local, .op_get_local_wide, body.self_slot);
         // The top-level script
         if (self.enclosing == null) return self.emitOpWithOperand(.op_get_local, .op_get_local_wide, 0);
         // A block: the enclosing method's or namespace's `self`
@@ -2464,7 +2435,7 @@ pub const Compiler = struct {
 
     fn emitVariableLoad(self: *Compiler, name_id: ast.StringId, sym: ?resolver.ScopeKind) CompileError!void {
         const name_str = self.tree.getString(name_id);
-        const classification = try self.classifyStorage(name_id, sym);
+        const classification = try self.classifyStorage(name_id, sym, .read);
 
         switch (classification.kind) {
             .constant => {
@@ -2528,13 +2499,13 @@ pub const Compiler = struct {
         }
     }
 
-    /// `classifyVariable`, where inside a def a plain name never writes a script global: every
-    /// store path (rescue binding, destructuring, block params) gets the rule plain
-    /// assignment has.
-    fn classifyStorage(self: *Compiler, name_id: ast.StringId, sym: ?resolver.ScopeKind) CompileError!scope_mod.ResolvedVar {
+    /// `classifyVariable`, where inside a def or a class body a plain name never writes a
+    /// script global: every store path (rescue binding, destructuring, block params) gets the
+    /// rule plain assignment has.
+    fn classifyStorage(self: *Compiler, name_id: ast.StringId, sym: ?resolver.ScopeKind, use: scope_mod.Use) CompileError!scope_mod.ResolvedVar {
         const name_str = self.tree.getString(name_id);
-        const classified = try self.classifyVariable(name_id, sym);
-        if (classified.kind == .global and identifier.kindOf(name_str) == .local and self.insideDef()) {
+        const classified = try self.classifyVariable(name_id, sym, use);
+        if (classified.kind == .global and identifier.kindOf(name_str) == .local and self.keepsItsNames()) {
             return .{ .kind = .new_local };
         }
         return classified;
@@ -2542,17 +2513,20 @@ pub const Compiler = struct {
 
     /// The variable a debugger's line assigns when nothing in reach has its name: the
     /// pause's own, gone when the run goes on. (It was a global of the script from then on.)
-    /// Null anywhere else, and for a name something has: a method assigns no global.
-    fn makePausedVariable(self: *Compiler, name_id: ast.StringId) CompileError!?u8 {
-        const scope = self.paused_scope orelse return null;
+    /// Nothing anywhere else, and for a name something has: a method or a class body assigns
+    /// no global, and a class body no variable outside it.
+    fn makePausedVariable(self: *Compiler, name_id: ast.StringId) CompileError!void {
+        const scope = self.paused_scope orelse return;
+        // The body of a class typed here has its own
+        if (self.namespace_bodies.last()) |body| if (!body.at_pause) return;
         const name = self.tree.getString(name_id);
-        if (identifier.kindOf(name) != .local or self.resolveLocal(name_id) != null) return null;
+        if (identifier.kindOf(name) != .local or self.resolveLocal(name_id) != null) return;
+        if (scope.isPastBody(name)) return self.fail(error.VariableNotCaptured, "'{s}' is a variable outside this class or module body, which an assignment here doesn't change", .{name});
         try self.refuseLost(name_id);
         if (scope.indexOf(name) == null) {
-            if (!self.is_method and (scope.hasGlobal(name) or self.isScriptGlobal(name_id))) return null;
+            if (!self.keepsItsNames() and (scope.hasGlobal(name) or self.isScriptGlobal(name_id))) return;
             scope.names.append(scope.allocator, name) catch return error.OutOfMemory;
         }
-        return self.resolveUpvalue(name_id);
     }
 
     /// The hidden frame slot behind `scratch_slot`, allocated on first use.
@@ -2577,8 +2551,8 @@ pub const Compiler = struct {
     /// value there, whatever kind of variable the name turns out to be.
     fn emitVariableStore(self: *Compiler, name_id: ast.StringId, sym: resolver.ScopeKind) CompileError!void {
         const name_str = self.tree.getString(name_id);
-        _ = try self.makePausedVariable(name_id);
-        const classification = try self.classifyStorage(name_id, sym);
+        try self.makePausedVariable(name_id);
+        const classification = try self.classifyStorage(name_id, sym, .write);
 
         switch (classification.kind) {
             .constant => {
@@ -2982,8 +2956,10 @@ pub const Compiler = struct {
     }
 
     /// Unifies Method, Macro, and Statement parsing for Classes, Modules, and Singleton blocks
-    fn compileNamespaceBody(self: *Compiler, stmts: []const ast.NodeIndex, is_singleton: bool) CompileError!void {
-        for (stmts) |stmt_idx| {
+    fn compileNamespaceBody(self: *Compiler, body: ast.NodeIndex, is_singleton: bool) CompileError!void {
+        try self.enterNamespaceBody();
+        defer self.leaveNamespaceBody();
+        for (self.tree.getNodes(self.tree.block(self.tree.getNode(body).?).stmts)) |stmt_idx| {
             try self.emitStop(stmt_idx);
             const stmt_node = self.tree.getNode(stmt_idx).?;
             if (stmt_node.tag == .def_stmt) {

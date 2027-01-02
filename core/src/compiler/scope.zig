@@ -1,6 +1,11 @@
 //! The compiler's view of variables: locals, upvalues, loop and unwind state, and the
 //! functions on `Compiler` that resolve a name to a local slot, an upvalue or a global
 //! (`classifyVariable`, `resolveLocal`, `resolveUpvalue`, `addLocal`).
+//!
+//! A class or module body runs in the frame of the code around it, and is a scope of its own
+//! all the same (`NamespaceBody`): what it assigns is its own variable, in reach of the body
+//! and its blocks and not of its defs, and no assignment in it, its blocks' and defs'
+//! included, writes a variable outside it.
 
 const std = @import("std");
 const ast = @import("../core/ast.zig");
@@ -25,6 +30,19 @@ pub const Local = struct {
     name_id: ast.StringId,
     slot: u16,
 };
+
+/// A class, module or `class << self` body being compiled.
+pub const NamespaceBody = struct {
+    /// The hidden local that holds the namespace, `self` there.
+    self_slot: u16,
+    /// Each variable it assigns, by name, and its slot in the frame the body runs in.
+    slots: std.AutoHashMapUnmanaged(ast.StringId, u16) = .empty,
+    /// The body a debugger paused in, whose variables PausedScope has.
+    at_pause: bool = false,
+};
+
+/// What a name is looked up for: an assignment writes no variable outside a class body.
+pub const Use = enum { read, write };
 
 pub const LoopState = struct {
     start: usize,
@@ -105,6 +123,13 @@ pub const PausedScope = struct {
         return null;
     }
 
+    /// Whether `name` is a variable outside the class or module body the code is in, which an
+    /// assignment there doesn't write.
+    pub fn isPastBody(self: *const PausedScope, name: []const u8) bool {
+        const info = self.info orelse return false;
+        return info.isPastBody(name, self.vm.frames.items[self.frame].ip);
+    }
+
     /// Whether `name` is a variable the code could have captured and didn't: it is no other
     /// one of that name either.
     pub fn isLost(self: *const PausedScope, name: []const u8) bool {
@@ -134,7 +159,7 @@ pub const ResolvedVar = struct {
 
 // --- Lexical Scope Resolvers ---
 
-pub fn classifyVariable(self: *Compiler, name_id: ast.StringId, sym_opt: ?resolver.ScopeKind) CompileError!ResolvedVar {
+pub fn classifyVariable(self: *Compiler, name_id: ast.StringId, sym_opt: ?resolver.ScopeKind, use: Use) CompileError!ResolvedVar {
     switch (identifier.kindOf(self.tree.getString(name_id))) {
         .constant => return .{ .kind = .constant },
         .class_var => return .{ .kind = .class_var },
@@ -144,8 +169,7 @@ pub fn classifyVariable(self: *Compiler, name_id: ast.StringId, sym_opt: ?resolv
         .local => {},
     }
 
-    if (self.resolveLocal(name_id)) |slot| return .{ .kind = .local, .index = slot };
-    if (try self.resolveUpvalue(name_id)) |upv_slot| return .{ .kind = .upvalue, .index = upv_slot };
+    if (try self.resolveVariable(name_id, use)) |found| return found;
     try self.refuseLost(name_id);
 
     if (sym_opt) |sym| {
@@ -181,12 +205,14 @@ pub fn buildFullyQualifiedPath(self: *Compiler, target: []const u8, depth: usize
 }
 
 pub fn addLocal(self: *Compiler, name_id: ast.StringId, slot: u16) CompileError!void {
+    const bodies = self.namespace_bodies.items;
+    const slots = if (bodies.len > 0) &bodies[bodies.len - 1].slots else &self.local_slots;
     // Anonymous padding slots (.none) are never deduplicated.
-    if (name_id != .none and self.local_slots.contains(name_id)) return;
+    if (name_id != .none and slots.contains(name_id)) return;
     if (self.locals.items.len >= limits.MAX_LOCALS) return error.TooManyLocals;
-    if (name_id != .none) try self.local_slots.put(self.allocator, name_id, slot);
+    if (name_id != .none) try slots.put(self.allocator, name_id, slot);
     errdefer if (name_id != .none) {
-        _ = self.local_slots.remove(name_id);
+        _ = slots.remove(name_id);
     };
     try self.locals.append(self.allocator, .{ .name_id = name_id, .slot = slot });
     if (slot > self.max_local_slot) self.max_local_slot = slot;
@@ -208,11 +234,43 @@ pub fn addLocal(self: *Compiler, name_id: ast.StringId, slot: u16) CompileError!
     names.items[slot] = owned;
 }
 
-pub fn resolveLocal(self: *Compiler, name_id: ast.StringId) ?u16 {
-    return self.local_slots.get(name_id);
+/// The local or upvalue `name_id` is here; null for none in reach of `use`.
+pub fn resolveVariable(self: *Compiler, name_id: ast.StringId, use: Use) CompileError!?ResolvedVar {
+    return switch (slotOf(self, name_id, use, false)) {
+        .slot => |slot| .{ .kind = .local, .index = slot },
+        .out_of_reach => null,
+        .none => .{ .kind = .upvalue, .index = try captureOf(self, name_id, use, false) orelse return null },
+    };
 }
 
+/// The slot of the local `name_id`, read here.
+pub fn resolveLocal(self: *Compiler, name_id: ast.StringId) ?u16 {
+    return switch (slotOf(self, name_id, .read, false)) {
+        .slot => |slot| slot,
+        .out_of_reach, .none => null,
+    };
+}
+
+/// Where `name_id` is among the locals of `compiler`'s function: not one of them, or one that
+/// `use` doesn't get to, nor any further out. `from_def`: the use is in a def in it.
+fn slotOf(compiler: *const Compiler, name_id: ast.StringId, use: Use, from_def: bool) union(enum) { slot: u16, out_of_reach, none } {
+    const bodies = compiler.namespace_bodies.items;
+    var i = bodies.len;
+    while (i > 0) {
+        i -= 1;
+        const body = &bodies[i];
+        if (!from_def) if (body.slots.get(name_id)) |slot| return .{ .slot = slot };
+        if (use == .write and !body.at_pause) return .out_of_reach;
+    }
+    return if (compiler.local_slots.get(name_id)) |slot| .{ .slot = slot } else .none;
+}
+
+/// The upvalue of the variable `name_id` of a function around, read here; null for none.
 pub fn resolveUpvalue(self: *Compiler, name_id: ast.StringId) CompileError!?u8 {
+    return captureOf(self, name_id, .read, false);
+}
+
+fn captureOf(self: *Compiler, name_id: ast.StringId, use: Use, from_def: bool) CompileError!?u8 {
     const enclosing = self.enclosing orelse {
         // At a pause, the variables of the code that paused are the ones around this
         const scope = self.paused_scope orelse return null;
@@ -221,16 +279,16 @@ pub fn resolveUpvalue(self: *Compiler, name_id: ast.StringId) CompileError!?u8 {
     };
 
     // Look for it as a direct local variable in the parent
-    if (enclosing.resolveLocal(name_id)) |local_idx| {
-        return try self.addUpvalue(local_idx, true, name_id);
+    const in_def = from_def or self.is_method;
+    switch (slotOf(enclosing, name_id, use, in_def)) {
+        .slot => |slot| return try self.addUpvalue(slot, true, name_id),
+        .out_of_reach => return null,
+        .none => {},
     }
 
     // Recursively look up the scope chain for an already captured upvalue
-    if (try enclosing.resolveUpvalue(name_id)) |upv_idx| {
-        return try self.addUpvalue(upv_idx, false, name_id);
-    }
-
-    return null;
+    const further = try captureOf(enclosing, name_id, use, in_def) orelse return null;
+    return try self.addUpvalue(further, false, name_id);
 }
 
 pub fn resolveSelfUpvalue(self: *Compiler) CompileError!?u8 {
@@ -242,7 +300,7 @@ pub fn resolveSelfUpvalue(self: *Compiler) CompileError!?u8 {
         return try self.addUpvalue(0, true, .none);
     }
     // The parent is a class or module body: its `self` is in a hidden local.
-    if (enclosing.namespace_selfs.last()) |slot| return try self.addUpvalue(slot, true, .none);
+    if (enclosing.namespace_bodies.last()) |body| return try self.addUpvalue(body.self_slot, true, .none);
 
     // The parent is also a block. Recursively capture.
     if (try enclosing.resolveSelfUpvalue()) |upv_idx| {
@@ -289,13 +347,24 @@ pub fn insideDef(self: *Compiler) bool {
     return false;
 }
 
+/// Whether what is assigned here is no variable of the script: in a `def`, or a class or
+/// module body, or a block nested inside one.
+pub fn keepsItsNames(self: *const Compiler) bool {
+    var c: ?*const Compiler = self;
+    while (c) |cur| : (c = cur.enclosing) {
+        if (cur.is_method or cur.namespace_bodies.items.len > 0) return true;
+    }
+    return false;
+}
+
 /// Whether assigning `name_id` here writes the script-level variable of that name.
 /// Methods may READ top-level variables, but an assignment inside a `def` always makes
-/// a method local (as in Ruby), so a helper's scratch `x` can't clobber a top-level `x`.
+/// a method local (as in Ruby), so a helper's scratch `x` can't clobber a top-level `x`;
+/// so does one in a class or module body.
 /// Top-level code and top-level blocks/lambdas still write script variables, so
 /// `total = total + i` inside a top-level `each` keeps working.
 pub fn writesScriptGlobal(self: *Compiler, name_id: ast.StringId) bool {
-    return self.isScriptGlobal(name_id) and !self.insideDef();
+    return self.isScriptGlobal(name_id) and !self.keepsItsNames();
 }
 
 pub fn getNextLocalSlot(self: *Compiler) u16 {

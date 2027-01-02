@@ -319,6 +319,8 @@ const CUT_SCRIPTS = [_][]const u8{
     "x = 5\ndef x(a) = a\ny = x\nz = x -1 rescue \"a variable\"\n",
     "def f = 8\nf, g = 1, 2\nh = f\n",
     "def f = 8\nf ||= 1\ng = f\n",
+    // A class body's variables are none of the script's
+    "v = 9\nclass C\n  v = 7\n  A = v -1\n  def size = v\nend\na = v -1\nmodule M\n  w = 3\nend\ndef w(n) = n\nb = w -1\nc = C.new.size\n",
     // What is imported is read, or called, by its bare name as by any other
     "import { add, size, six, kind } from \"./lib.kup\"\na = add.call(2)\nb = add\nc = size\nd = size - 1\ne = six\nf = six -1\ng = kind\nh = size -1 rescue 3\n",
     "import { size, add as plus } from \"./lib.kup\"\n[1].each { size = 9 }\na = size\nsize = 4\n[1].each { size = 9 }\nb = size -1\ndef f = plus\nc = f.call(1)\n",

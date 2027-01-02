@@ -7,7 +7,8 @@
 //!
 //! It scopes names as the parser, the linter and the compiler do: a def, lambda, class or
 //! module body, and a call's block, see the names around them (a closure's as upvalues) and
-//! drop their own at their end; an `if`, `while`, `case` or `begin` body doesn't scope. Slots
+//! drop their own at their end; an `if`, `while`, `case` or `begin` body doesn't scope. What a
+//! class or module body itself assigns is seen in the body and its blocks, not in its defs. Slots
 //! and captures are the compiler's (compiler/scope.zig), which only asks a name's kind.
 
 const std = @import("std");
@@ -193,20 +194,30 @@ pub const Resolver = struct {
     /// A name resolved, and the node that declared it.
     const Found = struct { kind: ScopeKind, declared_by: ast.NodeIndex };
 
+    /// Whether `scope` is of a node tagged one of `tags`.
+    fn isOpenedBy(self: *const Resolver, scope: *const Scope, tags: []const ast.Tag) bool {
+        const opener = self.tree.getNode(scope.node) orelse return false;
+        return std.mem.findScalar(ast.Tag, tags, opener.tag) != null;
+    }
+
     /// The local `name` names here, innermost first: one of a scope past a closure's body is
     /// an upvalue, except the script's own (scope 0), whose variables are globals when it
     /// runs: hover showed no facts for a script variable read inside a def.
     fn findLocal(self: *const Resolver, name: ast.StringId) ?Found {
         var crossed_closure = false;
+        var crossed_def = false;
         var i = self.scopes.items.len;
         while (i > 0) {
             i -= 1;
             const scope = &self.scopes.items[i];
-            if (scope.declared_by.get(name)) |by| {
+            const hidden = crossed_def and self.isOpenedBy(scope, &.{ .class_stmt, .module_stmt, .singleton_class });
+            const declared = if (hidden) null else scope.declared_by.get(name);
+            if (declared) |by| {
                 const kind: ScopeKind = if (!crossed_closure) .local else if (i == 0) .global else .upvalue;
                 return .{ .kind = kind, .declared_by = by };
             }
             if (scope.is_closure) crossed_closure = true;
+            if (self.isOpenedBy(scope, &.{.def_stmt})) crossed_def = true;
         }
         return null;
     }

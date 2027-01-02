@@ -177,11 +177,29 @@ pub const Binding = struct {
     /// (a method's parameter or name, which callers use) or where no token holds its name
     /// alone (a `for` target, a multiple assignment).
     renamable: bool = true,
+    /// A def's name: a function, in reach also where a variable is not.
+    is_def: bool = false,
 };
 
 pub const Scope = struct {
+    kind: Kind,
     declared_vars: std.StringHashMapUnmanaged(Binding) = .empty,
     used_vars: std.StringHashMapUnmanaged(void) = .empty,
+
+    /// A def's, a class or module body's, or another.
+    pub const Kind = enum {
+        def,
+        namespace,
+        other,
+
+        fn of(tag: ast.Tag) Kind {
+            return switch (tag) {
+                .def_stmt => .def,
+                .class_stmt, .module_stmt, .singleton_class => .namespace,
+                else => .other,
+            };
+        }
+    };
 
     pub fn deinit(self: *Scope, allocator: std.mem.Allocator) void {
         var it = self.declared_vars.valueIterator();
@@ -211,7 +229,7 @@ const LintContext = struct {
 
         // 2. Open a new scope if we entered a block or function
         if (self.linter.opensScope(node.tag, node_idx)) {
-            try self.linter.pushScope();
+            try self.linter.pushScope(.of(node.tag));
             for (self.linter.rules.items) |rule| try rule.enterScope(self.linter, tree, node_idx);
         }
     }
@@ -381,8 +399,8 @@ pub const Linter = struct {
         return .{ .offset = @intCast(start), .length = @intCast(end - start) };
     }
 
-    pub fn pushScope(self: *Linter) !void {
-        try self.scopes.append(self.allocator, .{});
+    pub fn pushScope(self: *Linter, kind: Scope.Kind) !void {
+        try self.scopes.append(self.allocator, .{ .kind = kind });
     }
 
     pub fn popScope(self: *Linter) !void {
@@ -412,12 +430,13 @@ pub const Linter = struct {
 
     /// Declares a variable an assignment binds, unless a scope it can see already has it:
     /// then the assignment writes that one (`n = 0; while ... n = n + 1`). `renamable`
-    /// says whether `loc` is the name alone (see Binding).
+    /// says whether `loc` is the name alone (see Binding). What a class or module body
+    /// assigns, its blocks' too, is none of the variables around it.
     pub fn declareAssigned(self: *Linter, name: []const u8, loc: token.Location, renamable: bool) !void {
-        var i: usize = self.scopes.items.len;
-        while (i > 0) {
-            i -= 1;
-            if (self.scopes.items[i].declared_vars.getPtr(name)) |binding| return self.addSite(binding, loc, renamable);
+        var seen: VisibleScopes = .{ .scopes = self.scopes.items };
+        while (seen.next(name)) |scope| {
+            if (scope.declared_vars.getPtr(name)) |binding| return self.addSite(binding, loc, renamable);
+            if (scope.kind == .namespace) break;
         }
         try self.declareVar(name, loc, renamable);
     }
@@ -431,6 +450,35 @@ pub const Linter = struct {
         try self.addSite(entry.value_ptr, loc, renamable);
     }
 
+    /// Declares a def's name in the innermost scope.
+    pub fn declareDef(self: *Linter, name: []const u8, loc: token.Location) !void {
+        try self.declareVar(name, loc, false);
+        self.scopes.items[self.scopes.items.len - 1].declared_vars.getPtr(name).?.is_def = true;
+    }
+
+    /// The scopes whose variable `name` is seen where the walk is, innermost first: a class or
+    /// module body's own isn't in its defs.
+    const VisibleScopes = struct {
+        scopes: []Scope,
+        in_def: bool = false,
+
+        fn next(self: *VisibleScopes, name: []const u8) ?*Scope {
+            while (self.scopes.len > 0) {
+                const scope = &self.scopes[self.scopes.len - 1];
+                self.scopes.len -= 1;
+                defer if (scope.kind == .def) {
+                    self.in_def = true;
+                };
+                if (self.in_def and scope.kind == .namespace) {
+                    const binding = scope.declared_vars.get(name) orelse continue;
+                    if (!binding.is_def) continue;
+                }
+                return scope;
+            }
+            return null;
+        }
+    };
+
     fn addSite(self: *Linter, binding: *Binding, loc: token.Location, renamable: bool) !void {
         if (!renamable) {
             binding.renamable = false;
@@ -440,10 +488,8 @@ pub const Linter = struct {
     }
 
     pub fn markUsed(self: *Linter, name: []const u8) !void {
-        var i: usize = self.scopes.items.len;
-        while (i > 0) {
-            i -= 1;
-            const scope = &self.scopes.items[i];
+        var seen: VisibleScopes = .{ .scopes = self.scopes.items };
+        while (seen.next(name)) |scope| {
             if (scope.declared_vars.contains(name)) {
                 try scope.used_vars.put(self.allocator, name, {});
                 return;
@@ -478,7 +524,7 @@ pub const Linter = struct {
         defer self.shapes.deinit(self.allocator);
 
         // Establish the global scope
-        try self.pushScope();
+        try self.pushScope(.other);
 
         // Automatically walk the AST
         var ctx = LintContext{ .linter = self };

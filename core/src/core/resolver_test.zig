@@ -388,3 +388,28 @@ test "Resolver: a local's or an upvalue's use records the node that declared it"
     // The two assignments, p, a and q's use (declared by the block, whose parameter it is)
     try testing.expectEqual(@as(usize, 5), checked);
 }
+
+test "Resolver: a class body's variable is its blocks' too, and none of its defs'" {
+    const Document = @import("../frontend/document.zig").Document;
+    for ([_]struct { []const u8, ?resolver.ScopeKind }{
+        .{ "class C\n  v = 1\n  v\nend", .local },
+        .{ "class C\n  v = 1\n  [1].each { v }\nend", .local },
+        .{ "module M\n  v = 1\n  -> { v }\nend", .upvalue },
+        .{ "class C\n  v = 1\n  class D\n    v\n  end\nend", .upvalue },
+        .{ "class C\n  v = 1\nend\nv", .global },
+        .{ "class C\n  v = 1\n  def f = v\nend", .global },
+        .{ "class C\n  class << self\n    v = 1\n    def f = [1].map { v }\n  end\nend", .global },
+        .{ "def g(v)\n  class C\n    v = 1\n    def f = v\n  end\nend", .upvalue },
+    }) |case| {
+        errdefer std.debug.print("source:\n{s}\n", .{case[0]});
+        var doc = try Document.parse(testing.allocator, case[0]);
+        defer doc.deinit();
+        try testing.expectEqual(@as(usize, 0), doc.diagnostics.len);
+        var found: ?resolver.ScopeKind = null;
+        for (doc.tree.nodes.items, 0..) |node, i| {
+            if (doc.parents[i] == .none or node.tag != .identifier or !std.mem.eql(u8, doc.tree.nodeString(&node), "v")) continue;
+            found = doc.symbols[i];
+        }
+        try testing.expectEqual(case[1], found);
+    }
+}

@@ -227,3 +227,22 @@ test "Linter Rule: UnusedVarsRule counts the parameters a bare super passes on" 
     try testing.expectEqual(@as(usize, 1), engine.diagnostics.items.len);
     try testing.expectEqualStrings("Unused variable 'z'. Prefix with '_' if intentional.", engine.diagnostics.items[0].message);
 }
+
+test "Linter Rule: UnusedVarsRule counts a class body's variable in the body and its blocks alone" {
+    // One of that name outside the body, or read by its methods, is another variable
+    for ([_]struct { []const u8, usize }{
+        .{ "class C\n  v = 1\n  A = v\nend", 0 },
+        .{ "class C\n  v = 1\n  [1].each { |i| puts(v + i) }\nend", 0 },
+        .{ "class C\n  v = 1\n  def size = v\nend", 1 },
+        .{ "class C\n  v = 1\nend\nputs v", 1 },
+        .{ "v = 1\nclass C\n  v = 2\n  A = v\nend\nputs v", 0 },
+        .{ "v = 1\nclass C\n  v = 2\n  A = v\nend", 1 },
+        .{ "v = 1\nclass C\n  def size = v\nend", 0 },
+        .{ "class C\n  if true\n    def helper = 1\n  end\n  def size = helper\nend", 0 },
+    }) |case| {
+        errdefer std.debug.print("source:\n{s}\n", .{case[0]});
+        var engine = try runRule(testing.allocator, case[0]);
+        defer engine.deinit();
+        try testing.expectEqual(case[1], engine.diagnostics.items.len);
+    }
+}
