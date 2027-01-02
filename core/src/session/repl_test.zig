@@ -488,3 +488,9 @@ test "repl: an input past the memory limit fails, and the next one runs" {
         try begun.expect(&.{ .{ "xs = nil", "nil" }, .{ "kept.length", "2" } });
     }
 }
+
+test "repl: the lines that go on with the input before them" {
+    for ([_][]const u8{ ".translate(1, 0, 0)", "  .fillet(1)", "&.area", "# a note", "\t.volume\r" }) |line| try testing.expect(repl_mod.goesOn(line));
+    // A command alone is a dot; a range is a value of its own
+    for ([_][]const u8{ "", ".", "..5", "...5", "a.b", "1", "& 1" }) |line| try testing.expect(!repl_mod.goesOn(line));
+}

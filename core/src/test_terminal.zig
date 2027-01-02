@@ -25,9 +25,23 @@ pub const TestTerminal = struct {
 
     /// Whether the terminal gives whole lines, as it does when no one has made it raw.
     pub fn isCooked(self: TestTerminal) !bool {
+        return (try self.localFlags()).ICANON;
+    }
+
+    /// Whether the terminal writes what is typed itself, beside what the program draws.
+    pub fn echoes(self: TestTerminal) !bool {
+        return (try self.localFlags()).ECHO;
+    }
+
+    /// Until a program reads it key by key.
+    pub fn waitUntilRaw(self: TestTerminal) !void {
+        while (try self.isCooked()) try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+
+    fn localFlags(self: TestTerminal) !@FieldType(terminal_mode.Mode, "lflag") {
         var mode: terminal_mode.Mode = undefined;
         try terminal_mode.read(self.keys.handle, &mode);
-        return mode.lflag.ICANON;
+        return mode.lflag;
     }
 
     pub fn deinit(self: TestTerminal) void {

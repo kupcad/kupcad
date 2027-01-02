@@ -275,3 +275,24 @@ test "debug variables: a top-level variable made at the pause moves no other's p
     };
     try lookAt("BBB = [1]\nCCC = [3]\ndebugger", State.look);
 }
+
+test "debug variables: text is cut where a character ends, whatever the character's bytes" {
+    const text = "aé⌀😀";
+    for ([_]usize{ 0, 1, 1, 3, 3, 3, 6, 6, 6, 6, 10, 10 }, 0..) |whole, most| {
+        try testing.expectEqual(whole, variables.wholeCharacters(text, most));
+    }
+    // Bytes that are no character's are left as they are
+    try testing.expectEqual(@as(usize, 2), variables.wholeCharacters("a\xff", 2));
+}
+
+test "debug variables: an object's fields a page at a time" {
+    try lookAt("class Box\n  def initialize\n    @w = 1\n    @d = 2\n    @h = 3\n  end\nend\nb = Box.new\ndebugger", struct {
+        fn look(_: *PausingRun, paused: *Paused) !void {
+            const globals: variables.Place = .{ .scope = .globals, .frame = 0 };
+            const box: variables.Place = .{ .scope = .globals, .frame = 0, .steps = &.{try stepTo(paused, globals, "b")} };
+            try expectPage(paused, box, 1, 1, "1 @d = 2\n");
+            try expectPage(paused, box, 2, 9, "2 @h = 3\n");
+            try expectPage(paused, box, 3, 9, "");
+        }
+    }.look);
+}

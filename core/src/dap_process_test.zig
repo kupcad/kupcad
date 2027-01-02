@@ -208,6 +208,18 @@ test "kupcad dap: values given on its command line are the script's, a launch's 
     }
 }
 
+test "kupcad dap: a KUPCAD_MEMORY_LIMIT it can't take is refused before a session starts" {
+    var sb = try Sandbox.init();
+    defer sb.deinit();
+    var env = try testing.environ.createMap(testing.allocator);
+    defer env.deinit();
+    try env.put("KUPCAD_MEMORY_LIMIT", "lots");
+    const run = try process.kupcadIn(sb.path, &.{"dap"}, &env);
+    defer run.deinit();
+    try testing.expectEqual(1, run.code);
+    try testing.expect(std.mem.find(u8, run.stderr, "KUPCAD_MEMORY_LIMIT takes a size greater than zero") != null);
+}
+
 test "kupcad dap: a message too long is refused, and the session goes on" {
     var sb = try Sandbox.init();
     defer sb.deinit();

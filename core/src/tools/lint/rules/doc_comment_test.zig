@@ -47,6 +47,14 @@ test "Lint: doc-comment knows the built-in classes, the script's and those it im
         \\Later = Nut
     , &.{});
     try expect("# @param a [TypeError, StandardError, Exception] One\ndef f(a)\nend", &.{});
+    try expect("# @param a [Wall_Mount] One\ndef f(a)\nend\nclass Wall_Mount\nend", &.{});
+    // Any shape is a Shape, and a Number none; `@returns` is `@return`
+    try expect("# @return [Shape]\ndef f\n  1\nend", &.{
+        .{ "@return [Shape]", "f's last line gives a value of class Number, which its @return doesn't name" },
+    });
+    try expect("# @returns [String] It\ndef f\n  1\nend", &.{
+        .{ "@returns [String] It", "f's last line gives a value of class Number, which its @return doesn't name" },
+    });
     try expect("# @param a [Nubmer] One\n# @return [Array<Sloid>] Two\ndef f(a)\nend", &.{
         .{ "@param a [Nubmer] One", "Unknown type 'Nubmer': no class here has that name" },
         .{ "@return [Array<Sloid>] Two", "Unknown type 'Sloid': no class here has that name" },

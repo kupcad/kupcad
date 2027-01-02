@@ -25,6 +25,14 @@ test "Linter Rule: StringAppendInLoopRule catches a String that grows from turn 
         // A loop in a loop: the append is the inner one's, reported once
         .{ .source = "text = \"\"\n3.times { 4.times { text += \"x\" } }\ntext", .findings = 1 },
 
+        // The String on either side of a longer sum
+        .{ .source = "text = \"\"\n10.times { |i| text += \"n\" + label(i) }\ntext", .findings = 1 },
+        // After a lambda written in the loop, the line is the loop's again
+        .{ .source = "text = \"\"\n3.times do\n  add = ->(s) { 1 }\n  text += \"x\"\nend\ntext", .findings = 1 },
+        // Made of another variable each turn, or of itself further along
+        .{ .source = "text = \"\"\nline = \"\"\n10.times { |i| text = line + \"x\" }\ntext", .findings = 0 },
+        .{ .source = "text = \"\"\n10.times { |i| text = i.to_s + \"x\" + \"y\" }\ntext", .findings = 0 },
+
         // Outside any loop, or in a block that runs once
         .{ .source = "text = \"a\"\ntext += \"b\"\ntext", .findings = 0 },
         .{ .source = "text = \"a\"\nCAD.with_config(tolerance: 0.1) { text += \"b\" }\ntext", .findings = 0 },

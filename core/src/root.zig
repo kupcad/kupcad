@@ -229,6 +229,7 @@ test {
     _ = @import("tools/lint/rules/array_append_in_loop_test.zig");
     _ = @import("tools/lint/rules/param_order_test.zig");
     _ = @import("tools/lint/rules/doc_comment_test.zig");
+    _ = @import("tools/lint/shapes_run_test.zig");
     _ = @import("tools/lint/shapes_test.zig");
     _ = @import("tools/lint/rules/cad_rules_test.zig");
 
@@ -255,6 +256,7 @@ test {
     _ = @import("vm/kernel_stop_test.zig");
     _ = @import("vm/memory_test.zig");
     _ = @import("vm/import_test.zig");
+    _ = @import("vm/attention_test.zig");
     _ = @import("vm/language_test.zig");
     _ = @import("vm/fuzz_test.zig");
     _ = @import("vm/host_test.zig");

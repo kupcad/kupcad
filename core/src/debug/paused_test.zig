@@ -540,3 +540,57 @@ test "debug evaluate: a variable of the script's that has no value yet is the sc
     try testing.expectEqual(.ok, try run.run("if false\n  gone = 1\nend\ndebugger\nr = gone"));
     try testing.expectEqual(@as(f64, 5), try run.number("r"));
 }
+
+test "debug evaluate: a class body's names where a block or a method of it paused" {
+    const Case = struct { source: []const u8, typed: []const u8, gives: []const u8, refused: bool = false };
+    const outside = "'w' is a variable outside this class or module body, and a body assigns only its own variables";
+    for ([_]Case{
+        // The body's own variable, from a block in the body, also inside a method
+        .{ .source = "class A\n  w = 1\n  [1].each { w; debugger }\nend", .typed = "w = 4", .gives = "4" },
+        .{ .source = "def f(w)\n  class B\n    w = 1\n    [1].each { w; debugger }\n  end\nend\nf(9)", .typed = "w = w + 4", .gives = "5" },
+        // What is around the body, from the body, a block in it, and a body in that
+        .{ .source = "def f(w)\n  class C\n    [1].each { w; debugger }\n  end\nend\nf(9)", .typed = "w = 4", .gives = outside, .refused = true },
+        .{ .source = "def f(w)\n  class D\n    class E\n      debugger\n    end\n  end\nend\nf(9)", .typed = "w = 4", .gives = outside, .refused = true },
+        .{ .source = "def f(w)\n  [1].each {\n    class G\n      w\n      debugger\n    end }\nend\nf(9)", .typed = "w = 4", .gives = outside, .refused = true },
+        // Past the body again, and a block of the method beside it
+        .{ .source = "def f(w)\n  class H\n    w = 1\n  end\n  debugger\nend\nf(9)", .typed = "w = w + 1", .gives = "10" },
+        .{ .source = "def f(w)\n  class I\n    w = 1\n  end\n  [1].each { w; debugger }\nend\nf(9)", .typed = "w = w + 1", .gives = "10" },
+        // A method of the class has names of its own
+        .{ .source = "class J\n  w = 1\n  def g\n    debugger\n  end\nend\nJ.new.g", .typed = "w = 4", .gives = "4" },
+        .{ .source = "class K\n  def g\n    v = 2\n    [1].each { v; debugger }\n  end\nend\nK.new.g", .typed = "v += 1", .gives = "3" },
+    }) |case| {
+        const Look = struct {
+            var now: Case = undefined;
+            fn look(_: *PausingRun, paused: *Paused) !void {
+                if (now.refused) return expectFailure(paused, now.typed, .compile, now.gives);
+                try expectValue(paused, 0, now.typed, now.gives);
+            }
+        };
+        errdefer std.debug.print("in:\n{s}\ntyped: {s}\n", .{ case.source, case.typed });
+        Look.now = case;
+        var run = try PausingRun.init(Look.look);
+        defer run.deinit();
+        _ = run.debug();
+        try testing.expectEqual(.ok, try run.run(case.source));
+        try testing.expectEqual(@as(usize, 1), run.pauses);
+    }
+}
+
+test "debug evaluate: the run keeps its time limit, its errors told or not as before" {
+    var run = try PausingRun.init(struct {
+        fn look(_: *PausingRun, paused: *Paused) !void {
+            const vm = paused.vm;
+            vm.mute_errors = false;
+            try expectFailure(paused, "raise 'typed'", .run, "typed");
+            try testing.expect(!vm.mute_errors);
+            vm.mute_errors = true;
+            try expectFailure(paused, "raise 'typed'", .run, "typed");
+            try testing.expect(vm.mute_errors);
+            try expectValue(paused, 0, "1 + 1", "2");
+        }
+    }.look);
+    defer run.deinit();
+    run.vm.setTimeLimit(LIMIT_MS);
+    try testing.expectEqual(.execution_limit_exceeded, try run.run("debugger\nwhile true\nend"));
+    try testing.expect(std.mem.startsWith(u8, run.vm.last_error.?, "Time limit: "));
+}

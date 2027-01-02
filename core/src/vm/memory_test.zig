@@ -914,3 +914,18 @@ test "GC: the B-Rep engine's bodies count as Manifold's meshes do, and the graph
     try std.testing.expectEqual(leaves, other.leaf_bytes);
     try std.testing.expectEqual(other.cached_bytes + leaves, other.geometryBytes());
 }
+
+test "GC: the place kept in the string read last goes with a collection" {
+    // It names the string by its address, which a string made later may be given
+    var vm = try VM.init(testing.allocator, testing.io);
+    defer vm.deinit();
+    collectOnlyWhenAsked(&vm);
+    const text = (try vm.allocateString("é⌀😀ab")).asString();
+    try testing.expectEqualStrings("😀", span: {
+        const at = text.spanNear(&vm.string_cursor, 2, 1);
+        break :span text.chars[at.start..at.end];
+    });
+    try testing.expect(vm.string_cursor.string == text);
+    vm.gc.collectGarbage(&vm, false);
+    try testing.expect(vm.string_cursor.string == null);
+}

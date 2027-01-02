@@ -65,6 +65,26 @@ test "Kernel stop: a Locus boolean past the run's time limit is stopped, and the
     try expectStoppedInTime(LOCUS_POCKETS);
 }
 
+/// Ends the run of `vm` as a host does, once its kernel operation is well on its way.
+fn endSoon(vm: *VM) void {
+    std.Io.sleep(testing.io, .fromMilliseconds(LIMIT_MS), .awake) catch {};
+    vm.attention.endRun();
+    vm.interrupt.request();
+}
+
+test "Kernel stop: an operation its host ends is the run's end, not its time limit's, and no rescue takes it" {
+    var vm = try VM.init(testing.allocator, testing.io);
+    defer vm.deinit();
+    try registry.registerStandardLibrary(&vm);
+    vm.mute_errors = true;
+    const ending = try std.Thread.spawn(.{}, endSoon, .{&vm});
+    defer ending.join();
+    try testing.expectEqual(InterpretResult.runtime_error, try support.runOn(&vm, MANIFOLD_MINKOWSKI));
+    try testing.expect(vm.last_error == null or std.mem.find(u8, vm.last_error.?, "Time limit") == null);
+    try testing.expect(vm.globals.get("rescued") == null);
+    try testing.expect(vm.globals.get("after") == null);
+}
+
 test "Kernel stop: a run in time is not stopped, and the limit set again clears a stop asked before" {
     var vm = try VM.init(testing.allocator, testing.io);
     defer vm.deinit();

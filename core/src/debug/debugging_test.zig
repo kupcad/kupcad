@@ -332,3 +332,30 @@ test "debugging: a pause asked for while a built-in runs that then raises is the
     try testing.expectEqual(.ok, try run.run("begin\n  cube(1) + 1\nrescue => e\n  a = 1\n  b = 2\nend\nb"));
     try testing.expectEqual(@as(usize, 1), run.pauses);
 }
+
+test "debugging: a class body's lines and an ensure body's are stopped at, each once" {
+    const body = "class A\n  w = 1\n  [1].each { |x| w += x }\n  N = w\nend\nr = A::N";
+    try expectPauses(.{ .source = body, .breakpoints = &.{ .{ SCRIPT, .{ .line = 2 } }, .{ SCRIPT, .{ .line = 4 } } } }, "breakpoint 2 script\nbreakpoint 4 script\n");
+    try expectPauses(.{ .source = body, .pause_first = true, .actions = &.{ OVER, OVER, OVER, OVER } }, "pause 1 script\nstep 2 script\nstep 3 script\nstep 4 script\nstep 6 script\n");
+    // Compiled once for each way out of the begin, a line of it is one place
+    const ensured = "def f(n)\n  begin\n    return 1 if n > 0\n    n\n  ensure\n    a = 2\n  end\nend\nr = [f(1), f(0)]";
+    var run = try PausingRun.init(struct {
+        fn look(run: *PausingRun, _: *Paused) !void {
+            const places = try run.debugging.?.placesBetween(testing.allocator, SCRIPT, 1, 9);
+            defer testing.allocator.free(places);
+            try testing.expect(places.len > 4);
+            for (places[0 .. places.len - 1], places[1..]) |place, next| {
+                try testing.expect(place.line < next.line or (place.line == next.line and place.column < next.column));
+            }
+        }
+    }.look);
+    defer run.deinit();
+    try run.debug().setBreakpoints(SCRIPT, &.{.{ .line = 6 }});
+    try testing.expectEqual(.ok, try run.run(ensured));
+    try testing.expectEqual(@as(usize, 2), run.pauses);
+}
+
+test "debugging: a step in stops on the same line of another function, or of a deeper call of this one" {
+    try expectPauses(.{ .source = "def f(n)\n  n > 0 ? f(n - 1) : 0\nend\nr = f(2)", .breakpoints = &.{.{ SCRIPT, .{ .line = 4 } }}, .actions = &.{ IN, IN, IN } }, "breakpoint 4 script\nstep 2 f\nstep 2 f\nstep 2 f\n");
+    try expectPauses(.{ .source = "def f() 1 end; def g() 2 end\nr = [f(), g()]", .breakpoints = &.{.{ SCRIPT, .{ .line = 2 } }}, .actions = &.{ IN, IN } }, "breakpoint 2 script\nstep 1 f\nstep 1 g\n");
+}

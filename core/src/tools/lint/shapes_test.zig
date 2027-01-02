@@ -77,6 +77,14 @@ test "Shapes: a variable has a shape only when it has it whichever way the run w
         "s = circle(1)\nfor s in [cube(1)]\n  s.volume\nend",
         "s = circle(1)\nbegin\n  raise \"x\"\nrescue => s\n  s.volume\nend",
         "s = circle(1)\ns &&= cube(1)\ns.volume",
+        // Two ways of three, or one of two: what the other leaves is what was there
+        "s = cube(1)\nif true\n  s = circle(1)\nelse\n  n = 1\nend\ns.volume",
+        "s = cube(1)\ncase 3\nwhen 1\n  s = circle(1)\nwhen 2\n  s = circle(2)\nelse\n  n = 1\nend\ns.volume",
+        // A lambda may have run, and `a && b` may be `a`
+        "s = circle(1)\nf = -> { s = cube(1) }\nf.call\ns.volume",
+        "def f(a)\n  s = a && circle(1)\n  s.volume\nend",
+        // No way through the loop but its own end
+        "s = circle(1)\n3.times { s = cube(1) }\ns.volume",
     };
     for (right) |source| {
         errdefer std.debug.print("in:\n{s}\n", .{source});
@@ -95,6 +103,11 @@ test "Shapes: a variable has a shape only when it has it whichever way the run w
         "s = circle(1)\nn = 0\nwhile n < 2\n  n += 1\n  s.volume\nend",
         "s = circle(1)\ns ||= cube(1)\ns.volume",
         "s = circle(1)\nf = -> { s.volume }",
+        "s = circle(1)\n3.times { s = circle(2) }\ns.volume",
+        "s = circle(1)\n3.times { s += square(1) }\ns.volume",
+        "s = cube(1) && circle(1)\ns.volume",
+        // After a lambda the line is the script's again, whatever the variable holds later
+        "s = circle(1)\nf = -> { 1 }\ns.volume\ns = cube(1)",
     };
     for (wrong) |source| {
         errdefer std.debug.print("in:\n{s}\n", .{source});

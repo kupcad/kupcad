@@ -1371,3 +1371,8 @@ test "Formatter: a list nested hundreds deep is laid out once, and the same when
     try testing.expectEqual(depth, std.mem.count(u8, once, "]"));
     try testing.expectEqual(1, std.mem.count(u8, once, "1"));
 }
+
+test "Formatter: a call on the line another's block ends on stays there in a chain broken by its author" {
+    const kept = "c = [3, 1, 2]\n  .map { |x|\n    y = x + 1\n    y * 2\n  }.sort\n  .first\n";
+    try expectFormat(kept, kept);
+}

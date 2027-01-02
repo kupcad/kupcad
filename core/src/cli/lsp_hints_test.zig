@@ -58,6 +58,9 @@ test "LSP hints: a variable assigned a built-in's result gets its class" {
     // A Path's transform is a Path: it said Sketch, as for anything that wasn't a Solid
     try testing.expectEqualStrings(":Path@1 from@9 to@17 :Path@26", try hintsOf(a, "p = line([0, 0], [1, 0])\nq = p.translate(x: 1)"));
     try testing.expectEqualStrings(":Number@1 size@9", try hintsOf(a, "v = cube(2).volume"));
+    // A method's own variable of the name is another, and what one branch alone sets isn't known
+    try testing.expectEqualStrings(":Sketch@1 r@11 :Solid@26 size@34 deg@51", try hintsOf(a, "s = circle(1)\ndef f(n)\n  s = cube(2)\nend\ns.revolve(90)"));
+    try testing.expectEqualStrings(":Sketch@1 r@11 :Solid@25 size@33", try hintsOf(a, "s = circle(1)\nif flag\n  s = cube(2)\nend\ns.revolve(90)"));
     // An import is a Sketch, or with paths: true an Array; with a flag only the run knows, nothing
     try testing.expectEqualStrings(":Sketch@4 path@19", try hintsOf(a, "logo = import_svg(\"logo.svg\")"));
     try testing.expectEqualStrings(":Array@5 path@20", try hintsOf(a, "lines = import_svg(\"logo.svg\", paths: true)"));

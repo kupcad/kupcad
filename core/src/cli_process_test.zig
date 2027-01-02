@@ -18,6 +18,8 @@ const READ_DEADLINE: std.Io.Duration = .fromSeconds(60);
 /// How long what Ctrl+C stops may take to end: far above it on a loaded machine, and far below
 /// what it would take unstopped.
 const STOP_DEADLINE: std.Io.Duration = .fromSeconds(10);
+/// More than what runs has to stop before a second Ctrl+C ends the process (cli/stop_key.zig).
+const STOP_GRACE: std.Io.Duration = .fromMilliseconds(2200);
 
 /// The built kupcad's real path: the build gives it relative to the core's folder, which
 /// isn't always the working directory. Caller frees.
@@ -32,7 +34,7 @@ const Run = struct {
     stdout: []u8,
     stderr: []u8,
 
-    fn deinit(self: Run) void {
+    pub fn deinit(self: Run) void {
         testing.allocator.free(self.stdout);
         testing.allocator.free(self.stderr);
     }
@@ -60,7 +62,7 @@ fn stripKupcadEnv(env: *std.process.Environ.Map) void {
     }
 }
 
-fn kupcadIn(cwd: []const u8, args: []const []const u8, env: ?*const std.process.Environ.Map) !Run {
+pub fn kupcadIn(cwd: []const u8, args: []const []const u8, env: ?*const std.process.Environ.Map) !Run {
     // The build hands us a path relative to the build root; the child runs elsewhere.
     const exe = try kupcadPath();
     defer testing.allocator.free(exe);
@@ -439,24 +441,36 @@ test "kupcad: --timeout, else KUPCAD_TIMEOUT, ends a script that never does, and
     try testing.expect(std.mem.find(u8, from_env.stderr, "Time limit: the run took longer than 100 ms") != null);
 }
 
+/// A script in one operation that nothing can ask to stop: a sketch's offset is Clipper2's.
+/// Circles laid almost on each other take it 14 s in a release build, more than STOP_DEADLINE;
+/// a row of them half a unit apart took one.
+const DEAF = "puts circle(1, segments: 2048).repeat_linear(2000, 0.0001, 0).offset(0.3).area\n";
+
 test "kupcad: --timeout ends a run inside one operation that never hears it, and a host is told" {
     var sb = try Sandbox.init();
     defer sb.deinit();
-    // A sketch's offset is Clipper2's, which nothing can ask to stop: a minute and more in a
-    // release build. The run was waited for, and failed past its limit only then.
-    try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "deaf.kup", .data = "row = circle(1, segments: 2048).repeat_linear(2000, 0.5, 0)\nputs row.offset(0.3).area\n" });
+    // The run was waited for, and failed past its limit only then
+    try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "deaf.kup", .data = DEAF });
 
-    const began = std.Io.Clock.now(.awake, testing.io);
-    const run = try kupcad(sb.path, &.{ "build", "deaf.kup", "-o", "deaf.svg", "--timeout", "300ms", "--errors", "json" });
-    defer run.deinit();
-    const took = began.durationTo(std.Io.Clock.now(.awake, testing.io));
-    errdefer std.debug.print("took {d} ms\nstdout:\n{s}\nstderr:\n{s}\n", .{ took.toMilliseconds(), run.stdout, run.stderr });
+    for ([_][]const []const u8{
+        &.{ "build", "deaf.kup", "-o", "deaf.svg", "--timeout", "300ms", "--errors", "json" },
+        &.{ "run", "deaf.kup", "--timeout", "300ms", "--errors", "json" },
+        // Talks to a person, and has no --errors
+        &.{ "repl", "deaf.kup", "--timeout", "300ms" },
+    }) |args| {
+        const began = std.Io.Clock.now(.awake, testing.io);
+        const run = try kupcad(sb.path, args);
+        defer run.deinit();
+        const took = began.durationTo(std.Io.Clock.now(.awake, testing.io));
+        errdefer std.debug.print("{s} took {d} ms\nstdout:\n{s}\nstderr:\n{s}\n", .{ args[0], took.toMilliseconds(), run.stdout, run.stderr });
 
-    try testing.expectEqual(@as(u8, 1), run.code);
-    try testing.expect(took.toMilliseconds() < 30_000);
-    try testing.expect(std.mem.find(u8, run.stderr, "error(vm): Time limit: the run took longer than 300 ms") != null);
-    try testing.expect(std.mem.find(u8, run.stderr, "{\"error\":{\"kind\":\"runtime\",\"message\":\"Time limit: the run took longer than 300 ms") != null);
-    try testing.expect(std.mem.find(u8, run.stderr, "\"file\":\"deaf.kup\"") != null);
+        try testing.expectEqual(@as(u8, 1), run.code);
+        try testing.expect(took.nanoseconds < STOP_DEADLINE.nanoseconds);
+        try testing.expect(std.mem.find(u8, run.stderr, "error(vm): Time limit: the run took longer than 300 ms") != null);
+        if (std.mem.eql(u8, args[0], "repl")) continue;
+        try testing.expect(std.mem.find(u8, run.stderr, "{\"error\":{\"kind\":\"runtime\",\"message\":\"Time limit: the run took longer than 300 ms") != null);
+        try testing.expect(std.mem.find(u8, run.stderr, "\"file\":\"deaf.kup\"") != null);
+    }
     // Nothing was built
     try testing.expectError(error.FileNotFound, sb.tmp.dir.access(testing.io, "deaf.svg", .{}));
 }
@@ -986,8 +1000,8 @@ const Watchdog = struct {
     }
 };
 
-/// `kupcad build --watch` or `run --watch` running in the background, what it says read line
-/// by line: a build's writes and what a run's script prints on stdout, the rest on stderr.
+/// `kupcad build` or `run`, with `--watch` or without, running in the background, what it says
+/// read line by line: a build's writes and what a run's script prints on stdout, the rest on stderr.
 const Watching = struct {
     child: std.process.Child,
     out: Stream = .{},
@@ -1002,6 +1016,11 @@ const Watching = struct {
 
     /// In place: the readers point into it.
     fn start(self: *Watching, cwd: []const u8, args: []const []const u8) !void {
+        return self.startOn(cwd, args, .ignore);
+    }
+
+    /// `start` with `stdin` as its input.
+    fn startOn(self: *Watching, cwd: []const u8, args: []const []const u8, stdin: std.process.SpawnOptions.StdIo) !void {
         const exe = try kupcadPath();
         defer testing.allocator.free(exe);
         var argv: std.ArrayList([]const u8) = .empty;
@@ -1011,7 +1030,7 @@ const Watching = struct {
         var env = try testing.environ.createMap(testing.allocator);
         defer env.deinit();
         stripKupcadEnv(&env);
-        self.* = .{ .child = try std.process.spawn(testing.io, .{ .argv = argv.items, .cwd = .{ .path = cwd }, .environ_map = &env, .stdin = .ignore, .stdout = .pipe, .stderr = .pipe }) };
+        self.* = .{ .child = try std.process.spawn(testing.io, .{ .argv = argv.items, .cwd = .{ .path = cwd }, .environ_map = &env, .stdin = stdin, .stdout = .pipe, .stderr = .pipe }) };
         self.out.reader = self.child.stdout.?.readerStreaming(testing.io, &self.out.buf);
         self.err.reader = self.child.stderr.?.readerStreaming(testing.io, &self.err.buf);
     }
@@ -1024,7 +1043,7 @@ const Watching = struct {
 
     /// Reads what it says on `stream` until a line holds `needle`; fails past READ_DEADLINE.
     fn waitFor(self: *Watching, stream: *Stream, needle: []const u8) !void {
-        errdefer std.debug.print("waited for '{s}'; kupcad --watch said:\n{s}{s}\n", .{ needle, self.out.said.items, self.err.said.items });
+        errdefer std.debug.print("waited for '{s}'; kupcad said:\n{s}{s}\n", .{ needle, self.out.said.items, self.err.said.items });
         var dog: Watchdog = undefined;
         try dog.arm(&self.child, READ_DEADLINE);
         const found = readUntil(stream, needle);
@@ -1379,12 +1398,92 @@ test "kupcad: a repl ended by a signal as a line is typed gives the terminal its
     var dog: Watchdog = undefined;
     try dog.arm(&child, READ_DEADLINE);
     errdefer dog.abandon(&child);
-    while (try typing.isCooked()) try testing.io.sleep(.fromMilliseconds(5), .awake);
+    try typing.waitUntilRaw();
+    // The line is drawn by the editor: echoed too, each key was there twice
+    try testing.expect(!try typing.echoes());
     try std.posix.kill(child.id.?, .TERM);
     const term = try child.wait(testing.io);
     try dog.disarm();
     try testing.expectEqual(std.process.Child.Term{ .exited = 143 }, term);
     try testing.expect(try typing.isCooked());
+}
+
+test "kupcad: a debugger line opens a prompt on the terminal, whose expressions and Ctrl+C are the paused run's" {
+    const builtin = @import("builtin");
+    if (builtin.target.os.tag != .linux and !builtin.target.os.tag.isDarwin()) return error.SkipZigTest;
+    var sb = try Sandbox.init();
+    defer sb.deinit();
+    try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "main.kup", .data = "x = 41\ndebugger\ncube(1)\n" });
+    for ([_][]const []const u8{ &.{ "run", "main.kup" }, &.{ "build", "main.kup", "-o", "out.stl" } }) |args| {
+        const typing: TestTerminal = try .open();
+        defer typing.deinit();
+        var paused: Watching = undefined;
+        try paused.startOn(sb.path, args, .{ .file = typing.screen });
+        defer paused.stop();
+        try paused.waitFor(&paused.err, "at line 2, col 1");
+        try typing.keys.writeStreamingAll(testing.io, "x + 1\n");
+        try paused.waitFor(&paused.err, "42");
+        // A key of the prompt's: the terminal would signal it, and end nothing here
+        var dog: Watchdog = undefined;
+        try dog.arm(&paused.child, READ_DEADLINE);
+        errdefer dog.abandon(&paused.child);
+        try typing.waitUntilRaw();
+        try typing.keys.writeStreamingAll(testing.io, "\x03");
+        const term = try paused.child.wait(testing.io);
+        try dog.disarm();
+        try testing.expectEqual(std.process.Child.Term{ .exited = 1 }, term);
+        try testing.expect(try typing.isCooked());
+        try testing.expectError(error.FileNotFound, sb.tmp.dir.access(testing.io, "out.stl", .{}));
+    }
+
+    // Watched, each run stops at it
+    const typing: TestTerminal = try .open();
+    defer typing.deinit();
+    var watching: Watching = undefined;
+    try watching.startOn(sb.path, &.{ "run", "main.kup", "--watch" }, .{ .file = typing.screen });
+    defer watching.stop();
+    for ([_][]const u8{ "x = 41\n\ndebugger\n", "" }) |edited| {
+        try watching.waitFor(&watching.err, "Commands: .step");
+        try typing.keys.writeStreamingAll(testing.io, "x + 1\n.c\n");
+        try watching.waitFor(&watching.err, "42");
+        try watching.waitFor(&watching.err, "Ran main.kup");
+        if (edited.len > 0) try sb.tmp.dir.writeFile(testing.io, .{ .sub_path = "main.kup", .data = edited });
+    }
+}
+
+test "kupcad: a second Ctrl+C ends a repl stuck in what never hears the first, and only then" {
+    const builtin = @import("builtin");
+    if (builtin.target.os.tag != .linux and !builtin.target.os.tag.isDarwin()) return error.SkipZigTest;
+    var sb = try Sandbox.init();
+    defer sb.deinit();
+    const heard: HeardInterrupt = .set();
+    defer heard.restore();
+    const typing: TestTerminal = try .open();
+    defer typing.deinit();
+    var session: Watching = undefined;
+    try session.startOn(sb.path, &.{"repl"}, .{ .file = typing.screen });
+    defer session.stop();
+    // Each loop is stopped, however long after the one before
+    for (0..2) |_| {
+        try typing.keys.writeStreamingAll(testing.io, "puts \"on\"; while true\nend\n");
+        try session.waitFor(&session.out, "on");
+        try std.posix.kill(session.child.id.?, .INT);
+        try session.waitFor(&session.err, "Stopped.");
+        try testing.io.sleep(STOP_GRACE, .awake);
+    }
+    try typing.keys.writeStreamingAll(testing.io, "puts \"on\"; " ++ DEAF);
+    try session.waitFor(&session.out, "on");
+    // Well into the operation: what comes before it hears
+    try testing.io.sleep(.fromMilliseconds(500), .awake);
+    var dog: Watchdog = undefined;
+    try dog.arm(&session.child, STOP_DEADLINE);
+    errdefer dog.abandon(&session.child);
+    try std.posix.kill(session.child.id.?, .INT);
+    try testing.io.sleep(STOP_GRACE, .awake);
+    try std.posix.kill(session.child.id.?, .INT);
+    const term = try session.child.wait(testing.io);
+    try dog.disarm();
+    try testing.expectEqual(std.process.Child.Term{ .exited = 130 }, term);
 }
 
 test "kupcad: Ctrl+C ends a repl whose lines are piped in" {
